@@ -1,7 +1,7 @@
 //! The `tasks` table.
 
 use ot_api::TaskStatusChanged;
-use ot_api::domain::{NewTask, PlanId, Task, TaskId, TaskPatch, UnixMillis, WorkStatus};
+use ot_api::domain::{NewTask, PlanId, Task, TaskDraft, TaskId, TaskPatch, UnixMillis, WorkStatus};
 use sqlx::SqliteConnection;
 
 use crate::{Store, StoreError};
@@ -144,54 +144,125 @@ async fn list_tasks_in(
     .collect()
 }
 
+/// Insert one task row on `conn`, and the `task.statusChanged` event row a start status other
+/// than `PENDING` writes (as a create followed by an update would). The caller owns the
+/// transaction, and publishes the returned event once it has committed.
+async fn insert_task(
+    conn: &mut SqliteConnection,
+    draft: TaskDraft,
+    now: i64,
+) -> Result<(Task, Option<TaskStatusChanged>), StoreError> {
+    let new = draft.task;
+    let id = new.id.unwrap_or_else(TaskId::new_v7).to_string();
+    let plan_id = new.plan_id.to_string();
+    let parent = new.parent_task_id.map(|id| id.to_string());
+    let requirements = serde_json::to_string(&new.requirements).map_err(StoreError::corrupt)?;
+    let status = draft.status.unwrap_or(WorkStatus::Pending);
+    let completed_at = (status == WorkStatus::Completed).then_some(now);
+    let status = status.as_str();
+    if let Some(parent) = &parent {
+        check_parent(conn, &plan_id, None, parent).await?;
+    }
+    let row = sqlx::query_as!(
+        TaskRow,
+        r#"INSERT INTO tasks (id, plan_id, title, description, category, status, summary,
+                              sort_order, created_at, updated_at, completed_at, assignee,
+                              requirements, wave, parent_task_id, skill_slug)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                   coalesce(?8, (SELECT coalesce(max(sort_order), 0) + ?9
+                                 FROM tasks WHERE plan_id = ?2)),
+                   ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+           RETURNING id AS "id!", plan_id AS "plan_id!", title AS "title!", description,
+                     category, status AS "status!", summary, sort_order AS "sort_order!",
+                     created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
+                     assignee AS "assignee?", requirements AS "requirements!", wave AS "wave?",
+                     parent_task_id AS "parent_task_id?", skill_slug AS "skill_slug?""#,
+        id,
+        plan_id,
+        new.title,
+        new.description,
+        new.category,
+        status,
+        draft.summary,
+        new.sort_order,
+        SORT_GAP,
+        now,
+        completed_at,
+        new.assignee,
+        requirements,
+        new.wave,
+        parent,
+        new.skill_slug,
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|err| StoreError::or_missing(err, "plan"))?;
+    let task = Task::try_from(row)?;
+    let event = if task.status == WorkStatus::Pending {
+        None
+    } else {
+        let payload = serde_json::json!({ "status": task.status }).to_string();
+        let task_id = task.id.to_string();
+        let kind = STATUS_CHANGED;
+        let event_id = sqlx::query_scalar!(
+            r#"INSERT INTO events (kind, plan_id, task_id, payload, at)
+               VALUES (?1, ?2, ?3, ?4, ?5)
+               RETURNING id AS "id!""#,
+            kind,
+            plan_id,
+            task_id,
+            payload,
+            task.updated_at.0,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        Some(TaskStatusChanged {
+            event_id,
+            task_id: task.id,
+            plan_id: task.plan_id,
+            status: task.status,
+            at: task.updated_at,
+        })
+    };
+    Ok((task, event))
+}
+
 impl Store {
     /// Create a task. Without a `sort_order` it goes after the plan's last task.
     pub async fn create_task(&self, new: NewTask) -> Result<Task, StoreError> {
-        let id = new.id.unwrap_or_else(TaskId::new_v7).to_string();
-        let plan_id = new.plan_id.to_string();
-        let parent = new.parent_task_id.map(|id| id.to_string());
-        let requirements = serde_json::to_string(&new.requirements).map_err(StoreError::corrupt)?;
-        let now = UnixMillis::now().0;
-        let status = WorkStatus::Pending.as_str();
+        let draft = TaskDraft {
+            task: new,
+            status: None,
+            summary: None,
+        };
         let mut tx = self.begin().await?;
-        if let Some(parent) = &parent {
-            check_parent(&mut tx, &plan_id, None, parent).await?;
-        }
-        let row = sqlx::query_as!(
-            TaskRow,
-            r#"INSERT INTO tasks (id, plan_id, title, description, category, status, sort_order,
-                                  created_at, updated_at, assignee, requirements, wave,
-                                  parent_task_id, skill_slug)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6,
-                       coalesce(?7, (SELECT coalesce(max(sort_order), 0) + ?8
-                                     FROM tasks WHERE plan_id = ?2)),
-                       ?9, ?9, ?10, ?11, ?12, ?13, ?14)
-               RETURNING id AS "id!", plan_id AS "plan_id!", title AS "title!", description,
-                         category, status AS "status!", summary, sort_order AS "sort_order!",
-                         created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
-                         assignee AS "assignee?", requirements AS "requirements!", wave AS "wave?",
-                         parent_task_id AS "parent_task_id?", skill_slug AS "skill_slug?""#,
-            id,
-            plan_id,
-            new.title,
-            new.description,
-            new.category,
-            status,
-            new.sort_order,
-            SORT_GAP,
-            now,
-            new.assignee,
-            requirements,
-            new.wave,
-            parent,
-            new.skill_slug,
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|err| StoreError::or_missing(err, "plan"))?;
+        let (task, _) = insert_task(&mut tx, draft, UnixMillis::now().0).await?;
         tx.commit().await?;
         self.wake_search();
-        row.try_into()
+        Ok(task)
+    }
+
+    /// Create tasks in one transaction, in order: if any fails, none is created. A task without a
+    /// `sort_order` goes after the last task of its plan, including the ones earlier in the batch.
+    /// Each starts at its draft's status and summary, as a create followed by an update would
+    /// leave it, with the same status event.
+    pub async fn create_tasks(&self, drafts: Vec<TaskDraft>) -> Result<Vec<Task>, StoreError> {
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        let mut tasks = Vec::with_capacity(drafts.len());
+        let mut events = Vec::new();
+        for draft in drafts {
+            let (task, event) = insert_task(&mut tx, draft, now).await?;
+            tasks.push(task);
+            events.extend(event);
+        }
+        tx.commit().await?;
+        // After the commit, so a woken subscriber that re-reads the table finds the rows.
+        for event in events {
+            self.publish(event);
+        }
+        self.wake_search();
+        Ok(tasks)
     }
 
     pub async fn get_task(&self, id: TaskId) -> Result<Option<Task>, StoreError> {
@@ -231,6 +302,7 @@ impl Store {
         let (set_parent, parent) = patch.parent_task_id.into_parts();
         let parent = parent.map(|id| id.to_string());
         let (set_skill, skill) = patch.skill_slug.into_parts();
+        let (set_category, category) = patch.category.into_parts();
         let requirements = patch
             .requirements
             .map(|list| serde_json::to_string(&list))
@@ -257,6 +329,7 @@ impl Store {
                    wave = CASE WHEN ?13 THEN ?14 ELSE wave END,
                    parent_task_id = CASE WHEN ?15 THEN ?16 ELSE parent_task_id END,
                    skill_slug = CASE WHEN ?17 THEN ?18 ELSE skill_slug END,
+                   category = CASE WHEN ?19 THEN ?20 ELSE category END,
                    updated_at = ?9,
                    completed_at = CASE
                        WHEN ?5 = 'COMPLETED' THEN coalesce(completed_at, ?9)
@@ -286,6 +359,8 @@ impl Store {
             parent,
             set_skill,
             skill,
+            set_category,
+            category,
         )
         .fetch_optional(&mut *tx)
         .await?

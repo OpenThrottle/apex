@@ -11,13 +11,27 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+getrandom.workspace = true
+http.workspace = true
+hyper.workspace = true
 jsonrpsee = { workspace = true, features = ["server"] }
 ot-api.workspace = true
 ot-jobs.workspace = true
 ot-loop.workspace = true
 ot-store.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tokio-util.workspace = true
+tower.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+tempfile.workspace = true

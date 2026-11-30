@@ -1,0 +1,33 @@
+//! The tool surface, one module per area.
+
+mod activity;
+mod messages;
+mod notes;
+mod output;
+mod plans;
+mod runs;
+mod search;
+mod sessions;
+mod system;
+mod tasks;
+
+use crate::support::ToolDef;
+
+/// Every tool, in no particular order.
+pub(crate) fn all() -> Vec<ToolDef> {
+    [
+        activity::tools(),
+        plans::tools(),
+        tasks::tools(),
+        runs::tools(),
+        sessions::tools(),
+        output::tools(),
+        messages::tools(),
+        notes::tools(),
+        search::tools(),
+        system::tools(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}

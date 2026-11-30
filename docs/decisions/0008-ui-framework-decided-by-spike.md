@@ -1,6 +1,6 @@
 # ADR-08: The UI framework is decided by a spike
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-22](0022-swiftui-and-dioxus-both-kept.md)
 - **Date:** 2026-11-29
 - **Source:** OT plan `9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8`, task 1 (grilled with the user)
 

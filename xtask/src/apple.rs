@@ -18,6 +18,8 @@ use crate::workspace;
 pub(crate) enum Platform {
     Macos,
     IosSim,
+    /// A physical iPhone or iPad (for TestFlight, `cargo xtask package-ios`).
+    Ios,
 }
 
 struct Spec {
@@ -30,6 +32,14 @@ struct Spec {
 }
 
 impl Platform {
+    /// The deployment target, which `actool` needs too.
+    const fn min_os(self) -> &'static str {
+        match self {
+            Self::Macos => "14.0",
+            Self::IosSim | Self::Ios => "17.0",
+        }
+    }
+
     const fn spec(self) -> Spec {
         match self {
             Self::Macos => Spec {
@@ -46,17 +56,136 @@ impl Platform {
                 contents: "",
                 executable_dir: "",
             },
+            Self::Ios => Spec {
+                rust_target: Some("aarch64-apple-ios"),
+                sdk: "iphoneos",
+                swift_target: "arm64-apple-ios17.0",
+                contents: "",
+                executable_dir: "",
+            },
         }
     }
 }
 
-const NAME: &str = "OpenThrottle";
-const BUNDLE_ID: &str = "ai.openthrottle.apex.swiftui";
+/// Release metadata for a bundle that `package-macos` or `package-ios` signs itself.
+pub(crate) struct Packaged {
+    pub version: String,
+    pub build: String,
+}
+
+pub(crate) const NAME: &str = "OpenThrottle";
+pub(crate) const BUNDLE_ID: &str = "ai.openthrottle.apex.swiftui";
 const SOURCES: &[&str] = &["native/apple/Shared", "native/apple/App"];
 const GENERATED: &str = "native/generated/OtFfi";
+const ASSETS: &str = "native/apple/Assets.xcassets";
+const ICON_SET: &str = "AppIcon.appiconset";
+const ICON_NAME: &str = "AppIcon";
 
-/// Build the app and return the `.app` path.
+/// macOS wants the whole 16-512pt icon ladder (iOS takes the single 1024 image as is). The sizes
+/// are cut from the 1024 source at build time with `sips`, so the repo holds one PNG.
+const MAC_ICON_SIZES: &[(u32, &str, u32)] = &[
+    (16, "1x", 16),
+    (16, "2x", 32),
+    (32, "1x", 32),
+    (32, "2x", 64),
+    (128, "1x", 128),
+    (128, "2x", 256),
+    (256, "1x", 256),
+    (256, "2x", 512),
+    (512, "1x", 512),
+    (512, "2x", 1024),
+];
+
+/// A `Contents.json` for the macOS icon set, naming `icon_<pixels>.png` files.
+fn mac_icon_contents() -> String {
+    let images = MAC_ICON_SIZES
+        .iter()
+        .map(|(points, scale, pixels)| {
+            format!(
+                r#"{{"filename":"icon_{pixels}.png","idiom":"mac","scale":"{scale}","size":"{points}x{points}"}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(r#"{{"images":[{images}],"info":{{"author":"xcode","version":1}}}}"#)
+}
+
+/// Compile the asset catalog with `actool` into `resources` (`Assets.car`, plus the loose icon
+/// files iOS reads) and return the partial Info.plist keys it produced (`CFBundleIconName` etc.).
+fn compile_assets(root: &Path, platform: Platform, resources: &Path) -> anyhow::Result<String> {
+    let staged = tempfile::tempdir().context("staging the asset catalog")?;
+    let catalog = staged.path().join("Assets.xcassets");
+    workspace::run(Command::new("ditto").arg(root.join(ASSETS)).arg(&catalog))?;
+    let (actool_platform, devices): (_, &[&str]) = match platform {
+        Platform::Macos => ("macosx", &["mac"]),
+        Platform::IosSim => ("iphonesimulator", &["iphone", "ipad"]),
+        Platform::Ios => ("iphoneos", &["iphone", "ipad"]),
+    };
+    if platform == Platform::Macos {
+        let set = catalog.join(ICON_SET);
+        let source = set.join("AppIcon.png");
+        for pixels in MAC_ICON_SIZES
+            .iter()
+            .map(|(_, _, p)| *p)
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            workspace::run(
+                Command::new("sips")
+                    .args(["-z", &pixels.to_string(), &pixels.to_string()])
+                    .arg(&source)
+                    .arg("--out")
+                    .arg(set.join(format!("icon_{pixels}.png"))),
+            )?;
+        }
+        fs::write(set.join("Contents.json"), mac_icon_contents())?;
+    }
+    fs::create_dir_all(resources)?;
+    let partial = staged.path().join("assets-info.plist");
+    let mut actool = Command::new("xcrun");
+    actool
+        .arg("actool")
+        .arg(&catalog)
+        .arg("--compile")
+        .arg(resources)
+        .args(["--platform", actool_platform])
+        .args(["--minimum-deployment-target", platform.min_os()])
+        .args(["--app-icon", ICON_NAME])
+        .arg("--output-partial-info-plist")
+        .arg(&partial);
+    for device in devices {
+        actool.args(["--target-device", device]);
+    }
+    workspace::run(&mut actool)?;
+    fs::read_to_string(&partial).context("reading actool's partial Info.plist")
+}
+
+/// The entries inside the top-level `<dict>` of a plist, to splice into another plist's dict.
+fn plist_entries(plist: &str) -> anyhow::Result<&str> {
+    let start = plist.find("<dict>").context("plist has no <dict>")? + "<dict>".len();
+    let end = plist.rfind("</dict>").context("plist has no </dict>")?;
+    Ok(plist[start..end].trim_matches('\n'))
+}
+
+/// Build the app, sign it ad hoc and return the `.app` path.
 pub(crate) fn build(root: &Path, platform: Platform, release: bool) -> anyhow::Result<PathBuf> {
+    let bundle = compile(root, platform, release, None)?;
+    workspace::run(
+        Command::new("codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&bundle),
+    )?;
+    println!("{}", bundle.display());
+    Ok(bundle)
+}
+
+/// Compile the app into an unsigned `.app`. With `packaged`, the Info.plist carries the release
+/// version and, on macOS, points the app at the daemon instead of the demo source.
+pub(crate) fn compile(
+    root: &Path,
+    platform: Platform,
+    release: bool,
+    packaged: Option<&Packaged>,
+) -> anyhow::Result<PathBuf> {
     let spec = platform.spec();
     let mut cargo = workspace::cargo();
     cargo
@@ -67,6 +196,16 @@ pub(crate) fn build(root: &Path, platform: Platform, release: bool) -> anyhow::R
     }
     if let Some(target) = spec.rust_target {
         cargo.args(["--target", target]);
+    }
+    // ring (the TLS crypto behind phone pairing) compiles C and assembly, which `cc` builds for
+    // the SDK's newest OS unless told the floor the app supports, and the linker then warns on
+    // every object. Debug macOS builds share a target folder with `cargo test`, so leave that one
+    // alone rather than rebuild ring each time the two alternate.
+    if release || spec.rust_target.is_some() {
+        match platform {
+            Platform::Macos => cargo.env("MACOSX_DEPLOYMENT_TARGET", "14.0"),
+            Platform::Ios | Platform::IosSim => cargo.env("IPHONEOS_DEPLOYMENT_TARGET", "17.0"),
+        };
     }
     workspace::run(&mut cargo)?;
     let profile = if release { "release" } else { "debug" };
@@ -122,25 +261,51 @@ pub(crate) fn build(root: &Path, platform: Platform, release: bool) -> anyhow::R
     swiftc.arg(&lib).arg("-o").arg(executable_dir.join(NAME));
     workspace::run(&mut swiftc)?;
 
+    let contents = bundle.join(spec.contents);
+    let resources = if platform == Platform::Macos {
+        contents.join("Resources")
+    } else {
+        contents.clone()
+    };
+    let icon_keys = compile_assets(root, platform, &resources)?;
     fs::write(
-        bundle.join(spec.contents).join("Info.plist"),
-        info_plist(platform),
+        contents.join("Info.plist"),
+        info_plist(platform, packaged, plist_entries(&icon_keys)?),
     )?;
-    workspace::run(
-        Command::new("codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(&bundle),
-    )?;
-    println!("{}", bundle.display());
     Ok(bundle)
 }
 
-fn info_plist(platform: Platform) -> String {
+fn info_plist(platform: Platform, packaged: Option<&Packaged>, asset_keys: &str) -> String {
+    let (version, build) = packaged.map_or(("0.0.0", "1"), |p| (&p.version, &p.build));
     let platform_keys = match platform {
+        Platform::Macos if packaged.is_some() => [
+            "    <key>LSMinimumSystemVersion</key><string>14.0</string>",
+            "    <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>",
+            // Packaged, the app talks to the login-item daemon rather than the demo source.
+            "    <key>LSEnvironment</key><dict><key>OT_SOURCE</key><string>daemon</string></dict>",
+            "",
+        ]
+        .join("\n"),
         Platform::Macos => "    <key>LSMinimumSystemVersion</key><string>14.0</string>\n".to_owned(),
+        Platform::Ios => [
+            "    <key>MinimumOSVersion</key><string>17.0</string>",
+            "    <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>",
+            "    <key>DTPlatformName</key><string>iphoneos</string>",
+            "    <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>",
+            "    <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>",
+            "    <key>UILaunchScreen</key><dict/>",
+            "    <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><true/></dict>",
+            "    <key>ITSAppUsesNonExemptEncryption</key><false/>",
+            "    <key>NSCameraUsageDescription</key><string>OpenThrottle scans the QR code on your Mac to pair this phone.</string>",
+            "    <key>NSLocalNetworkUsageDescription</key><string>OpenThrottle connects to the OpenThrottle daemon on your Mac over your local network.</string>",
+            "",
+        ]
+        .join("\n"),
         Platform::IosSim => [
             "    <key>MinimumOSVersion</key><string>17.0</string>",
             "    <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>",
+            "    <key>NSCameraUsageDescription</key><string>OpenThrottle scans the QR code on your Mac to pair this phone.</string>",
+            "    <key>NSLocalNetworkUsageDescription</key><string>OpenThrottle connects to the OpenThrottle daemon on your Mac over your local network.</string>",
             "    <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>",
             "    <key>UILaunchScreen</key><dict/>",
             "    <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><true/></dict>",
@@ -157,10 +322,32 @@ fn info_plist(platform: Platform) -> String {
     <key>CFBundleExecutable</key><string>{NAME}</string>
     <key>CFBundleName</key><string>{NAME}</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.0.0</string>
-    <key>CFBundleVersion</key><string>1</string>
-{platform_keys}</dict>
+    <key>CFBundleShortVersionString</key><string>{version}</string>
+    <key>CFBundleVersion</key><string>{build}</string>
+{platform_keys}{asset_keys}
+</dict>
 </plist>
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plist_entries_returns_the_top_level_dict_body() {
+        let plist = "<plist>\n<dict>\n\t<key>A</key>\n\t<dict><key>B</key><string>c</string></dict>\n</dict>\n</plist>";
+        assert_eq!(
+            plist_entries(plist).unwrap(),
+            "\t<key>A</key>\n\t<dict><key>B</key><string>c</string></dict>"
+        );
+    }
+
+    #[test]
+    fn mac_icon_contents_names_every_size() {
+        let json = mac_icon_contents();
+        assert!(json.contains(r#""size":"512x512""#) && json.contains("icon_1024.png"));
+        assert_eq!(json.matches("\"idiom\":\"mac\"").count(), 10);
+    }
 }

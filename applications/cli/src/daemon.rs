@@ -1,0 +1,220 @@
+//! `ot daemon start|stop|status`: run `otd` headless, for CI and servers (ADR-12).
+//!
+//! On macOS the app registers `otd` as a login item instead; this is the same daemon, started
+//! from a shell. `otd` has a single-instance lock on its data folder, so starting is idempotent.
+
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, bail};
+use clap::{Args as ClapArgs, Subcommand};
+use ot_client::{Client, DaemonInfo, OtApiClient};
+
+/// How long `start` waits for the daemon's socket to answer, and `stop` for it to go away.
+const WAIT: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_millis(100);
+/// How long one health call may take.
+const CALL: Duration = Duration::from_secs(3);
+
+/// Where the daemon is: either an explicit socket, or the default data folder's.
+#[derive(Debug, ClapArgs)]
+pub(crate) struct Where {
+    /// The daemon's Unix socket. Default: `otd.sock` beside `--db`, else in
+    /// `~/.openthrottle/apex`.
+    #[arg(long, env = "OTD_SOCKET", global = true)]
+    pub(crate) socket: Option<PathBuf>,
+    /// The daemon's SQLite file; its folder is the data folder (ADR-13).
+    #[arg(long, env = "OTD_DB", global = true)]
+    pub(crate) db: Option<PathBuf>,
+}
+
+impl Where {
+    pub(crate) fn socket(&self) -> anyhow::Result<PathBuf> {
+        if let Some(socket) = &self.socket {
+            return Ok(std::path::absolute(socket).unwrap_or_else(|_| socket.clone()));
+        }
+        let dir = match &self.db {
+            Some(db) => db
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .to_owned(),
+            None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?)
+                .join(".openthrottle/apex"),
+        };
+        let socket = dir.join("otd.sock");
+        Ok(std::path::absolute(&socket).unwrap_or(socket))
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum Action {
+    /// Start `otd` in the background and wait until it answers. Does nothing, successfully, if one
+    /// is already running.
+    Start {
+        #[command(flatten)]
+        at: Where,
+        /// The `otd` binary. Default: the `otd` next to this `ot`, else `otd` on PATH.
+        #[arg(long, value_name = "PATH")]
+        otd: Option<PathBuf>,
+        /// Extra arguments for `otd`, after `--`.
+        #[arg(last = true)]
+        otd_args: Vec<String>,
+    },
+    /// Ask the daemon to shut down gracefully and wait until it has. Succeeds if none is running.
+    Stop {
+        #[command(flatten)]
+        at: Where,
+    },
+    /// Say whether the daemon is running. Exits 3 when it is not.
+    Status {
+        #[command(flatten)]
+        at: Where,
+    },
+}
+
+pub(crate) fn run(action: Action) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        match action {
+            Action::Start { at, otd, otd_args } => start(&at, otd, &otd_args).await,
+            Action::Stop { at } => stop(&at).await,
+            Action::Status { at } => status(&at).await,
+        }
+    })
+}
+
+/// The daemon's self-report, or `None` when nothing answers on `socket`.
+pub(crate) async fn probe(socket: &Path) -> Option<DaemonInfo> {
+    let call = async {
+        let client = ot_client::connect_unix(socket).await.ok()?;
+        client.system_info().await.ok()
+    };
+    tokio::time::timeout(CALL, call).await.ok().flatten()
+}
+
+/// A connection, for callers that make their own calls.
+pub(crate) async fn connect(socket: &Path) -> anyhow::Result<Client> {
+    tokio::time::timeout(CALL, ot_client::connect_unix(socket))
+        .await
+        .context("timed out connecting")?
+        .with_context(|| format!("connecting to {}", socket.display()))
+}
+
+fn describe(info: &DaemonInfo, socket: &Path) -> String {
+    format!(
+        "otd {} pid={} socket={}",
+        info.version,
+        info.pid,
+        socket.display()
+    )
+}
+
+/// The `otd` beside the running `ot`, else the bare name for PATH lookup.
+fn find_otd(explicit: Option<PathBuf>) -> PathBuf {
+    explicit
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()?
+                .parent()
+                .map(|dir| dir.join("otd"))
+                .filter(|otd| otd.is_file())
+        })
+        .unwrap_or_else(|| PathBuf::from("otd"))
+}
+
+async fn start(at: &Where, otd: Option<PathBuf>, otd_args: &[String]) -> anyhow::Result<()> {
+    let socket = at.socket()?;
+    if let Some(info) = probe(&socket).await {
+        println!("already running: {}", describe(&info, &socket));
+        return Ok(());
+    }
+    let otd = find_otd(otd);
+    let mut command = Command::new(&otd);
+    if let Some(db) = &at.db {
+        command.arg("--db").arg(db);
+    }
+    command.arg("--socket").arg(&socket).args(otd_args);
+    // Detached: its own process group (so a Ctrl-C or hangup at this terminal does not reach
+    // it), no stdio. It logs to its log folder.
+    let mut child = command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("starting {}; pass --otd <path>", otd.display()))?;
+
+    let started = Instant::now();
+    loop {
+        if let Some(info) = probe(&socket).await {
+            println!("started: {}", describe(&info, &socket));
+            return Ok(());
+        }
+        if let Some(status) = child.try_wait()? {
+            // Another `ot daemon start` (or the app) may have won the race for the lock.
+            if let Some(info) = probe(&socket).await {
+                println!("already running: {}", describe(&info, &socket));
+                return Ok(());
+            }
+            bail!(
+                "{} exited with {status} before it answered; run it in the foreground to see why: {} --socket {}",
+                otd.display(),
+                otd.display(),
+                socket.display()
+            );
+        }
+        if started.elapsed() > WAIT {
+            bail!(
+                "{} did not answer on {} within {}s",
+                otd.display(),
+                socket.display(),
+                WAIT.as_secs()
+            );
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+async fn stop(at: &Where) -> anyhow::Result<()> {
+    let socket = at.socket()?;
+    let Some(info) = probe(&socket).await else {
+        println!("not running ({})", socket.display());
+        return Ok(());
+    };
+    let client = connect(&socket).await?;
+    client
+        .system_shutdown()
+        .await
+        .context("asking the daemon to shut down")?;
+    drop(client);
+    let started = Instant::now();
+    while probe(&socket).await.is_some() || socket.exists() {
+        if started.elapsed() > WAIT {
+            bail!(
+                "otd pid={} was asked to stop but is still answering after {}s",
+                info.pid,
+                WAIT.as_secs()
+            );
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    println!("stopped: otd pid={}", info.pid);
+    Ok(())
+}
+
+async fn status(at: &Where) -> anyhow::Result<()> {
+    let socket = at.socket()?;
+    if let Some(info) = probe(&socket).await {
+        println!("running: {}", describe(&info, &socket));
+        println!("uptime: {}", crate::doctor::duration(info.uptime_ms));
+        Ok(())
+    } else {
+        println!("not running ({})", socket.display());
+        std::process::exit(3);
+    }
+}

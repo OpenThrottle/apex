@@ -1,0 +1,108 @@
+# ot-mcp
+
+The MCP server for agents (ADR-03): Rust, `rmcp`, over stdio. It is a thin client of `otd`: every tool is a
+call (or a few) on the daemon's JSON-RPC API through `ot-client`, and it never opens the database. It
+serves v1 `openthrottle-mcp`'s core-loop tools (ADR-06) under v1's names, argument shapes and result keys
+(`{plan}`, `{tasks}`, `{run}`, `{claim: {messages}}`, ...), so the `ot-plans` and `ot-loop` skills keep working.
+
+## Finding the daemon
+
+`ot-mcp` connects to `otd`'s Unix socket, in this order:
+
+1. `--socket <path>`
+2. `$OTD_SOCKET` (the variable `otd` and `ot hook` read too)
+3. `~/.openthrottle/apex/otd.sock`, where `otd` listens when it is started without `--socket` (ADR-13)
+
+It connects on the first tool call and again after a lost connection, so it starts, and lists its tools,
+before the daemon is up; a tool then fails with `could not reach otd at <path>`. A Unix socket path must be
+shorter than `SUN_LEN` (104 bytes on macOS): a deep scratch directory cannot hold one.
+
+## Registering it
+
+Build it (`cargo build --release -p ot-mcp`) and register the binary by absolute path.
+
+**Claude Code** (verified: `claude mcp list` shows it connected):
+
+```bash
+claude mcp add --scope user openthrottle-apex -- /abs/path/to/ot-mcp
+# a daemon on a non-default socket:
+claude mcp add --scope user openthrottle-apex -e OTD_SOCKET=/path/to/otd.sock -- /abs/path/to/ot-mcp
+```
+
+Put the name before `-e`: `-e` takes several values and would swallow it. `--scope project` writes
+`.mcp.json` instead, and Claude Code asks for approval before it starts a project server. The equivalent
+stanza:
+
+```json
+{ "mcpServers": { "openthrottle-apex": {
+  "type": "stdio", "command": "/abs/path/to/ot-mcp", "args": [],
+  "env": { "OTD_SOCKET": "/path/to/otd.sock" } } } }
+```
+
+In this repo `.mcp.json` is generated from `.agents/agent-config.json` (`cargo xtask agent-config`); add
+the server there rather than editing the file, once `ot-mcp` is installed at a stable path.
+
+**Gemini** (verified: `gemini mcp list` shows it connected): `gemini mcp add --scope user openthrottle-apex
+-e OTD_SOCKET=/path/to/otd.sock /abs/path/to/ot-mcp`.
+
+**Codex** (registration verified, not a live connection): `codex mcp add openthrottle-apex --env
+OTD_SOCKET=/path/to/otd.sock -- /abs/path/to/ot-mcp`, which writes `[mcp_servers.openthrottle-apex]` in
+`~/.codex/config.toml`.
+
+The agent driver for `register_plan_run` is detected from the launching harness (`CLAUDECODE`, `CODEX_*`,
+`GEMINI_CLI`); a driver passed explicitly is used only when detection finds nothing.
+
+## Tools
+
+In scope, all implemented: `create_plan`, `create_plans`, `get_plan`, `list_plans_by_status`, `update_plan`,
+`delete_plan`, `create_task`, `create_tasks`, `get_task`, `get_tasks_by_plan_id`,
+`get_remaining_tasks_for_plan`, `list_tasks_by_category`, `update_task`, `delete_task`,
+`reorder_plan_tasks`, `register_plan_run`, `settle_plan_run`, `register_plan_run_worktree_checkout`,
+`get_plan_runs`, `get_activity_by_date`, `get_last_activity`, `begin_task_session`,
+`attach_session_subject`, `end_session`, `get_work_sessions`, `record_artifact`, `append_plan_output`, `get_plan_output`, `delete_plan_output`, `post_plan_message`,
+`claim_plan_messages`, `create_note`, `get_note`, `list_notes`, `update_note`, `delete_note`,
+`semantic_search`, `health`, `auth_status`.
+
+Out of scope (ADR-06): the admin toolset (tags, skill availability, tag-action rules), agents, blog and
+scheduling toolsets, projects (`create_project`, `get_project`, `list_projects`, `add_plan_to_project`, ...:
+`project` / `projectId` arguments are accepted and ignored), `get_document` and `list_sources` (apex indexes
+whole entities, not addressable chunks), `code_search`, `draft_git_text` and `promote_task`.
+
+## Where apex differs from v1
+
+- **Heartbeat.** v1's interactive runs never went stale. In apex `otd` settles an interactive run `STALE`
+  after 15 minutes without a heartbeat, so `ot-mcp` heartbeats a registered run in the background until it
+  settles. An agent that dies stops beating and its run goes `STALE` by itself.
+- **Batches.** `create_plans` / `create_tasks` validate every item first, then call the daemon's
+  `plan.createMany` / `task.createMany`, which create them in one transaction: a failing item leaves nothing behind.
+- **Sessions.** v1 kept the open work session in the MCP process, and so does `ot-mcp`: `end_session` and
+  `record_artifact` take no session id. Apex sessions are per task, so `attach_session_subject` with a
+  `taskId` opens one.
+- **Artifacts.** `record_artifact` records `git_commit` and `pull_request` (the ledger's kinds);
+  `{repo: "owner/repo"}` is matched against registered repositories' remotes.
+- **Activity.** `get_activity_by_date` / `get_last_activity` keep v1's arguments and `{activity}` /
+  `{result}` keys; days are UTC, `daysBack` is clamped to 1-365, and `limit` (at most 500) / `offset` page the
+  rows of every kind together. Differences: times are Unix milliseconds, not ISO strings; output chunk ids
+  are numbers; a commit's `createdAt` is when the ledger recorded it (apex stores no commit time) and its
+  `message` is always `null` (apex stores no messages); `repo` is `owner/repo` from the repository's
+  remote, else its name; only `git_commit` artifacts count as commits, not pull requests. The result also
+  carries `plansUpdated`, `sessions` and `runs` (v1 has none), so `totalCount` and paging include them;
+  a run counts when it settles, or when it starts while open. `get_last_activity` with a `taskId` scopes
+  the commit and the output chunk to that task too (v1 scoped only the commit), and only considers tasks
+  of the given plan.
+- **Plan tags.** `create_plan` / `create_plans` attach `tags` in the same transaction as the plan (a
+  plan row and its `plan_tags` rows commit together). A tag is a kebab-case slug as in v1
+  (`^[a-z0-9]+(-[a-z0-9]+)*$`); apex has no tag vocabulary, so any such slug attaches (dimension
+  `domain`, source `agent`) and only a malformed one comes back in `tagFailures` (for `create_plans`,
+  `{plan: <index>, tag, reason}`; the plan is still created). `get_plan` returns `plan.tags` as
+  `[{tag, dimension, source}]`, as v1 does; an idempotent replay of an existing `id` attaches nothing.
+  Not kept: the tag admin tools, task tags, tag-action rules and tags in `list_plans_by_status`.
+- **Not kept.** `FEEDBACK` messages, message
+  `author` / `taskId`, moving a task to another plan, and a session `summary` (`end_session` keeps it as a
+  plan output line).
+
+## Tests
+
+`tests/session.rs` starts a real `otd` on a temporary data directory (Unix socket, no model, no network),
+spawns this binary over stdio with an `rmcp` client, lists the tools and calls every one, checking each
+result's shape. It runs under `cargo nextest run --workspace`.

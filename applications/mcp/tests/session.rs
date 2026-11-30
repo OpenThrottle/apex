@@ -1,0 +1,912 @@
+//! A scripted MCP session against a real `otd`: it starts the daemon on a temporary data
+//! directory, spawns the real `ot-mcp` binary over stdio, lists the tools and calls every one,
+//! checking each result's shape. No network: the daemon listens on a Unix socket in the
+//! temporary directory and runs without the embedding model.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use anyhow::{Context, bail, ensure};
+use ot_client::OtApiClient;
+use ot_client::domain::{CheckoutKind, NewCheckout, NewRepository, Repository};
+use rmcp::ServiceExt;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
+use rmcp::service::{Peer, RoleClient, RunningService};
+use rmcp::transport::TokioChildProcess;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const SHA_B: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+/// The tools the surface must offer: v1's core-loop tools (ADR-06), under v1's names.
+const EXPECTED_TOOLS: &[&str] = &[
+    "append_plan_output",
+    "attach_session_subject",
+    "auth_status",
+    "begin_task_session",
+    "claim_plan_messages",
+    "create_note",
+    "create_plan",
+    "create_plans",
+    "create_task",
+    "create_tasks",
+    "delete_note",
+    "delete_plan",
+    "delete_plan_output",
+    "delete_task",
+    "end_session",
+    "get_activity_by_date",
+    "get_last_activity",
+    "get_note",
+    "get_plan",
+    "get_plan_output",
+    "get_plan_runs",
+    "get_remaining_tasks_for_plan",
+    "get_task",
+    "get_tasks_by_plan_id",
+    "get_work_sessions",
+    "health",
+    "list_notes",
+    "list_plans_by_status",
+    "list_tasks_by_category",
+    "post_plan_message",
+    "record_artifact",
+    "register_plan_run",
+    "register_plan_run_worktree_checkout",
+    "reorder_plan_tasks",
+    "semantic_search",
+    "settle_plan_run",
+    "update_note",
+    "update_plan",
+    "update_task",
+];
+
+/// A running `otd`, killed when dropped.
+struct Daemon {
+    _child: Child,
+    socket: PathBuf,
+}
+
+/// The `otd` binary: built here (a no-op when it is current) because it belongs to another
+/// package, so cargo does not build it for this test.
+fn otd_bin() -> anyhow::Result<PathBuf> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let status = std::process::Command::new(cargo)
+        .args(["build", "-q", "-p", "otd", "--bin", "otd"])
+        .current_dir(root)
+        .status()?;
+    ensure!(status.success(), "building otd failed");
+    Ok(Path::new(env!("CARGO_BIN_EXE_ot-mcp")).with_file_name("otd"))
+}
+
+impl Daemon {
+    async fn start(dir: &Path) -> anyhow::Result<Self> {
+        let socket = dir.join("otd.sock");
+        let mut child = Command::new(otd_bin()?)
+            .arg("--db")
+            .arg(dir.join("otd.db"))
+            .arg("--socket")
+            .arg(&socket)
+            // No embedding model in the test: search is full-text only.
+            .arg("--model-dir")
+            .arg(dir.join("no-model"))
+            .args(["--forge", "fake"])
+            .env("RUST_LOG", "warn")
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .context("spawning otd")?;
+        let stdout = child.stdout.take().context("no stdout")?;
+        let ready = tokio::time::timeout(
+            Duration::from_secs(30),
+            BufReader::new(stdout).lines().next_line(),
+        )
+        .await
+        .context("otd did not get ready in time")??
+        .context("otd exited before it was ready")?;
+        ensure!(ready.starts_with("otd ready"), "unexpected: {ready}");
+        Ok(Self {
+            _child: child,
+            socket,
+        })
+    }
+}
+
+/// Spawn `ot-mcp` on `socket`, with `cwd` as the folder the agent works in.
+async fn connect(socket: &Path, cwd: &Path) -> anyhow::Result<RunningService<RoleClient, ()>> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ot-mcp"));
+    command
+        .env("OTD_SOCKET", socket)
+        .env("GITHUB_USER", "tester")
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_ENTRYPOINT")
+        .env("RUST_LOG", "warn")
+        .current_dir(cwd);
+    Ok(().serve(TokioChildProcess::new(command)?).await?)
+}
+
+fn text_of(result: &CallToolResult) -> String {
+    result
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Calls tools and remembers which ones it called.
+struct Session {
+    peer: Peer<RoleClient>,
+    called: BTreeSet<String>,
+}
+
+impl Session {
+    async fn raw(&mut self, name: &str, args: Value) -> anyhow::Result<CallToolResult> {
+        let Value::Object(args) = args else {
+            bail!("arguments must be an object");
+        };
+        self.called.insert(name.to_owned());
+        Ok(self
+            .peer
+            .call_tool(CallToolRequestParams::new(name.to_owned()).with_arguments(args))
+            .await?)
+    }
+
+    /// Call a tool that must succeed; its structured content.
+    async fn ok(&mut self, name: &str, args: Value) -> anyhow::Result<Value> {
+        let result = self.raw(name, args).await?;
+        ensure!(
+            result.is_error != Some(true),
+            "{name} failed: {}",
+            text_of(&result)
+        );
+        ensure!(!text_of(&result).is_empty(), "{name} returned no text");
+        result
+            .structured_content
+            .with_context(|| format!("{name} returned no structured content"))
+    }
+
+    /// Call a tool that must fail; its message.
+    async fn err(&mut self, name: &str, args: Value) -> anyhow::Result<String> {
+        let result = self.raw(name, args).await?;
+        ensure!(
+            result.is_error == Some(true),
+            "{name} should have failed, got {}",
+            text_of(&result)
+        );
+        Ok(text_of(&result))
+    }
+}
+
+fn str_at<'a>(value: &'a Value, pointer: &str) -> anyhow::Result<&'a str> {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .with_context(|| format!("{pointer} is not a string in {value}"))
+}
+
+fn array_at<'a>(value: &'a Value, pointer: &str) -> anyhow::Result<&'a Vec<Value>> {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_array)
+        .with_context(|| format!("{pointer} is not an array in {value}"))
+}
+
+#[tokio::test]
+async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    // Canonical, so the folder the MCP process reports and the one registered agree on macOS.
+    let root = dir.path().canonicalize()?;
+    let daemon = Daemon::start(&root).await?;
+
+    // A repository with one checkout: the folder the agent works in.
+    let work = root.join("work");
+    std::fs::create_dir_all(&work)?;
+    let direct = ot_client::connect_unix(&daemon.socket).await?;
+    let repo: Repository = direct
+        .repository_register(NewRepository {
+            name: "widgets".to_owned(),
+            remote_url: Some("git@github.com:acme/widgets.git".to_owned()),
+            default_branch: Some("main".to_owned()),
+            ..NewRepository::default()
+        })
+        .await?;
+    direct
+        .checkout_register(NewCheckout {
+            repository_id: repo.id,
+            kind: CheckoutKind::Primary,
+            path: work.to_string_lossy().into_owned(),
+            branch: Some("main".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+        })
+        .await?;
+    let worktree = work.join("wt");
+
+    let running = connect(&daemon.socket, &work).await?;
+    let mut s = Session {
+        peer: running.peer().clone(),
+        called: BTreeSet::new(),
+    };
+
+    // --- the surface -------------------------------------------------------------------------
+    let listed = s.peer.list_all_tools().await?;
+    let names: BTreeSet<&str> = listed.iter().map(|tool| tool.name.as_ref()).collect();
+    assert_eq!(
+        names,
+        EXPECTED_TOOLS.iter().copied().collect::<BTreeSet<_>>(),
+        "the tool list"
+    );
+    for tool in &listed {
+        assert!(
+            tool.description.as_deref().is_some_and(|d| !d.is_empty()),
+            "{}: no description",
+            tool.name
+        );
+        assert_eq!(
+            tool.input_schema.get("type").and_then(Value::as_str),
+            Some("object"),
+            "{}: input schema",
+            tool.name
+        );
+    }
+
+    // --- health ------------------------------------------------------------------------------
+    let health = s.ok("health", json!({})).await?;
+    assert_eq!(str_at(&health, "/serverHealth/api")?, "ok");
+    let auth = s.ok("auth_status", json!({})).await?;
+    assert_eq!(auth["authenticated"], json!(true));
+
+    // --- plans -------------------------------------------------------------------------------
+    let created = s
+        .ok(
+            "create_plan",
+            json!({
+                "title": "Ship the zebrafish feature",
+                "category": "feature",
+                "description": "A zebrafish-sized unique needle for search.",
+                "summary": "short",
+                "runConfigJson": "{\"version\":1}",
+                "tags": ["follow-up", "Not A Slug", "follow-up", "docs-2"],
+            }),
+        )
+        .await?;
+    let plan_id = str_at(&created, "/plan/id")?.to_owned();
+    assert_eq!(str_at(&created, "/plan/status")?, "PENDING");
+    assert_eq!(
+        str_at(&created, "/plan/author")?,
+        "tester",
+        "GITHUB_USER default"
+    );
+    assert_eq!(str_at(&created, "/plan/summary")?, "short");
+    assert_eq!(
+        str_at(&created, "/plan/repositoryId")?,
+        repo.id.to_string(),
+        "the working folder resolves to its repository"
+    );
+    // Valid slugs attach (once each); only the invalid one is a failure.
+    assert_eq!(created["tags"], json!(["docs-2", "follow-up"]));
+    let failures = array_at(&created, "/tagFailures")?;
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0]["tag"], json!("Not A Slug"));
+    assert!(str_at(&failures[0], "/reason")?.contains("kebab-case"));
+    let attached = array_at(&created, "/plan/tags")?;
+    assert_eq!(
+        attached[1],
+        json!({ "tag": "follow-up", "dimension": "domain", "source": "agent" })
+    );
+
+    // Idempotent on a client-chosen id.
+    let fixed = "0196a3d4-0000-7000-8000-00000000abcd";
+    let first = s
+        .ok(
+            "create_plan",
+            json!({ "id": fixed, "title": "Fixed", "category": "chore", "author": "x", "status": "BACKLOG", "workspacePath": "" }),
+        )
+        .await?;
+    assert_eq!(str_at(&first, "/plan/status")?, "BACKLOG");
+    assert!(
+        first
+            .pointer("/plan/repositoryId")
+            .is_some_and(Value::is_null),
+        "opted out"
+    );
+    let again = s
+        .ok(
+            "create_plan",
+            json!({ "id": fixed, "title": "Fixed", "category": "chore", "author": "x" }),
+        )
+        .await?;
+    assert_eq!(str_at(&again, "/plan/id")?, fixed);
+
+    let batch = s
+        .ok(
+            "create_plans",
+            json!({ "plans": [
+                { "title": "Batch one", "category": "chore", "author": "x", "tags": ["follow-up", "Bad Tag"] },
+                { "title": "Batch two", "category": "chore", "author": "x", "status": "BLOCKED" },
+            ]}),
+        )
+        .await?;
+    assert_eq!(batch["totalCount"], json!(2));
+    assert_eq!(array_at(&batch, "/plans")?.len(), 2);
+    assert_eq!(batch["plans"][0]["tags"][0]["tag"], json!("follow-up"));
+    assert_eq!(batch["plans"][1]["tags"], json!([]));
+    let batch_failures = array_at(&batch, "/tagFailures")?;
+    assert_eq!(batch_failures.len(), 1);
+    assert_eq!(
+        (&batch_failures[0]["plan"], &batch_failures[0]["tag"]),
+        (&json!(0), &json!("Bad Tag"))
+    );
+    let before = s
+        .ok("list_plans_by_status", json!({ "statuses": ["all"] }))
+        .await?["totalCount"]
+        .clone();
+    let refused = s
+        .err(
+            "create_plans",
+            json!({ "plans": [
+                { "title": "Good", "category": "chore", "author": "x" },
+                { "title": "Bad", "category": "chore", "author": "x", "status": "NOPE" },
+            ]}),
+        )
+        .await?;
+    assert!(refused.contains("unknown status"), "{refused}");
+    let after = s
+        .ok("list_plans_by_status", json!({ "statuses": [] }))
+        .await?["totalCount"]
+        .clone();
+    assert_eq!(before, after, "a refused batch creates nothing");
+
+    let got = s.ok("get_plan", json!({ "id": plan_id })).await?;
+    assert_eq!(str_at(&got, "/plan/title")?, "Ship the zebrafish feature");
+    assert_eq!(
+        got["plan"]["tags"],
+        json!([
+            { "tag": "docs-2", "dimension": "domain", "source": "agent" },
+            { "tag": "follow-up", "dimension": "domain", "source": "agent" },
+        ])
+    );
+    let replay = s
+        .ok(
+            "create_plan",
+            json!({ "id": fixed, "title": "Fixed", "category": "chore", "author": "x", "tags": ["late"] }),
+        )
+        .await?;
+    assert_eq!(replay["tags"], json!([]), "a replay attaches nothing");
+    let pending = s
+        .ok("list_plans_by_status", json!({ "statuses": ["pending"] }))
+        .await?;
+    assert!(
+        array_at(&pending, "/plans")?
+            .iter()
+            .all(|p| p["status"] == "PENDING")
+    );
+    let blocked = s
+        .ok(
+            "list_plans_by_status",
+            json!({ "statuses": ["BLOCKED"], "titleSubstring": "batch" }),
+        )
+        .await?;
+    assert_eq!(array_at(&blocked, "/plans")?.len(), 1);
+    let bad_status = s
+        .err("list_plans_by_status", json!({ "statuses": ["SCHEDULED"] }))
+        .await?;
+    assert!(bad_status.contains("valid statuses"), "{bad_status}");
+    let missing = s
+        .err(
+            "get_plan",
+            json!({ "id": "0196a3d4-0000-7000-8000-000000000001" }),
+        )
+        .await?;
+    assert!(missing.contains("not found"), "{missing}");
+    let unknown_arg = s
+        .err("get_plan", json!({ "id": plan_id, "bogus": 1 }))
+        .await?;
+    assert!(unknown_arg.contains("Invalid arguments"), "{unknown_arg}");
+
+    // --- tasks -------------------------------------------------------------------------------
+    let one = s
+        .ok(
+            "create_task",
+            json!({ "planId": plan_id, "title": "First", "category": "infra", "requirements": ["works"], "summary": "why" }),
+        )
+        .await?;
+    let t1 = str_at(&one, "/task/id")?.to_owned();
+    assert_eq!(one["task"]["sortOrder"], json!(1000));
+    assert_eq!(one["task"]["requirements"], json!(["works"]));
+    let many = s
+        .ok(
+            "create_tasks",
+            json!({ "planId": plan_id, "tasks": [
+                { "title": "Second", "wave": 1, "requirements": "[\"a\",\"b\"]" },
+                { "title": "Third", "wave": 1, "status": "BACKLOG" },
+                { "title": "Fourth", "category": "infra" },
+            ]}),
+        )
+        .await?;
+    let created_tasks = array_at(&many, "/created")?;
+    assert_eq!(created_tasks.len(), 3);
+    let t2 = str_at(&created_tasks[0], "/id")?.to_owned();
+    let t3 = str_at(&created_tasks[1], "/id")?.to_owned();
+    let t4 = str_at(&created_tasks[2], "/id")?.to_owned();
+    assert_eq!(created_tasks[0]["sortOrder"], json!(2000));
+    assert_eq!(created_tasks[0]["requirements"], json!(["a", "b"]));
+    assert_eq!(created_tasks[1]["status"], json!("BACKLOG"));
+    let refused = s
+        .err(
+            "create_tasks",
+            json!({ "planId": plan_id, "tasks": [{ "title": "ok" }, { "title": "wave", "wave": 0 }] }),
+        )
+        .await?;
+    assert!(refused.contains("wave"), "{refused}");
+
+    let got = s.ok("get_task", json!({ "id": t1 })).await?;
+    assert_eq!(str_at(&got, "/task/title")?, "First");
+    let all = s
+        .ok("get_tasks_by_plan_id", json!({ "planId": plan_id }))
+        .await?;
+    assert_eq!(array_at(&all, "/tasks")?.len(), 4);
+    let remaining = s
+        .ok("get_remaining_tasks_for_plan", json!({ "planId": plan_id }))
+        .await?;
+    assert_eq!(
+        array_at(&remaining, "/tasks")?.len(),
+        3,
+        "BACKLOG is not remaining"
+    );
+    let infra = s
+        .ok(
+            "list_tasks_by_category",
+            json!({ "category": "infra", "status": "pending" }),
+        )
+        .await?;
+    assert_eq!(array_at(&infra, "/tasks")?.len(), 2);
+
+    let updated = s
+        .ok(
+            "update_task",
+            json!({ "id": t2, "status": "in_progress", "wave": null, "summary": "going", "category": "ui", "planId": plan_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&updated, "/task/status")?, "IN_PROGRESS");
+    assert!(updated["task"]["wave"].is_null());
+    assert_eq!(str_at(&updated, "/task/category")?, "ui");
+    let moved = s
+        .err(
+            "update_task",
+            json!({ "id": t2, "planId": "0196a3d4-0000-7000-8000-000000000002" }),
+        )
+        .await?;
+    assert!(moved.contains("another plan"), "{moved}");
+
+    // Listed tasks swap among their own positions; the unlisted one stays put.
+    let reordered = s
+        .ok(
+            "reorder_plan_tasks",
+            json!({ "planId": plan_id, "taskIds": [t4, t1] }),
+        )
+        .await?;
+    let order: Vec<&str> = array_at(&reordered, "/tasks")?
+        .iter()
+        .filter_map(|task| task["id"].as_str())
+        .collect();
+    assert_eq!(order, [t4.as_str(), t2.as_str(), t3.as_str(), t1.as_str()]);
+
+    // COMPLETED is refused while a task is unresolved.
+    let refused = s
+        .err(
+            "update_plan",
+            json!({ "id": plan_id, "status": "COMPLETED" }),
+        )
+        .await?;
+    assert!(refused.contains("unresolved"), "{refused}");
+    let plan = s
+        .ok(
+            "update_plan",
+            json!({ "id": plan_id, "title": "Zebrafish, shipped", "status": "IN_PROGRESS", "author": "someone", "category": "epic", "description": null, "runConfigJson": "{\"version\":2}" }),
+        )
+        .await?;
+    assert_eq!(str_at(&plan, "/plan/status")?, "IN_PROGRESS");
+    assert_eq!(str_at(&plan, "/plan/author")?, "someone");
+    assert_eq!(str_at(&plan, "/plan/category")?, "epic");
+    assert!(plan["plan"]["description"].is_null());
+    assert_eq!(plan["plan"]["runConfig"], json!({ "version": 2 }));
+
+    // --- plan runs ---------------------------------------------------------------------------
+    let run = s
+        .ok(
+            "register_plan_run",
+            json!({ "planId": plan_id, "driver": "claude", "branch": "ot/zebra" }),
+        )
+        .await?;
+    let run_id = str_at(&run, "/run/id")?.to_owned();
+    assert_eq!(str_at(&run, "/run/status")?, "IN_PROGRESS");
+    assert!(
+        run["run"]["model"].is_null(),
+        "a model nobody declared stays null"
+    );
+    let linked = s
+        .ok(
+            "register_plan_run_worktree_checkout",
+            json!({ "planRunId": run_id, "filesystemPath": worktree.to_string_lossy() }),
+        )
+        .await?;
+    assert!(linked["run"]["checkoutId"].is_string(), "{linked}");
+    let none = s
+        .ok(
+            "register_plan_run_worktree_checkout",
+            json!({ "planRunId": "0196a3d4-0000-7000-8000-000000000003", "filesystemPath": "/nowhere" }),
+        )
+        .await?;
+    assert!(none["run"].is_null());
+    let runs = s
+        .ok("get_plan_runs", json!({ "planId": plan_id, "limit": 5 }))
+        .await?;
+    assert_eq!(array_at(&runs, "/runs")?.len(), 1);
+    assert_eq!(str_at(&runs, "/runs/0/id")?, run_id);
+
+    // --- work sessions and the ledger --------------------------------------------------------
+    let begun = s
+        .ok(
+            "begin_task_session",
+            json!({ "planId": plan_id, "taskId": t2, "model": "opus" }),
+        )
+        .await?;
+    let session_id = str_at(&begun, "/sessionId")?.to_owned();
+    assert_eq!(str_at(&begun, "/model")?, "opus");
+    assert_eq!(str_at(&begun, "/subject/taskId")?, t2);
+    let sessions = s
+        .ok("get_work_sessions", json!({ "planId": plan_id }))
+        .await?;
+    assert_eq!(sessions["totalCount"], json!(1));
+    assert_eq!(str_at(&sessions, "/sessions/0/id")?, session_id);
+    assert_eq!(str_at(&sessions, "/sessions/0/model")?, "opus");
+
+    // Without a subject there is nothing to attribute to; so attach first.
+    let attached = s
+        .ok(
+            "attach_session_subject",
+            json!({ "planId": plan_id, "taskId": t2 }),
+        )
+        .await?;
+    assert_eq!(
+        str_at(&attached, "/subject/sessionId")?,
+        session_id,
+        "same task, same session"
+    );
+    let commit = s
+        .ok(
+            "record_artifact",
+            json!({ "type": "git_commit", "payloadJson": json!({ "repo": "acme/widgets", "sha": SHA }).to_string() }),
+        )
+        .await?;
+    assert_eq!(str_at(&commit, "/artifact/kind")?, "git_commit");
+    assert_eq!(str_at(&commit, "/artifact/sha")?, SHA);
+    assert_eq!(str_at(&commit, "/artifact/taskId")?, t2);
+    let pr = s
+        .ok(
+            "record_artifact",
+            json!({ "type": "pull_request", "payloadJson": "{\"repo\":\"acme/widgets\",\"number\":7}" }),
+        )
+        .await?;
+    assert_eq!(pr["artifact"]["prNumber"], json!(7));
+    let refused = s
+        .err(
+            "record_artifact",
+            json!({ "type": "document", "payloadJson": "{\"url\":\"x\"}" }),
+        )
+        .await?;
+    assert!(refused.contains("not recorded"), "{refused}");
+    let ended = s
+        .ok("end_session", json!({ "summary": "did the thing" }))
+        .await?;
+    assert!(ended["session"]["endedAt"].is_number(), "{ended}");
+    let nothing = s.ok("end_session", json!({})).await?;
+    assert!(nothing["session"].is_null(), "no session is open any more");
+    assert_eq!(direct.ledger_list(plan_id.parse()?).await?.len(), 2);
+
+    // --- plan output -------------------------------------------------------------------------
+    let mut chunk_ids = Vec::new();
+    for n in 0..3 {
+        let chunk = s
+            .ok(
+                "append_plan_output",
+                json!({ "planId": plan_id, "content": format!("line {n}"), "taskId": t2, "iteration": n }),
+            )
+            .await?;
+        chunk_ids.push(chunk["chunk"]["id"].as_i64().context("chunk id")?);
+    }
+    s.ok(
+        "append_plan_output",
+        json!({ "planId": plan_id, "content": "plan level" }),
+    )
+    .await?;
+    let output = s
+        .ok(
+            "get_plan_output",
+            json!({ "planId": plan_id, "taskId": t2 }),
+        )
+        .await?;
+    // Three lines, plus the session summary end_session left on the task.
+    assert_eq!(array_at(&output, "/chunks")?.len(), 4);
+    let paged = s
+        .ok(
+            "get_plan_output",
+            json!({ "planId": plan_id, "taskId": t2, "offset": 1, "limit": 2 }),
+        )
+        .await?;
+    let contents: Vec<&str> = array_at(&paged, "/chunks")?
+        .iter()
+        .filter_map(|chunk| chunk["content"].as_str())
+        .collect();
+    // The first chunk of the task is the session summary end_session left.
+    assert_eq!(contents, ["line 0", "line 1"]);
+    let one_gone = s
+        .ok(
+            "delete_plan_output",
+            json!({ "planId": plan_id, "chunkId": chunk_ids[0].to_string() }),
+        )
+        .await?;
+    assert_eq!(one_gone["deletedCount"], json!(1));
+    let task_gone = s
+        .ok(
+            "delete_plan_output",
+            json!({ "planId": plan_id, "taskId": t2 }),
+        )
+        .await?;
+    assert_eq!(task_gone["deletedCount"], json!(3));
+    let plan_gone = s
+        .ok("delete_plan_output", json!({ "planId": plan_id }))
+        .await?;
+    assert_eq!(plan_gone["deletedCount"], json!(1));
+
+    // --- plan messages -----------------------------------------------------------------------
+    let queue = s
+        .ok(
+            "post_plan_message",
+            json!({ "planId": plan_id, "kind": "QUEUE", "body": "also tests" }),
+        )
+        .await?;
+    assert_eq!(str_at(&queue, "/message/status")?, "PENDING");
+    s.ok(
+        "post_plan_message",
+        json!({ "planId": plan_id, "kind": "STEER", "body": "skip ui", "author": "me" }),
+    )
+    .await?;
+    let refused = s
+        .err(
+            "post_plan_message",
+            json!({ "planId": plan_id, "kind": "FEEDBACK", "body": "x" }),
+        )
+        .await?;
+    assert!(refused.contains("FEEDBACK"), "{refused}");
+    let claim = s
+        .ok(
+            "claim_plan_messages",
+            json!({ "planId": plan_id, "planRunId": run_id, "taskId": t2 }),
+        )
+        .await?;
+    let kinds: Vec<&str> = array_at(&claim, "/claim/messages")?
+        .iter()
+        .filter_map(|message| message["kind"].as_str())
+        .collect();
+    assert_eq!(kinds, ["STEER", "QUEUE"], "steers first");
+    assert_eq!(str_at(&claim, "/claim/messages/0/status")?, "DELIVERED");
+    let again = s
+        .ok("claim_plan_messages", json!({ "planId": plan_id }))
+        .await?;
+    assert!(
+        array_at(&again, "/claim/messages")?.is_empty(),
+        "delivered exactly once"
+    );
+
+    // --- notes -------------------------------------------------------------------------------
+    let note = s
+        .ok(
+            "create_note",
+            json!({ "content": "remember the walrus", "author": "tester", "tags": ["b", "a"] }),
+        )
+        .await?;
+    let note_id = str_at(&note, "/note/id")?.to_owned();
+    assert_eq!(note["note"]["tags"], json!(["a", "b"]));
+    let got = s.ok("get_note", json!({ "id": note_id })).await?;
+    assert_eq!(str_at(&got, "/note/content")?, "remember the walrus");
+    let listed = s.ok("list_notes", json!({})).await?;
+    assert_eq!(array_at(&listed, "/notes")?.len(), 1);
+    let tagged = s.ok("list_notes", json!({ "tag": "zzz" })).await?;
+    assert!(array_at(&tagged, "/notes")?.is_empty());
+    let changed = s
+        .ok("update_note", json!({ "id": note_id, "content": "remember the narwhal", "author": null, "tags": ["c"] }))
+        .await?;
+    assert_eq!(str_at(&changed, "/note/content")?, "remember the narwhal");
+    assert!(changed["note"]["author"].is_null());
+    assert_eq!(changed["note"]["tags"], json!(["c"]));
+
+    // --- search (full text; changes are indexed a moment after they are written) -------------
+    let mut hits = Value::Null;
+    for _ in 0..100 {
+        hits = s
+            .ok(
+                "semantic_search",
+                json!({ "query": "zebrafish", "limit": 3 }),
+            )
+            .await?;
+        if !array_at(&hits, "/chunks")?.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(str_at(&hits, "/mode")?, "lexical");
+    assert!(hits["reason"].is_string(), "the fallback says why");
+    assert_eq!(str_at(&hits, "/chunks/0/source")?, "plan");
+    assert_eq!(str_at(&hits, "/chunks/0/id")?, plan_id);
+    assert!(hits["chunks"][0]["content"].is_string());
+    let bad = s
+        .err("semantic_search", json!({ "query": "x", "limit": 99 }))
+        .await?;
+    assert!(bad.contains("limit"), "{bad}");
+
+    // --- settle ------------------------------------------------------------------------------
+    let settled = s
+        .ok(
+            "settle_plan_run",
+            json!({ "planRunId": run_id, "status": "COMPLETED", "headSha": SHA_B, "prNumber": 9 }),
+        )
+        .await?;
+    assert_eq!(str_at(&settled, "/run/status")?, "COMPLETED");
+    assert_eq!(settled["run"]["prNumber"], json!(9));
+    let again = s
+        .ok(
+            "settle_plan_run",
+            json!({ "planRunId": run_id, "status": "FAILED" }),
+        )
+        .await?;
+    assert_eq!(
+        str_at(&again, "/run/status")?,
+        "COMPLETED",
+        "settling twice changes nothing"
+    );
+    let unknown = s
+        .ok(
+            "settle_plan_run",
+            json!({ "planRunId": "0196a3d4-0000-7000-8000-000000000004", "status": "FAILED" }),
+        )
+        .await?;
+    assert!(unknown["run"].is_null(), "an unknown run is a no-op");
+    let bad = s
+        .err(
+            "settle_plan_run",
+            json!({ "planRunId": run_id, "status": "IN_PROGRESS" }),
+        )
+        .await?;
+    assert!(bad.contains("COMPLETED"), "{bad}");
+    // Settling a COMPLETED run wrote the ledger: the two manual artifacts plus the run's own.
+    assert!(direct.ledger_list(plan_id.parse()?).await?.len() >= 3);
+
+    // --- activity ----------------------------------------------------------------------------
+    let activity = s
+        .ok("get_activity_by_date", json!({ "daysBack": 1 }))
+        .await?;
+    assert_eq!(activity["activity"]["hasNext"], json!(false));
+    assert!(activity["activity"]["totalCount"].as_i64().unwrap_or(0) >= 5);
+    let commits = array_at(&activity, "/activity/commits")?;
+    assert!(
+        commits
+            .iter()
+            .any(|c| c["sha"] == json!(SHA) && c["repo"] == json!("acme/widgets")),
+        "{activity}"
+    );
+    assert!(commits.iter().all(|c| c["message"].is_null()));
+    assert!(
+        array_at(&activity, "/activity/tasksUpdated")?
+            .iter()
+            .any(|t| t["id"] == json!(t2) && t["planId"] == json!(plan_id)),
+        "{activity}"
+    );
+    assert!(!array_at(&activity, "/activity/sessions")?.is_empty());
+    assert!(!array_at(&activity, "/activity/runs")?.is_empty());
+    assert!(!array_at(&activity, "/activity/plansUpdated")?.is_empty());
+    let paged = s
+        .ok(
+            "get_activity_by_date",
+            json!({ "daysBack": 1, "limit": 1, "offset": 0 }),
+        )
+        .await?;
+    assert_eq!(paged["activity"]["hasNext"], json!(true));
+    let ancient = s
+        .ok("get_activity_by_date", json!({ "date": "2001-02-03" }))
+        .await?;
+    assert_eq!(ancient["activity"]["totalCount"], json!(0));
+    for args in [
+        json!({}),
+        json!({ "date": "2026-01-01", "daysBack": 2 }),
+        json!({ "date": "someday" }),
+        json!({ "daysBack": 2, "extra": true }),
+    ] {
+        s.err("get_activity_by_date", args).await?;
+    }
+    let last = s
+        .ok("get_last_activity", json!({ "planId": plan_id }))
+        .await?;
+    assert!(last["result"]["kind"].is_string(), "{last}");
+    assert_eq!(str_at(&last, "/result/planId")?, plan_id);
+    let scoped = s
+        .ok(
+            "get_last_activity",
+            json!({ "planId": plan_id, "taskId": t2 }),
+        )
+        .await?;
+    assert_eq!(str_at(&scoped, "/result/taskId")?, t2);
+    let nothing = s
+        .ok(
+            "get_last_activity",
+            json!({ "planId": "0196a3d4-0000-7000-8000-000000000005" }),
+        )
+        .await?;
+    assert!(nothing["result"].is_null());
+    let bad = s
+        .err("get_last_activity", json!({ "planId": "nope" }))
+        .await?;
+    assert!(bad.contains("planId"), "{bad}");
+
+    // --- finish the plan, then delete --------------------------------------------------------
+    for task in [&t1, &t2, &t4] {
+        s.ok("update_task", json!({ "id": task, "status": "COMPLETED" }))
+            .await?;
+    }
+    s.ok("update_task", json!({ "id": t3, "status": "SKIPPED" }))
+        .await?;
+    let done = s
+        .ok(
+            "update_plan",
+            json!({ "id": plan_id, "status": "COMPLETED" }),
+        )
+        .await?;
+    assert_eq!(str_at(&done, "/plan/status")?, "COMPLETED");
+    assert!(done["plan"]["completedAt"].is_number());
+    let gone = s.ok("delete_task", json!({ "id": t3 })).await?;
+    assert_eq!(gone["deleted"], json!(true));
+    let gone = s.ok("delete_task", json!({ "id": t3 })).await?;
+    assert_eq!(gone["deleted"], json!(false));
+    let gone = s.ok("delete_note", json!({ "id": note_id })).await?;
+    assert_eq!(gone["deleted"], json!(true));
+    let gone = s.ok("delete_plan", json!({ "id": plan_id })).await?;
+    assert_eq!(gone["deleted"], json!(true));
+    let gone = s.ok("delete_plan", json!({ "id": plan_id })).await?;
+    assert_eq!(gone["deleted"], json!(false));
+
+    // --- coverage: every tool on the list was called -----------------------------------------
+    let called: BTreeSet<&str> = s.called.iter().map(String::as_str).collect();
+    assert_eq!(
+        called,
+        EXPECTED_TOOLS.iter().copied().collect::<BTreeSet<_>>(),
+        "every tool was exercised"
+    );
+    running.cancel().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_a_daemon_the_server_lists_tools_and_tools_fail_readably() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let running = connect(&dir.path().join("nobody.sock"), dir.path()).await?;
+    let mut s = Session {
+        peer: running.peer().clone(),
+        called: BTreeSet::new(),
+    };
+    assert_eq!(s.peer.list_all_tools().await?.len(), EXPECTED_TOOLS.len());
+    let message = s.err("health", json!({})).await?;
+    assert!(message.contains("could not reach otd"), "{message}");
+    assert!(message.contains("nobody.sock"), "{message}");
+    running.cancel().await?;
+    Ok(())
+}

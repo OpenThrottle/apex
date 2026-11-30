@@ -95,6 +95,10 @@ id_type!(
     /// A work-ledger artifact's id.
     ArtifactId
 );
+id_type!(
+    /// A paired phone's id (ADR-10).
+    DeviceId
+);
 
 #[cfg(test)]
 mod tests {

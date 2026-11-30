@@ -1,28 +1,72 @@
 //! Typed client for the daemon's API over a Unix socket or TCP+TLS.
 //!
 //! [`connect_unix`] and [`connect_tcp`] return a jsonrpsee [`Client`], which implements
-//! [`OtApiClient`]: every API method, typed, including the subscriptions. TLS on TCP comes with
-//! phone pairing (ADR-15); until then TCP is plain WebSocket.
+//! [`OtApiClient`]: every API method, typed, including the subscriptions.
+//!
+//! TCP is for phones (ADR-10, ADR-15): the daemon's certificate is self-signed, so nothing is
+//! checked against a certificate authority. The client is told the certificate's SHA-256
+//! fingerprint (it comes in the pairing QR code) and accepts that certificate and no other,
+//! while still verifying the handshake signature, so a server must hold the matching private
+//! key. [`connect_pairing`] makes the one unauthenticated exchange; [`connect_tcp`] then
+//! authenticates every connection with the device token it returned.
 
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
 use jsonrpsee::async_client::ClientBuilder;
 use jsonrpsee::client_transport::ws::{Url, WsHandshakeError, WsTransportClientBuilder};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use tokio::net::{TcpStream, UnixStream};
+use tokio_rustls::TlsConnector;
 
 pub use jsonrpsee::async_client::Client;
 pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
-pub use ot_api::{OtApiClient, TaskStatusChanged, codes, domain};
+pub use ot_api::{
+    DEFAULT_PHONE_BIND, DaemonInfo, ModelCacheInfo, OtApiClient, PAIR_PATH, PairedDevice,
+    PairedDevices, PairingInvite, PairingPayload, PayloadError, PhoneAccess, PhoneAccessUpdate,
+    TaskStatusChanged, check_advertise, codes, domain, fingerprint_of, normalize_fingerprint,
+    parse_bind,
+};
+
+/// How long reaching a daemon over TCP (connect, TLS, WebSocket upgrade) may take before giving
+/// up: a phone away from its network should fail fast, not hang.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Why a connection could not be made.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
     #[error("could not reach the daemon at {0}: {1}")]
     Io(String, #[source] std::io::Error),
+    /// The TLS handshake failed: most often the daemon's certificate is not the pinned one.
+    #[error("secure connection to {0} failed: {1}")]
+    Tls(String, #[source] std::io::Error),
+    #[error("{0} is not a valid certificate fingerprint (expected 64 hex digits)")]
+    Fingerprint(String),
     #[error("WebSocket handshake with the daemon failed: {0}")]
     Handshake(#[from] WsHandshakeError),
+    #[error("timed out reaching the daemon at {0}")]
+    Timeout(String),
+}
+
+impl ConnectError {
+    /// Whether the daemon refused the device token: it was revoked, or never valid.
+    #[must_use]
+    pub fn is_unauthorized(&self) -> bool {
+        matches!(
+            self,
+            Self::Handshake(WsHandshakeError::Rejected {
+                status_code: 401 | 403
+            })
+        )
+    }
 }
 
 /// Connect over the daemon's local Unix socket.
@@ -30,27 +74,158 @@ pub async fn connect_unix(path: &Path) -> Result<Client, ConnectError> {
     let stream = UnixStream::connect(path)
         .await
         .map_err(|err| ConnectError::Io(path.display().to_string(), err))?;
-    over(stream).await
+    over(stream, "/", None).await
 }
 
-/// Connect over TCP, for clients off this machine.
-pub async fn connect_tcp(addr: SocketAddr) -> Result<Client, ConnectError> {
-    let stream = TcpStream::connect(addr)
+/// Connect over TCP+TLS to `address` (`host:port`), pinned to the certificate `fingerprint`, as the
+/// device that holds `token`.
+pub async fn connect_tcp(
+    address: &str,
+    fingerprint: &str,
+    token: &str,
+) -> Result<Client, ConnectError> {
+    let mut headers = http::HeaderMap::new();
+    let mut value = http::HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| ConnectError::Io(address.to_owned(), std::io::Error::other("bad token")))?;
+    value.set_sensitive(true);
+    headers.insert(http::header::AUTHORIZATION, value);
+    pinned(address, fingerprint, "/", Some(headers)).await
+}
+
+/// Connect over TCP+TLS to the daemon's pairing path, pinned to `fingerprint`. The returned client
+/// can call `pairing.complete` and nothing else.
+pub async fn connect_pairing(address: &str, fingerprint: &str) -> Result<Client, ConnectError> {
+    pinned(address, fingerprint, PAIR_PATH, None).await
+}
+
+/// Connect over TCP to a [`SocketAddr`]; see [`connect_tcp`].
+pub async fn connect_socket_addr(
+    addr: SocketAddr,
+    fingerprint: &str,
+    token: &str,
+) -> Result<Client, ConnectError> {
+    connect_tcp(&addr.to_string(), fingerprint, token).await
+}
+
+async fn pinned(
+    address: &str,
+    fingerprint: &str,
+    path: &str,
+    headers: Option<http::HeaderMap>,
+) -> Result<Client, ConnectError> {
+    let connector = pinned_connector(fingerprint)?;
+    let attempt = async {
+        let tcp = TcpStream::connect(address)
+            .await
+            .map_err(|err| ConnectError::Io(address.to_owned(), err))?;
+        let _ = tcp.set_nodelay(true);
+        // The name is never checked (the pin is), but the handshake needs one to send.
+        let name = ServerName::try_from("localhost")
+            .map_err(|err| ConnectError::Io(address.to_owned(), std::io::Error::other(err)))?;
+        let tls = connector
+            .connect(name, tcp)
+            .await
+            .map_err(|err| ConnectError::Tls(address.to_owned(), err))?;
+        over(tls, path, headers).await
+    };
+    tokio::time::timeout(CONNECT_TIMEOUT, attempt)
         .await
-        .map_err(|err| ConnectError::Io(addr.to_string(), err))?;
-    let _ = stream.set_nodelay(true);
-    over(stream).await
+        .map_err(|_| ConnectError::Timeout(address.to_owned()))?
 }
 
-async fn over<S>(stream: S) -> Result<Client, ConnectError>
+async fn over<S>(
+    stream: S,
+    path: &str,
+    headers: Option<http::HeaderMap>,
+) -> Result<Client, ConnectError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     // The host only fills the HTTP upgrade request; the stream is already connected.
-    let url = Url::parse("ws://localhost")
-        .map_err(|err| ConnectError::Io("ws://localhost".to_owned(), std::io::Error::other(err)))?;
-    let (sender, receiver) = WsTransportClientBuilder::default()
-        .build_with_stream(url, stream)
-        .await?;
+    let target = format!("ws://localhost{path}");
+    let url = Url::parse(&target)
+        .map_err(|err| ConnectError::Io(target.clone(), std::io::Error::other(err)))?;
+    let mut builder = WsTransportClientBuilder::default();
+    if let Some(headers) = headers {
+        builder = builder.set_headers(headers);
+    }
+    let (sender, receiver) = builder.build_with_stream(url, stream).await?;
     Ok(ClientBuilder::default().build_with_tokio(sender, receiver))
+}
+
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+fn pinned_connector(fingerprint: &str) -> Result<TlsConnector, ConnectError> {
+    let normalized = normalize_fingerprint(fingerprint)
+        .ok_or_else(|| ConnectError::Fingerprint(fingerprint.to_owned()))?;
+    let mut pin = [0u8; 32];
+    for (byte, pair) in pin.iter_mut().zip(normalized.as_bytes().chunks(2)) {
+        // `normalize_fingerprint` guarantees 64 hex digits.
+        *byte = u8::from_str_radix(&String::from_utf8_lossy(pair), 16)
+            .map_err(|_| ConnectError::Fingerprint(fingerprint.to_owned()))?;
+    }
+    let provider = provider();
+    let verifier = PinnedVerifier {
+        pin,
+        algorithms: provider.signature_verification_algorithms,
+    };
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|err| ConnectError::Tls(String::new(), std::io::Error::other(err)))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    Ok(TlsConnector::from(Arc::new(config)))
+}
+
+/// Accepts exactly one certificate, named by the SHA-256 of its DER encoding, and still checks
+/// that the server proves it holds that certificate's key.
+#[derive(Debug)]
+struct PinnedVerifier {
+    pin: [u8; 32],
+    algorithms: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for PinnedVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let seen = Sha256::digest(end_entity.as_ref());
+        if bool::from(seen[..].ct_eq(&self.pin)) {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::General(
+                "the daemon's certificate does not match the pinned fingerprint".to_owned(),
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
 }

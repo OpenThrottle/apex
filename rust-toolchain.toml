@@ -1,6 +1,7 @@
 # Pinned so every machine and CI builds with the same compiler. Bump deliberately, in its own PR.
+# llvm-tools gives `dx build --release` a working rust-objcopy (strip) on macOS.
 # Apple targets (iOS) are added by the jobs that need them, so Linux CI does not download them.
 [toolchain]
 channel = "1.100.1"
-components = ["rustfmt", "clippy"]
+components = ["rustfmt", "clippy", "llvm-tools"]
 profile = "minimal"

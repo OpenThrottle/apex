@@ -3,6 +3,8 @@
 //! Every type here is plain data shared by the daemon and every client, so the wire shape and the
 //! storage shape come from one Rust definition (ADR-09: types are the contract).
 
+mod activity;
+mod device;
 mod ids;
 mod ledger;
 mod message;
@@ -18,9 +20,15 @@ mod status;
 mod task;
 mod time;
 
+pub use activity::{
+    ACTIVITY_PAGE_MAX, Activity, ActivityCommit, ActivityOutput, ActivityPlan, ActivityRun,
+    ActivitySession, ActivityTask, LastActivity, LastActivityKind, LastCommit, LastOutputChunk,
+    LastTaskUpdate, activity_window,
+};
+pub use device::Device;
 pub use ids::{
-    ArtifactId, CheckoutId, IdParseError, JobId, MessageId, NoteId, PlanId, RepositoryId, RunId,
-    SessionId, TaskId,
+    ArtifactId, CheckoutId, DeviceId, IdParseError, JobId, MessageId, NoteId, PlanId, RepositoryId,
+    RunId, SessionId, TaskId,
 };
 pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,
@@ -30,7 +38,10 @@ pub use message::{MessageKind, MessageStatus, PlanMessage};
 pub use note::{NewNote, Note, NotePatch};
 pub use output::OutputChunk;
 pub use patch::Patch;
-pub use plan::{NewPlan, Plan, PlanPatch};
+pub use plan::{
+    NewPlan, NewPlanTag, Plan, PlanDraft, PlanPatch, PlanTag, TagDimension, TagError, TagSource,
+    check_tag,
+};
 pub use repository::{
     Checkout, CheckoutKind, NewCheckout, NewRepository, PathError, Repository, ResolvedCheckout,
     normalize_path, normalize_remote_url,
@@ -39,5 +50,5 @@ pub use run::{PlanRun, RunSkill, RunStatus};
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
 pub use session::WorkSession;
 pub use status::{StatusParseError, WorkStatus};
-pub use task::{NewTask, Task, TaskPatch};
+pub use task::{NewTask, Task, TaskDraft, TaskPatch};
 pub use time::UnixMillis;

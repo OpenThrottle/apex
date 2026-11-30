@@ -62,6 +62,24 @@ pub enum Intent {
     },
     /// Search now (the return key).
     SubmitQuery,
+    /// On settings: show a one-time code to pair a phone.
+    StartPairing,
+    /// On settings: hide the pairing code.
+    DismissPairing,
+    /// On settings: revoke a paired device; its token stops working at once.
+    RevokeDevice {
+        device_id: String,
+    },
+    /// On settings: turn phone access (the daemon serving phones over TCP+TLS) on or off.
+    SetPhoneAccess {
+        enabled: bool,
+    },
+    /// On settings: save the address phone access listens on and the addresses a pairing code
+    /// carries (comma-separated). An empty `bind` leaves it as it is.
+    SetPhoneAddresses {
+        bind: String,
+        advertise: String,
+    },
 }
 
 /// What the connection to the daemon is doing; the driver reports it.
@@ -116,6 +134,9 @@ pub struct AppConfig {
     pub poll_interval: Duration,
     /// How long typing pauses before a search is sent.
     pub debounce: Duration,
+    /// Why this app cannot pair phones, when it cannot (a phone is a client of the daemon, not a
+    /// place to start pairing). `None` on the desktop.
+    pub pairing_unavailable: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -125,6 +146,7 @@ impl Default for AppConfig {
             cache_label: None,
             poll_interval: POLL_INTERVAL,
             debounce: DEBOUNCE,
+            pairing_unavailable: None,
         }
     }
 }
@@ -232,6 +254,8 @@ impl App {
         let mut settings =
             SettingsScreen::new(config.socket_label.clone(), config.cache_label.clone());
         settings.set_cache_saved_at((cache.saved_at > 0).then_some(cache.saved_at));
+        settings.set_pairing_unavailable(config.pairing_unavailable.clone());
+        settings.set_poll(config.poll_interval);
         Self {
             search: SearchScreen::new(config.debounce),
             cursor: cache.usable_cursor(now_ms),
@@ -549,6 +573,20 @@ impl App {
                 self.update(Event::Search(search::Event::QueryChanged(query)))
             }
             Intent::SubmitQuery => self.update(Event::Search(search::Event::Submit)),
+            Intent::StartPairing => self.settings.update(settings::Event::PairTapped),
+            Intent::DismissPairing => self.settings.update(settings::Event::DismissPairing),
+            Intent::SetPhoneAccess { enabled } => self
+                .settings
+                .update(settings::Event::PhoneAccessTapped { enabled }),
+            Intent::SetPhoneAddresses { bind, advertise } => self
+                .settings
+                .update(settings::Event::PhoneAddressesTapped { bind, advertise }),
+            Intent::RevokeDevice { device_id } => match device_id.parse() {
+                Ok(device_id) => self
+                    .settings
+                    .update(settings::Event::RevokeTapped { device_id }),
+                Err(_) => Vec::new(),
+            },
         }
     }
 
@@ -771,7 +809,14 @@ mod tests {
         assert_eq!(screen_name(&app), "search");
         assert_eq!(
             intent(&mut app, Intent::OpenTab { tab: Tab::Settings }),
-            [Effect::Ping]
+            [
+                Effect::Ping,
+                Effect::LoadDevices {
+                    delay: Duration::ZERO,
+                    generation: 0
+                },
+                Effect::LoadPhoneAccess
+            ]
         );
         assert!(
             intent(

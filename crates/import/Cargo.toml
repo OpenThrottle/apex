@@ -1,0 +1,23 @@
+[package]
+name = "ot-import"
+description = "The re-runnable v1 (Postgres) to v2 (SQLite) importer (ADR-18), retired at cutover."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ot-search.workspace = true
+ot-store.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

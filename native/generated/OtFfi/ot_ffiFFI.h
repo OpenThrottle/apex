@@ -279,6 +279,11 @@ uint64_t uniffi_ot_ffi_fn_constructor_apphandle_daemon(uint64_t listener, RustBu
 uint64_t uniffi_ot_ffi_fn_constructor_apphandle_demo(uint64_t listener, uint32_t lines_per_second, int8_t autostart, int8_t start_on_run, RustBuffer cache_dir, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_REMOTE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_REMOTE
+uint64_t uniffi_ot_ffi_fn_constructor_apphandle_remote(uint64_t listener, RustBuffer addresses, RustBuffer fingerprint, RustBuffer token, RustBuffer cache_dir, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_SEND
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_SEND
 void uniffi_ot_ffi_fn_method_apphandle_send(uint64_t ptr, RustBuffer intent, RustCallStatus *_Nonnull out_status
@@ -302,6 +307,51 @@ void uniffi_ot_ffi_fn_init_callback_vtable_appviewlistener(const UniffiVTableCal
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPVIEWLISTENER_RENDER
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPVIEWLISTENER_RENDER
 void uniffi_ot_ffi_fn_method_appviewlistener_render(uint64_t ptr, RustBuffer view, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_PAIRFLOW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_PAIRFLOW
+uint64_t uniffi_ot_ffi_fn_clone_pairflow(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_PAIRFLOW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_PAIRFLOW
+void uniffi_ot_ffi_fn_free_pairflow(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_PAIRFLOW_NEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_PAIRFLOW_NEW
+uint64_t uniffi_ot_ffi_fn_constructor_pairflow_new(RustBuffer device_name, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_CREDENTIALS
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_CREDENTIALS
+RustBuffer uniffi_ot_ffi_fn_method_pairflow_credentials(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_SET_DEVICE_NAME
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_SET_DEVICE_NAME
+RustBuffer uniffi_ot_ffi_fn_method_pairflow_set_device_name(uint64_t ptr, RustBuffer name, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_SET_PAYLOAD
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_SET_PAYLOAD
+RustBuffer uniffi_ot_ffi_fn_method_pairflow_set_payload(uint64_t ptr, RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_START_OVER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_START_OVER
+RustBuffer uniffi_ot_ffi_fn_method_pairflow_start_over(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_SUBMIT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_SUBMIT
+RustBuffer uniffi_ot_ffi_fn_method_pairflow_submit(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_VIEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_VIEW
+RustBuffer uniffi_ot_ffi_fn_method_pairflow_view(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CORE_VERSION
@@ -600,6 +650,42 @@ uint16_t uniffi_ot_ffi_checksum_method_appviewlistener_render(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_CREDENTIALS
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_CREDENTIALS
+uint16_t uniffi_ot_ffi_checksum_method_pairflow_credentials(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_SET_DEVICE_NAME
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_SET_DEVICE_NAME
+uint16_t uniffi_ot_ffi_checksum_method_pairflow_set_device_name(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_SET_PAYLOAD
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_SET_PAYLOAD
+uint16_t uniffi_ot_ffi_checksum_method_pairflow_set_payload(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_START_OVER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_START_OVER
+uint16_t uniffi_ot_ffi_checksum_method_pairflow_start_over(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_SUBMIT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_SUBMIT
+uint16_t uniffi_ot_ffi_checksum_method_pairflow_submit(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_VIEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_VIEW
+uint16_t uniffi_ot_ffi_checksum_method_pairflow_view(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_APPHANDLE_DAEMON
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_APPHANDLE_DAEMON
 uint16_t uniffi_ot_ffi_checksum_constructor_apphandle_daemon(void
@@ -609,6 +695,18 @@ uint16_t uniffi_ot_ffi_checksum_constructor_apphandle_daemon(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_APPHANDLE_DEMO
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_APPHANDLE_DEMO
 uint16_t uniffi_ot_ffi_checksum_constructor_apphandle_demo(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_APPHANDLE_REMOTE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_APPHANDLE_REMOTE
+uint16_t uniffi_ot_ffi_checksum_constructor_apphandle_remote(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_PAIRFLOW_NEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_PAIRFLOW_NEW
+uint16_t uniffi_ot_ffi_checksum_constructor_pairflow_new(void
     
 );
 #endif

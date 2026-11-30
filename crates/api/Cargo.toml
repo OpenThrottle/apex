@@ -15,4 +15,5 @@ jsonrpsee = { workspace = true, features = ["macros", "server-core", "client-cor
 ot-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true

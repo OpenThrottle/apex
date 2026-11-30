@@ -432,3 +432,154 @@ async fn the_offline_cache_shows_the_last_views_at_startup_with_the_daemon_down(
     std::fs::remove_dir_all(&dir)?;
     Ok(())
 }
+
+fn settings(view: &ot_app_core::AppView) -> Option<&ot_app_core::SettingsView> {
+    match &view.screen {
+        ScreenView::Settings { view } => Some(view),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn pairing_a_phone_from_settings_shows_a_code_until_the_phone_appears_then_revokes_it()
+-> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, options(None));
+    controller.intent(Intent::OpenTab { tab: Tab::Settings });
+    let view = frames
+        .until("settings ready", |v| {
+            settings(v).is_some_and(|s| s.online && s.can_pair)
+        })
+        .await?;
+    assert!(settings(&view).is_some_and(|s| s.devices.is_empty() && s.pairing.is_none()));
+
+    // "Pair a phone": the daemon's one-time code appears, with where it points.
+    controller.intent(Intent::StartPairing);
+    let view = frames
+        .until("a code", |v| {
+            settings(v).is_some_and(|s| s.pairing.is_some())
+        })
+        .await?;
+    let shown = settings(&view)
+        .and_then(|s| s.pairing.clone())
+        .ok_or_else(|| anyhow::anyhow!("no code"))?;
+    assert!(shown.payload.starts_with("ot-pair://"), "{shown:?}");
+    assert_eq!(shown.addresses, ["192.168.1.20:7420"]);
+
+    // The phone scans it: the screen notices the new device and drops the code.
+    daemon.add_device("Matt's iPhone");
+    let view = frames
+        .until("the phone paired", |v| {
+            settings(v).is_some_and(|s| s.pairing.is_none() && s.devices.len() == 1)
+        })
+        .await?;
+    let paired = settings(&view).ok_or_else(|| anyhow::anyhow!("settings"))?;
+    assert_eq!(
+        paired.devices_notice.as_deref(),
+        Some("Paired Matt's iPhone.")
+    );
+    assert!(paired.devices[0].can_revoke);
+
+    // Revoke it.
+    controller.intent(Intent::RevokeDevice {
+        device_id: paired.devices[0].id.clone(),
+    });
+    let view = frames
+        .until("revoked", |v| {
+            settings(v).is_some_and(|s| s.devices.is_empty())
+        })
+        .await?;
+    assert_eq!(
+        settings(&view).and_then(|s| s.devices_notice.as_deref()),
+        Some("Revoked Matt's iPhone.")
+    );
+    // A made-up id is ignored.
+    controller.intent(Intent::RevokeDevice {
+        device_id: "nonsense".to_owned(),
+    });
+    Ok(())
+}
+
+#[tokio::test]
+async fn pairing_needs_phone_access_and_settings_offers_the_switch() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    daemon.set_pairing_on(false);
+    let (controller, frames) = start(&daemon, options(None));
+    controller.intent(Intent::OpenTab { tab: Tab::Settings });
+    let view = frames
+        .until("phone access is known to be off", |v| {
+            settings(v).is_some_and(|s| s.online && s.pair_needs_phone_access)
+        })
+        .await?;
+    let shown = settings(&view).ok_or_else(|| anyhow::anyhow!("settings"))?;
+    assert!(!shown.can_pair);
+    assert!(
+        shown
+            .pair_disabled_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("Phone access is off"))
+    );
+    let section = shown
+        .phone_access
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no phone access section"))?;
+    assert!(!section.enabled && section.can_change);
+
+    // Flip the switch: the daemon turns it on, and pairing works with no other step.
+    controller.intent(Intent::SetPhoneAccess { enabled: true });
+    let view = frames
+        .until("phone access on", |v| {
+            settings(v)
+                .is_some_and(|s| s.can_pair && s.phone_access.as_ref().is_some_and(|p| p.enabled))
+        })
+        .await?;
+    assert!(daemon.phone_access_now().listening.is_some());
+    let section = settings(&view).and_then(|s| s.phone_access.clone());
+    assert_eq!(
+        section.and_then(|p| p.notice).as_deref(),
+        Some("Phone access is on.")
+    );
+    controller.intent(Intent::StartPairing);
+    frames
+        .until("a code", |v| {
+            settings(v).is_some_and(|s| s.pairing.is_some())
+        })
+        .await?;
+
+    // Turning it off takes the code away with it.
+    controller.intent(Intent::SetPhoneAccess { enabled: false });
+    let view = frames
+        .until("phone access off", |v| {
+            settings(v).is_some_and(|s| s.pairing.is_none() && s.pair_needs_phone_access)
+        })
+        .await?;
+    assert!(daemon.phone_access_now().listening.is_none());
+    assert!(settings(&view).is_some_and(|s| !s.can_pair));
+
+    // A change the daemon refuses (a phone, or `--tcp` deciding) is reported, not swallowed.
+    daemon.refuse_phone_access_changes(Some(
+        "not allowed: only a local client may change phone access".to_owned(),
+    ));
+    controller.intent(Intent::SetPhoneAccess { enabled: true });
+    let view = frames
+        .until("the refusal", |v| {
+            settings(v).is_some_and(|s| s.phone_access.as_ref().is_some_and(|p| p.error.is_some()))
+        })
+        .await?;
+    let section = settings(&view).and_then(|s| s.phone_access.clone());
+    assert!(section.is_some_and(|p| !p.enabled && !p.busy && p.can_change));
+
+    // Offline, the switch is disabled with the usual reason.
+    daemon.set_reachable(false);
+    let view = frames
+        .until("offline", |v| settings(v).is_some_and(|s| !s.online))
+        .await?;
+    let offline = settings(&view).ok_or_else(|| anyhow::anyhow!("settings"))?;
+    assert!(!offline.can_pair);
+    assert_eq!(
+        offline.pair_disabled_reason.as_deref(),
+        Some(OFFLINE_REASON)
+    );
+    assert!(offline.phone_access.as_ref().is_some_and(|p| !p.can_change));
+    Ok(())
+}

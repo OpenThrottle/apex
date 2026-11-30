@@ -115,10 +115,10 @@ async fn an_interactive_run_goes_stale_only_after_its_heartbeat_timeout() -> any
     let (_dir, store) = store().await?;
     let plan = plan(&store).await?;
     let fresh = store
-        .register_run(plan.id, "claude".into(), "m".into(), "b".into())
+        .register_run(plan.id, "claude".into(), "m".to_owned(), "b".to_owned())
         .await?;
     let silent = store
-        .register_run(plan.id, "claude".into(), "m".into(), "b".into())
+        .register_run(plan.id, "claude".into(), "m".to_owned(), "b".to_owned())
         .await?;
     let now = ot_api::domain::UnixMillis::now().0;
     set_heartbeat(&store, silent.id, now - 120_000).await?;
@@ -169,7 +169,7 @@ async fn settled_runs_are_never_swept() -> anyhow::Result<()> {
         .settle_run(done.id, RunStatus::Completed, None, None, None)
         .await?;
     let interactive = store
-        .register_run(plan.id, "claude".into(), "m".into(), "b".into())
+        .register_run(plan.id, "claude".into(), "m".to_owned(), "b".to_owned())
         .await?;
     store
         .settle_run(interactive.id, RunStatus::Failed, None, None, Some("x"))

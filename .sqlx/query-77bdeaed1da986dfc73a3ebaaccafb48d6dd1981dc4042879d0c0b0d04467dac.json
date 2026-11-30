@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.created_at AS \"created_at!\", a.sha AS \"sha!\", r.name AS \"repo_name!\",\n                      r.remote_url AS \"remote_url?\"\n               FROM work_artifacts a\n               JOIN work_artifact_subjects s ON s.artifact_id = a.id\n               JOIN repositories r ON r.id = a.repository_id\n               WHERE a.kind = 'git_commit' AND s.plan_id = ?1 AND (?2 IS NULL OR s.task_id = ?2)\n               ORDER BY a.created_at DESC, a.id DESC\n               LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "created_at!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "sha!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "sha"
+          }
+        }
+      },
+      {
+        "name": "repo_name!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repositories",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "remote_url?",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repositories",
+            "name": "remote_url"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "77bdeaed1da986dfc73a3ebaaccafb48d6dd1981dc4042879d0c0b0d04467dac"
+}

@@ -22,6 +22,11 @@ final class AppModel: ObservableObject {
             )
         case let .daemon(socket):
             handle = AppHandle.daemon(listener: listener, socket: socket, cacheDir: cacheDir)
+        case let .remote(addresses, fingerprint, token):
+            handle = AppHandle.remote(
+                listener: listener, addresses: addresses, fingerprint: fingerprint, token: token,
+                cacheDir: cacheDir
+            )
         }
         if let startTab {
             send(.openTab(tab: startTab))
@@ -76,6 +81,8 @@ final class AppModel: ObservableObject {
     enum Source {
         case demo(linesPerSecond: UInt32, autostart: Bool)
         case daemon(socket: String)
+        /// A paired phone: TCP+TLS pinned to the daemon's certificate, authenticated by the token.
+        case remote(addresses: [String], fingerprint: String, token: String)
 
         /// The same switches the Dioxus app reads.
         static func fromEnvironment() -> Source {

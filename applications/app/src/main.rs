@@ -2,7 +2,13 @@
 //!
 //! Environment (desktop):
 //! - `OT_SOURCE=daemon` (with `OTD_SOCKET`, default `~/.openthrottle/apex/otd.sock`) shows a real
-//!   daemon; anything else shows demo data, and always does on iOS for now.
+//!   daemon on this machine; `OT_SOURCE=remote` connects to a paired daemon over TCP+TLS (a
+//!   Linux or Windows desktop reaching a Mac, say) with the credentials in
+//!   `OT_REMOTE_CREDENTIALS` (default `~/.openthrottle/apex/remote.json`, mode 0600). Pair the
+//!   first time by also setting `OT_PAIRING_PAYLOAD` to the code `ot pair --payload-only` prints
+//!   on the daemon's machine (phone access must be on there): the credentials are saved and the
+//!   code is not needed again. `OT_DEVICE_NAME` names this machine. Anything else shows demo
+//!   data, and always does on iOS for now. See `docs/remote-access.md`.
 //! - `OT_APP_START_TAB=plans|search|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
 //!   for its live run) and `OT_APP_QUERY=<text>` open that first (screenshots, demos).
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
@@ -10,28 +16,24 @@
 use std::path::PathBuf;
 
 use dioxus::prelude::*;
-use ot_ui::driver::{Demo, Source};
+use ot_ui::driver::Source;
 use ot_ui::{App, Intent, Launch, OptionsSpec, Tab};
 
 fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
 
+/// Where the data comes from; a source that cannot be chosen (no credentials, a refused pairing
+/// code) is reported and ends the launch rather than silently showing demo data.
 fn source() -> Source {
-    if std::env::var("OT_SOURCE").as_deref() == Ok("daemon") {
-        let socket = std::env::var_os("OTD_SOCKET")
-            .map_or_else(|| home().join(".openthrottle/apex/otd.sock"), PathBuf::from);
-        return Source::Daemon { socket };
+    let env = |name: &str| std::env::var(name).ok();
+    match ot_ui::source_from_env(&env, &home()) {
+        Ok(source) => source,
+        Err(err) => {
+            eprintln!("ot-app: {err}");
+            std::process::exit(2);
+        }
     }
-    Source::Demo(Demo {
-        autostart: std::env::var_os("OT_DEMO_AUTOSTART").is_some(),
-        start_on_run: std::env::var_os("OT_DEMO_START_ON_RUN").is_some(),
-        lines_per_second: std::env::var("OT_DEMO_LINES_PER_SECOND")
-            .ok()
-            .and_then(|n| n.parse().ok())
-            .unwrap_or(200),
-        ..Demo::default()
-    })
 }
 
 /// The offline cache: the app sandbox's caches folder on iOS, `~/.openthrottle/apex/app-cache`

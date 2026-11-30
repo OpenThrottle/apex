@@ -1,7 +1,12 @@
 //! `ot`: the command-line tool.
 //!
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
-//! `ot doctor` reports health (ADR-21), still a stub.
+//! `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18).
+
+mod daemon;
+mod doctor;
+mod pair;
+mod phone_access;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -35,17 +40,123 @@ enum Command {
         event: String,
     },
     /// Report daemon health, schema version, model cache, paired devices and log location.
-    Doctor,
+    /// Exits non-zero when something is unhealthy.
+    Doctor(doctor::Args),
+    /// Start, stop or inspect the `otd` daemon (headless and CI use; the macOS app runs it as a
+    /// login item instead).
+    Daemon {
+        #[command(subcommand)]
+        action: daemon::Action,
+    },
+    /// Pair a phone: print a one-time code (and a QR code) for the OpenThrottle iOS app. Needs phone
+    /// access on (`ot phone-access on`) (ADR-10).
+    Pair(pair::PairArgs),
+    /// Turn phone access on or off, or show it: whether the daemon serves phones over TCP+TLS,
+    /// and where. Takes effect at once and is saved for the next start.
+    PhoneAccess {
+        #[command(subcommand)]
+        action: phone_access::Action,
+    },
+    /// List or revoke paired phones.
+    Devices {
+        #[command(subcommand)]
+        action: pair::DevicesAction,
+    },
+    /// Import data from another OpenThrottle version into apex's SQLite file.
+    Import {
+        #[command(subcommand)]
+        from: ImportFrom,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ImportFrom {
+    /// Import v1's Postgres (plans, tasks, runs, sessions, output, ledger, notes, embeddings).
+    #[command(after_long_help = V1_RULES)]
+    V1(V1Args),
+}
+
+/// Printed by `ot import v1 --help`; the same rules as the `ot-import` crate docs.
+const V1_RULES: &str = "\
+WRITE RULES (ADR-18)
+  * Safe to re-run, as often as needed before cutover: each row is upserted by its v1 id (v1's
+    UUIDs are kept, so Plan-Id / Task-Id footers still resolve).
+  * v1 always wins for imported rows: a row that came from v1 is overwritten with v1's values, so
+    an edit made to it in apex is lost on the next run.
+  * Rows created in apex are never touched: they have other ids, and the importer deletes nothing,
+    except that a plan it imports gets exactly v1's tags (its old plan_tags rows are replaced).
+    A repository, checkout or ledger artifact apex already holds under another id is kept as is.
+  * v1 is only read: every Postgres session is read-only (default_transaction_read_only=on).
+  * Rows deleted in v1 are skipped; a copy an earlier run made is left in place.
+  * Embeddings are copied from v1, not recomputed (v1's vectors match apex's embedder at a median
+    cosine of 0.992), so the import needs no model and takes seconds, not minutes.
+
+CONNECTION
+  By default the connection comes from POSTGRES_* in <v1-repo>/.env, with host.docker.internal
+  read as localhost:6010. --database-url overrides it.";
+
+#[derive(Debug, clap::Args)]
+struct V1Args {
+    /// The apex SQLite file to write; created and migrated if missing.
+    #[arg(long, value_name = "PATH")]
+    db: Option<PathBuf>,
+    /// A postgres:// URL for v1, instead of the one built from v1's .env.
+    #[arg(
+        long,
+        env = "OT_V1_DATABASE_URL",
+        value_name = "URL",
+        hide_env_values = true
+    )]
+    database_url: Option<String>,
+    /// The v1 checkout whose .env holds the POSTGRES_* values.
+    #[arg(long, env = "OT_V1_REPO", value_name = "DIR")]
+    v1_repo: Option<PathBuf>,
 }
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Hook { event } => hook(&event),
-        Command::Doctor => {
-            doctor();
-            Ok(())
-        }
+        Command::Doctor(args) => doctor::run(&args),
+        Command::Daemon { action } => daemon::run(action),
+        Command::Pair(args) => pair::pair(&args),
+        Command::Devices { action } => pair::devices(action),
+        Command::PhoneAccess { action } => phone_access::run(action),
+        Command::Import {
+            from: ImportFrom::V1(args),
+        } => import_v1(&args),
     }
+}
+
+fn home() -> anyhow::Result<PathBuf> {
+    Ok(PathBuf::from(
+        std::env::var_os("HOME").context("HOME is not set")?,
+    ))
+}
+
+/// `ot import v1`: resolve the two ends, run the importer, print its per-table summary.
+fn import_v1(args: &V1Args) -> anyhow::Result<()> {
+    let home = home()?;
+    let db = match &args.db {
+        Some(db) => db.clone(),
+        None => home.join(".openthrottle/apex/otd.db"),
+    };
+    let options = match &args.database_url {
+        Some(url) => ot_import::v1::options_from_url(url)?,
+        None => {
+            let repo = match &args.v1_repo {
+                Some(repo) => repo.clone(),
+                None => home.join("Development/openthrottle/monorepo"),
+            };
+            ot_import::v1::options_from_repo(&repo)?
+        }
+    };
+    println!("importing v1 (read-only) into {}", db.display());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let summary = runtime.block_on(ot_import::import_v1(&db, options))?;
+    println!("{summary}");
+    Ok(())
 }
 
 /// Report the event to `otd` (`run.hookEvent`) when the agent runs inside an OT Loop run, which
@@ -101,13 +212,4 @@ fn report_hook(event: &str, run_id: &str, payload: &[u8]) -> anyhow::Result<()> 
         .await
         .context("timed out")?
     })
-}
-
-fn doctor() {
-    println!("ot doctor (stub)");
-    println!("  daemon:        not implemented");
-    println!("  schema:        not implemented");
-    println!("  model cache:   ~/.openthrottle/models (not checked yet)");
-    println!("  paired devices: not implemented");
-    println!("  logs:          ~/.openthrottle/apex/logs/");
 }

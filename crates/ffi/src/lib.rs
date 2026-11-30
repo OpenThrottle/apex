@@ -10,15 +10,16 @@
 #![allow(unsafe_code)]
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
+use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
-    AppView, ConnectionStatus, ConnectionView, DeviceRowView, FilterChipView, Intent,
-    PlanDetailView, PlanFilter, PlanRowView, PlansView, RunRowView, RunView, ScreenView,
-    SearchGroupView, SearchHitView, SearchView, SettingsView, SourceKind, Tab, TaskDetailRowView,
-    TaskRowView, Tone,
+    AppView, ConnectionStatus, ConnectionView, Credentials, DeviceRowView, FilterChipView, Intent,
+    PairView, PairingView, PhoneAccessView, PlanDetailView, PlanFilter, PlanRowView, PlansView,
+    RunRowView, RunView, ScreenView, SearchGroupView, SearchHitView, SearchView, SettingsView,
+    SourceKind, Tab, TaskDetailRowView, TaskRowView, Tone,
 };
 
 uniffi::setup_scaffolding!();
@@ -99,6 +100,18 @@ pub enum Intent {
         query: String,
     },
     SubmitQuery,
+    StartPairing,
+    DismissPairing,
+    RevokeDevice {
+        device_id: String,
+    },
+    SetPhoneAccess {
+        enabled: bool,
+    },
+    SetPhoneAddresses {
+        bind: String,
+        advertise: String,
+    },
 }
 
 #[uniffi::remote(Record)]
@@ -267,7 +280,34 @@ pub struct SearchView {
 pub struct DeviceRowView {
     pub id: String,
     pub name: String,
+    pub created_at_ms: i64,
     pub last_seen_ms: Option<i64>,
+    pub can_revoke: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PairingView {
+    pub payload: String,
+    pub fingerprint: String,
+    pub addresses: Vec<String>,
+    pub expires_at_ms: i64,
+}
+
+#[uniffi::remote(Record)]
+pub struct PhoneAccessView {
+    pub enabled: bool,
+    pub status: String,
+    pub tone: Tone,
+    pub can_change: bool,
+    pub change_disabled_reason: Option<String>,
+    pub busy: bool,
+    pub bind: String,
+    pub advertise: String,
+    pub addresses: Vec<String>,
+    pub fingerprint: Option<String>,
+    pub error: Option<String>,
+    pub notice: Option<String>,
+    pub explanation: String,
 }
 
 #[uniffi::remote(Record)]
@@ -284,6 +324,36 @@ pub struct SettingsView {
     pub cache_saved_at_ms: Option<i64>,
     pub devices: Vec<DeviceRowView>,
     pub devices_empty_message: String,
+    pub pairing: Option<PairingView>,
+    pub phone_access: Option<PhoneAccessView>,
+    pub can_pair: bool,
+    pub pair_disabled_reason: Option<String>,
+    pub pair_needs_phone_access: bool,
+    pub pairing_busy: bool,
+    pub devices_error: Option<String>,
+    pub devices_notice: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PairView {
+    pub payload_text: String,
+    pub device_name: String,
+    pub payload_error: Option<String>,
+    pub daemon_summary: Option<String>,
+    pub can_submit: bool,
+    pub submit_disabled_reason: Option<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub paired: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct Credentials {
+    pub token: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub fingerprint: String,
+    pub addresses: Vec<String>,
 }
 
 #[uniffi::remote(Enum)]
@@ -379,6 +449,28 @@ impl AppHandle {
         )
     }
 
+    /// The whole app as a paired phone, over TCP+TLS: pinned to the daemon's certificate
+    /// (`fingerprint`, 64 hex digits) and authenticated with `token` from the Keychain.
+    /// `addresses` (`host:port`) are tried in order.
+    #[uniffi::constructor]
+    pub fn remote(
+        listener: Arc<dyn AppViewListener>,
+        addresses: Vec<String>,
+        fingerprint: String,
+        token: String,
+        cache_dir: Option<String>,
+    ) -> Arc<Self> {
+        Self::spawn(
+            Source::Remote {
+                addresses,
+                fingerprint,
+                token,
+            },
+            cache_dir,
+            listener,
+        )
+    }
+
     /// The whole app over realistic fake data and a simulated run: no daemon needed. With
     /// `start_on_run` it opens the simulated plan's live run screen at startup, and with
     /// `autostart` that run is already underway. `lines_per_second` is the simulated output rate.
@@ -406,6 +498,71 @@ impl AppHandle {
     /// Send what the user did. Ids are the strings the views carry.
     pub fn send(&self, intent: Intent) {
         self.controller.intent(intent);
+    }
+}
+
+/// The phone's pairing screen: paste or scan the code, exchange it for credentials. Wraps
+/// `ot_app_core::pairing::PairScreen`; every method returns the view to draw.
+#[derive(Debug, uniffi::Object)]
+pub struct PairFlow {
+    screen: Mutex<PairScreen>,
+}
+
+impl PairFlow {
+    fn screen(&self) -> std::sync::MutexGuard<'_, PairScreen> {
+        self.screen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[uniffi::export]
+impl PairFlow {
+    /// `device_name` is what the phone is called by default, e.g. the device's name.
+    #[uniffi::constructor]
+    pub fn new(device_name: String) -> Arc<Self> {
+        Arc::new(Self {
+            screen: Mutex::new(PairScreen::new(device_name)),
+        })
+    }
+
+    pub fn view(&self) -> PairView {
+        self.screen().view()
+    }
+
+    /// The code text changed: typed, pasted or scanned.
+    pub fn set_payload(&self, text: String) -> PairView {
+        let mut screen = self.screen();
+        screen.update(pairing::Event::PayloadChanged(text));
+        screen.view()
+    }
+
+    pub fn set_device_name(&self, name: String) -> PairView {
+        let mut screen = self.screen();
+        screen.update(pairing::Event::NameChanged(name));
+        screen.view()
+    }
+
+    /// Exchange the code for credentials. **Blocks** until the daemon answers (up to ten seconds
+    /// per address), so call it off the main thread. Returns the view after: `paired`, or
+    /// `error`.
+    pub fn submit(&self) -> PairView {
+        let effects = self.screen().update(pairing::Event::Submit);
+        for effect in effects {
+            let event = runtime().block_on(pairing::complete(effect));
+            self.screen().update(event);
+        }
+        self.screen().view()
+    }
+
+    /// Dismiss a failure and edit again.
+    pub fn start_over(&self) -> PairView {
+        let mut screen = self.screen();
+        screen.update(pairing::Event::StartOver);
+        screen.view()
+    }
+
+    /// The credentials, once pairing has worked. The token is a secret: keep it in the Keychain.
+    pub fn credentials(&self) -> Option<Credentials> {
+        self.screen().credentials().cloned()
     }
 }
 

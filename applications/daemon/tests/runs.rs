@@ -124,7 +124,12 @@ async fn an_interactive_run_is_registered_kept_alive_and_settled_once() -> anyho
     let (plan, _) = plan_with_tasks(&client, 1).await?;
 
     let run = client
-        .run_register(plan.id, "opus".to_owned(), "feat/x".to_owned(), None)
+        .run_register(
+            plan.id,
+            Some("opus".to_owned()),
+            Some("feat/x".to_owned()),
+            None,
+        )
         .await?;
     assert_eq!(run.status, RunStatus::InProgress);
     assert_eq!(
@@ -201,8 +206,8 @@ async fn run_methods_reject_bad_input_and_unknown_runs() -> anyhow::Result<()> {
     let run = client
         .run_register(
             plan.id,
-            "opus".to_owned(),
-            "b".to_owned(),
+            Some("opus".to_owned()),
+            Some("b".to_owned()),
             Some("codex".to_owned()),
         )
         .await?;
@@ -217,11 +222,16 @@ async fn run_methods_reject_bad_input_and_unknown_runs() -> anyhow::Result<()> {
         .await;
     assert!(is_code(&bad_pr, codes::INVALID), "{bad_pr:?}");
     let blank = client
-        .run_register(plan.id, " ".to_owned(), "b".to_owned(), None)
+        .run_register(plan.id, Some(" ".to_owned()), Some("b".to_owned()), None)
         .await;
     assert!(is_code(&blank, codes::INVALID), "{blank:?}");
     let no_plan = client
-        .run_register(PlanId::new_v7(), "opus".to_owned(), "b".to_owned(), None)
+        .run_register(
+            PlanId::new_v7(),
+            Some("opus".to_owned()),
+            Some("b".to_owned()),
+            None,
+        )
         .await;
     assert!(is_code(&no_plan, codes::NOT_FOUND), "{no_plan:?}");
 
@@ -249,5 +259,18 @@ async fn run_methods_reject_bad_input_and_unknown_runs() -> anyhow::Result<()> {
         client.run_get(run.id).await?.map(|r| r.status),
         Some(RunStatus::InProgress)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_interactive_run_may_leave_its_model_and_branch_unset() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let (plan, _) = plan_with_tasks(&client, 0).await?;
+    let run = client.run_register(plan.id, None, None, None).await?;
+    assert_eq!((run.model, run.branch), (None, None));
+    assert_eq!(run.status, RunStatus::InProgress);
+    assert_eq!(run.driver, "claude");
     Ok(())
 }

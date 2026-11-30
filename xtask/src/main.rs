@@ -7,6 +7,7 @@ mod boundaries;
 mod ci;
 mod codegen;
 mod commit_lint;
+mod package;
 mod sqlx_prepare;
 mod tokens;
 mod workspace;
@@ -62,6 +63,19 @@ enum Command {
         #[arg(long)]
         release: bool,
     },
+    /// Build `OpenThrottle.app` and a DMG for macOS (ADR-19): ad-hoc signed unless
+    /// APPLE_SIGNING_IDENTITY is set, notarized only with App Store Connect API key variables.
+    PackageMacos {
+        /// The release version; default: OT_VERSION, the tag in GITHUB_REF_NAME, else 0.0.0.
+        #[arg(long)]
+        version: Option<String>,
+    },
+    /// Build the iOS device app and, with signing and App Store Connect credentials, upload it to
+    /// TestFlight.
+    PackageIos {
+        #[arg(long)]
+        version: Option<String>,
+    },
     /// Compile the committed Swift bindings against the Rust static library and run them (macOS).
     SwiftSmoke,
     /// Lint commit messages as conventional commits.
@@ -106,6 +120,8 @@ fn main() -> anyhow::Result<()> {
         Command::SqlxPrepare { check } => sqlx_prepare::run(&root, Mode::from_check(check)),
         Command::Tokens { check } => tokens::run(&root, Mode::from_check(check)),
         Command::AppleApp { platform, release } => apple::build(&root, platform, release).map(drop),
+        Command::PackageMacos { version } => package::macos(&root, version),
+        Command::PackageIos { version } => package::ios(&root, version),
         Command::SwiftSmoke => codegen::swift_smoke(&root),
         Command::LintCommit { file, range } => {
             commit_lint::run(&root, file.as_deref(), range.as_deref())

@@ -144,7 +144,7 @@ async fn a_claim_delivers_each_message_once_steers_first() -> anyhow::Result<()>
     let client = otd.unix().await?;
     let (plan, tasks) = plan_with_tasks(&client, 1).await?;
     let run = client
-        .run_register(plan.id, "opus".to_owned(), "b".to_owned(), None)
+        .run_register(plan.id, Some("opus".to_owned()), Some("b".to_owned()), None)
         .await?;
 
     let queued = client

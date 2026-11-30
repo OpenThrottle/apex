@@ -6,11 +6,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ot_client::TaskStatusChanged;
 use ot_client::domain::{
-    Note, NoteId, OutputChunk, Plan, PlanId, PlanRun, RunId, RunStatus, SearchHit, SearchMode,
-    SearchResults, SearchSource, Task, TaskId, UnixMillis, WorkStatus,
+    Device, DeviceId, Note, NoteId, OutputChunk, Plan, PlanId, PlanRun, RunId, RunStatus,
+    SearchHit, SearchMode, SearchResults, SearchSource, Task, TaskId, UnixMillis, WorkStatus,
 };
+use ot_client::{PhoneAccess, PhoneAccessUpdate, TaskStatusChanged};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -57,6 +57,12 @@ struct State {
     watchers: Vec<mpsc::UnboundedSender<TaskStatusChanged>>,
     subscriptions: Vec<Option<i64>>,
     lexical_reason: Option<String>,
+    devices: Vec<Device>,
+    /// Phone access, as the daemon would report it; pairing works only while it is listening.
+    phone: PhoneAccess,
+    /// Why the next change to phone access is refused, when it is (a phone, or `--tcp`).
+    phone_refusal: Option<String>,
+    pairing_codes: u32,
 }
 
 #[derive(Debug)]
@@ -184,6 +190,17 @@ impl MemoryDaemon {
                     watchers: Vec::new(),
                     subscriptions: Vec::new(),
                     lexical_reason: None,
+                    devices: Vec::new(),
+                    phone: PhoneAccess {
+                        enabled: true,
+                        bind: "0.0.0.0:7420".to_owned(),
+                        listening: Some("0.0.0.0:7420".to_owned()),
+                        addresses: vec!["192.168.1.20:7420".to_owned()],
+                        fingerprint: Some("ab".repeat(32)),
+                        ..PhoneAccess::default()
+                    },
+                    phone_refusal: None,
+                    pairing_codes: 0,
                 }),
                 reachable: AtomicBool::new(true),
                 demo: Demo::default(),
@@ -363,6 +380,42 @@ impl MemoryDaemon {
         if !reachable {
             self.state().watchers.clear();
         }
+    }
+
+    /// Pair a phone as the real flow ends: the device appears in the list.
+    pub fn add_device(&self, name: &str) -> DeviceId {
+        let id = DeviceId::new_v7();
+        self.state().devices.push(Device {
+            id,
+            name: name.to_owned(),
+            created_at: UnixMillis::now(),
+            last_seen_at: None,
+        });
+        id
+    }
+
+    /// Switch pairing on or off, as `--tcp` does on the real daemon.
+    pub fn set_pairing_on(&self, on: bool) {
+        let mut state = self.state();
+        apply_phone_access(
+            &mut state.phone,
+            &PhoneAccessUpdate {
+                enabled: Some(on),
+                ..PhoneAccessUpdate::default()
+            },
+        );
+    }
+
+    /// Refuse every change to phone access for `reason` (a phone asking, or `--tcp` deciding the
+    /// run), as the daemon would; `None` allows changes again.
+    pub fn refuse_phone_access_changes(&self, reason: Option<String>) {
+        self.state().phone_refusal = reason;
+    }
+
+    /// Phone access as the daemon reports it now.
+    #[must_use]
+    pub fn phone_access_now(&self) -> PhoneAccess {
+        self.state().phone.clone()
     }
 
     /// Answer searches full-text only, for `reason`; `None` for hybrid.
@@ -730,6 +783,60 @@ impl AppClient for MemoryDaemon {
         })
     }
 
+    async fn device_list(&self) -> Fallible<Vec<Device>> {
+        self.reach()?;
+        Ok(self.state().devices.clone())
+    }
+
+    async fn pairing_begin(&self) -> Fallible<ot_client::PairingInvite> {
+        self.reach()?;
+        let mut state = self.state();
+        if state.phone.listening.is_none() {
+            return Err(ClientFailure::new(
+                FailureKind::Other,
+                "phone access is off: turn it on (`ot phone-access on`, or Settings) to pair phones",
+            ));
+        }
+        state.pairing_codes += 1;
+        let secret = format!("{:064x}", u128::from(state.pairing_codes));
+        let fingerprint = "ab".repeat(32);
+        Ok(ot_client::PairingInvite {
+            payload: format!("ot-pair://{secret}/{fingerprint}?addr=192.168.1.20:7420"),
+            expires_at: UnixMillis::now().plus_millis(5 * 60 * 1_000),
+            fingerprint,
+            addresses: vec!["192.168.1.20:7420".to_owned()],
+        })
+    }
+
+    async fn phone_access(&self) -> Fallible<PhoneAccess> {
+        self.reach()?;
+        Ok(self.state().phone.clone())
+    }
+
+    async fn set_phone_access(&self, update: PhoneAccessUpdate) -> Fallible<PhoneAccess> {
+        self.reach()?;
+        let mut state = self.state();
+        if let Some(reason) = state.phone_refusal.clone() {
+            return Err(ClientFailure::new(FailureKind::Forbidden, reason));
+        }
+        apply_phone_access(&mut state.phone, &update);
+        Ok(state.phone.clone())
+    }
+
+    async fn device_revoke(&self, id: DeviceId) -> Fallible<()> {
+        self.reach()?;
+        let mut state = self.state();
+        let before = state.devices.len();
+        state.devices.retain(|device| device.id != id);
+        if state.devices.len() == before {
+            return Err(ClientFailure::new(
+                FailureKind::NotFound,
+                "device not found",
+            ));
+        }
+        Ok(())
+    }
+
     async fn subscribe_status(&self, since: Option<i64>) -> Fallible<StatusStream> {
         self.reach()?;
         let mut state = self.state();
@@ -748,6 +855,32 @@ impl AppClient for MemoryDaemon {
         }
         state.watchers.push(tx);
         Ok(rx)
+    }
+}
+
+/// What `phoneAccess.set` does to the state, without a socket to bind.
+fn apply_phone_access(phone: &mut PhoneAccess, update: &PhoneAccessUpdate) {
+    if let Some(enabled) = update.enabled {
+        phone.enabled = enabled;
+    }
+    if let Some(bind) = &update.bind {
+        phone.bind.clone_from(bind);
+    }
+    if let Some(advertise) = &update.advertise {
+        phone.advertise.clone_from(advertise);
+    }
+    if phone.enabled {
+        phone.listening = Some(phone.bind.clone());
+        phone.addresses = if phone.advertise.is_empty() {
+            vec!["192.168.1.20:7420".to_owned()]
+        } else {
+            phone.advertise.clone()
+        };
+        phone.fingerprint = Some("ab".repeat(32));
+    } else {
+        phone.listening = None;
+        phone.addresses.clear();
+        phone.fingerprint = None;
     }
 }
 

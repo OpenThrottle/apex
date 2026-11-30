@@ -5,20 +5,30 @@
 
 mod error;
 mod event;
+mod pairing;
+mod phone;
+mod system;
 
 use jsonrpsee::core::SubscriptionResult;
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
-    ArtifactKind, Checkout, JobId, MessageKind, MessageStatus, NewCheckout, NewNote, NewPlan,
-    NewRepository, NewTask, Note, NoteId, NotePatch, OutputChunk, Plan, PlanId, PlanMessage,
-    PlanPatch, PlanRun, Repository, RepositoryId, ResolvedCheckout, RunId, RunSkill, RunStatus,
-    SearchResults, SearchSource, SessionId, Task, TaskId, TaskPatch, WorkArtifact, WorkSession,
+    Activity, ArtifactKind, Checkout, Device, DeviceId, JobId, LastActivity, MessageKind,
+    MessageStatus, NewCheckout, NewNote, NewPlan, NewRepository, NewTask, Note, NoteId, NotePatch,
+    OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, Repository,
+    RepositoryId, ResolvedCheckout, RunId, RunSkill, RunStatus, SearchResults, SearchSource,
+    SessionId, Task, TaskDraft, TaskId, TaskPatch, UnixMillis, WorkArtifact, WorkSession,
 };
 
 pub use error::{ApiError, codes};
 pub use event::TaskStatusChanged;
+pub use pairing::{
+    PAIR_PATH, PairedDevice, PairingInvite, PairingPayload, PayloadError, fingerprint_of,
+    normalize_fingerprint, to_hex,
+};
+pub use phone::{DEFAULT_PHONE_BIND, PhoneAccess, PhoneAccessUpdate, check_advertise, parse_bind};
+pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
 
 /// The result every method returns over the wire.
 pub type RpcResult<T> = Result<T, ErrorObjectOwned>;
@@ -30,11 +40,64 @@ pub trait OtApi {
     #[method(name = "system.ping")]
     async fn ping(&self) -> RpcResult<String>;
 
+    /// What `ot doctor` reports from inside the daemon: version, pid, uptime, schema version,
+    /// model cache and log location (ADR-21).
+    #[method(name = "system.info")]
+    async fn system_info(&self) -> RpcResult<DaemonInfo>;
+
+    /// Start pairing a phone (ADR-10): returns the payload to show as a QR code, which carries a
+    /// one-time secret that works once and for a few minutes. Local clients only: a paired phone
+    /// cannot pair more phones.
+    #[method(name = "pairing.begin")]
+    async fn pairing_begin(&self) -> RpcResult<PairingInvite>;
+
+    /// Exchange a pairing secret for a per-device token. The only call a connection that has not
+    /// authenticated may make, and only on the daemon's pairing path. The token is returned once.
+    #[method(name = "pairing.complete", param_kind = map)]
+    async fn pairing_complete(&self, secret: String, name: String) -> RpcResult<PairedDevice>;
+
+    /// Whether the daemon serves phones, and where: the saved setting plus what is listening now.
+    #[method(name = "phoneAccess.get")]
+    async fn phone_access_get(&self) -> RpcResult<PhoneAccess>;
+
+    /// Turn phone access on or off, or change its addresses, without restarting the daemon: only
+    /// the TCP listener starts or stops (turning it off closes every open phone connection). The
+    /// setting is saved in the data folder, so it survives a restart. Local clients only, and not
+    /// while `--tcp` / `OTD_TCP` decided this run (see [`PhoneAccess::fixed_by`]).
+    #[method(name = "phoneAccess.set", param_kind = map)]
+    async fn phone_access_set(&self, update: PhoneAccessUpdate) -> RpcResult<PhoneAccess>;
+
+    /// Paired devices, oldest first. A phone sees only itself.
+    #[method(name = "device.list")]
+    async fn device_list(&self) -> RpcResult<Vec<Device>>;
+
+    /// Revoke a device: its token stops working at once, and its open connections are closed. A
+    /// phone may revoke only itself; a local client may revoke any.
+    #[method(name = "device.revoke", param_kind = map)]
+    async fn device_revoke(&self, id: DeviceId) -> RpcResult<()>;
+
+    /// Ask the daemon to shut down gracefully: it answers, then stops listening, lets the job
+    /// worker finish the job in hand and exits 0. `ot daemon stop` uses it.
+    #[method(name = "system.shutdown")]
+    async fn system_shutdown(&self) -> RpcResult<()>;
+
+    /// Create a plan. Its `tags` (kebab-case slugs) are attached in the same transaction; an
+    /// invalid one fails the create.
     #[method(name = "plan.create", param_kind = map)]
     async fn plan_create(&self, plan: NewPlan) -> RpcResult<Plan>;
 
+    /// Create plans in one transaction: if any item fails, none is created. Returns them in
+    /// order. Each item carries the starting `status` and `summary` a plain create cannot, and
+    /// its plan's `tags` are attached with it.
+    #[method(name = "plan.createMany", param_kind = map)]
+    async fn plan_create_many(&self, plans: Vec<PlanDraft>) -> RpcResult<Vec<Plan>>;
+
     #[method(name = "plan.get", param_kind = map)]
     async fn plan_get(&self, id: PlanId) -> RpcResult<Option<Plan>>;
+
+    /// A plan's tags (`tag`, `dimension`, `source`); empty for an untagged or unknown plan.
+    #[method(name = "plan.tags", param_kind = map)]
+    async fn plan_tags(&self, id: PlanId) -> RpcResult<Vec<PlanTag>>;
 
     /// Every plan, newest first.
     #[method(name = "plan.list")]
@@ -45,6 +108,11 @@ pub trait OtApi {
 
     #[method(name = "task.create", param_kind = map)]
     async fn task_create(&self, task: NewTask) -> RpcResult<Task>;
+
+    /// Create tasks in one transaction: if any item fails, none is created. Returns them in
+    /// order. A task without a `sortOrder` appends after its plan's last one, in array order.
+    #[method(name = "task.createMany", param_kind = map)]
+    async fn task_create_many(&self, tasks: Vec<TaskDraft>) -> RpcResult<Vec<Task>>;
 
     #[method(name = "task.get", param_kind = map)]
     async fn task_get(&self, id: TaskId) -> RpcResult<Option<Task>>;
@@ -86,13 +154,14 @@ pub trait OtApi {
 
     /// Register an interactive run, one an agent session drives itself. It starts `IN_PROGRESS`
     /// and has no job; the session keeps it alive with `run.heartbeat` and ends it with
-    /// `run.settle`. `driver` defaults to `claude`.
+    /// `run.settle`. `driver` defaults to `claude`. A `model` or `branch` the session cannot name is
+    /// left out and stays unset: null is an honest answer, a guess is not.
     #[method(name = "run.register", param_kind = map)]
     async fn run_register(
         &self,
         plan_id: PlanId,
-        model: String,
-        branch: String,
+        model: Option<String>,
+        branch: Option<String>,
         driver: Option<String>,
     ) -> RpcResult<PlanRun>;
 
@@ -331,6 +400,39 @@ pub trait OtApi {
         limit: Option<u32>,
         sources: Option<Vec<SearchSource>>,
     ) -> RpcResult<SearchResults>;
+
+    /// What happened across plans in a window of time: commits the work ledger recorded, plan
+    /// output, tasks and plans created or changed (completing counts), work sessions and plan
+    /// runs, newest first. Give exactly one of `date` (`YYYY-MM-DD`, that UTC day) or `days_back`
+    /// (1 to 365, clamped: the last N days up to now). `limit` (default and most 500) and
+    /// `offset` page the rows of all kinds together.
+    #[method(name = "activity.byDate", param_kind = map)]
+    async fn activity_by_date(
+        &self,
+        date: Option<String>,
+        days_back: Option<i64>,
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> RpcResult<Activity>;
+
+    /// The same as `activity.byDate` over the half-open window `[start, end)`.
+    #[method(name = "activity.byRange", param_kind = map)]
+    async fn activity_by_range(
+        &self,
+        start: UnixMillis,
+        end: UnixMillis,
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> RpcResult<Activity>;
+
+    /// The single most recent commit, plan output chunk or task update of a plan, or, with
+    /// `task_id`, of that task of the plan; null when there is none.
+    #[method(name = "activity.last", param_kind = map)]
+    async fn activity_last(
+        &self,
+        plan_id: PlanId,
+        task_id: Option<TaskId>,
+    ) -> RpcResult<Option<LastActivity>>;
 
     /// Task status changes, optionally only for one plan.
     ///

@@ -20,6 +20,8 @@ pub struct Daemon {
     pub child: Child,
     pub socket: PathBuf,
     pub tcp: SocketAddr,
+    /// The TLS certificate fingerprint the daemon printed when it was ready.
+    pub fingerprint: String,
 }
 
 /// Timing knobs for a test daemon.
@@ -48,6 +50,22 @@ impl Daemon {
         extra: &[&str],
         env: &[(&str, &Path)],
     ) -> anyhow::Result<Self> {
+        Self::spawn(dir, timing, extra, env, &["--tcp", "127.0.0.1:0"]).await
+    }
+
+    /// Start `otd` with no `--tcp`: whether it serves phones is up to the saved phone access
+    /// setting in `dir`. `tcp` and `fingerprint` are the ready line's, empty when it is off.
+    pub async fn start_saved(dir: &Path, timing: Timing, extra: &[&str]) -> anyhow::Result<Self> {
+        Self::spawn(dir, timing, extra, &[], &[]).await
+    }
+
+    async fn spawn(
+        dir: &Path,
+        timing: Timing,
+        extra: &[&str],
+        env: &[(&str, &Path)],
+        tcp_args: &[&str],
+    ) -> anyhow::Result<Self> {
         let socket = dir.join("otd.sock");
         // Tests never load the real embedding model (357 MB, a second to load) unless they pass
         // their own `--model-dir`: by default the folder holds none, so search is full-text only.
@@ -62,7 +80,7 @@ impl Daemon {
             .arg(dir.join("otd.db"))
             .arg("--socket")
             .arg(&socket)
-            .args(["--tcp", "127.0.0.1:0"])
+            .args(tcp_args)
             .args(["--lease-ms", &timing.lease_ms.to_string()])
             .args(["--stub-step-ms", &timing.stub_step_ms.to_string()])
             .args(default_model)
@@ -79,16 +97,25 @@ impl Daemon {
             .await
             .context("otd did not get ready in time")??
             .context("otd exited before it was ready")?;
-        let Some(tcp) = ready
-            .split_whitespace()
-            .find_map(|kv| kv.strip_prefix("tcp="))
-        else {
+        let field = |name: &str| {
+            ready
+                .split_whitespace()
+                .find_map(|kv| kv.strip_prefix(name))
+        };
+        let (Some(tcp), Some(fingerprint)) = (field("tcp="), field("fp=")) else {
             bail!("unexpected ready line: {ready}");
+        };
+        // `-` is "not listening": a placeholder address and an empty fingerprint.
+        let (tcp, fingerprint) = if tcp == "-" {
+            (SocketAddr::from(([0, 0, 0, 0], 0)), String::new())
+        } else {
+            (tcp.parse()?, fingerprint.to_owned())
         };
         Ok(Self {
             child,
             socket,
-            tcp: tcp.parse()?,
+            tcp,
+            fingerprint,
         })
     }
 
@@ -96,8 +123,36 @@ impl Daemon {
         Ok(ot_client::connect_unix(&self.socket).await?)
     }
 
+    /// A TCP+TLS client of a freshly paired phone: pairs through the real flow (a local client
+    /// starts it, the phone completes it on the pairing path), then connects with its token.
     pub async fn tcp(&self) -> anyhow::Result<Client> {
-        Ok(ot_client::connect_tcp(self.tcp).await?)
+        let paired = self.pair("test phone").await?;
+        self.tcp_as(&paired.token).await
+    }
+
+    /// Pair a new device the way a phone does.
+    pub async fn pair(&self, name: &str) -> anyhow::Result<ot_client::PairedDevice> {
+        let invite = self.unix().await?.pairing_begin().await?;
+        self.complete(&invite.payload, name).await
+    }
+
+    /// The phone half of pairing, given what the QR code carried.
+    pub async fn complete(
+        &self,
+        payload: &str,
+        name: &str,
+    ) -> anyhow::Result<ot_client::PairedDevice> {
+        let payload = ot_client::PairingPayload::parse(payload)?;
+        let pairing =
+            ot_client::connect_pairing(&self.tcp.to_string(), &payload.fingerprint).await?;
+        Ok(pairing
+            .pairing_complete(payload.secret, name.to_owned())
+            .await?)
+    }
+
+    /// A TCP+TLS client authenticated with `token`.
+    pub async fn tcp_as(&self, token: &str) -> anyhow::Result<Client> {
+        Ok(ot_client::connect_tcp(&self.tcp.to_string(), &self.fingerprint, token).await?)
     }
 
     /// `kill -9`: no shutdown path runs.

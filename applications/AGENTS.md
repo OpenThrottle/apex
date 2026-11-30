@@ -9,7 +9,42 @@ a crate.
 | `daemon/` | `otd` | Owns the SQLite file, the job runner and agent runs; serves the `api` over a Unix socket and TCP+TLS (ADR-09, ADR-12) |
 | `cli/` | `ot` | The command line; agent hooks run as `ot hook <event>` (ADR-05); `ot doctor` reports health (ADR-21) |
 | `mcp/` | `ot-mcp` | The MCP server over stdio, talking to `otd` through `ot-client` (ADR-03) |
-| `app/` | `ot-app` | The app shell over `ot-ui`; the framework is decided by the UI spike (ADR-08) |
+| `app/` | `ot-app` | The Dioxus app shell over `ot-ui`, for Linux, Windows and as the cross-platform fallback; the Apple app is SwiftUI in `native/apple` (ADR-22). `OT_SOURCE=remote` connects it to a paired daemon (see [docs/remote-access.md](../docs/remote-access.md)) |
 
 Only `otd` may depend on `ot-service` and the backend crates; every other binary reaches the daemon
-through `ot-client`. `cargo xtask check-boundaries` enforces it.
+through `ot-client`. The one exception is `ot import v1`, which uses `ot-import` (and so `ot-store` and
+`ot-search`) to write the SQLite file directly until cutover (ADR-18). `cargo xtask check-boundaries` enforces it.
+
+## Building `ot-app` (Dioxus)
+
+`cargo check -p ot-app` needs nothing extra on macOS and Windows. On Linux install the Dioxus desktop
+system packages first (the Linux CI job does the same):
+
+```bash
+sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+  libjavascriptcoregtk-4.1-dev libxdo-dev libayatana-appindicator3-dev
+```
+
+Bundles and `dx serve` use `dx` (dioxus-cli), which must match the `dioxus` version in `Cargo.lock`
+(currently 0.7.10; a mismatched `dx` rewrites assets and the wasm/desktop glue differently). Install
+exactly that version, and bump it whenever the `dioxus` dependency moves:
+
+```bash
+cargo install dioxus-cli --version 0.7.10 --locked
+dx --version   # must print 0.7.10
+```
+
+`dx build --release` strips the binary with `rust-objcopy`, which ships in the `llvm-tools` rustup
+component; `rust-toolchain.toml` lists it, so a fresh `rustup` install has it. If `rust-objcopy` still
+reports a missing `libLLVM.dylib` on macOS, run
+`DYLD_FALLBACK_LIBRARY_PATH="$(rustc --print sysroot)/lib" dx build --release`.
+
+## Packaging and the login item (macOS)
+
+The macOS release bundles `otd`, `ot` and `ot-mcp` next to the SwiftUI app, and the app registers `otd`
+as an `SMAppService` launch agent (ADR-12). `cargo xtask package-macos` assembles, signs and wraps it in a
+DMG; the agent's plist is written there (`xtask/src/package.rs`), so changing `otd`'s name, location or
+its crash/exit behaviour means changing that plist too. `otd` must exit 0 on a deliberate stop and
+non-zero on a crash: the plist's `KeepAlive` restarts only on the latter. The plist sets no `--tcp`: phone
+access is the saved setting `otd` reads from `phone-access.json` in its data folder, so enabling it never
+needs a plist change. See [docs/release.md](../docs/release.md).

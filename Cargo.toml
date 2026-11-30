@@ -16,6 +16,7 @@ ot-api = { path = "crates/api" }
 ot-store = { path = "crates/store" }
 ot-jobs = { path = "crates/jobs" }
 ot-search = { path = "crates/search" }
+ot-import = { path = "crates/import" }
 ot-agents = { path = "crates/agents" }
 ot-loop = { path = "crates/loop" }
 ot-service = { path = "crates/service" }
@@ -30,21 +31,33 @@ cargo_metadata = "0.23.1"
 libsqlite3-sys = "0.40.0"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 dioxus = "0.7.10"
+getrandom = "0.3.4"
+http = "1.5.0"
+hyper = "1.13.0"
 jsonrpsee = "0.26.2"
+qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
 regex = "1.13.2"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+rmcp = { version = "3.12.0", default-features = false, features = ["server", "transport-io"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.10.9"
 sqlite-vec = "0.1.9"
-sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "migrate", "json"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "postgres", "runtime-tokio", "macros", "migrate", "json"] }
+subtle = "2.6.1"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 toml = "1.2.3"
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "io-util", "process"] }
+tower = { version = "0.5.3", features = ["util"] }
 tracing = "0.1.44"
 tract-linalg = { version = "0.23.11", features = ["multithread-mm"] }
 tract-onnx = "0.23.11"
+tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uniffi = "0.33.0"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }

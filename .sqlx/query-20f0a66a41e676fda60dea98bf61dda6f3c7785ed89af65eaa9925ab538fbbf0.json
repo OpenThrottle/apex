@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.id AS \"id!\", a.created_at AS \"created_at!\", a.sha AS \"sha!\",\n                      a.repository_id AS \"repository_id!\", r.name AS \"repo_name!\",\n                      r.remote_url AS \"remote_url?\", s.plan_id AS \"plan_id!\",\n                      p.title AS \"plan_title!\", s.task_id AS \"task_id?\", t.title AS \"task_title?\"\n               FROM work_artifacts a\n               JOIN work_artifact_subjects s ON s.rowid = (\n                        SELECT s2.rowid FROM work_artifact_subjects s2\n                        WHERE s2.artifact_id = a.id\n                        ORDER BY s2.task_id IS NULL, s2.attached_at, s2.rowid\n                        LIMIT 1)\n               JOIN plans p ON p.id = s.plan_id\n               JOIN repositories r ON r.id = a.repository_id\n               LEFT JOIN tasks t ON t.id = s.task_id\n               WHERE a.kind = 'git_commit' AND a.created_at >= ?1 AND a.created_at < ?2\n               ORDER BY a.created_at DESC, a.id DESC\n               LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "sha!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "sha"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "repo_name!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repositories",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "remote_url?",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repositories",
+            "name": "remote_url"
+          }
+        }
+      },
+      {
+        "name": "plan_id!",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifact_subjects",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "plan_title!",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "task_id?",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifact_subjects",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "task_title?",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "title"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "20f0a66a41e676fda60dea98bf61dda6f3c7785ed89af65eaa9925ab538fbbf0"
+}
