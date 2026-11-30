@@ -50,5 +50,5 @@ pub use run::{PlanRun, RunSkill, RunStatus};
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
 pub use session::WorkSession;
 pub use status::{StatusParseError, WorkStatus};
-pub use task::{NewTask, Task, TaskDraft, TaskPatch};
+pub use task::{NewTask, Requirement, Task, TaskDraft, TaskPatch, requirement_text};
 pub use time::UnixMillis;

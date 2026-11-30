@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use ot_store::domain::{MessageKind, Plan, PlanMessage, Task};
+use ot_store::domain::{MessageKind, Plan, PlanMessage, Task, requirement_text};
 
 /// What a prompt is built from.
 #[derive(Clone, Copy, Debug)]
@@ -36,10 +36,10 @@ pub fn build_prompt(input: PromptInput<'_>) -> String {
     if let Some(description) = nonblank(task.description.as_deref()) {
         let _ = writeln!(prompt, "\n{description}");
     }
-    let requirements: Vec<&str> = task
+    let requirements: Vec<String> = task
         .requirements
         .iter()
-        .filter_map(|r| nonblank(Some(r)))
+        .filter_map(|r| nonblank(Some(&requirement_text(r))).map(str::to_owned))
         .collect();
     if !requirements.is_empty() {
         prompt.push_str("\n# Acceptance criteria\n");
@@ -158,7 +158,7 @@ mod tests {
             updated_at: UnixMillis(0),
             completed_at: None,
             assignee: None,
-            requirements: vec!["hello.txt exists".to_owned()],
+            requirements: vec!["hello.txt exists".into()],
             wave: None,
             parent_task_id: None,
             skill_slug: None,

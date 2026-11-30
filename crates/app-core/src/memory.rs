@@ -57,6 +57,8 @@ struct State {
     watchers: Vec<mpsc::UnboundedSender<TaskStatusChanged>>,
     subscriptions: Vec<Option<i64>>,
     lexical_reason: Option<String>,
+    /// Plans whose task list fails, with the message, as a row the daemon cannot decode would.
+    refused_task_lists: Vec<(PlanId, String)>,
     devices: Vec<Device>,
     /// Phone access, as the daemon would report it; pairing works only while it is listening.
     phone: PhoneAccess,
@@ -190,6 +192,7 @@ impl MemoryDaemon {
                     watchers: Vec::new(),
                     subscriptions: Vec::new(),
                     lexical_reason: None,
+                    refused_task_lists: Vec::new(),
                     devices: Vec::new(),
                     phone: PhoneAccess {
                         enabled: true,
@@ -291,7 +294,7 @@ impl MemoryDaemon {
                     updated_at: UnixMillis(created),
                     completed_at: None,
                     assignee: None,
-                    requirements: vec!["cargo xtask ci passes".to_owned()],
+                    requirements: vec!["cargo xtask ci passes".into()],
                     wave: Some(order as i64 / 2 + 1),
                     parent_task_id: None,
                     skill_slug: None,
@@ -416,6 +419,14 @@ impl MemoryDaemon {
     #[must_use]
     pub fn phone_access_now(&self) -> PhoneAccess {
         self.state().phone.clone()
+    }
+
+    /// Fail `task.listByPlan` for `plan_id` with `message`, as the daemon does when one of the
+    /// plan's rows will not decode.
+    pub fn refuse_task_list(&self, plan_id: PlanId, message: &str) {
+        self.state()
+            .refused_task_lists
+            .push((plan_id, message.to_owned()));
     }
 
     /// Answer searches full-text only, for `reason`; `None` for hybrid.
@@ -621,6 +632,14 @@ impl AppClient for MemoryDaemon {
 
     async fn task_list_by_plan(&self, plan_id: PlanId) -> Fallible<Vec<Task>> {
         self.reach()?;
+        if let Some((_, message)) = self
+            .state()
+            .refused_task_lists
+            .iter()
+            .find(|(id, _)| *id == plan_id)
+        {
+            return Err(ClientFailure::new(FailureKind::Other, message.clone()));
+        }
         let mut tasks: Vec<Task> = self
             .state()
             .tasks

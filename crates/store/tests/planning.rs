@@ -75,7 +75,7 @@ async fn the_v1_fields_round_trip_and_patch() -> anyhow::Result<()> {
     let child = store
         .create_task(NewTask {
             assignee: Some("visormatt".to_owned()),
-            requirements: vec!["it builds".to_owned(), "it ships".to_owned()],
+            requirements: vec!["it builds".into(), "it ships".into()],
             wave: Some(2),
             parent_task_id: Some(parent.id),
             skill_slug: Some("ot-plans".to_owned()),
@@ -84,20 +84,36 @@ async fn the_v1_fields_round_trip_and_patch() -> anyhow::Result<()> {
         .await?;
     assert_eq!(store.get_task(child.id).await?, Some(child.clone()));
     assert_eq!(child.requirements, ["it builds", "it ships"]);
-    assert_eq!(parent.requirements, Vec::<String>::new());
+    assert!(parent.requirements.is_empty());
 
     let child = store
         .update_task(
             child.id,
             TaskPatch {
-                requirements: Some(vec!["only one".to_owned()]),
+                requirements: Some(vec![
+                    "only one".into(),
+                    serde_json::json!({ "kind": "post", "postOn": "2026-12-01", "ids": [] }),
+                ]),
                 wave: Patch::Clear,
                 skill_slug: Patch::Clear,
                 ..TaskPatch::default()
             },
         )
         .await?;
-    assert_eq!(child.requirements, ["only one"]);
+    // Any JSON value is kept as given (v1 stored structured items here), and reads back.
+    assert_eq!(
+        child.requirements,
+        [
+            serde_json::json!("only one"),
+            serde_json::json!({ "kind": "post", "postOn": "2026-12-01", "ids": [] }),
+        ]
+    );
+    assert_eq!(store.get_task(child.id).await?, Some(child.clone()));
+    assert_eq!(
+        store.list_tasks(plan.id).await?.len(),
+        2,
+        "the plan's task list still loads"
+    );
     assert_eq!((child.wave, child.skill_slug), (None, None));
     assert_eq!(child.parent_task_id, Some(parent.id), "kept");
 

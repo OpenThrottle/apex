@@ -417,12 +417,16 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
     let one = s
         .ok(
             "create_task",
-            json!({ "planId": plan_id, "title": "First", "category": "infra", "requirements": ["works"], "summary": "why" }),
+            json!({ "planId": plan_id, "title": "First", "category": "infra", "requirements": ["works", { "kind": "post", "postedTweetIds": [] }], "summary": "why" }),
         )
         .await?;
     let t1 = str_at(&one, "/task/id")?.to_owned();
     assert_eq!(one["task"]["sortOrder"], json!(1000));
-    assert_eq!(one["task"]["requirements"], json!(["works"]));
+    // Structured requirements are kept as given, as v1 kept them.
+    assert_eq!(
+        one["task"]["requirements"],
+        json!(["works", { "kind": "post", "postedTweetIds": [] }])
+    );
     let many = s
         .ok(
             "create_tasks",

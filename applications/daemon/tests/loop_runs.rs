@@ -233,7 +233,7 @@ async fn loop_plan(
     for title in titles {
         let mut task = NewTask::new(plan.id, *title);
         task.category = Some("implementation".to_owned());
-        task.requirements = vec![format!("{title} is done")];
+        task.requirements = vec![format!("{title} is done").into()];
         tasks.push(client.task_create(task).await?);
     }
     Ok((plan, tasks))

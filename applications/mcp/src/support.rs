@@ -9,7 +9,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use ot_client::ClientError;
-use ot_client::domain::WorkStatus;
+use ot_client::domain::{Requirement, WorkStatus};
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool};
 use rmcp::schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::DeserializeOwned;
@@ -275,26 +275,23 @@ impl JsonSchema for StringList {
     }
 }
 
-/// A task's requirements: a list of strings, or a JSON string holding one (v1 took the string).
+/// A task's requirements: a list (of strings, or any JSON values, which are kept as given), or a
+/// JSON string holding one (v1 took the string).
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Requirements(pub(crate) Vec<String>);
+pub(crate) struct Requirements(pub(crate) Vec<Requirement>);
 
 impl<'de> Deserialize<'de> for Requirements {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(deserializer)?;
-        let text = |item: &Value| match item {
-            Value::String(text) => text.clone(),
-            other => other.to_string(),
-        };
         Ok(Self(match value {
             Value::Null => Vec::new(),
-            Value::Array(items) => items.iter().map(text).collect(),
+            Value::Array(items) => items,
             Value::String(raw) => match serde_json::from_str::<Value>(&raw) {
-                Ok(Value::Array(items)) => items.iter().map(text).collect(),
+                Ok(Value::Array(items)) => items,
                 _ if raw.trim().is_empty() => Vec::new(),
-                _ => vec![raw],
+                _ => vec![Value::String(raw)],
             },
-            other => vec![other.to_string()],
+            other => vec![other],
         }))
     }
 }

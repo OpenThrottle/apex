@@ -143,6 +143,47 @@ async fn browse_plans_open_a_plan_start_its_run_and_watch_it_finish() -> anyhow:
 }
 
 #[tokio::test]
+async fn a_plan_whose_tasks_fail_to_load_stays_listed_and_the_rest_load() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    let all = daemon
+        .plan_list()
+        .await
+        .map_err(|f| anyhow::anyhow!(f.message))?;
+    let bad = all
+        .iter()
+        .find(|p| p.title == "Import v1 data")
+        .ok_or_else(|| anyhow::anyhow!("no Import v1 data plan"))?;
+    daemon.refuse_task_list(bad.id, "internal error: corrupt row");
+    let (controller, frames) = start(&daemon, options(None));
+
+    let view = frames
+        .until("the plans list with a banner", |v| {
+            v.connection.online && plans(v).is_some_and(|p| p.banner.is_some())
+        })
+        .await?;
+    let list = plans(&view).ok_or_else(|| anyhow::anyhow!("plans"))?;
+    assert_eq!(list.rows.len(), all.len(), "every plan is listed");
+    assert!(
+        !list.stale,
+        "the rest loaded, so nothing shown is from the cache"
+    );
+    assert_eq!(
+        list.banner.as_deref(),
+        Some(
+            "Could not load the tasks of \u{201c}Import v1 data\u{201d}: internal error: corrupt row"
+        )
+    );
+    let done = list.rows.iter().find(|r| r.title == "Search quality pass");
+    assert_eq!(
+        done.map(|r| r.progress_label.as_str()),
+        Some("2 of 2 tasks done"),
+        "other plans keep their progress"
+    );
+    drop(controller);
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancelling_a_run_stops_it() -> anyhow::Result<()> {
     let demo = Demo {
         task_duration: Duration::from_secs(30),

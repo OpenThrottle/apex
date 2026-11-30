@@ -21,7 +21,13 @@ pub fn Shell(view: AppView) -> Element {
             div { class: "main",
                 Header { title: view.title.clone(), can_go_back: view.can_go_back, connection: view.connection.clone() }
                 if stale {
-                    div { class: "stale", "Showing saved data: the daemon is unreachable." }
+                    div { class: "stale",
+                        if view.connection.online {
+                            "Showing saved data: it has not been refreshed yet."
+                        } else {
+                            "Showing saved data: the daemon is unreachable."
+                        }
+                    }
                 }
                 div { class: "content",
                     match view.screen {
