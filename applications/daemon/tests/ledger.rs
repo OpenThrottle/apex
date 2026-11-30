@@ -1,0 +1,238 @@
+//! The work ledger through a real `otd`: settle writes artifacts, the manual fallback, and the
+//! footer harvest over a real temporary git repository.
+
+mod common;
+
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use common::{Daemon, Timing, is_code, plan_with_tasks};
+use ot_client::domain::{
+    ArtifactKind, CheckoutKind, NewCheckout, NewRepository, PlanId, Repository, RunStatus,
+    WorkArtifact,
+};
+use ot_client::{Client, OtApiClient, codes};
+
+const FAST: Timing = Timing {
+    lease_ms: 5_000,
+    stub_step_ms: 20,
+};
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+fn commit(dir: &Path, message: &str) -> anyhow::Result<String> {
+    git(dir, &["commit", "--allow-empty", "-m", message])?;
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+/// A repository registered with `dir` as its primary checkout.
+async fn register(client: &Client, dir: &Path) -> anyhow::Result<Repository> {
+    let repo = client
+        .repository_register(NewRepository {
+            name: "app".to_owned(),
+            default_branch: Some("main".to_owned()),
+            ..NewRepository::default()
+        })
+        .await?;
+    client
+        .checkout_register(NewCheckout {
+            repository_id: repo.id,
+            kind: CheckoutKind::Primary,
+            path: dir.to_string_lossy().into_owned(),
+            branch: Some("main".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+        })
+        .await?;
+    Ok(repo)
+}
+
+/// Poll the plan's ledger until it has `count` entries.
+async fn wait_for(
+    client: &Client,
+    plan_id: PlanId,
+    count: usize,
+) -> anyhow::Result<Vec<WorkArtifact>> {
+    for _ in 0..200 {
+        let list = client.ledger_list(plan_id).await?;
+        if list.len() >= count {
+            return Ok(list);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    anyhow::bail!("the ledger never reached {count} entries")
+}
+
+#[tokio::test]
+async fn settling_records_the_commit_and_pull_request_once() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let repo = register(&client, work.path()).await?;
+    let (plan, tasks) = plan_with_tasks(&client, 1).await?;
+
+    let run = client
+        .run_register(plan.id, "m".to_owned(), "b".to_owned(), None)
+        .await?;
+    client
+        .run_set_checkout(run.id, work.path().to_string_lossy().into_owned())
+        .await?;
+    for _ in 0..2 {
+        client
+            .run_settle(
+                run.id,
+                RunStatus::Completed,
+                Some(SHA.to_owned()),
+                Some(5),
+                None,
+            )
+            .await?;
+    }
+    let ledger = client.ledger_list(plan.id).await?;
+    assert_eq!(ledger.len(), 2, "{ledger:?}");
+    assert!(
+        ledger
+            .iter()
+            .all(|a| a.run_id == Some(run.id) && a.task_id.is_none())
+    );
+    let mut kinds: Vec<_> = ledger.iter().map(|a| a.kind).collect();
+    kinds.sort_by_key(|kind| kind.as_str());
+    assert_eq!(kinds, [ArtifactKind::GitCommit, ArtifactKind::PullRequest]);
+
+    // The manual fallback is idempotent against what settle wrote, and can name a task.
+    let again = client
+        .ledger_record_artifact(
+            plan.id,
+            None,
+            ArtifactKind::GitCommit,
+            repo.id,
+            Some(SHA.to_owned()),
+            None,
+        )
+        .await?;
+    assert_eq!(client.ledger_list(plan.id).await?.len(), 2);
+    assert_eq!(again.run_id, Some(run.id));
+    let on_task = client
+        .ledger_record_artifact(
+            plan.id,
+            Some(tasks[0].id),
+            ArtifactKind::GitCommit,
+            repo.id,
+            Some(SHA.to_owned()),
+            None,
+        )
+        .await?;
+    assert_eq!(on_task.id, again.id);
+    assert_eq!(client.ledger_list_for_task(tasks[0].id).await?, [on_task]);
+    assert_eq!(client.ledger_list(plan.id).await?.len(), 3);
+
+    let bad = client
+        .ledger_record_artifact(
+            plan.id,
+            None,
+            ArtifactKind::PullRequest,
+            repo.id,
+            Some(SHA.to_owned()),
+            None,
+        )
+        .await;
+    assert!(is_code(&bad, codes::INVALID), "{bad:?}");
+    let no_plan = client
+        .ledger_record_artifact(
+            PlanId::new_v7(),
+            None,
+            ArtifactKind::PullRequest,
+            repo.id,
+            None,
+            Some(1),
+        )
+        .await;
+    assert!(is_code(&no_plan, codes::NOT_FOUND), "{no_plan:?}");
+    let no_repo = client
+        .ledger_harvest(ot_client::domain::RepositoryId::new_v7())
+        .await;
+    assert!(is_code(&no_repo, codes::NOT_FOUND), "{no_repo:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_harvest_reads_footers_links_squashes_and_runs_at_startup() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    git(work.path(), &["init", "-b", "main"])?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let repo = register(&client, work.path()).await?;
+    let (plan, _) = plan_with_tasks(&client, 0).await?;
+
+    // A settled run that opened PR 9, then the squash commit GitHub would land for it.
+    let run = client
+        .run_register(plan.id, "m".to_owned(), "b".to_owned(), None)
+        .await?;
+    client
+        .run_set_checkout(run.id, work.path().to_string_lossy().into_owned())
+        .await?;
+    client
+        .run_settle(run.id, RunStatus::Completed, None, Some(9), None)
+        .await?;
+    assert_eq!(client.ledger_list(plan.id).await?.len(), 1);
+
+    commit(work.path(), "chore: unrelated")?;
+    let unknown = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let squash = commit(
+        work.path(),
+        &format!(
+            "feat: shipped (#9)\n\n* first\n\nPlan-Id: {}\nPlan-Id: {unknown}\nTask-Id: {unknown}",
+            plan.id
+        ),
+    )?;
+    client.ledger_harvest(repo.id).await?;
+    let ledger = wait_for(&client, plan.id, 2).await?;
+    let found = ledger
+        .iter()
+        .find(|a| a.sha.as_deref() == Some(squash.as_str()))
+        .ok_or_else(|| anyhow::anyhow!("the squash commit was not recorded: {ledger:?}"))?;
+    assert_eq!(found.run_id, Some(run.id));
+    assert_eq!(ledger.len(), 2);
+
+    // A second harvest finds nothing new.
+    client.ledger_harvest(repo.id).await?;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(client.ledger_list(plan.id).await?.len(), 2);
+
+    // A commit landed while the daemon was down is picked up by the startup harvest.
+    otd.kill9().await?;
+    let missed = commit(work.path(), &format!("fix: missed\n\nPlan-Id: {}", plan.id))?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let ledger = wait_for(&client, plan.id, 3).await?;
+    assert!(
+        ledger
+            .iter()
+            .any(|a| a.sha.as_deref() == Some(missed.as_str()))
+    );
+    Ok(())
+}

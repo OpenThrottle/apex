@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE jobs SET lease_expires_at = ?3, updated_at = ?4\n             WHERE id = ?1 AND lease_owner = ?2 AND status = 'RUNNING'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "5942d2002409c9409b9bb9a9066a31ea19021c3618721f812e19b5eec78e1a5b"
+}

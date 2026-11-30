@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, plan_id, task_id, iteration, content, created_at\n             FROM plan_output\n             WHERE plan_id = ?1 AND id > ?2 AND (?3 IS NULL OR task_id = ?3)\n             ORDER BY id\n             LIMIT ?4",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "plan_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "task_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "iteration",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "iteration"
+          }
+        }
+      },
+      {
+        "name": "content",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "content"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "90eba87c561906ec70bc7bf0f09052acccd70ae6869e5099f473194538c794ed"
+}

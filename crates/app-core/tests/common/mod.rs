@@ -1,0 +1,82 @@
+//! Shared by the headless integration tests: a sink that records frames, and waiting on them.
+
+#![allow(dead_code)]
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ot_app_core::driver::ViewSink;
+use ot_app_core::{AppView, ScreenView};
+
+#[derive(Default)]
+pub(crate) struct Frames(Mutex<Vec<AppView>>);
+
+impl ViewSink for Frames {
+    fn render(&self, view: AppView) {
+        if let Ok(mut frames) = self.0.lock() {
+            frames.push(view);
+        }
+    }
+}
+
+impl Frames {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub(crate) fn last(&self) -> Option<AppView> {
+        self.0.lock().ok().and_then(|f| f.last().cloned())
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.0.lock().map(|f| f.len()).unwrap_or_default()
+    }
+
+    /// Wait until the newest frame satisfies `ready`, up to five seconds.
+    pub(crate) async fn until(
+        &self,
+        what: &str,
+        ready: impl Fn(&AppView) -> bool,
+    ) -> anyhow::Result<AppView> {
+        let started = Instant::now();
+        loop {
+            if let Some(view) = self.last().filter(|v| ready(v)) {
+                return Ok(view);
+            }
+            anyhow::ensure!(
+                started.elapsed() < Duration::from_secs(5),
+                "timed out waiting for {what}; last frame: {:?}",
+                self.last().map(|v| v.screen)
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+pub(crate) fn plans(view: &AppView) -> Option<&ot_app_core::PlansView> {
+    match &view.screen {
+        ScreenView::Plans { view } => Some(view),
+        _ => None,
+    }
+}
+
+pub(crate) fn detail(view: &AppView) -> Option<&ot_app_core::PlanDetailView> {
+    match &view.screen {
+        ScreenView::PlanDetail { view } => Some(view),
+        _ => None,
+    }
+}
+
+pub(crate) fn run(view: &AppView) -> Option<&ot_app_core::RunView> {
+    match &view.screen {
+        ScreenView::Run { view } => Some(view),
+        _ => None,
+    }
+}
+
+pub(crate) fn search(view: &AppView) -> Option<&ot_app_core::SearchView> {
+    match &view.screen {
+        ScreenView::Search { view } => Some(view),
+        _ => None,
+    }
+}

@@ -1,7 +1,27 @@
-//! Typed agent CLI drivers (Claude Code first).
+//! Typed agent CLI drivers (Claude Code first, ADR-20).
 //!
-//! Empty until a plan task gives it work; it exists so the dependency graph is real from day one.
+//! An [`AgentDriver`] turns a CLI-neutral [`RunRequest`] into a typed [`CommandSpec`] (an argv,
+//! never a shell string) and the CLI's stdout lines into CLI-neutral [`AgentEvent`]s. The
+//! orchestrator (`ot-loop`) only ever sees those two types, so adding Codex or Gemini is a new
+//! driver, not a change to the loop.
+//!
+//! [`claude`] holds the Claude Code driver and its full typed model of `--output-format
+//! stream-json`. Every event the CLI might add later is kept: an unrecognised event, content block
+//! or delta parses as [`Open::Unknown`] with its raw JSON, never dropped.
 
-// Placeholder edges: they make the dependency graph real before any code uses it. Delete each
-// line once the crate imports from that dependency for real.
+pub mod child_env;
+pub mod claude;
+mod driver;
+mod open;
+pub mod process;
+pub mod record;
+pub mod replay;
+
+pub use driver::{
+    AgentDriver, AgentEvent, CommandSpec, Decoder, HostEnv, Outcome, PermissionMode, RunRequest,
+    Session, UsageLimit,
+};
+pub use open::Open;
+
+// Placeholder edge: the api crate's run types arrive with the real loop.
 use ot_api as _;

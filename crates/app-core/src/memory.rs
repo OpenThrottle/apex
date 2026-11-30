@@ -1,0 +1,761 @@
+//! An in-memory daemon: realistic fake data for every screen, a simulated plan run that streams
+//! output, and switches to make it unreachable. It implements [`AppClient`], so it is the demo
+//! source for the UIs and the benchmark, and the fake the headless tests run the app against.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use ot_client::TaskStatusChanged;
+use ot_client::domain::{
+    Note, NoteId, OutputChunk, Plan, PlanId, PlanRun, RunId, RunStatus, SearchHit, SearchMode,
+    SearchResults, SearchSource, Task, TaskId, UnixMillis, WorkStatus,
+};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::client::{AppClient, ClientFailure, Connector, FailureKind, Fallible, StatusStream};
+
+/// The simulated run of the demo's benchmark plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Demo {
+    /// Tasks in the benchmark plan.
+    pub tasks: usize,
+    /// Log lines per second while a task runs.
+    pub lines_per_second: u32,
+    pub task_duration: Duration,
+    /// Start the benchmark plan's run as soon as the demo daemon exists.
+    pub autostart: bool,
+    /// Open the benchmark plan's live run screen at startup, instead of the plans list.
+    pub start_on_run: bool,
+}
+
+impl Default for Demo {
+    fn default() -> Self {
+        Self {
+            tasks: 7,
+            lines_per_second: 200,
+            task_duration: Duration::from_secs(3),
+            autostart: false,
+            start_on_run: false,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct State {
+    plans: Vec<Plan>,
+    tasks: Vec<Task>,
+    runs: Vec<PlanRun>,
+    output: Vec<OutputChunk>,
+    notes: Vec<Note>,
+    events: Vec<TaskStatusChanged>,
+    /// Events up to this id were dropped: a cursor below it is too old.
+    compacted_through: i64,
+    next_event: i64,
+    next_output: i64,
+    watchers: Vec<mpsc::UnboundedSender<TaskStatusChanged>>,
+    subscriptions: Vec<Option<i64>>,
+    lexical_reason: Option<String>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    state: Mutex<State>,
+    reachable: AtomicBool,
+    demo: Demo,
+}
+
+/// See the module docs. Cloning shares the same daemon.
+#[derive(Clone, Debug)]
+pub struct MemoryDaemon {
+    inner: Arc<Inner>,
+}
+
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0000_0000 + n)
+}
+
+const BENCH_TITLES: &[&str] = &[
+    "Spike: vertical backend slice on SQLite",
+    "Spike: search on FTS5 + sqlite-vec",
+    "Spike: the live plan-run screen",
+    "Spike: typed agent CLI driver",
+    "Spike review: go/no-go",
+    "Core loop in the daemon",
+    "ot-mcp in Rust with tool parity",
+];
+
+struct SeedPlan {
+    title: &'static str,
+    description: &'static str,
+    status: WorkStatus,
+    category: &'static str,
+    tasks: &'static [(&'static str, WorkStatus)],
+    /// Status, settled reason, pull request.
+    runs: &'static [(RunStatus, Option<&'static str>, Option<i64>)],
+}
+
+const SEEDS: &[SeedPlan] = &[
+    SeedPlan {
+        title: "App screens on macOS and iOS",
+        description: "The plans list, plan detail, live run view, search and settings, shared by both UIs.",
+        status: WorkStatus::InProgress,
+        category: "feature",
+        tasks: &[
+            ("Shared screen models in app-core", WorkStatus::Completed),
+            ("SwiftUI screens", WorkStatus::InProgress),
+            ("Dioxus screens", WorkStatus::Pending),
+            ("Offline cache on the phone", WorkStatus::Pending),
+        ],
+        runs: &[(
+            RunStatus::Failed,
+            Some("clippy failed on crates/app-core"),
+            None,
+        )],
+    },
+    SeedPlan {
+        title: "Search quality pass",
+        description: "Tune the fusion of full-text and vector rankings and the snippet length.",
+        status: WorkStatus::Completed,
+        category: "improvement",
+        tasks: &[
+            ("Measure recall on the v1 corpus", WorkStatus::Completed),
+            ("Cut snippets at sentence boundaries", WorkStatus::Completed),
+        ],
+        runs: &[(RunStatus::Completed, None, Some(42))],
+    },
+    SeedPlan {
+        title: "Import v1 data",
+        description: "Bring plans, tasks and notes over from the v1 Postgres database.",
+        status: WorkStatus::Blocked,
+        category: "migration",
+        tasks: &[
+            ("Map v1 enums to the new statuses", WorkStatus::Completed),
+            ("Import plan output in batches", WorkStatus::Blocked),
+            ("Verify row counts", WorkStatus::Pending),
+        ],
+        runs: &[
+            (RunStatus::Cancelled, None, None),
+            (
+                RunStatus::Stale,
+                Some("the runner stopped heartbeating"),
+                None,
+            ),
+        ],
+    },
+    SeedPlan {
+        title: "Phone pairing",
+        description: "Pair a phone with the daemon over TCP and TLS, with a one-time code.",
+        status: WorkStatus::Backlog,
+        category: "feature",
+        tasks: &[
+            ("Pairing code and certificate pinning", WorkStatus::Backlog),
+            ("Paired devices screen", WorkStatus::Backlog),
+        ],
+        runs: &[],
+    },
+    SeedPlan {
+        title: "Refresh the docs",
+        description: "Rewrite the getting-started guide for the Rust daemon.",
+        status: WorkStatus::Canceled,
+        category: "docs",
+        tasks: &[("Getting started", WorkStatus::Canceled)],
+        runs: &[],
+    },
+];
+
+impl MemoryDaemon {
+    /// A daemon with nothing in it.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                state: Mutex::new(State {
+                    plans: Vec::new(),
+                    tasks: Vec::new(),
+                    runs: Vec::new(),
+                    output: Vec::new(),
+                    notes: Vec::new(),
+                    events: Vec::new(),
+                    compacted_through: 0,
+                    next_event: 1,
+                    next_output: 1,
+                    watchers: Vec::new(),
+                    subscriptions: Vec::new(),
+                    lexical_reason: None,
+                }),
+                reachable: AtomicBool::new(true),
+                demo: Demo::default(),
+            }),
+        }
+    }
+
+    /// A daemon with a benchmark plan and a handful of other plans, runs and notes. Must be
+    /// called on a tokio runtime when `demo.autostart` is set.
+    #[must_use]
+    pub fn new(demo: Demo) -> Self {
+        let mut daemon = Self::empty();
+        if let Some(inner) = Arc::get_mut(&mut daemon.inner) {
+            inner.demo = demo.clone();
+        }
+        daemon.seed(&demo);
+        if demo.autostart {
+            daemon.start_simulated_run(daemon.bench_plan_id());
+        }
+        daemon
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn reach(&self) -> Fallible<()> {
+        if self.inner.reachable.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(ClientFailure::unreachable("the daemon is not reachable"))
+        }
+    }
+
+    /// The plan the demo's simulated run belongs to.
+    #[must_use]
+    pub fn bench_plan_id(&self) -> PlanId {
+        PlanId::from(id(1))
+    }
+
+    fn seed(&self, demo: &Demo) {
+        let now = UnixMillis::now().0;
+        let hour = 3_600_000;
+        let mut state = self.state();
+        let mut n = 100_u128;
+        let mut add = |state: &mut State,
+                       plan_id: PlanId,
+                       title: &str,
+                       description: &str,
+                       status: WorkStatus,
+                       category: &str,
+                       age: i64,
+                       tasks: &[(&str, WorkStatus)],
+                       runs: &[(RunStatus, Option<&str>, Option<i64>)]| {
+            let created = now - age * hour;
+            state.plans.push(Plan {
+                id: plan_id,
+                title: title.to_owned(),
+                description: Some(description.to_owned()),
+                status,
+                author: "matt".to_owned(),
+                category: category.to_owned(),
+                summary: None,
+                created_at: UnixMillis(created),
+                updated_at: UnixMillis(created + hour),
+                completed_at: (status == WorkStatus::Completed)
+                    .then_some(UnixMillis(created + hour)),
+                assignee: Some("matt".to_owned()),
+                run_config: None,
+                job_run_hooks: None,
+                repository_id: None,
+            });
+            for (order, (task_title, task_status)) in tasks.iter().enumerate() {
+                n += 1;
+                state.tasks.push(Task {
+                    id: TaskId::from(id(n)),
+                    plan_id,
+                    title: (*task_title).to_owned(),
+                    description: Some(format!("{task_title}. Done when its checks pass.")),
+                    category: Some(category.to_owned()),
+                    status: *task_status,
+                    summary: None,
+                    sort_order: (order as i64 + 1) * 1000,
+                    created_at: UnixMillis(created),
+                    updated_at: UnixMillis(created),
+                    completed_at: None,
+                    assignee: None,
+                    requirements: vec!["cargo xtask ci passes".to_owned()],
+                    wave: Some(order as i64 / 2 + 1),
+                    parent_task_id: None,
+                    skill_slug: None,
+                });
+            }
+            for (index, (status, reason, pr)) in runs.iter().enumerate() {
+                n += 1;
+                let started = created + (index as i64 + 1) * hour;
+                state.runs.push(PlanRun {
+                    id: RunId::from(id(n)),
+                    plan_id,
+                    driver: "claude".to_owned(),
+                    model: Some("opus".to_owned()),
+                    branch: Some(format!("ot/{}", title.to_lowercase().replace(' ', "-"))),
+                    checkout: None,
+                    checkout_id: None,
+                    status: *status,
+                    attempts: 1,
+                    cancel_requested_at: None,
+                    last_heartbeat_at: None,
+                    created_at: UnixMillis(started),
+                    updated_at: UnixMillis(started + hour / 2),
+                    settled_at: status
+                        .is_settled()
+                        .then_some(UnixMillis(started + hour / 2)),
+                    head_sha: None,
+                    pr_number: *pr,
+                    settled_reason: reason.map(str::to_owned),
+                    job_id: None,
+                });
+            }
+        };
+        let bench_tasks: Vec<(&str, WorkStatus)> = (0..demo.tasks)
+            .map(|k| (BENCH_TITLES[k % BENCH_TITLES.len()], WorkStatus::Pending))
+            .collect();
+        add(
+            &mut state,
+            self.bench_plan_id(),
+            "Rust-native rebuild: spikes",
+            "The spikes that decide the backend, search, agent driver and UI shape.",
+            WorkStatus::Pending,
+            "spike",
+            1,
+            &bench_tasks,
+            &[],
+        );
+        for (index, seed) in SEEDS.iter().enumerate() {
+            add(
+                &mut state,
+                PlanId::from(id(2 + index as u128)),
+                seed.title,
+                seed.description,
+                seed.status,
+                seed.category,
+                3 + 10 * index as i64,
+                seed.tasks,
+                seed.runs,
+            );
+        }
+        state.plans.sort_by_key(|p| std::cmp::Reverse(p.created_at));
+        for (index, text) in [
+            "Pairing: pin the daemon certificate on first connect, ask again if it changes.",
+            "The embedding model loads lazily; search is keyword-only until it has.",
+            "Run output is per plan, not per run: the run screen shows the plan's stream.",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            state.notes.push(Note {
+                id: NoteId::from(id(900 + index as u128)),
+                content: text.to_owned(),
+                author: Some("matt".to_owned()),
+                tags: vec!["design".to_owned()],
+                created_at: UnixMillis(now - (index as i64 + 1) * hour),
+                updated_at: UnixMillis(now - (index as i64 + 1) * hour),
+            });
+        }
+    }
+
+    // ----- switches for demos and tests -----
+
+    /// Make every call fail as unreachable (or work again), and end live event streams when
+    /// turning it off.
+    pub fn set_reachable(&self, reachable: bool) {
+        self.inner.reachable.store(reachable, Ordering::SeqCst);
+        if !reachable {
+            self.state().watchers.clear();
+        }
+    }
+
+    /// Answer searches full-text only, for `reason`; `None` for hybrid.
+    pub fn set_lexical(&self, reason: Option<String>) {
+        self.state().lexical_reason = reason;
+    }
+
+    /// Forget every event so far: a subscriber resuming from before now gets `CursorTooOld`.
+    pub fn compact_events(&self) {
+        let mut state = self.state();
+        state.compacted_through = state.next_event - 1;
+        state.events.clear();
+    }
+
+    /// The `since` of every subscription made so far.
+    #[must_use]
+    pub fn subscriptions(&self) -> Vec<Option<i64>> {
+        self.state().subscriptions.clone()
+    }
+
+    pub fn insert_plan(&self, plan: Plan, tasks: Vec<Task>) {
+        let mut state = self.state();
+        state.plans.push(plan);
+        state.tasks.extend(tasks);
+        state.plans.sort_by_key(|p| std::cmp::Reverse(p.created_at));
+    }
+
+    pub fn add_run(&self, run: PlanRun) {
+        self.state().runs.insert(0, run);
+    }
+
+    /// Move a task to `status` and publish the change.
+    pub fn set_task_status(&self, task_id: TaskId, status: WorkStatus) {
+        let mut state = self.state();
+        Self::move_task(&mut state, task_id, status);
+    }
+
+    fn move_task(state: &mut State, task_id: TaskId, status: WorkStatus) {
+        let Some(task) = state.tasks.iter_mut().find(|t| t.id == task_id) else {
+            return;
+        };
+        task.status = status;
+        let event = TaskStatusChanged {
+            event_id: state.next_event,
+            task_id,
+            plan_id: task.plan_id,
+            status,
+            at: UnixMillis::now(),
+        };
+        state.next_event += 1;
+        state.events.push(event.clone());
+        state.watchers.retain(|w| w.send(event.clone()).is_ok());
+    }
+
+    /// Append one chunk of output to a plan.
+    pub fn append_output(&self, plan_id: PlanId, task_id: Option<TaskId>, content: &str) {
+        let mut state = self.state();
+        Self::push_output(&mut state, plan_id, task_id, content);
+    }
+
+    fn push_output(state: &mut State, plan_id: PlanId, task_id: Option<TaskId>, content: &str) {
+        let chunk = OutputChunk {
+            id: state.next_output,
+            plan_id,
+            task_id,
+            iteration: None,
+            content: content.to_owned(),
+            created_at: UnixMillis::now(),
+        };
+        state.next_output += 1;
+        state.output.push(chunk);
+    }
+
+    /// End a run, as the executor would.
+    pub fn settle_run(&self, run_id: RunId, status: RunStatus, reason: Option<&str>) {
+        let mut state = self.state();
+        Self::settle(&mut state, run_id, status, reason);
+    }
+
+    fn settle(state: &mut State, run_id: RunId, status: RunStatus, reason: Option<&str>) {
+        let now = UnixMillis::now();
+        if let Some(run) = state.runs.iter_mut().find(|r| r.id == run_id)
+            && !run.status.is_settled()
+        {
+            run.status = status;
+            run.settled_at = Some(now);
+            run.updated_at = now;
+            run.settled_reason = reason.map(str::to_owned);
+            let plan_id = run.plan_id;
+            if let Some(plan) = state.plans.iter_mut().find(|p| p.id == plan_id) {
+                plan.status = match status {
+                    RunStatus::Completed => WorkStatus::Completed,
+                    _ => WorkStatus::Blocked,
+                };
+                plan.updated_at = now;
+            }
+        }
+    }
+
+    // ----- the simulated run -----
+
+    fn start_simulated_run(&self, plan_id: PlanId) -> Option<PlanRun> {
+        let now = UnixMillis::now();
+        let (run, tasks) = {
+            let mut state = self.state();
+            let plan = state.plans.iter_mut().find(|p| p.id == plan_id)?;
+            plan.status = WorkStatus::InProgress;
+            let title = plan.title.to_lowercase().replace(' ', "-");
+            let run = PlanRun {
+                id: RunId::new_v7(),
+                plan_id,
+                driver: "stub".to_owned(),
+                model: Some("demo".to_owned()),
+                branch: Some(format!("ot/{title}")),
+                checkout: None,
+                checkout_id: None,
+                status: RunStatus::InProgress,
+                attempts: 1,
+                cancel_requested_at: None,
+                last_heartbeat_at: Some(now),
+                created_at: now,
+                updated_at: now,
+                settled_at: None,
+                head_sha: None,
+                pr_number: None,
+                settled_reason: None,
+                job_id: None,
+            };
+            state.runs.insert(0, run.clone());
+            let mut tasks: Vec<Task> = state
+                .tasks
+                .iter()
+                .filter(|t| t.plan_id == plan_id)
+                .cloned()
+                .collect();
+            tasks.sort_by_key(|t| t.sort_order);
+            (run, tasks)
+        };
+        let daemon = self.clone();
+        let handle = run.clone();
+        tokio::spawn(async move { daemon.simulate(handle, tasks).await });
+        Some(run)
+    }
+
+    async fn simulate(self, run: PlanRun, tasks: Vec<Task>) {
+        let demo = self.inner.demo.clone();
+        let per_batch = (demo.lines_per_second / 50).max(1);
+        let batches = (demo.task_duration.as_millis() / 20).max(1);
+        let mut line = 0_u64;
+        for task in tasks.into_iter().filter(|t| !t.status.is_resolved()) {
+            self.set_task_status(task.id, WorkStatus::InProgress);
+            for _ in 0..batches {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let mut state = self.state();
+                let cancelled = state
+                    .runs
+                    .iter()
+                    .find(|r| r.id == run.id)
+                    .is_some_and(|r| r.cancel_requested_at.is_some());
+                if cancelled {
+                    Self::move_task(&mut state, task.id, WorkStatus::Pending);
+                    Self::settle(&mut state, run.id, RunStatus::Cancelled, None);
+                    return;
+                }
+                for _ in 0..per_batch {
+                    line += 1;
+                    Self::push_output(&mut state, run.plan_id, Some(task.id), &demo_line(line));
+                }
+            }
+            self.set_task_status(task.id, WorkStatus::Completed);
+        }
+        self.settle_run(run.id, RunStatus::Completed, None);
+    }
+}
+
+fn demo_line(n: u64) -> String {
+    const TOOLS: &[&str] = &["Read", "Edit", "Bash", "Grep", "Write"];
+    let tool = TOOLS[usize::try_from(n % 5).unwrap_or(0)];
+    format!(
+        "{n:>6}  {tool:<5} crates/app-core/src/run_screen.rs — ok ({} ms)",
+        n % 97
+    )
+}
+
+fn snippet(text: &str) -> String {
+    text.chars().take(160).collect()
+}
+
+impl AppClient for MemoryDaemon {
+    async fn ping(&self) -> Fallible<()> {
+        self.reach()
+    }
+
+    async fn plan_list(&self) -> Fallible<Vec<Plan>> {
+        self.reach()?;
+        Ok(self.state().plans.clone())
+    }
+
+    async fn plan_get(&self, id: PlanId) -> Fallible<Option<Plan>> {
+        self.reach()?;
+        Ok(self.state().plans.iter().find(|p| p.id == id).cloned())
+    }
+
+    async fn task_list_by_plan(&self, plan_id: PlanId) -> Fallible<Vec<Task>> {
+        self.reach()?;
+        let mut tasks: Vec<Task> = self
+            .state()
+            .tasks
+            .iter()
+            .filter(|t| t.plan_id == plan_id)
+            .cloned()
+            .collect();
+        tasks.sort_by_key(|t| (t.sort_order, t.created_at));
+        Ok(tasks)
+    }
+
+    async fn run_list(&self, plan_id: PlanId) -> Fallible<Vec<PlanRun>> {
+        self.reach()?;
+        let mut runs: Vec<PlanRun> = self
+            .state()
+            .runs
+            .iter()
+            .filter(|r| r.plan_id == plan_id)
+            .cloned()
+            .collect();
+        runs.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+        Ok(runs)
+    }
+
+    async fn run_get(&self, id: RunId) -> Fallible<Option<PlanRun>> {
+        self.reach()?;
+        Ok(self.state().runs.iter().find(|r| r.id == id).cloned())
+    }
+
+    async fn run_start(&self, plan_id: PlanId) -> Fallible<PlanRun> {
+        self.reach()?;
+        {
+            let state = self.state();
+            if !state.plans.iter().any(|p| p.id == plan_id) {
+                return Err(ClientFailure::new(FailureKind::NotFound, "plan not found"));
+            }
+            if state
+                .runs
+                .iter()
+                .any(|r| r.plan_id == plan_id && !r.status.is_settled())
+            {
+                return Err(ClientFailure::new(
+                    FailureKind::Other,
+                    "a run of this plan is already in progress",
+                ));
+            }
+        }
+        self.start_simulated_run(plan_id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "plan not found"))
+    }
+
+    async fn run_request_cancel(&self, id: RunId) -> Fallible<PlanRun> {
+        self.reach()?;
+        let mut state = self.state();
+        let run = state
+            .runs
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "run not found"))?;
+        if !run.status.is_settled() && run.cancel_requested_at.is_none() {
+            run.cancel_requested_at = Some(UnixMillis::now());
+        }
+        Ok(run.clone())
+    }
+
+    async fn output_list(
+        &self,
+        plan_id: PlanId,
+        after: Option<i64>,
+        limit: i64,
+    ) -> Fallible<Vec<OutputChunk>> {
+        self.reach()?;
+        let after = after.unwrap_or(0);
+        Ok(self
+            .state()
+            .output
+            .iter()
+            .filter(|c| c.plan_id == plan_id && c.id > after)
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .cloned()
+            .collect())
+    }
+
+    async fn search_query(&self, query: String) -> Fallible<SearchResults> {
+        self.reach()?;
+        let state = self.state();
+        let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let matches = |text: &str| {
+            let text = text.to_lowercase();
+            !terms.is_empty() && terms.iter().all(|t| text.contains(t))
+        };
+        let mut hits = Vec::new();
+        for plan in &state.plans {
+            let description = plan.description.clone().unwrap_or_default();
+            if matches(&format!("{} {description}", plan.title)) {
+                hits.push((
+                    SearchSource::Plan,
+                    plan.id.to_string(),
+                    Some(plan.id),
+                    None,
+                    plan.title.clone(),
+                    snippet(&description),
+                ));
+            }
+        }
+        for task in &state.tasks {
+            let description = task.description.clone().unwrap_or_default();
+            if matches(&format!("{} {description}", task.title)) {
+                hits.push((
+                    SearchSource::Task,
+                    task.id.to_string(),
+                    Some(task.plan_id),
+                    Some(task.id),
+                    task.title.clone(),
+                    snippet(&description),
+                ));
+            }
+        }
+        for note in &state.notes {
+            if matches(&note.content) {
+                hits.push((
+                    SearchSource::Note,
+                    note.id.to_string(),
+                    None,
+                    None,
+                    snippet(&note.content),
+                    snippet(&note.content),
+                ));
+            }
+        }
+        let hits = hits
+            .into_iter()
+            .enumerate()
+            .map(
+                |(rank, (source, id, plan_id, task_id, title, snippet))| SearchHit {
+                    source,
+                    id,
+                    plan_id,
+                    task_id,
+                    title,
+                    snippet,
+                    score: 1.0 / (60.0 + rank as f64 + 1.0),
+                    similarity: None,
+                    text_rank: Some(rank as u32 + 1),
+                    vector_rank: None,
+                },
+            )
+            .collect();
+        Ok(match &state.lexical_reason {
+            Some(reason) => SearchResults {
+                mode: SearchMode::Lexical,
+                reason: Some(reason.clone()),
+                hits,
+            },
+            None => SearchResults {
+                mode: SearchMode::Hybrid,
+                reason: None,
+                hits,
+            },
+        })
+    }
+
+    async fn subscribe_status(&self, since: Option<i64>) -> Fallible<StatusStream> {
+        self.reach()?;
+        let mut state = self.state();
+        state.subscriptions.push(since);
+        if since.is_some_and(|s| s < state.compacted_through) {
+            return Err(ClientFailure::new(
+                FailureKind::CursorTooOld,
+                "that event cursor is older than the daemon keeps",
+            ));
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        if let Some(since) = since {
+            for event in state.events.iter().filter(|e| e.event_id > since) {
+                let _ = tx.send(event.clone());
+            }
+        }
+        state.watchers.push(tx);
+        Ok(rx)
+    }
+}
+
+impl Connector for MemoryDaemon {
+    type Client = Self;
+
+    async fn connect(&self) -> Fallible<Arc<Self>> {
+        self.reach()?;
+        Ok(Arc::new(self.clone()))
+    }
+}

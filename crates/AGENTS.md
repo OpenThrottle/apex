@@ -7,6 +7,8 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
 - `domain`: plain types and rules. No I/O, no async runtime, no database.
 - `api`: the JSON-RPC method traits (`jsonrpsee`) and wire types. The contract every client shares.
 - `store`: SQLite through compile-checked `sqlx::query!`; migrations in `databases/openthrottle/migrations/`.
+  Builds read the schema from the committed `.sqlx/`; after changing a query or a migration, run
+  `cargo xtask sqlx-prepare`. It also owns the in-process event channel (task status changes).
 - `jobs`: the leased `jobs` table that replaces BullMQ; jobs must survive a crash mid-run.
 - `search`: FTS5 + sqlite-vec hybrid search with local embeddings.
 - `agents`: typed agent CLI drivers; Claude Code first (ADR-20), specified by `fixtures/replays/`.
@@ -17,7 +19,7 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
 
 - `client`: the typed client for the daemon's API.
 - `app-core`: screen models as typed event → state + effects, tested headless. **No UI framework**,
-  even transitively (ADR-08); `check-boundaries` fails if one appears.
+  even transitively (ADR-08); `check-boundaries` fails if one appears. See *Consuming app-core* below.
 - `ui`: views over `app-core`, in whichever framework the UI spike picks.
 - `design-tokens`: tokens as data (TOML), generated into CSS and Swift.
 - `ffi`: UniFFI bindings over `app-core` and `client` for Swift. After changing it, run
@@ -25,3 +27,25 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
 
 A new crate needs a row in `LAYERS` (`xtask/src/boundaries.rs`), a `[workspace.dependencies]` entry,
 `[lints] workspace = true`, and the `ot-` package prefix.
+
+## Consuming app-core
+
+`app-core` is the whole app minus pixels. One `App` model holds navigation (plans list → plan detail →
+live run; search; settings), the connection, the status-event cursor and the offline cache around five
+screen models (`plans`, `detail`, `run_screen`, `search`, `settings`). Each is `update(event) -> effects`
+plus `view() -> flat struct`; the `driver` performs the effects against a `Source` (a real `otd` socket, or
+the in-memory demo daemon with data for every screen) and publishes an `AppView` at most once per 16 ms.
+
+A UI (Dioxus through `ot-ui`, SwiftUI through `ot-ffi`'s `AppHandle`):
+
+1. starts it once (`driver::spawn(source, options, sink)`; Swift `AppHandle.daemon/demo(listener:…)`);
+2. renders each `AppView` the sink receives: `screen` (a `ScreenView` of five screens), `title`, `tab`,
+   `can_go_back`, `connection`. It keeps no state of its own beyond the latest view;
+3. sends `Intent`s (`OpenTab`, `OpenPlan`, `OpenRun`, `Back`, `Refresh`, `SetPlanFilter`, `StartRun`,
+   `CancelRun`, `SetQuery`, `SubmitQuery`) carrying the string ids the views carry.
+
+Buttons follow the view's `can_*` flag and show the sibling `*_disabled_reason`; every view has `stale`
+(cached, or the daemon is unreachable). Do not re-derive any of it in a view. New screen logic goes in
+`app-core` with a headless test (the fake is `memory::MemoryDaemon`, reachable and unreachable on demand);
+a new view field is added to the matching `#[uniffi::remote]` record in `crates/ffi` in the same change,
+then `cargo xtask codegen`.

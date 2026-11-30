@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT count(*) AS \"n!: i64\" FROM tasks\n                       WHERE plan_id = ?1\n                         AND status IN ('BLOCKED', 'IN_PROGRESS', 'PENDING', 'QUEUED')",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "42f1f5f6b481a155f15f15f2a6f8f17aa96bf82e5a28889a077a9420ec5fdf32"
+}

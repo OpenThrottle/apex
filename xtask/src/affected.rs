@@ -26,6 +26,10 @@ const GLOBAL_FILES: &[&str] = &[
 /// Folders whose change can alter how every crate builds or is checked.
 const GLOBAL_DIRS: &[&str] = &[".cargo/", ".github/workflows/"];
 
+/// Folders outside any crate that a crate compiles in: the migrations (`sqlx::migrate!`) and the
+/// offline query data (`sqlx::query!`) belong to `ot-store`, and so to everything that uses it.
+const BORROWED_DIRS: &[(&str, &str)] = &[("databases/", "ot-store"), (".sqlx/", "ot-store")];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Format {
     /// One crate per line.
@@ -113,6 +117,12 @@ pub(crate) fn affected(
         .filter_map(|file| owner(crates, file))
         .map(|krate| krate.name.clone())
         .collect();
+    affected.extend(files.iter().filter_map(|file| {
+        BORROWED_DIRS
+            .iter()
+            .find(|(dir, _)| file.starts_with(dir))
+            .map(|(_, krate)| (*krate).to_owned())
+    }));
     let mut stack: Vec<String> = affected.iter().cloned().collect();
     while let Some(next) = stack.pop() {
         for dependent in dependents.get(&next).into_iter().flatten() {
@@ -183,6 +193,17 @@ mod tests {
         affected(&crates(), &dependents(), &files)
             .into_iter()
             .collect()
+    }
+
+    #[test]
+    fn a_migration_belongs_to_the_store() {
+        let crates = [Crate {
+            name: "ot-store".into(),
+            dir: "crates/store".into(),
+        }];
+        let files = ["databases/openthrottle/migrations/0003_x.sql".to_owned()];
+        let affected = affected(&crates, &BTreeMap::new(), &files);
+        assert_eq!(affected.into_iter().collect::<Vec<_>>(), ["ot-store"]);
     }
 
     #[test]

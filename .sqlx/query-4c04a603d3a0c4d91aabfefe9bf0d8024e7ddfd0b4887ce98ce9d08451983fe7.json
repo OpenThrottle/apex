@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT skill_slug, source FROM run_skills WHERE run_id = ?1 ORDER BY skill_slug",
+  "describe": {
+    "columns": [
+      {
+        "name": "skill_slug",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_skills",
+            "name": "skill_slug"
+          }
+        }
+      },
+      {
+        "name": "source",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_skills",
+            "name": "source"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "4c04a603d3a0c4d91aabfefe9bf0d8024e7ddfd0b4887ce98ce9d08451983fe7"
+}

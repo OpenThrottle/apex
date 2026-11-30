@@ -105,6 +105,9 @@ jobs:
       - name: UniFFI bindings drift
         if: contains(format('{0} ', steps.affected.outputs.args), '-p ot-ffi ')
         run: cargo xtask codegen --check
+      - name: sqlx query data drift
+        if: contains(format('{0} ', steps.affected.outputs.args), '-p ot-store ') || contains(format('{0} ', steps.affected.outputs.args), '-p ot-jobs ')
+        run: cargo xtask sqlx-prepare --check
       - name: Boundaries
         run: cargo xtask check-boundaries
       - name: Agent config drift

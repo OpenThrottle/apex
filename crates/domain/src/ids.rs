@@ -1,0 +1,122 @@
+//! Typed ids. Stored as TEXT UUIDs (ADR-17): v1's ids are kept on import, new rows get UUIDv7.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// An id string that is not a UUID.
+#[derive(Debug, thiserror::Error)]
+#[error("not a UUID: {0:?}")]
+pub struct IdParseError(String);
+
+macro_rules! id_type {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(Uuid);
+
+        impl $name {
+            /// A new, time-ordered id (UUIDv7).
+            #[must_use]
+            pub fn new_v7() -> Self {
+                Self(Uuid::now_v7())
+            }
+
+            /// The underlying UUID.
+            #[must_use]
+            pub const fn as_uuid(&self) -> Uuid {
+                self.0
+            }
+        }
+
+        impl From<Uuid> for $name {
+            fn from(uuid: Uuid) -> Self {
+                Self(uuid)
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = IdParseError;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                Uuid::parse_str(s).map(Self).map_err(|_| IdParseError(s.to_owned()))
+            }
+        }
+
+        /// Hyphenated lower-case, the form stored in SQLite.
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.as_hyphenated().fmt(f)
+            }
+        }
+    };
+}
+
+id_type!(
+    /// A plan's id.
+    PlanId
+);
+id_type!(
+    /// A task's id.
+    TaskId
+);
+id_type!(
+    /// A plan run's id: a row of `plan_runs`.
+    RunId
+);
+id_type!(
+    /// A row of the `jobs` table: the queued work that executes a daemon-driven run.
+    JobId
+);
+id_type!(
+    /// A work session's id.
+    SessionId
+);
+id_type!(
+    /// A plan message's id.
+    MessageId
+);
+id_type!(
+    /// A note's id.
+    NoteId
+);
+id_type!(
+    /// A registered repository's id.
+    RepositoryId
+);
+id_type!(
+    /// A registered checkout's id.
+    CheckoutId
+);
+id_type!(
+    /// A work-ledger artifact's id.
+    ArtifactId
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_ids_are_v7_and_round_trip_as_text() -> Result<(), IdParseError> {
+        let id = PlanId::new_v7();
+        assert_eq!(id.as_uuid().get_version_num(), 7);
+        assert_eq!(id.to_string().parse::<PlanId>()?, id);
+        Ok(())
+    }
+
+    #[test]
+    fn v1_ids_are_kept() -> Result<(), IdParseError> {
+        let v1 = "9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8";
+        assert_eq!(v1.parse::<TaskId>()?.to_string(), v1);
+        Ok(())
+    }
+
+    #[test]
+    fn junk_is_rejected() {
+        assert!("not-a-uuid".parse::<TaskId>().is_err());
+    }
+}

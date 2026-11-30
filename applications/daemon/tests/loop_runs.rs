@@ -1,0 +1,1063 @@
+//! The OT Loop through a real `otd`: a plan run with the `claude` driver, whose `claude` is a
+//! fake (`OT_CLAUDE_BIN`): a shell script that edits the worktree the way a task asks, may run the
+//! hook the run registered, and prints a recorded Claude stream from `fixtures/replays/claude`.
+//! The forge is always the fake one (`--forge fake`), and every repository is a scratch one in a
+//! temporary folder.
+
+mod common;
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, ensure};
+use common::{Daemon, Timing};
+use ot_agents::replay::Recording;
+use ot_client::domain::{
+    ArtifactKind, CheckoutKind, NewCheckout, NewPlan, NewRepository, NewTask, OutputChunk, Plan,
+    PlanRun, Repository, RunId, RunStatus, Task, WorkStatus, parse_commit_footers,
+};
+use ot_client::{Client, OtApiClient};
+use serde_json::{Value, json};
+
+const FAST: Timing = Timing {
+    lease_ms: 5_000,
+    stub_step_ms: 20,
+};
+
+/// A scratch world: a repository, the fake agent's folder, and a worktrees root.
+struct Scratch {
+    _dir: tempfile::TempDir,
+    repo: PathBuf,
+    fake: PathBuf,
+    worktrees: PathBuf,
+    data: PathBuf,
+}
+
+fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    ensure!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The `ot` binary beside `otd` (the cli package's own test makes `cargo test` build it); built
+/// here if it is missing.
+fn ot_bin() -> anyhow::Result<PathBuf> {
+    let ot = Path::new(env!("CARGO_BIN_EXE_otd")).with_file_name("ot");
+    if !ot.is_file() {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let status = Command::new(cargo)
+            .args(["build", "-q", "-p", "ot", "--bin", "ot"])
+            .current_dir(workspace_root())
+            .status()?;
+        ensure!(status.success(), "building ot failed");
+    }
+    Ok(ot)
+}
+
+impl Scratch {
+    /// A repository on `main` with one commit, and the fixture outputs the fake agent prints.
+    fn new() -> anyhow::Result<Self> {
+        let dir = tempfile::tempdir()?;
+        // Canonical, so the paths git prints and the ones the daemon records agree on macOS.
+        let root = dir.path().canonicalize()?;
+        let repo = root.join("repo");
+        let fake = root.join("fake");
+        let worktrees = root.join("worktrees");
+        let data = root.join("data");
+        for folder in [&repo, &fake, &data] {
+            std::fs::create_dir_all(folder)?;
+        }
+        git(&repo, &["init", "-q", "-b", "main"])?;
+        for (key, value) in [
+            ("user.name", "Loop Test"),
+            ("user.email", "loop@example.com"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&repo, &["config", key, value])?;
+        }
+        std::fs::write(repo.join("README.md"), "scratch\n")?;
+        git(&repo, &["add", "README.md"])?;
+        git(&repo, &["commit", "-q", "-m", "chore: start"])?;
+        let replays = workspace_root().join("fixtures/replays/claude");
+        for (name, scenario) in [
+            ("success", "simple-turn"),
+            ("tools", "tool-use"),
+            ("error", "error"),
+        ] {
+            let recording = Recording::load(&replays.join(format!("{scenario}.ndjson")))?;
+            std::fs::write(
+                fake.join(format!("{name}.out")),
+                recording.stdout.join("\n") + "\n",
+            )?;
+        }
+        Ok(Self {
+            _dir: dir,
+            repo,
+            fake,
+            worktrees,
+            data,
+        })
+    }
+
+    /// Write the fake `claude`: `body` runs in the worktree with `$prompt` (the last argument)
+    /// and `$FAKE` (the fake's folder) set. Every call appends `$OT_TASK_ID` to `$FAKE/calls`.
+    fn fake_claude(&self, body: &str) -> anyhow::Result<PathBuf> {
+        let script = self.fake.join("claude");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nset -e\nFAKE='{}'\nfor prompt; do :; done\n\
+                 echo \"$OT_TASK_ID\" >> \"$FAKE/calls\"\n{body}\n",
+                self.fake.display()
+            ),
+        )?;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        Ok(script)
+    }
+
+    /// `otd` on the scratch data folder with the fake forge; `claude` is the agent CLI it runs
+    /// (`None`: the real one on PATH).
+    async fn daemon_with(&self, claude: Option<&Path>) -> anyhow::Result<Daemon> {
+        self.daemon_env(claude, &[]).await
+    }
+
+    /// [`Scratch::daemon_with`] plus extra variables in `otd`'s own environment.
+    async fn daemon_env(
+        &self,
+        claude: Option<&Path>,
+        extra: &[(&str, &Path)],
+    ) -> anyhow::Result<Daemon> {
+        let ot = ot_bin()?;
+        let mut env: Vec<(&str, &Path)> = extra.to_vec();
+        env.extend(claude.map(|claude| ("OT_CLAUDE_BIN", claude)));
+        let forge_log = self.data.join("prs.jsonl");
+        Daemon::start_with_env(
+            &self.data,
+            FAST,
+            &[
+                "--forge",
+                "fake",
+                "--forge-log",
+                &forge_log.to_string_lossy(),
+                "--worktrees",
+                &self.worktrees.to_string_lossy(),
+                "--ot-bin",
+                &ot.to_string_lossy(),
+            ],
+            &env,
+        )
+        .await
+    }
+
+    async fn daemon(&self, claude: &Path) -> anyhow::Result<Daemon> {
+        self.daemon_with(Some(claude)).await
+    }
+
+    fn calls(&self) -> anyhow::Result<Vec<String>> {
+        Ok(std::fs::read_to_string(self.fake.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// The `(task id, model)` pairs the fake claude saw in `--model`, in call order.
+    fn models(&self) -> anyhow::Result<Vec<(String, String)>> {
+        Ok(std::fs::read_to_string(self.fake.join("models"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .map(|(task, model)| (task.to_owned(), model.to_owned()))
+            .collect())
+    }
+
+    fn pull_requests(&self) -> anyhow::Result<Vec<Value>> {
+        let Ok(text) = std::fs::read_to_string(self.data.join("prs.jsonl")) else {
+            return Ok(Vec::new());
+        };
+        text.lines()
+            .map(|line| Ok(serde_json::from_str(line)?))
+            .collect()
+    }
+}
+
+async fn register(client: &Client, repo: &Path) -> anyhow::Result<Repository> {
+    let repository = client
+        .repository_register(NewRepository {
+            name: "app".to_owned(),
+            default_branch: Some("main".to_owned()),
+            ..NewRepository::default()
+        })
+        .await?;
+    client
+        .checkout_register(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Primary,
+            path: repo.to_string_lossy().into_owned(),
+            branch: Some("main".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+        })
+        .await?;
+    Ok(repository)
+}
+
+async fn loop_plan(
+    client: &Client,
+    repository: &Repository,
+    titles: &[&str],
+    run_config: Option<Value>,
+) -> anyhow::Result<(Plan, Vec<Task>)> {
+    let plan = client
+        .plan_create(NewPlan {
+            title: "Greet the world".to_owned(),
+            description: Some("Leave greetings in files.".to_owned()),
+            author: "visormatt".to_owned(),
+            category: "implementation".to_owned(),
+            repository_id: Some(repository.id.to_string()),
+            run_config,
+            ..NewPlan::default()
+        })
+        .await?;
+    let mut tasks = Vec::new();
+    for title in titles {
+        let mut task = NewTask::new(plan.id, *title);
+        task.category = Some("implementation".to_owned());
+        task.requirements = vec![format!("{title} is done")];
+        tasks.push(client.task_create(task).await?);
+    }
+    Ok((plan, tasks))
+}
+
+async fn add_task(
+    client: &Client,
+    plan: &Plan,
+    title: &str,
+    category: &str,
+) -> anyhow::Result<Task> {
+    let mut task = NewTask::new(plan.id, title);
+    task.category = Some(category.to_owned());
+    Ok(client.task_create(task).await?)
+}
+
+async fn start_with(client: &Client, plan: &Plan, model: Option<&str>) -> anyhow::Result<PlanRun> {
+    Ok(client
+        .run_start(
+            plan.id,
+            model.map(str::to_owned),
+            None,
+            Some("claude".to_owned()),
+        )
+        .await?)
+}
+
+async fn start(client: &Client, plan: &Plan) -> anyhow::Result<PlanRun> {
+    Ok(client
+        .run_start(
+            plan.id,
+            Some("sonnet".to_owned()),
+            None,
+            Some("claude".to_owned()),
+        )
+        .await?)
+}
+
+async fn wait_until_settled(client: &Client, id: RunId) -> anyhow::Result<PlanRun> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let run = client.run_get(id).await?.context("run gone")?;
+        if run.status.is_settled() {
+            return Ok(run);
+        }
+        ensure!(Instant::now() < deadline, "run did not settle: {run:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn output(client: &Client, plan: &Plan) -> anyhow::Result<Vec<OutputChunk>> {
+    Ok(client.output_list(plan.id, None, None, Some(5000)).await?)
+}
+
+fn has_line(chunks: &[OutputChunk], task: Option<&Task>, needle: &str) -> bool {
+    chunks
+        .iter()
+        .any(|c| c.content.contains(needle) && task.is_none_or(|t| c.task_id == Some(t.id)))
+}
+
+/// The worktree's state: anything uncommitted besides the runner's own settings file.
+fn uncommitted(worktree: &Path) -> anyhow::Result<String> {
+    let status = git(
+        worktree,
+        &["status", "--porcelain", "--untracked-files=all"],
+    )?;
+    Ok(status
+        .lines()
+        .filter(|line| !line.ends_with(".claude/settings.local.json"))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[tokio::test]
+async fn a_two_task_plan_runs_to_one_squashed_commit_and_a_pull_request() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(
+        r#"case "$prompt" in
+  *"Create beta.txt"*) printf 'beta\n' > beta.txt; cat "$FAKE/tools.out" ;;
+  *"Create alpha.txt"*) printf 'alpha\n' > alpha.txt; cat "$FAKE/success.out" ;;
+  *) echo "unexpected prompt" >&2; exit 3 ;;
+esac"#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, tasks) = loop_plan(
+        &client,
+        &repository,
+        &["Create alpha.txt", "Create beta.txt"],
+        Some(json!({"run": {"validationCommands": ["test -f alpha.txt"]}})),
+    )
+    .await?;
+
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    let chunks = output(&client, &plan).await?;
+    let dump = || {
+        chunks
+            .iter()
+            .map(|c| c.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}\n{}", dump());
+    assert_eq!(run.pr_number, Some(1));
+    assert_eq!(run.attempts, 1);
+    assert_eq!(
+        scratch.calls()?,
+        [tasks[0].id.to_string(), tasks[1].id.to_string()]
+    );
+
+    // The worktree: created under the root, registered, on a branch named for the plan.
+    let worktree = PathBuf::from(run.checkout.clone().context("no checkout")?);
+    assert!(worktree.starts_with(&scratch.worktrees), "{worktree:?}");
+    assert!(run.checkout_id.is_some(), "registered as a checkout");
+    let branch = git(&worktree, &["symbolic-ref", "--short", "HEAD"])?;
+    assert!(branch.starts_with("ot/greet-the-world-"), "{branch}");
+    assert!(
+        worktree.join(".claude/settings.local.json").is_file(),
+        "hooks registered"
+    );
+
+    // Two task commits, each with its footers, squashed into one carrying them all.
+    let head = run.head_sha.clone().context("no head")?;
+    assert_eq!(git(&worktree, &["rev-parse", "HEAD"])?, head);
+    assert_eq!(
+        git(
+            &scratch.repo,
+            &["rev-list", "--count", &format!("main..{branch}")]
+        )?,
+        "1"
+    );
+    let message = git(&worktree, &["log", "-1", "--format=%B"])?;
+    assert!(message.starts_with("feat: greet the world"), "{message}");
+    let footers = parse_commit_footers(&message);
+    assert_eq!(footers.plan_ids, [plan.id]);
+    assert_eq!(footers.task_ids, [tasks[0].id, tasks[1].id]);
+    let committed: Vec<&str> = chunks
+        .iter()
+        .filter_map(|c| c.content.strip_prefix("[loop] committed "))
+        .collect();
+    assert_eq!(committed.len(), 2, "{}", dump());
+    for (sha, task) in committed.iter().zip(&tasks) {
+        let body = git(&worktree, &["log", "-1", "--format=%B", sha])?;
+        assert_eq!(parse_commit_footers(&body).task_ids, [task.id], "{body}");
+        assert_eq!(parse_commit_footers(&body).plan_ids, [plan.id], "{body}");
+    }
+    assert_eq!(git(&worktree, &["show", "HEAD:alpha.txt"])?, "alpha");
+    assert_eq!(git(&worktree, &["show", "HEAD:beta.txt"])?, "beta");
+    assert_eq!(uncommitted(&worktree)?, "");
+
+    // The fake forge opened one draft PR for the branch, against main.
+    let prs = scratch.pull_requests()?;
+    assert_eq!(prs.len(), 1, "{prs:?}");
+    assert_eq!(prs[0]["number"], 1);
+    assert_eq!(prs[0]["branch"], branch.as_str());
+    assert_eq!(prs[0]["base"], "main");
+    assert_eq!(prs[0]["headSha"], head.as_str());
+
+    // Tasks, plan, sessions, ledger.
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert!(
+        after.iter().all(|t| t.status == WorkStatus::Completed),
+        "{after:?}"
+    );
+    assert_eq!(
+        after[0].summary.as_deref(),
+        Some("pong"),
+        "the agent's final answer"
+    );
+    assert_eq!(
+        client.plan_get(plan.id).await?.map(|p| p.status),
+        Some(WorkStatus::Completed)
+    );
+    let sessions = client.session_list(plan.id).await?;
+    assert_eq!(sessions.len(), 2);
+    assert!(
+        sessions
+            .iter()
+            .all(|s| s.model.as_deref() == Some("sonnet"))
+    );
+    let ledger = client.ledger_list(plan.id).await?;
+    assert!(
+        ledger.iter().any(|a| a.kind == ArtifactKind::GitCommit
+            && a.sha.as_deref() == Some(head.as_str())
+            && a.run_id == Some(run.id)),
+        "{ledger:?}"
+    );
+    assert!(
+        ledger
+            .iter()
+            .any(|a| a.kind == ArtifactKind::PullRequest && a.pr_number == Some(1)),
+        "{ledger:?}"
+    );
+
+    // Live output, tagged with the task: streamed text, a tool call, validation.
+    assert!(has_line(&chunks, Some(&tasks[0]), "pong"), "{}", dump());
+    assert!(has_line(&chunks, Some(&tasks[1]), "[tool] "), "{}", dump());
+    assert!(
+        has_line(&chunks, Some(&tasks[0]), "[validate] test -f alpha.txt"),
+        "{}",
+        dump()
+    );
+    assert!(
+        has_line(&chunks, None, "[loop] opened pull request #1"),
+        "{}",
+        dump()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_error_blocks_the_task_stashes_its_work_and_fails_the_run() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude =
+        scratch.fake_claude(r#"printf 'half done\n' > half.txt; cat "$FAKE/error.out"; exit 1"#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, tasks) =
+        loop_plan(&client, &repository, &["Explode", "Never reached"], None).await?;
+
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.clone().unwrap_or_default();
+    assert!(reason.contains("blocked"), "{reason}");
+    assert_eq!((run.head_sha.as_deref(), run.pr_number), (None, None));
+
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert_eq!(after[0].status, WorkStatus::Blocked);
+    let summary = after[0].summary.clone().unwrap_or_default();
+    assert!(summary.contains("the agent failed"), "{summary}");
+    assert!(
+        summary.contains(&format!("ot-loop {}", tasks[0].id)),
+        "{summary}"
+    );
+    assert_eq!(after[1].status, WorkStatus::Pending, "the run stopped");
+    assert_eq!(scratch.calls()?.len(), 1);
+    assert_eq!(
+        client.plan_get(plan.id).await?.map(|p| p.status),
+        Some(WorkStatus::Blocked)
+    );
+
+    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    assert_eq!(uncommitted(&worktree)?, "", "no work left behind");
+    let stashes = git(&worktree, &["stash", "list"])?;
+    assert!(
+        stashes.contains(&format!("ot-loop {}", tasks[0].id)),
+        "{stashes}"
+    );
+    assert_eq!(
+        git(&worktree, &["show", "stash@{0}^3:half.txt"])?,
+        "half done",
+        "the stash holds the untracked work"
+    );
+    assert_eq!(
+        git(&scratch.repo, &["rev-list", "--count", "main..HEAD"])?,
+        "0"
+    );
+    assert!(scratch.pull_requests()?.is_empty(), "no pull request");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancel_request_stops_the_run_at_the_next_task_boundary() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(
+        r#"printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt"; cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    // The agent turn is instant and validation takes a while, so the request lands between turns
+    // (a cancel during a turn kills the agent instead; see the mid-turn test).
+    let (plan, tasks) = loop_plan(
+        &client,
+        &repository,
+        &["First", "Second"],
+        Some(json!({"run": {"validationCommands": [format!(
+            "touch '{}'; sleep 2",
+            scratch.fake.join("validating").display()
+        )]}})),
+    )
+    .await?;
+    let run = start(&client, &plan).await?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !scratch.fake.join("validating").is_file() {
+        ensure!(Instant::now() < deadline, "validation never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    client.run_request_cancel(run.id).await?;
+
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Cancelled, "{run:?}");
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert_eq!(
+        (after[0].status, after[1].status),
+        (WorkStatus::Completed, WorkStatus::Pending),
+        "the task in hand finished; the next never started"
+    );
+    assert_eq!(scratch.calls()?, [tasks[0].id.to_string()]);
+    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    let message = git(&worktree, &["log", "-1", "--format=%B"])?;
+    assert_eq!(parse_commit_footers(&message).task_ids, [tasks[0].id]);
+    assert!(scratch.pull_requests()?.is_empty(), "no pull request");
+    assert!(has_line(
+        &output(&client, &plan).await?,
+        None,
+        "cancel requested"
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_killed_mid_task_resumes_at_that_task_without_redoing_the_one_before()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    // The second task's first attempt leaves partial work and hangs (the daemon is killed under
+    // it); its second attempt finishes.
+    let claude = scratch.fake_claude(
+        r##"case "$prompt" in
+  *"# Task
+Second"*)
+    if [ ! -f "$FAKE/hung" ]; then
+      touch "$FAKE/hung"; printf 'partial\n' > partial.txt; echo $$ > "$FAKE/pid"; exec sleep 30
+    fi
+    printf 'second\n' > second.txt; cat "$FAKE/success.out" ;;
+  *) printf 'first\n' > first.txt; cat "$FAKE/success.out" ;;
+esac"##,
+    )?;
+    let first_daemon = scratch.daemon(&claude).await?;
+    let client = first_daemon.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, tasks) = loop_plan(&client, &repository, &["First", "Second"], None).await?;
+    let run = start(&client, &plan).await?;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !scratch.fake.join("pid").is_file() {
+        ensure!(Instant::now() < deadline, "the second task never started");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let first_done = client.task_get(tasks[0].id).await?.context("task gone")?;
+    assert_eq!(first_done.status, WorkStatus::Completed);
+    drop(client);
+    first_daemon.kill9().await?;
+    // `kill -9` runs no cleanup, so the hung agent outlives the daemon; reap it.
+    let pid = std::fs::read_to_string(scratch.fake.join("pid"))?;
+    let _ = Command::new("kill").args(["-9", pid.trim()]).status();
+
+    let second_daemon = scratch.daemon(&claude).await?;
+    let client = second_daemon.unix().await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(run.attempts, 2);
+    assert_eq!(
+        scratch.calls()?,
+        [
+            tasks[0].id.to_string(),
+            tasks[1].id.to_string(),
+            tasks[1].id.to_string()
+        ],
+        "the first task ran once; the interrupted one again"
+    );
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert!(
+        after.iter().all(|t| t.status == WorkStatus::Completed),
+        "{after:?}"
+    );
+    assert_eq!(after[0].completed_at, first_done.completed_at, "not redone");
+
+    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    let message = git(&worktree, &["log", "-1", "--format=%B"])?;
+    assert_eq!(
+        parse_commit_footers(&message).task_ids,
+        [tasks[0].id, tasks[1].id]
+    );
+    let files = git(&worktree, &["ls-tree", "--name-only", "HEAD"])?;
+    assert!(
+        files.contains("first.txt") && files.contains("second.txt"),
+        "{files}"
+    );
+    assert!(
+        !files.contains("partial.txt"),
+        "the interrupted attempt is not shipped: {files}"
+    );
+    let stashes = git(&worktree, &["stash", "list"])?;
+    assert!(
+        stashes.contains(&format!("ot-loop {} interrupted attempt", tasks[1].id)),
+        "{stashes}"
+    );
+    assert_eq!(scratch.pull_requests()?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_hook_registered_in_the_worktree_reports_back_to_the_daemon() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    // Run the session-start command exactly as the run registered it, the way Claude would: from
+    // the worktree's settings, through a shell, with the agent's environment and a JSON payload.
+    let claude = scratch.fake_claude(
+        r#"cmd=$(sed -n 's/.*"command": "\(.*hook session-start\)".*/\1/p' .claude/settings.local.json)
+[ -n "$cmd" ] || { echo "no session-start hook registered" >&2; exit 4; }
+printf '{"session_id":"fake-session","hook_event_name":"SessionStart"}' | sh -c "$cmd"
+printf 'hi\n' > hello.txt
+cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, tasks) = loop_plan(&client, &repository, &["Say hi"], None).await?;
+
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let chunks = output(&client, &plan).await?;
+    assert!(
+        has_line(
+            &chunks,
+            Some(&tasks[0]),
+            "[hook] session-start session=fake-session"
+        ),
+        "{chunks:#?}"
+    );
+
+    // The method itself: a run that does not exist is refused.
+    let ghost = client
+        .run_hook_event(RunId::new_v7(), "stop".to_owned(), None)
+        .await;
+    assert!(
+        common::is_code(&ghost, ot_client::codes::NOT_FOUND),
+        "{ghost:?}"
+    );
+    Ok(())
+}
+
+/// Records `--model` and `--resume`/`--session-id` for each call, for the routing and retry tests.
+const RECORD_ARGS: &str = r#"prev=""
+for a in "$@"; do
+  [ "$prev" = "--model" ] && echo "$OT_TASK_ID $a" >> "$FAKE/models"
+  case "$a" in --resume|--session-id) echo "$a" >> "$FAKE/session-flags" ;; esac
+  prev="$a"
+done"#;
+
+#[tokio::test]
+async fn the_agent_and_validation_get_an_allowlisted_environment() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch
+        .fake_claude(r#"env > "$FAKE/env"; printf 'x\n' > x.txt; cat "$FAKE/success.out""#)?;
+    let validated = scratch.fake.join("validate.env");
+    let otd = scratch
+        .daemon_env(
+            Some(&claude),
+            &[
+                ("OPENTHROTTLE_MCP_AUTH_TOKEN", Path::new("planted-token")),
+                ("CLAUDE_CODE_FOO", Path::new("planted-parent-session")),
+                ("SOME_SERVICE_API_KEY", Path::new("planted-key")),
+            ],
+        )
+        .await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, tasks) = loop_plan(
+        &client,
+        &repository,
+        &["Make x"],
+        Some(json!({"run": {"validationCommands": [format!("[ -f '{0}' ] || env > '{0}'", validated.display())]}})),
+    )
+    .await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+
+    for (what, file) in [
+        ("agent", scratch.fake.join("env")),
+        ("validation", validated),
+    ] {
+        let env = std::fs::read_to_string(&file).with_context(|| what.to_owned())?;
+        for secret in [
+            "OPENTHROTTLE_MCP_AUTH_TOKEN",
+            "CLAUDE_CODE_FOO",
+            "SOME_SERVICE_API_KEY",
+            "planted-",
+        ] {
+            assert!(!env.contains(secret), "{what} saw {secret}:\n{env}");
+        }
+        for wanted in [
+            format!("OT_RUN_ID={}", run.id),
+            format!("OT_PLAN_ID={}", plan.id),
+            format!("OT_TASK_ID={}", tasks[0].id),
+            "OTD_SOCKET=".to_owned(),
+            "PATH=".to_owned(),
+        ] {
+            assert!(
+                env.lines().any(|line| line.starts_with(&wanted)),
+                "{what} is missing {wanted}:\n{env}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancel_request_kills_the_agent_mid_turn_and_stashes_the_task() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch
+        .fake_claude(r#"printf 'partial\n' > partial.txt; touch "$FAKE/started"; exec sleep 60"#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, tasks) = loop_plan(&client, &repository, &["Hang", "Later"], None).await?;
+    let run = start(&client, &plan).await?;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !scratch.fake.join("started").is_file() {
+        ensure!(Instant::now() < deadline, "the agent never started");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let requested = Instant::now();
+    client.run_request_cancel(run.id).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert!(
+        requested.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        requested.elapsed()
+    );
+    assert_eq!(run.status, RunStatus::Cancelled, "{run:?}");
+
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert_eq!(
+        (after[0].status, after[1].status),
+        (WorkStatus::Pending, WorkStatus::Pending)
+    );
+    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    assert_eq!(uncommitted(&worktree)?, "", "no work left behind");
+    let stashes = git(&worktree, &["stash", "list"])?;
+    assert!(
+        stashes.contains(&format!("ot-loop {} cancelled", tasks[0].id)),
+        "{stashes}"
+    );
+    assert_eq!(
+        git(&worktree, &["show", "stash@{0}^3:partial.txt"])?,
+        "partial"
+    );
+    assert_eq!(scratch.calls()?.len(), 1, "the next task never started");
+    assert!(scratch.pull_requests()?.is_empty(), "no pull request");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_is_routed_by_its_category_unless_a_model_is_pinned() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(&format!(
+        r#"{RECORD_ARGS}
+printf 'x\n' > "file-$OT_TASK_ID.txt"; cat "$FAKE/success.out""#
+    ))?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let session_model = async |plan: &Plan, task: &Task| -> anyhow::Result<Option<String>> {
+        Ok(client
+            .session_list(plan.id)
+            .await?
+            .into_iter()
+            .find(|s| s.task_id == task.id)
+            .and_then(|s| s.model))
+    };
+
+    // Nothing pinned: the category decides.
+    let (plan, _) = loop_plan(&client, &repository, &[], None).await?;
+    let spike = add_task(&client, &plan, "Explore", "spike").await?;
+    let chore = add_task(&client, &plan, "Tidy", "chore").await?;
+    let run = start_with(&client, &plan, None).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(
+        scratch.models()?,
+        [
+            (spike.id.to_string(), "opus".to_owned()),
+            (chore.id.to_string(), "sonnet".to_owned())
+        ]
+    );
+    assert_eq!(
+        session_model(&plan, &spike).await?.as_deref(),
+        Some("claude-opus-5-5")
+    );
+    assert_eq!(
+        session_model(&plan, &chore).await?.as_deref(),
+        Some("claude-sonnet-5-5")
+    );
+
+    // The run's own model beats routing.
+    let (plan, _) = loop_plan(&client, &repository, &[], None).await?;
+    let chore = add_task(&client, &plan, "Tidy again", "chore").await?;
+    let run = start_with(&client, &plan, Some("opus")).await?;
+    wait_until_settled(&client, run.id).await?;
+    assert_eq!(
+        scratch.models()?.last(),
+        Some(&(chore.id.to_string(), "opus".to_owned()))
+    );
+    assert_eq!(session_model(&plan, &chore).await?.as_deref(), Some("opus"));
+
+    // A model pinned in the plan's run config beats both.
+    let (plan, _) = loop_plan(
+        &client,
+        &repository,
+        &[],
+        Some(json!({"run": {"model": "sonnet"}})),
+    )
+    .await?;
+    let spike = add_task(&client, &plan, "Explore again", "spike").await?;
+    let run = start_with(&client, &plan, Some("opus")).await?;
+    wait_until_settled(&client, run.id).await?;
+    assert_eq!(
+        scratch.models()?.last(),
+        Some(&(spike.id.to_string(), "sonnet".to_owned()))
+    );
+    assert_eq!(
+        session_model(&plan, &spike).await?.as_deref(),
+        Some("sonnet")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn red_validation_gets_one_fix_turn_in_the_same_session() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(&format!(
+        r##"{RECORD_ARGS}
+case "$prompt" in
+  *"validation failed. Fix what"*)
+    printf '%s' "$prompt" > "$FAKE/fix-prompt"; printf 'ok\n' > fixed.txt ;;
+  *) printf 'a\n' > a.txt ;;
+esac
+cat "$FAKE/success.out""##
+    ))?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, tasks) = loop_plan(
+        &client,
+        &repository,
+        &["Needs a fix"],
+        Some(json!({"run": {"validationCommands": ["echo boom-marker >&2; test -f fixed.txt"]}})),
+    )
+    .await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(
+        scratch.calls()?,
+        [tasks[0].id.to_string(), tasks[0].id.to_string()]
+    );
+    let prompt = std::fs::read_to_string(scratch.fake.join("fix-prompt"))?;
+    assert!(
+        prompt.contains("boom-marker") && prompt.contains("exited 1"),
+        "{prompt}"
+    );
+    let flags = std::fs::read_to_string(scratch.fake.join("session-flags"))?;
+    assert_eq!(
+        flags.lines().collect::<Vec<_>>(),
+        ["--session-id", "--resume"],
+        "the fix turn resumes the first"
+    );
+    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    let files = git(&worktree, &["ls-tree", "--name-only", "HEAD"])?;
+    assert!(files.contains("fixed.txt"), "{files}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn validation_that_stays_red_after_the_fix_turn_blocks_the_task() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(r#"printf 'a\n' > a.txt; cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, tasks) = loop_plan(
+        &client,
+        &repository,
+        &["Never green", "Never reached"],
+        Some(json!({"run": {"validationCommands": ["test -f fixed.txt"]}})),
+    )
+    .await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    assert_eq!(
+        scratch.calls()?,
+        [tasks[0].id.to_string(), tasks[0].id.to_string()],
+        "the turn and exactly one fix turn"
+    );
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert_eq!(
+        (after[0].status, after[1].status),
+        (WorkStatus::Blocked, WorkStatus::Pending)
+    );
+    let summary = after[0].summary.clone().unwrap_or_default();
+    assert!(summary.contains("validation failed"), "{summary}");
+    assert!(scratch.pull_requests()?.is_empty(), "no pull request");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_red_final_gate_restores_the_branch_and_opens_no_pull_request() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(
+        r#"printf '%s\n' "$OT_TASK_ID" > "task-$OT_TASK_ID.txt"; cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    // Green on every task's tree; red once HEAD is the plan's squash commit.
+    let gate =
+        "! git log -1 --format=%s | grep -q 'greet the world' || { echo gate-marker; false; }";
+    let (plan, _) = loop_plan(
+        &client,
+        &repository,
+        &["First", "Second"],
+        Some(json!({"run": {"validationCommands": [gate]}})),
+    )
+    .await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains("final validation failed") && reason.contains("gate-marker"),
+        "{reason}"
+    );
+    assert_eq!((run.head_sha.as_deref(), run.pr_number), (None, None));
+    assert!(scratch.pull_requests()?.is_empty(), "no pull request");
+
+    let after = client.task_list_by_plan(plan.id).await?;
+    assert!(after.iter().all(|t| t.status == WorkStatus::Completed));
+    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    let branch = git(&worktree, &["symbolic-ref", "--short", "HEAD"])?;
+    assert_eq!(
+        git(
+            &scratch.repo,
+            &["rev-list", "--count", &format!("main..{branch}")]
+        )?,
+        "2",
+        "the pre-squash task commits are back"
+    );
+    assert_eq!(uncommitted(&worktree)?, "");
+    assert_eq!(run.branch.as_deref(), Some(branch.as_str()));
+    Ok(())
+}
+
+/// The one real-agent check: the installed `claude` (`sonnet`) works a trivial two-task plan in a
+/// scratch repository, with the fake forge and bypass permissions inside the run's worktree only.
+/// Costs real usage, so never part of the gate:
+/// `cargo nextest run -p otd --test loop_runs --run-ignored only --no-capture`.
+#[tokio::test]
+#[ignore = "runs the real claude CLI (costs usage); run it by hand"]
+async fn a_real_claude_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let otd = scratch.daemon_with(None).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let plan = client
+        .plan_create(NewPlan {
+            title: "Say hello".to_owned(),
+            author: "visormatt".to_owned(),
+            category: "implementation".to_owned(),
+            repository_id: Some(repository.id.to_string()),
+            run_config: Some(json!({"run": {"validationCommands": ["test -f hello.txt"]}})),
+            ..NewPlan::default()
+        })
+        .await?;
+    let mut tasks = Vec::new();
+    for (title, description) in [
+        (
+            "Create hello.txt",
+            "Create a file hello.txt at the repository root containing exactly the line: hi",
+        ),
+        (
+            "Append a second line",
+            "Append a second line to hello.txt containing exactly: there",
+        ),
+    ] {
+        let mut task = NewTask::new(plan.id, title);
+        task.description = Some(description.to_owned());
+        task.category = Some("implementation".to_owned());
+        tasks.push(client.task_create(task).await?);
+    }
+
+    let run = start(&client, &plan).await?;
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let run = loop {
+        let run = client.run_get(run.id).await?.context("run gone")?;
+        if run.status.is_settled() {
+            break run;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "the real run did not settle in time"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    println!("run: {run:#?}");
+    println!("--- plan output");
+    for chunk in output(&client, &plan).await? {
+        let task = chunk.task_id.map(|id| id.to_string()).unwrap_or_default();
+        println!(
+            "[{}] {}",
+            task.get(..8).unwrap_or("plan    "),
+            chunk.content
+        );
+    }
+    for task in client.task_list_by_plan(plan.id).await? {
+        println!("task {:?} {}: {:?}", task.status, task.title, task.summary);
+    }
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let worktree = PathBuf::from(run.checkout.context("no checkout")?);
+    let hello = git(&worktree, &["show", "HEAD:hello.txt"])?;
+    println!("--- hello.txt at the squashed head\n{hello}");
+    println!(
+        "--- squash commit\n{}",
+        git(&worktree, &["log", "-1", "--format=%B"])?
+    );
+    assert_eq!(hello.lines().collect::<Vec<_>>(), ["hi", "there"]);
+    assert_eq!(run.pr_number, Some(1));
+    Ok(())
+}

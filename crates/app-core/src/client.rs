@@ -1,0 +1,210 @@
+//! The few daemon calls the screen models use, as a trait, so every model and the driver are
+//! tested against a fake (see [`crate::memory::MemoryDaemon`]) and run against the real client.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use ot_client::domain::{OutputChunk, Plan, PlanId, PlanRun, RunId, SearchResults, Task, TaskId};
+use ot_client::{OtApiClient, TaskStatusChanged, codes};
+use tokio::sync::mpsc;
+
+/// How many output chunks one `output.list` page asks for. A full page means there is more.
+pub const OUTPUT_PAGE: i64 = 1000;
+
+/// Why a call failed, as far as a screen cares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureKind {
+    /// The daemon could not be reached or the connection broke: go offline and reconnect.
+    Unreachable,
+    NotFound,
+    /// The event cursor is older than the daemon keeps: reload everything.
+    CursorTooOld,
+    Other,
+}
+
+/// A failed call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientFailure {
+    pub kind: FailureKind,
+    pub message: String,
+}
+
+impl ClientFailure {
+    #[must_use]
+    pub fn new(kind: FailureKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn unreachable(message: impl Into<String>) -> Self {
+        Self::new(FailureKind::Unreachable, message)
+    }
+
+    #[must_use]
+    pub fn is_unreachable(&self) -> bool {
+        self.kind == FailureKind::Unreachable
+    }
+
+    /// The message a screen should show, or `None` for an unreachable daemon: the app-level
+    /// connection state already says so.
+    pub(crate) fn display(&self) -> Option<String> {
+        (!self.is_unreachable()).then(|| self.message.clone())
+    }
+}
+
+impl std::fmt::Display for ClientFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ClientFailure {}
+
+pub type Fallible<T> = Result<T, ClientFailure>;
+
+/// Task status changes, as they arrive. The channel closing means the stream ended (the
+/// connection broke, or the daemon went away).
+pub type StatusStream = mpsc::UnboundedReceiver<TaskStatusChanged>;
+
+/// The daemon calls the screen models use.
+pub trait AppClient: Send + Sync + 'static {
+    fn ping(&self) -> impl Future<Output = Fallible<()>> + Send;
+    fn plan_list(&self) -> impl Future<Output = Fallible<Vec<Plan>>> + Send;
+    fn plan_get(&self, id: PlanId) -> impl Future<Output = Fallible<Option<Plan>>> + Send;
+    fn task_list_by_plan(
+        &self,
+        plan_id: PlanId,
+    ) -> impl Future<Output = Fallible<Vec<Task>>> + Send;
+    fn run_list(&self, plan_id: PlanId) -> impl Future<Output = Fallible<Vec<PlanRun>>> + Send;
+    fn run_get(&self, id: RunId) -> impl Future<Output = Fallible<Option<PlanRun>>> + Send;
+    fn run_start(&self, plan_id: PlanId) -> impl Future<Output = Fallible<PlanRun>> + Send;
+    fn run_request_cancel(&self, id: RunId) -> impl Future<Output = Fallible<PlanRun>> + Send;
+    /// Output chunks of the plan with an id above `after`, oldest first, at most `limit`.
+    fn output_list(
+        &self,
+        plan_id: PlanId,
+        after: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Fallible<Vec<OutputChunk>>> + Send;
+    fn search_query(&self, query: String) -> impl Future<Output = Fallible<SearchResults>> + Send;
+    /// Status changes of every plan, replayed from `since` (an event id) when given.
+    fn subscribe_status(
+        &self,
+        since: Option<i64>,
+    ) -> impl Future<Output = Fallible<StatusStream>> + Send;
+}
+
+/// Makes (and re-makes) the connection to a daemon.
+pub trait Connector: Send + Sync + 'static {
+    type Client: AppClient;
+    fn connect(&self) -> impl Future<Output = Fallible<Arc<Self::Client>>> + Send;
+}
+
+fn failure(err: ot_client::ClientError) -> ClientFailure {
+    use ot_client::ClientError;
+    match err {
+        ClientError::Call(call) => {
+            let message = call.message().to_owned();
+            let kind = match call.code() {
+                codes::NOT_FOUND => FailureKind::NotFound,
+                codes::INVALID if message.contains("cursor") => FailureKind::CursorTooOld,
+                _ => FailureKind::Other,
+            };
+            ClientFailure::new(kind, message)
+        }
+        ClientError::ParseError(err) => ClientFailure::new(FailureKind::Other, err.to_string()),
+        other => ClientFailure::unreachable(other.to_string()),
+    }
+}
+
+impl AppClient for ot_client::Client {
+    async fn ping(&self) -> Fallible<()> {
+        OtApiClient::ping(self).await.map(|_| ()).map_err(failure)
+    }
+
+    async fn plan_list(&self) -> Fallible<Vec<Plan>> {
+        OtApiClient::plan_list(self).await.map_err(failure)
+    }
+
+    async fn plan_get(&self, id: PlanId) -> Fallible<Option<Plan>> {
+        OtApiClient::plan_get(self, id).await.map_err(failure)
+    }
+
+    async fn task_list_by_plan(&self, plan_id: PlanId) -> Fallible<Vec<Task>> {
+        OtApiClient::task_list_by_plan(self, plan_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn run_list(&self, plan_id: PlanId) -> Fallible<Vec<PlanRun>> {
+        OtApiClient::run_list(self, plan_id).await.map_err(failure)
+    }
+
+    async fn run_get(&self, id: RunId) -> Fallible<Option<PlanRun>> {
+        OtApiClient::run_get(self, id).await.map_err(failure)
+    }
+
+    async fn run_start(&self, plan_id: PlanId) -> Fallible<PlanRun> {
+        OtApiClient::run_start(self, plan_id, None, None, None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn run_request_cancel(&self, id: RunId) -> Fallible<PlanRun> {
+        OtApiClient::run_request_cancel(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn output_list(
+        &self,
+        plan_id: PlanId,
+        after: Option<i64>,
+        limit: i64,
+    ) -> Fallible<Vec<OutputChunk>> {
+        OtApiClient::output_list(self, plan_id, after, None::<TaskId>, Some(limit))
+            .await
+            .map_err(failure)
+    }
+
+    async fn search_query(&self, query: String) -> Fallible<SearchResults> {
+        OtApiClient::search_query(self, query, None, None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn subscribe_status(&self, since: Option<i64>) -> Fallible<StatusStream> {
+        let mut changes = OtApiClient::task_subscribe_status(self, None::<PlanId>, since)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(change)) = changes.next().await {
+                if tx.send(change).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+}
+
+/// Connects to `otd` over its Unix socket.
+#[derive(Clone, Debug)]
+pub struct UnixConnector {
+    pub socket: std::path::PathBuf,
+}
+
+impl Connector for UnixConnector {
+    type Client = ot_client::Client;
+
+    async fn connect(&self) -> Fallible<Arc<ot_client::Client>> {
+        ot_client::connect_unix(&self.socket)
+            .await
+            .map(Arc::new)
+            .map_err(|err| ClientFailure::unreachable(err.to_string()))
+    }
+}

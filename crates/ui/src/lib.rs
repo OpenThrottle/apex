@@ -1,8 +1,107 @@
-//! Views over app-core screen models, in the framework the UI spike picks.
+//! Views over app-core, in Dioxus (the ADR-08 candidate).
 //!
-//! Empty until a plan task gives it work; it exists so the dependency graph is real from day one.
+//! [`App`] starts the app model once, keeps the latest `AppView` in a signal and renders it:
+//! [`shell`] draws the chrome (tabs, header, connection pill, stale banner) and one module per
+//! screen draws its view struct. Nothing here decides anything: buttons follow the view's `can_*`
+//! flags, show the `*_disabled_reason`, and send `Intent`s. Colours and sizes come from the
+//! generated `tokens.css`.
 
-// Placeholder edges: they make the dependency graph real before any code uses it. Delete each
-// line once the crate imports from that dependency for real.
-use ot_app_core as _;
+mod common;
+mod detail;
+mod plans;
+mod run;
+mod search;
+mod settings;
+mod shell;
+
+use std::sync::{Arc, OnceLock};
+
+use dioxus::prelude::*;
+use ot_app_core::AppView;
+pub use ot_app_core::driver;
+use ot_app_core::driver::{Controller, Options, Source, ViewSink};
+pub use ot_app_core::{Intent, Tab};
+use tokio::sync::mpsc;
+
+// Placeholder edge: tokens reach this crate as generated CSS, not through the Rust API.
 use ot_design_tokens as _;
+
+const TOKENS_CSS: Asset = asset!("/assets/tokens.css");
+const APP_CSS: Asset = asset!("/assets/app.css");
+
+/// The runtime the app driver runs on, separate from the UI's own executor.
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap_or_else(|err| panic!("cannot start the app runtime: {err}"))
+    })
+}
+
+/// Forwards the driver's views (on a driver thread) to the UI task.
+struct ChannelSink(mpsc::UnboundedSender<AppView>);
+
+impl ViewSink for ChannelSink {
+    fn render(&self, view: AppView) {
+        let _ = self.0.send(view);
+    }
+}
+
+/// What a UI needs to start: where the data comes from, where to cache it, and what to open first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Launch {
+    pub source: Source,
+    pub options: OptionsSpec,
+    /// Sent once at startup: open a tab, a plan or a query (screenshots and demos).
+    pub start_intents: Vec<Intent>,
+}
+
+/// The cloneable, comparable part of the driver's [`Options`] a launcher sets.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OptionsSpec {
+    pub cache_dir: Option<std::path::PathBuf>,
+}
+
+/// The root component.
+#[component]
+pub fn App(launch: Launch) -> Element {
+    let mut view = use_signal(|| None::<AppView>);
+    let controller: Controller = use_hook(|| {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let _guard = runtime().enter();
+        let controller = driver::spawn(
+            launch.source.clone(),
+            Options {
+                cache_dir: launch.options.cache_dir.clone(),
+                ..Options::default()
+            },
+            Arc::new(ChannelSink(tx)),
+        );
+        for intent in launch.start_intents.iter().cloned() {
+            controller.intent(intent);
+        }
+        spawn(async move {
+            while let Some(next) = rx.recv().await {
+                view.set(Some(next));
+            }
+        });
+        controller
+    });
+    use_context_provider(|| controller);
+    use_effect(move || {
+        if view.read().is_some() {
+            ot_app_core::mark_first_frame();
+        }
+    });
+    rsx! {
+        document::Stylesheet { href: TOKENS_CSS }
+        document::Stylesheet { href: APP_CSS }
+        match view() {
+            Some(view) => rsx! { shell::Shell { view } },
+            None => rsx! { div { class: "boot", "Connecting…" } },
+        }
+    }
+}

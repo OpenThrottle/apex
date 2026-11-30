@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE plan_runs\n             SET status = 'IN_PROGRESS', attempts = attempts + 1, last_heartbeat_at = ?2,\n                 updated_at = ?2\n             WHERE id = ?1 AND status IN ('QUEUED', 'IN_PROGRESS')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "05993513d514c7d6301a7e5b0a5c871378e9fadf7589c03dbbd460cf7b1acde6"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO run_skills (run_id, skill_slug, source) VALUES (?1, ?2, ?3)\n                 ON CONFLICT (run_id, skill_slug) DO UPDATE SET source = excluded.source",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "780ee65a01d08c8b941d9e6f10be2a44398797d6cc454138c7a70353b43941aa"
+}

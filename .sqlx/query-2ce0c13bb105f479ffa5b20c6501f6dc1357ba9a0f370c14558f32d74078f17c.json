@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE tasks SET sort_order = ?3, updated_at = ?4 WHERE id = ?1 AND plan_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "2ce0c13bb105f479ffa5b20c6501f6dc1357ba9a0f370c14558f32d74078f17c"
+}

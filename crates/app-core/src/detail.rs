@@ -1,0 +1,594 @@
+//! Plan detail: the plan's fields, its tasks in order, its runs, and the intents to start a run and
+//! cancel the active one.
+
+use ot_client::domain::{Plan, PlanId, PlanRun, Task, TaskId, WorkStatus};
+use serde::{Deserialize, Serialize};
+
+use crate::client::ClientFailure;
+use crate::common::{OFFLINE_REASON, Tone, progress, run_label, work_label};
+use crate::effect::Effect;
+
+/// What the offline cache keeps of a plan's detail.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetailSnapshot {
+    pub plan: Plan,
+    pub tasks: Vec<Task>,
+    pub runs: Vec<PlanRun>,
+}
+
+/// What can happen to the detail screen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Opened,
+    Refresh,
+    Loaded {
+        plan_id: PlanId,
+        /// `None`: the plan no longer exists.
+        plan: Option<Plan>,
+        tasks: Vec<Task>,
+        runs: Vec<PlanRun>,
+    },
+    LoadFailed {
+        plan_id: PlanId,
+        failure: ClientFailure,
+    },
+    TaskStatus {
+        plan_id: PlanId,
+        task_id: TaskId,
+        status: WorkStatus,
+    },
+    /// The user asked to run the plan.
+    StartTapped,
+    RunStarted {
+        run: PlanRun,
+    },
+    StartFailed {
+        failure: ClientFailure,
+    },
+    /// The user asked to stop the active run.
+    CancelTapped,
+    CancelRequested {
+        run: PlanRun,
+    },
+    CancelFailed {
+        failure: ClientFailure,
+    },
+}
+
+/// One task of the plan, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskDetailRowView {
+    pub id: String,
+    pub title: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub is_active: bool,
+    pub description: Option<String>,
+    pub category: Option<String>,
+    /// Concurrency layer, when the plan has one.
+    pub wave: Option<i64>,
+    pub requirements: Vec<String>,
+}
+
+/// One run of the plan, ready to draw. Open it with `Intent::OpenRun`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunRowView {
+    pub id: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub is_active: bool,
+    pub driver: String,
+    pub model: Option<String>,
+    pub branch: Option<String>,
+    pub pr_number: Option<i64>,
+    /// Why it ended the way it did (a failure's cause).
+    pub settled_reason: Option<String>,
+    pub created_at_ms: i64,
+    pub settled_at_ms: Option<i64>,
+}
+
+/// The plan detail screen, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanDetailView {
+    pub plan_id: String,
+    pub title: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub description: Option<String>,
+    pub summary: Option<String>,
+    pub author: String,
+    pub category: String,
+    pub assignee: Option<String>,
+    pub repository: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    /// e.g. "3 of 7 tasks done".
+    pub subtitle: String,
+    /// 0.0 to 1.0.
+    pub progress: f32,
+    /// In run order.
+    pub tasks: Vec<TaskDetailRowView>,
+    /// Newest first.
+    pub runs: Vec<RunRowView>,
+    /// The run that has not settled, when there is one.
+    pub active_run_id: Option<String>,
+    pub can_start_run: bool,
+    /// Why starting is disabled; set whenever `can_start_run` is false.
+    pub start_disabled_reason: Option<String>,
+    pub can_cancel_run: bool,
+    /// Why cancelling is disabled; set whenever `can_cancel_run` is false.
+    pub cancel_disabled_reason: Option<String>,
+    pub loading: bool,
+    /// From the offline cache, or the daemon is unreachable.
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[derive(Debug)]
+pub struct PlanDetailScreen {
+    plan_id: PlanId,
+    plan: Option<Plan>,
+    tasks: Vec<Task>,
+    runs: Vec<PlanRun>,
+    loading: bool,
+    from_cache: bool,
+    not_found: bool,
+    starting: bool,
+    cancelling: bool,
+    online: bool,
+    error: Option<String>,
+}
+
+impl PlanDetailScreen {
+    #[must_use]
+    pub fn new(plan_id: PlanId) -> Self {
+        Self {
+            plan_id,
+            plan: None,
+            tasks: Vec::new(),
+            runs: Vec::new(),
+            loading: false,
+            from_cache: false,
+            not_found: false,
+            starting: false,
+            cancelling: false,
+            online: false,
+            error: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn plan_id(&self) -> PlanId {
+        self.plan_id
+    }
+
+    #[must_use]
+    pub fn title(&self) -> &str {
+        self.plan.as_ref().map_or("Plan", |p| p.title.as_str())
+    }
+
+    pub(crate) fn restore(&mut self, snapshot: DetailSnapshot) {
+        self.plan = Some(snapshot.plan);
+        self.tasks = snapshot.tasks;
+        self.runs = snapshot.runs;
+        self.from_cache = true;
+    }
+
+    pub(crate) fn snapshot(&self) -> Option<DetailSnapshot> {
+        self.plan.clone().map(|plan| DetailSnapshot {
+            plan,
+            tasks: self.tasks.clone(),
+            runs: self.runs.clone(),
+        })
+    }
+
+    pub(crate) fn set_online(&mut self, online: bool) {
+        self.online = online;
+        if !online {
+            self.loading = false;
+            self.starting = false;
+            self.cancelling = false;
+        }
+    }
+
+    fn active_run(&self) -> Option<&PlanRun> {
+        self.runs.iter().find(|r| !r.status.is_settled())
+    }
+
+    fn all_resolved(&self) -> bool {
+        !self.tasks.is_empty() && self.tasks.iter().all(|t| t.status.is_resolved())
+    }
+
+    pub fn update(&mut self, event: Event) -> Vec<Effect> {
+        let plan_id = self.plan_id;
+        match event {
+            Event::Opened | Event::Refresh => {
+                if self.online {
+                    self.loading = true;
+                    vec![Effect::LoadPlan { plan_id }]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::Loaded {
+                plan_id: id,
+                plan,
+                tasks,
+                runs,
+            } if id == plan_id => {
+                self.loading = false;
+                self.from_cache = false;
+                self.error = None;
+                self.not_found = plan.is_none();
+                if plan.is_some() {
+                    self.plan = plan;
+                }
+                self.tasks = tasks;
+                self.runs = runs;
+                vec![Effect::Persist]
+            }
+            Event::LoadFailed {
+                plan_id: id,
+                failure,
+            } if id == plan_id => {
+                self.loading = false;
+                self.error = failure.display();
+                Vec::new()
+            }
+            Event::TaskStatus {
+                plan_id: id,
+                task_id,
+                status,
+            } if id == plan_id => {
+                if let Some(task) = self.tasks.iter_mut().find(|t| t.id == task_id) {
+                    task.status = status;
+                }
+                Vec::new()
+            }
+            Event::StartTapped => {
+                if self.start_block().is_some() {
+                    return Vec::new();
+                }
+                self.starting = true;
+                self.error = None;
+                vec![Effect::StartRun { plan_id }]
+            }
+            Event::RunStarted { run } if run.plan_id == plan_id => {
+                self.starting = false;
+                self.runs.retain(|r| r.id != run.id);
+                self.runs.insert(0, run);
+                Vec::new()
+            }
+            Event::StartFailed { failure } => {
+                self.starting = false;
+                self.error = failure.display();
+                Vec::new()
+            }
+            Event::CancelTapped => {
+                if self.cancel_block().is_some() {
+                    return Vec::new();
+                }
+                let Some(run_id) = self.active_run().map(|r| r.id) else {
+                    return Vec::new();
+                };
+                self.cancelling = true;
+                vec![Effect::CancelRun { plan_id, run_id }]
+            }
+            Event::CancelRequested { run } if run.plan_id == plan_id => {
+                self.cancelling = false;
+                if let Some(slot) = self.runs.iter_mut().find(|r| r.id == run.id) {
+                    *slot = run;
+                }
+                Vec::new()
+            }
+            Event::CancelFailed { failure } => {
+                self.cancelling = false;
+                self.error = failure.display();
+                Vec::new()
+            }
+            // Results for another plan: a stale reply.
+            Event::Loaded { .. }
+            | Event::LoadFailed { .. }
+            | Event::TaskStatus { .. }
+            | Event::RunStarted { .. }
+            | Event::CancelRequested { .. } => Vec::new(),
+        }
+    }
+
+    /// Why a run cannot be started now, `None` when it can.
+    fn start_block(&self) -> Option<String> {
+        if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.plan.is_none() {
+            Some("The plan has not loaded".to_owned())
+        } else if self.starting {
+            Some("Starting the run…".to_owned())
+        } else if self.active_run().is_some() {
+            Some("A run is already in progress".to_owned())
+        } else if self.tasks.is_empty() {
+            Some("Add tasks to this plan before running it".to_owned())
+        } else if self.all_resolved() {
+            Some("Every task is already done".to_owned())
+        } else {
+            None
+        }
+    }
+
+    /// Why the active run cannot be cancelled now, `None` when it can.
+    fn cancel_block(&self) -> Option<String> {
+        if !self.online {
+            return Some(OFFLINE_REASON.to_owned());
+        }
+        match self.active_run() {
+            None => Some("No run is active".to_owned()),
+            Some(run) if run.cancel_requested_at.is_some() || self.cancelling => {
+                Some("Cancel already requested".to_owned())
+            }
+            Some(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn view(&self) -> PlanDetailView {
+        let done = self.tasks.iter().filter(|t| t.status.is_resolved()).count();
+        let (subtitle, progress) = progress(done, self.tasks.len());
+        let plan = self.plan.as_ref();
+        let status = plan.map(|p| p.status);
+        let (start_disabled_reason, cancel_disabled_reason) =
+            (self.start_block(), self.cancel_block());
+        let banner = if self.not_found {
+            Some("That plan no longer exists".to_owned())
+        } else {
+            self.error.clone()
+        };
+        PlanDetailView {
+            plan_id: self.plan_id.to_string(),
+            title: match plan {
+                Some(p) => p.title.clone(),
+                None if self.loading => "Loading…".to_owned(),
+                None => "Plan".to_owned(),
+            },
+            status_label: status.map_or_else(String::new, |s| work_label(s).to_owned()),
+            tone: status.map_or(Tone::Neutral, Tone::of_work),
+            description: plan.and_then(|p| p.description.clone()),
+            summary: plan.and_then(|p| p.summary.clone()),
+            author: plan.map_or_else(String::new, |p| p.author.clone()),
+            category: plan.map_or_else(String::new, |p| p.category.clone()),
+            assignee: plan.and_then(|p| p.assignee.clone()),
+            repository: plan.and_then(|p| p.repository_id.clone()),
+            created_at_ms: plan.map_or(0, |p| p.created_at.0),
+            updated_at_ms: plan.map_or(0, |p| p.updated_at.0),
+            subtitle,
+            progress,
+            tasks: self
+                .tasks
+                .iter()
+                .map(|t| TaskDetailRowView {
+                    id: t.id.to_string(),
+                    title: t.title.clone(),
+                    status_label: work_label(t.status).to_owned(),
+                    tone: Tone::of_work(t.status),
+                    is_active: t.status == WorkStatus::InProgress,
+                    description: t.description.clone(),
+                    category: t.category.clone(),
+                    wave: t.wave,
+                    requirements: t.requirements.clone(),
+                })
+                .collect(),
+            runs: self
+                .runs
+                .iter()
+                .map(|r| RunRowView {
+                    id: r.id.to_string(),
+                    status_label: if r.cancel_requested_at.is_some() && !r.status.is_settled() {
+                        "Cancelling…".to_owned()
+                    } else {
+                        run_label(r.status).to_owned()
+                    },
+                    tone: Tone::of_run(r.status),
+                    is_active: !r.status.is_settled(),
+                    driver: r.driver.clone(),
+                    model: r.model.clone(),
+                    branch: r.branch.clone(),
+                    pr_number: r.pr_number,
+                    settled_reason: r.settled_reason.clone(),
+                    created_at_ms: r.created_at.0,
+                    settled_at_ms: r.settled_at.map(|t| t.0),
+                })
+                .collect(),
+            active_run_id: self.active_run().map(|r| r.id.to_string()),
+            can_start_run: start_disabled_reason.is_none(),
+            start_disabled_reason,
+            can_cancel_run: cancel_disabled_reason.is_none(),
+            cancel_disabled_reason,
+            loading: self.loading,
+            stale: self.from_cache || !self.online,
+            banner_tone: if banner.is_some() {
+                Tone::Danger
+            } else {
+                Tone::Neutral
+            },
+            banner,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_client::domain::{RunStatus, UnixMillis};
+
+    use super::*;
+    use crate::testing::{plan, run, task};
+
+    fn loaded(tasks: &[WorkStatus], runs: Vec<PlanRun>) -> (PlanDetailScreen, Plan, Vec<Task>) {
+        let plan = plan("Spikes", WorkStatus::InProgress, 5);
+        let tasks: Vec<_> = tasks
+            .iter()
+            .enumerate()
+            .map(|(n, s)| task(plan.id, n as i64 + 1, *s))
+            .collect();
+        let mut screen = PlanDetailScreen::new(plan.id);
+        screen.set_online(true);
+        screen.update(Event::Opened);
+        screen.update(Event::Loaded {
+            plan_id: plan.id,
+            plan: Some(plan.clone()),
+            tasks: tasks.clone(),
+            runs,
+        });
+        (screen, plan, tasks)
+    }
+
+    #[test]
+    fn opening_loads_the_plan() {
+        let mut screen = PlanDetailScreen::new(PlanId::new_v7());
+        screen.set_online(true);
+        let plan_id = screen.plan_id();
+        assert_eq!(screen.update(Event::Opened), [Effect::LoadPlan { plan_id }]);
+        assert_eq!(screen.view().title, "Loading…");
+    }
+
+    #[test]
+    fn the_view_flattens_plan_tasks_and_runs() {
+        let plan_id = PlanId::new_v7();
+        let mut failed = run(plan_id, RunStatus::Failed);
+        failed.settled_reason = Some("tests failed".to_owned());
+        let (screen, plan, _) = loaded(&[WorkStatus::Completed, WorkStatus::Pending], vec![failed]);
+        let view = screen.view();
+        assert_eq!(view.title, plan.title);
+        assert_eq!(view.status_label, "Running");
+        assert_eq!(view.subtitle, "1 of 2 tasks done");
+        assert_eq!(view.tasks[0].title, "task 1");
+        assert_eq!(view.tasks[1].status_label, "Pending");
+        assert_eq!(view.runs[0].status_label, "Failed");
+        assert_eq!(view.runs[0].settled_reason.as_deref(), Some("tests failed"));
+        assert_eq!(view.active_run_id, None);
+        assert!(view.can_start_run && view.start_disabled_reason.is_none());
+        assert!(!view.can_cancel_run);
+        assert_eq!(
+            view.cancel_disabled_reason.as_deref(),
+            Some("No run is active")
+        );
+        assert!(!view.stale);
+    }
+
+    #[test]
+    fn start_runs_once_and_the_run_appears() {
+        let (mut screen, plan, _) = loaded(&[WorkStatus::Pending], Vec::new());
+        assert_eq!(
+            screen.update(Event::StartTapped),
+            [Effect::StartRun { plan_id: plan.id }]
+        );
+        assert_eq!(
+            screen.update(Event::StartTapped),
+            [],
+            "a second tap does nothing"
+        );
+        assert!(!screen.view().can_start_run);
+        screen.update(Event::RunStarted {
+            run: run(plan.id, RunStatus::InProgress),
+        });
+        let view = screen.view();
+        assert!(view.active_run_id.is_some());
+        assert_eq!(
+            view.start_disabled_reason.as_deref(),
+            Some("A run is already in progress")
+        );
+        assert!(view.can_cancel_run);
+    }
+
+    #[test]
+    fn cancel_targets_the_active_run_and_only_once() {
+        let plan_id = PlanId::new_v7();
+        let active = run(plan_id, RunStatus::InProgress);
+        let (mut screen, plan, _) = loaded(&[WorkStatus::InProgress], vec![active.clone()]);
+        // `loaded` made its own plan; point the run at it.
+        let mut active = active;
+        active.plan_id = plan.id;
+        screen.update(Event::RunStarted {
+            run: active.clone(),
+        });
+        assert_eq!(
+            screen.update(Event::CancelTapped),
+            [Effect::CancelRun {
+                plan_id: plan.id,
+                run_id: active.id
+            }]
+        );
+        assert_eq!(screen.update(Event::CancelTapped), []);
+        let mut cancelling = active;
+        cancelling.cancel_requested_at = Some(UnixMillis(30));
+        screen.update(Event::CancelRequested { run: cancelling });
+        let view = screen.view();
+        assert_eq!(view.runs[0].status_label, "Cancelling…");
+        assert_eq!(
+            view.cancel_disabled_reason.as_deref(),
+            Some("Cancel already requested")
+        );
+    }
+
+    #[test]
+    fn offline_disables_writes_with_a_reason() {
+        let (mut screen, plan, _) = loaded(&[WorkStatus::Pending], Vec::new());
+        screen.set_online(false);
+        let view = screen.view();
+        assert!(view.stale);
+        assert!(!view.can_start_run);
+        assert_eq!(view.start_disabled_reason.as_deref(), Some(OFFLINE_REASON));
+        assert_eq!(view.cancel_disabled_reason.as_deref(), Some(OFFLINE_REASON));
+        assert_eq!(screen.update(Event::StartTapped), []);
+        assert_eq!(view.tasks.len(), 1, "the last known state stays");
+        assert_eq!(view.plan_id, plan.id.to_string());
+    }
+
+    #[test]
+    fn a_plan_without_open_work_cannot_start() {
+        let (screen, _, _) = loaded(&[WorkStatus::Completed, WorkStatus::Skipped], Vec::new());
+        assert_eq!(
+            screen.view().start_disabled_reason.as_deref(),
+            Some("Every task is already done")
+        );
+        let (screen, _, _) = loaded(&[], Vec::new());
+        assert!(!screen.view().can_start_run);
+    }
+
+    #[test]
+    fn status_events_move_task_rows_and_stale_replies_are_ignored() {
+        let (mut screen, plan, tasks) = loaded(&[WorkStatus::Pending], Vec::new());
+        screen.update(Event::TaskStatus {
+            plan_id: plan.id,
+            task_id: tasks[0].id,
+            status: WorkStatus::InProgress,
+        });
+        assert!(screen.view().tasks[0].is_active);
+        screen.update(Event::Loaded {
+            plan_id: PlanId::new_v7(),
+            plan: None,
+            tasks: Vec::new(),
+            runs: Vec::new(),
+        });
+        assert_eq!(
+            screen.view().tasks.len(),
+            1,
+            "another plan's reply is ignored"
+        );
+    }
+
+    #[test]
+    fn a_missing_plan_says_so() {
+        let mut screen = PlanDetailScreen::new(PlanId::new_v7());
+        screen.set_online(true);
+        let plan_id = screen.plan_id();
+        screen.update(Event::Loaded {
+            plan_id,
+            plan: None,
+            tasks: Vec::new(),
+            runs: Vec::new(),
+        });
+        assert_eq!(
+            screen.view().banner.as_deref(),
+            Some("That plan no longer exists")
+        );
+    }
+}

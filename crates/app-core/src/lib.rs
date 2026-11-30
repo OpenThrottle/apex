@@ -1,7 +1,66 @@
 //! UI-framework-free screen models: typed events to state plus effects, tested headless.
 //!
-//! Empty until a plan task gives it work; it exists so the dependency graph is real from day one.
+//! # How a UI consumes the app model
+//!
+//! Every screen is a plain state machine: `update(event)` returns the [`Effect`]s to perform, and
+//! `view()` flattens the state into a view struct that a UI renders without deciding anything. The
+//! screens are tied together by one [`App`] (navigation, connection, status-event cursor, offline
+//! cache), and the [`driver`] runs it. A UI never touches an `App` directly:
+//!
+//! 1. Start it: [`driver::spawn`] with a [`driver::Source`] (`Daemon { socket }` or `Demo(..)`),
+//!    [`driver::Options`] (a `cache_dir` for the offline cache) and a [`driver::ViewSink`]. Over
+//!    UniFFI that is `AppHandle.daemon(..)` / `AppHandle.demo(..)` and an `AppViewListener`.
+//! 2. Render: the sink gets an [`AppView`] whenever something changed, at most once per 16 ms
+//!    frame, on a driver thread. Hop to the UI thread and replace the previous view; never
+//!    mutate it. `AppView::screen` is one of [`ScreenView`]'s five screens, `title`, `tab` and
+//!    `can_go_back` drive the chrome, and `connection` is the indicator.
+//! 3. Act: send an [`Intent`] (`Controller::intent`, or `AppHandle.send`). Intents carry the string
+//!    ids the views carry; the model decides what they mean and whether they are allowed. A button
+//!    is enabled by the view's `can_*` flag and, when it is not, the sibling `*_disabled_reason`
+//!    says why: show it.
+//!
+//! Views never need a client-side cache of their own: while the daemon is unreachable every view
+//! has `stale: true`, keeps showing the last loaded data, and write intents are disabled with
+//! [`OFFLINE_REASON`] (ADR-16). The screen models are:
+//!
+//! | Screen | Model | View |
+//! | --- | --- | --- |
+//! | plans list | [`plans::PlansScreen`] | [`PlansView`] |
+//! | plan detail | [`detail::PlanDetailScreen`] | [`PlanDetailView`] |
+//! | live run | [`run_screen::RunScreen`] | [`RunView`] |
+//! | search | [`search::SearchScreen`] | [`SearchView`] |
+//! | settings | [`settings::SettingsScreen`] | [`SettingsView`] |
+//!
+//! Everything about the daemon goes through [`client::AppClient`], which the real client and
+//! [`memory::MemoryDaemon`] (the demo source, and the fake for tests) implement.
 
-// Placeholder edges: they make the dependency graph real before any code uses it. Delete each
-// line once the crate imports from that dependency for real.
-use ot_client as _;
+pub mod app;
+pub mod cache;
+pub mod client;
+pub mod common;
+pub mod detail;
+pub mod driver;
+pub mod effect;
+mod effects;
+pub mod memory;
+pub mod plans;
+mod probe;
+pub mod run_screen;
+pub mod search;
+pub mod settings;
+#[cfg(test)]
+mod testing;
+
+pub use app::{
+    App, AppConfig, AppView, ConnectionEvent, ConnectionStatus, ConnectionView, Event, Intent,
+    ScreenView, Tab,
+};
+pub use common::{OFFLINE_REASON, Tone};
+pub use detail::{PlanDetailView, RunRowView, TaskDetailRowView};
+pub use effect::Effect;
+pub use ot_client::domain;
+pub use plans::{FilterChipView, PlanFilter, PlanRowView, PlansView};
+pub use probe::mark_first_frame;
+pub use run_screen::{LOG_WINDOW, RunView, TaskRowView, TaskSnapshot};
+pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
+pub use settings::{DeviceRowView, SettingsView};

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO work_artifact_subjects (artifact_id, plan_id, task_id, attached_at)\n         VALUES (?1, ?2, ?3, ?4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "ae739c648fefd499f0731a0ca2dc9279b27d4febe403b4cd562f75c35636eff0"
+}

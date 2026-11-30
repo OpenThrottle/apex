@@ -1,0 +1,194 @@
+//! Indexing and querying over a real store, with no embedding model (the lexical path): the drain,
+//! the backfill and the queue.
+
+use std::time::Duration;
+
+use ot_jobs::Jobs;
+use ot_loop::{SEARCH_INDEX, Search, SearchQueue};
+use ot_store::Store;
+use ot_store::domain::{
+    NewNote, NewPlan, NewTask, PlanPatch, SearchMode, SearchSource, TaskPatch, WorkStatus,
+};
+use tokio_util::sync::CancellationToken;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    store: Store,
+    search: Search,
+    jobs: Jobs,
+}
+
+async fn fixture() -> anyhow::Result<Fixture> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(&dir.path().join("otd.db")).await?;
+    let search = Search::open(
+        store.clone(),
+        &dir.path().join("no-model"),
+        Duration::from_secs(60),
+    )
+    .await?;
+    let jobs = Jobs::new(store.pool().clone(), Duration::from_secs(30));
+    Ok(Fixture {
+        _dir: dir,
+        store,
+        search,
+        jobs,
+    })
+}
+
+fn new_plan(title: &str) -> NewPlan {
+    NewPlan {
+        title: title.to_owned(),
+        author: "visormatt".to_owned(),
+        category: "spike".to_owned(),
+        ..NewPlan::default()
+    }
+}
+
+async fn drain(fx: &Fixture) -> anyhow::Result<usize> {
+    Ok(fx.search.drain(&CancellationToken::new()).await?)
+}
+
+async fn count(fx: &Fixture, query: &str) -> anyhow::Result<usize> {
+    Ok(fx.search.query(query, 10, &[]).await?.hits.len())
+}
+
+#[tokio::test]
+async fn the_drain_indexes_what_is_marked_and_clears_the_marks() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let plan = fx.store.create_plan(new_plan("Quasar survey")).await?;
+    fx.store
+        .create_task(NewTask::new(plan.id, "Catalogue pulsars"))
+        .await?;
+    fx.store
+        .create_note(NewNote {
+            content: "Nebula observations".to_owned(),
+            ..NewNote::default()
+        })
+        .await?;
+    assert_eq!(fx.store.search_dirty_count().await?, 3);
+    assert_eq!(count(&fx, "pulsars").await?, 0, "nothing is indexed inline");
+
+    assert_eq!(drain(&fx).await?, 3);
+    assert_eq!(fx.store.search_dirty_count().await?, 0);
+    let results = fx.search.query("pulsars", 10, &[]).await?;
+    assert_eq!(results.mode, SearchMode::Lexical);
+    assert!(results.reason.is_some_and(|r| r.contains("no-model")));
+    assert_eq!(results.hits.len(), 1);
+    assert_eq!(results.hits[0].source, SearchSource::Task);
+    assert!(!fx.search.model_loaded());
+    // Nothing left to do.
+    assert_eq!(drain(&fx).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn edits_and_deletes_reach_the_index() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let plan = fx.store.create_plan(new_plan("Quasar survey")).await?;
+    let task = fx
+        .store
+        .create_task(NewTask::new(plan.id, "Catalogue pulsars"))
+        .await?;
+    drain(&fx).await?;
+
+    // A status change is not indexed text.
+    fx.store
+        .update_task(
+            task.id,
+            TaskPatch {
+                status: Some(WorkStatus::Completed),
+                ..TaskPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(fx.store.search_dirty_count().await?, 0);
+
+    fx.store
+        .update_plan(
+            plan.id,
+            PlanPatch {
+                title: Some("Magnetar survey".to_owned()),
+                ..PlanPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(
+        drain(&fx).await?,
+        2,
+        "the plan and its task, which names the plan"
+    );
+    assert_eq!(count(&fx, "quasar").await?, 0);
+    assert_eq!(count(&fx, "magnetar").await?, 2);
+
+    fx.store.delete_plan(plan.id).await?;
+    assert_eq!(drain(&fx).await?, 2);
+    assert_eq!(count(&fx, "magnetar").await?, 0);
+    assert_eq!(count(&fx, "pulsars").await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_backfill_marks_what_the_index_lacks_or_should_not_hold() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let plan = fx.store.create_plan(new_plan("Backfilled plan")).await?;
+    let task = fx
+        .store
+        .create_task(NewTask::new(plan.id, "Backfilled task"))
+        .await?;
+    // A database from before indexing: the entities exist, nothing is marked or indexed.
+    for mark in fx.store.search_dirty_batch(100).await? {
+        fx.store.clear_search_dirty(&mark).await?;
+    }
+    assert_eq!(drain(&fx).await?, 0);
+    assert_eq!(count(&fx, "backfilled").await?, 0);
+
+    assert_eq!(fx.search.backfill().await?, 2);
+    assert_eq!(drain(&fx).await?, 2);
+    assert_eq!(count(&fx, "backfilled").await?, 2);
+    assert_eq!(
+        fx.search.backfill().await?,
+        0,
+        "indexed (without a model there is nothing more to add)"
+    );
+
+    // An index entry whose entity is gone, as after restoring an older database.
+    fx.store.delete_task(task.id).await?;
+    for mark in fx.store.search_dirty_batch(100).await? {
+        fx.store.clear_search_dirty(&mark).await?;
+    }
+    assert_eq!(count(&fx, "backfilled").await?, 2, "stale until backfilled");
+    assert_eq!(fx.search.backfill().await?, 1);
+    drain(&fx).await?;
+    assert_eq!(count(&fx, "backfilled").await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn at_most_one_indexing_job_waits_at_a_time() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let queue = SearchQueue::new(fx.store.clone(), fx.jobs.clone());
+    assert!(
+        !queue.enqueue_if_dirty().await?,
+        "nothing marked, nothing to queue"
+    );
+
+    fx.store.create_plan(new_plan("First")).await?;
+    assert!(queue.enqueue_if_dirty().await?);
+    fx.store.create_plan(new_plan("Second")).await?;
+    assert!(
+        !queue.enqueue_if_dirty().await?,
+        "the waiting job will see both"
+    );
+
+    // Once it is claimed, a later write needs a new one.
+    let lease = fx
+        .jobs
+        .claim("w")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no job"))?;
+    assert_eq!(lease.job.kind, SEARCH_INDEX);
+    fx.store.create_plan(new_plan("Third")).await?;
+    assert!(queue.enqueue_if_dirty().await?);
+    Ok(())
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.run_id AS \"run_id!\"\n               FROM work_artifacts a JOIN plan_runs r ON r.id = a.run_id\n               WHERE a.kind = 'pull_request' AND a.repository_id = ?1 AND a.pr_number = ?2\n                 AND r.plan_id = ?3 AND r.settled_at IS NOT NULL\n               ORDER BY r.settled_at DESC\n               LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "run_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "run_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "567c438c5575047a0517d6cf8f9fc0c55a05baf3ebfb71b5b5b162a4c8980c13"
+}

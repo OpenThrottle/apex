@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO plan_output (plan_id, task_id, iteration, content, created_at)\n               VALUES (?1, ?2, ?3, ?4, ?5)\n               RETURNING id AS \"id!\", plan_id AS \"plan_id!\", task_id, iteration,\n                         content AS \"content!\", created_at AS \"created_at!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "plan_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "task_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "iteration",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "iteration"
+          }
+        }
+      },
+      {
+        "name": "content!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "content"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      null,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "a2599e72e6bec7f1f75e161cae77c1b198a4b4f37c47cbdadacf24e4fef803f7"
+}

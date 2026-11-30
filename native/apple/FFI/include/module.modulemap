@@ -1,0 +1,4 @@
+module ot_ffiFFI {
+    header "ot_ffiFFI.h"
+    export *
+}

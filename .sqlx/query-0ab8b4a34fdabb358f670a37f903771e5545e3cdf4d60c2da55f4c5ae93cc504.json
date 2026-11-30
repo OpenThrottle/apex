@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM jobs WHERE kind = ?1 AND status = 'QUEUED') AS \"queued!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "queued!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0ab8b4a34fdabb358f670a37f903771e5545e3cdf4d60c2da55f4c5ae93cc504"
+}

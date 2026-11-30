@@ -1,0 +1,42 @@
+/* Generated from crates/design-tokens/tokens.toml by `cargo xtask tokens`. Do not edit. */
+
+:root {
+  --ot-color-border: #E3E3E8;
+  --ot-color-log-background: #F7F7F9;
+  --ot-color-surface: #FFFFFF;
+  --ot-color-surface-raised: #F4F4F6;
+  --ot-color-text: #1D1D1F;
+  --ot-color-text-muted: #6E6E73;
+  --ot-color-tone-active: #0A66D8;
+  --ot-color-tone-danger: #C5221F;
+  --ot-color-tone-neutral: #8E8E93;
+  --ot-color-tone-success: #1E8E3E;
+  --ot-color-tone-warning: #B26A00;
+  --ot-space-lg: 16px;
+  --ot-space-md: 12px;
+  --ot-space-sm: 8px;
+  --ot-space-xl: 24px;
+  --ot-space-xs: 4px;
+  --ot-radius-md: 10px;
+  --ot-radius-sm: 6px;
+  --ot-font-size-body: 13px;
+  --ot-font-size-caption: 11px;
+  --ot-font-size-mono: 12px;
+  --ot-font-size-title: 20px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ot-color-border: #3A3A3C;
+    --ot-color-log-background: #141416;
+    --ot-color-surface: #1C1C1E;
+    --ot-color-surface-raised: #2C2C2E;
+    --ot-color-text: #F5F5F7;
+    --ot-color-text-muted: #A1A1A6;
+    --ot-color-tone-active: #4C9AFF;
+    --ot-color-tone-danger: #FF6961;
+    --ot-color-tone-neutral: #8E8E93;
+    --ot-color-tone-success: #34C759;
+    --ot-color-tone-warning: #FFB340;
+  }
+}

@@ -2,10 +2,13 @@
 
 mod affected;
 mod agent_config;
+mod apple;
 mod boundaries;
 mod ci;
 mod codegen;
 mod commit_lint;
+mod sqlx_prepare;
+mod tokens;
 mod workspace;
 
 use std::path::PathBuf;
@@ -39,6 +42,25 @@ enum Command {
         /// Generate into a temporary directory and fail if the committed bindings differ.
         #[arg(long)]
         check: bool,
+    },
+    /// Regenerate the offline query data in .sqlx/ from the migrations, so builds need no database.
+    SqlxPrepare {
+        /// Fail if the committed query data is out of date instead of writing it.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Generate the design tokens into CSS and Swift.
+    Tokens {
+        /// Fail if a generated file is out of date instead of writing it.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Build the SwiftUI app (macOS or the iOS simulator) with swiftc; prints the .app path.
+    AppleApp {
+        #[arg(long, value_enum, default_value_t = apple::Platform::Macos)]
+        platform: apple::Platform,
+        #[arg(long)]
+        release: bool,
     },
     /// Compile the committed Swift bindings against the Rust static library and run them (macOS).
     SwiftSmoke,
@@ -81,6 +103,9 @@ fn main() -> anyhow::Result<()> {
         Command::CheckBoundaries => boundaries::run(&root),
         Command::Affected { base, format } => affected::run(&root, &base, format),
         Command::Codegen { check } => codegen::run(&root, Mode::from_check(check)),
+        Command::SqlxPrepare { check } => sqlx_prepare::run(&root, Mode::from_check(check)),
+        Command::Tokens { check } => tokens::run(&root, Mode::from_check(check)),
+        Command::AppleApp { platform, release } => apple::build(&root, platform, release).map(drop),
         Command::SwiftSmoke => codegen::swift_smoke(&root),
         Command::LintCommit { file, range } => {
             commit_lint::run(&root, file.as_deref(), range.as_deref())

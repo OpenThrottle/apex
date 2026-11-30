@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM plans WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "54914e7711d33ca8defe0ce49d4c1ad7a4cc6bcc494f0578faf04b5aa7b43e2b"
+}

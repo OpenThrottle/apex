@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO repositories (id, name, remote_url, default_branch, created_at, updated_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?5)\n             ON CONFLICT (remote_url) WHERE remote_url IS NOT NULL DO UPDATE SET\n                 default_branch = coalesce(excluded.default_branch, default_branch),\n                 updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "08a68f2854c887bbebe49da03bac0e8dd3bb667ff9b7365c4281cd0279b4a036"
+}

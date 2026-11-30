@@ -1,0 +1,83 @@
+//! Search: a query box, grouped hits, the lexical notice.
+
+use dioxus::prelude::*;
+use ot_app_core::{Intent, SearchView, Tone};
+
+use crate::common::{Banner, Empty, send};
+use crate::shell::ScreenBanner;
+
+#[component]
+pub fn SearchScreen(view: SearchView) -> Element {
+    rsx! {
+        div { class: "screen",
+            ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
+            div { class: "searchbox",
+                input {
+                    class: "input",
+                    r#type: "search",
+                    placeholder: "Search plans, tasks and notes",
+                    // Uncontrolled: the view lags typing by a frame, and re-setting the value would move the caret.
+                    initial_value: "{view.query}",
+                    disabled: !view.can_search && view.offline_reason.is_some(),
+                    title: view.offline_reason.clone().unwrap_or_default(),
+                    autofocus: true,
+                    oninput: move |e| send(Intent::SetQuery { query: e.value() }),
+                    onkeydown: move |e| {
+                        if e.key() == Key::Enter {
+                            send(Intent::SubmitQuery);
+                        }
+                    },
+                }
+                if view.searching {
+                    span { class: "spinner", "Searching…" }
+                }
+            }
+            if let Some(reason) = &view.offline_reason {
+                div { class: "caption", "{reason}" }
+            }
+            if let Some(notice) = &view.lexical_notice {
+                Banner { text: notice.clone(), tone: Tone::Warning }
+            }
+            if let Some(message) = &view.empty_message {
+                Empty { text: message.clone() }
+            }
+            for group in view.groups.iter() {
+                section { key: "{group.label}",
+                    h3 { class: "section", "{group.label}" }
+                    ul { class: "card list",
+                        for hit in group.hits.iter() {
+                            {
+                                let plan_id = hit.plan_id.clone();
+                                let open = hit.can_open;
+                                let class = if open { "row" } else { "row static" };
+                                rsx! {
+                                    li { key: "{hit.id}",
+                                        button {
+                                            class: "{class}",
+                                            disabled: !open,
+                                            onclick: move |_| {
+                                                if let Some(plan_id) = plan_id.clone() {
+                                                    send(Intent::OpenPlan { plan_id });
+                                                }
+                                            },
+                                            div { class: "row-main",
+                                                div { class: "row-title",
+                                                    "{hit.title}"
+                                                    span { class: "tag", "{hit.source_label}" }
+                                                }
+                                                div { class: "row-sub clamp", "{hit.snippet}" }
+                                            }
+                                            if open {
+                                                div { class: "row-trailing", "›" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

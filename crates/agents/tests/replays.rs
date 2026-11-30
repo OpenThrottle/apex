@@ -1,0 +1,437 @@
+//! The Claude driver against v1's recorded sessions in `fixtures/replays/claude`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use ot_agents::claude::ClaudeDriver;
+use ot_agents::claude::events::{Line, parse_line};
+use ot_agents::replay::Recording;
+use ot_agents::{
+    AgentDriver, AgentEvent, CommandSpec, Open, Outcome, PermissionMode, RunRequest, Session,
+};
+use serde_json::Value;
+use uuid::Uuid;
+
+const SESSION: &str = "00000000-0000-4000-8000-000000000001";
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/replays/claude")
+}
+
+fn recordings() -> anyhow::Result<Vec<Recording>> {
+    let mut paths: Vec<_> = std::fs::read_dir(fixtures())?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
+    paths.sort();
+    let recordings: Vec<Recording> = paths
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "ndjson"))
+        .map(|p| Recording::load(p))
+        .collect::<Result<_, _>>()?;
+    anyhow::ensure!(recordings.len() >= 11, "expected the 11 v1 scenarios");
+    Ok(recordings)
+}
+
+fn recording(scenario: &str) -> anyhow::Result<Recording> {
+    Ok(Recording::load(
+        &fixtures().join(format!("{scenario}.ndjson")),
+    )?)
+}
+
+fn decode(recording: &Recording) -> Vec<AgentEvent> {
+    let mut decoder = ClaudeDriver::default().decoder();
+    recording
+        .stdout
+        .iter()
+        .flat_map(|line| decoder.decode(line))
+        .collect()
+}
+
+#[test]
+fn every_recorded_line_parses_with_nothing_unknown() -> anyhow::Result<()> {
+    let mut lines = 0;
+    for recording in recordings()? {
+        for line in &recording.stdout {
+            match parse_line(line) {
+                None => {}
+                Some(Line::Noise(text)) => {
+                    anyhow::bail!("{}: not an event: {text}", recording.header.scenario)
+                }
+                Some(Line::Event(event)) => match *event {
+                    Open::Unknown(raw) => anyhow::bail!(
+                        "{}: unknown or mis-shaped event: {}",
+                        recording.header.scenario,
+                        &raw.to_string()[..raw.to_string().len().min(300)]
+                    ),
+                    Open::Known(event) => {
+                        let nested = event.unknowns();
+                        anyhow::ensure!(
+                            nested.is_empty(),
+                            "{}: unknown parts {nested:?}",
+                            recording.header.scenario
+                        );
+                        lines += 1;
+                    }
+                },
+            }
+        }
+    }
+    assert!(lines > 200, "parsed {lines} events");
+    Ok(())
+}
+
+/// Not a check: lists the fields the CLI sends that the model leaves out, so a reviewer can see
+/// what typing more of it would take. `cargo nextest run -p ot-agents --no-capture -E 'test(coverage)'`
+#[test]
+fn field_coverage_report() -> anyhow::Result<()> {
+    fn paths(value: &Value, prefix: &str, out: &mut BTreeSet<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    let path = format!("{prefix}.{key}");
+                    out.insert(path.clone());
+                    paths(child, &path, out);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    paths(item, &format!("{prefix}[]"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut missing: BTreeMap<String, usize> = BTreeMap::new();
+    let mut total = 0;
+    for recording in recordings()? {
+        for line in recording
+            .stdout
+            .iter()
+            .filter(|l| l.trim_start().starts_with('{'))
+        {
+            let raw: Value = serde_json::from_str(line)?;
+            let Some(Line::Event(event)) = parse_line(line) else {
+                continue;
+            };
+            let typed = serde_json::to_value(&*event)?;
+            let (mut have, mut got) = (BTreeSet::new(), BTreeSet::new());
+            let kind = raw
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+                .to_owned();
+            paths(&raw, &kind, &mut have);
+            paths(&typed, &kind, &mut got);
+            total += have.len();
+            for path in have.difference(&got) {
+                // Report the top of each untyped subtree only.
+                if !missing.keys().any(|m| {
+                    path.starts_with(&format!("{m}.")) || path.starts_with(&format!("{m}[]"))
+                }) {
+                    *missing.entry(path.clone()).or_default() += 1;
+                }
+            }
+        }
+    }
+    eprintln!("{} field occurrences; untyped paths (occurrences):", total);
+    for (path, count) in &missing {
+        eprintln!("  {path} ({count})");
+    }
+    Ok(())
+}
+
+/// The typed builder reproduces exactly what v1 ran for each scenario.
+#[test]
+fn argv_matches_every_recording() -> anyhow::Result<()> {
+    let session = Uuid::parse_str(SESSION)?;
+    let request = |prompt: &str| RunRequest {
+        model: Some("sonnet".to_owned()),
+        ..RunRequest::new(prompt, session)
+    };
+    for recording in recordings()? {
+        let prompt = recording.argv.last().cloned().unwrap_or_default();
+        let expected = match recording.header.scenario.as_str() {
+            "accept-edits" => RunRequest {
+                permission: PermissionMode::AcceptEdits,
+                ..request(&prompt)
+            },
+            "multi-tool" => RunRequest {
+                permission: PermissionMode::Bypass,
+                ..request(&prompt)
+            },
+            "error" => RunRequest {
+                model: Some("not-a-real-model".to_owned()),
+                ..request(&prompt)
+            },
+            "resume.turn-2" => RunRequest {
+                session: Session::Resume(SESSION.to_owned()),
+                ..request(&prompt)
+            },
+            "system-prompt" => RunRequest {
+                append_system_prompt: Some("You are terse. Always answer in uppercase.".to_owned()),
+                ..request(&prompt)
+            },
+            "thinking" => RunRequest {
+                effort: Some("max".to_owned()),
+                ..request(&prompt)
+            },
+            _ => request(&prompt),
+        };
+        assert_eq!(
+            ClaudeDriver::args(&expected),
+            recording.argv,
+            "{}",
+            recording.header.scenario
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bad_effort_is_refused_not_passed_through() {
+    let request = RunRequest {
+        effort: Some("ludicrous".to_owned()),
+        ..RunRequest::new("hi", Uuid::nil())
+    };
+    assert!(ClaudeDriver::default().command(&request).is_err());
+}
+
+fn finished(events: &[AgentEvent]) -> Option<(&Outcome, Option<&str>)> {
+    events.iter().find_map(|e| match e {
+        AgentEvent::Finished {
+            outcome, result, ..
+        } => Some((outcome, result.as_deref())),
+        _ => None,
+    })
+}
+
+#[test]
+fn scenarios_decode_to_the_right_events() -> anyhow::Result<()> {
+    let simple = decode(&recording("simple-turn")?);
+    assert!(
+        matches!(&simple[0], AgentEvent::SessionStarted { session_id, .. } if session_id == SESSION)
+    );
+    assert!(simple.iter().any(|e| matches!(e, AgentEvent::TextDelta(_))));
+    assert_eq!(finished(&simple), Some((&Outcome::Success, Some("pong"))));
+
+    let error = decode(&recording("error")?);
+    assert!(
+        matches!(finished(&error), Some((Outcome::Error { .. }, _))),
+        "an is_error result is an error, whatever its subtype"
+    );
+
+    let tools = decode(&recording("tool-use")?);
+    let call = tools.iter().find_map(|e| match e {
+        AgentEvent::ToolCall { id, name, .. } => Some((id.clone(), name.clone())),
+        _ => None,
+    });
+    let (id, name) = call.ok_or_else(|| anyhow::anyhow!("no tool call"))?;
+    assert_eq!(name, "Read");
+    assert!(
+        tools
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolResult { id: r, .. } if *r == id))
+    );
+
+    let denied = decode(&recording("permission-denied")?);
+    assert!(
+        denied
+            .iter()
+            .any(|e| matches!(e, AgentEvent::PermissionDenied { tool, .. } if tool == "Write"))
+    );
+
+    // Thinking text is not streamed (blocks arrive empty); only token estimates are.
+    let thinking = decode(&recording("thinking")?);
+    assert!(
+        !thinking
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Thinking(_)))
+    );
+    assert!(thinking.iter().any(
+        |e| matches!(e, AgentEvent::Other { raw, .. } if raw["subtype"] == "thinking_tokens")
+    ));
+
+    let resumed = decode(&recording("resume.turn-2")?);
+    assert_eq!(finished(&resumed).and_then(|f| f.1), Some("heron"));
+
+    let interrupted = decode(&recording("interrupt")?);
+    assert_eq!(
+        finished(&interrupted),
+        None,
+        "killed mid-run: no result event"
+    );
+
+    // Nothing in any scenario fell through as unknown.
+    for recording in recordings()? {
+        for event in decode(&recording) {
+            if let AgentEvent::Other { kind, .. } = &event {
+                assert!(
+                    !kind.starts_with("unknown") && kind != "noise",
+                    "{}: {event:?}",
+                    recording.header.scenario
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_usage_limit_carries_the_reset_from_the_earlier_rate_limit_event() {
+    let mut decoder = ClaudeDriver::default().decoder();
+    let lines = [
+        r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1794117000,"rateLimitType":"five_hour"},"session_id":"s"}"#,
+        r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"limit","session_id":"s"}"#,
+    ];
+    let events: Vec<_> = lines.iter().flat_map(|l| decoder.decode(l)).collect();
+    let Some((Outcome::UsageLimited(limit), _)) = finished(&events) else {
+        panic!("not a usage limit: {events:?}");
+    };
+    assert_eq!(
+        (limit.window.as_deref(), limit.resets_at),
+        (Some("five_hour"), Some(1_794_117_000))
+    );
+}
+
+#[test]
+fn what_the_model_does_not_know_is_kept() {
+    let mut decoder = ClaudeDriver::default().decoder();
+    let novel = [
+        r#"{"type":"brand_new_event","payload":{"x":1}}"#,
+        r#"{"type":"system","subtype":"compaction","session_id":"s"}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"hologram","data":"…"},{"type":"text","text":"hi"}]},"session_id":"s"}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"citations_delta","citation":{}}},"session_id":"s"}"#,
+        r#"{"type":"rate_limit_event","rate_limit_info":{"status":"throttled"},"session_id":"s"}"#,
+        "plugin printed this",
+    ];
+    let events: Vec<_> = novel.iter().flat_map(|l| decoder.decode(l)).collect();
+    let kinds: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Other { kind, .. } => Some(kind.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "unknown/event",
+            "unknown/system",
+            "unknown/content_block",
+            "unknown/delta",
+            "unknown/rate_limit_status",
+            "noise"
+        ]
+    );
+    assert!(
+        events.contains(&AgentEvent::Text("hi".to_owned())),
+        "known blocks beside an unknown one still decode"
+    );
+    let AgentEvent::Other { raw, .. } = &events[0] else {
+        panic!()
+    };
+    assert_eq!(raw["payload"]["x"], 1, "the raw JSON is kept whole");
+}
+
+/// A type the model knows whose payload does not fit is a shape error, not a new type.
+#[test]
+fn a_known_type_with_the_wrong_shape_is_malformed_not_unknown() {
+    let mut decoder = ClaudeDriver::default().decoder();
+    let broken = [
+        r#"{"type":"result","subtype":"success","is_error":"nope","session_id":"s"}"#,
+        r#"{"type":"system","subtype":"init","session_id":5}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":5}]},"session_id":"s"}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":5}},"session_id":"s"}"#,
+        r#"{"type":"stream_event","event":{"type":"content_block_stop","index":"zero"},"session_id":"s"}"#,
+        // For contrast, a type the model has never heard of.
+        r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"citations_delta"}},"session_id":"s"}"#,
+    ];
+    let events: Vec<_> = broken.iter().flat_map(|l| decoder.decode(l)).collect();
+    let kinds: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Other { kind, .. } => Some(kind.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "malformed/result",
+            "malformed/init",
+            "malformed/text",
+            "malformed/text_delta",
+            "malformed/content_block_stop",
+            "unknown/delta"
+        ]
+    );
+    let AgentEvent::Other { raw, .. } = &events[0] else {
+        panic!()
+    };
+    assert_eq!(raw["is_error"], "nope", "the raw JSON is kept whole");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Finished { .. })),
+        "a malformed result must not pass for a finished run"
+    );
+}
+
+/// The real process path, with `sh` replaying a recording's stdout and exit code.
+async fn replay_through_process(scenario: &str) -> anyhow::Result<Vec<AgentEvent>> {
+    let recording = recording(scenario)?;
+    let dir = tempfile_dir()?;
+    let stdout = dir.join("stdout");
+    std::fs::write(&stdout, recording.stdout.join("\n"))?;
+    let script = format!(
+        "cat '{}'; exit {}",
+        stdout.display(),
+        recording.exit_code.unwrap_or(1)
+    );
+    let spec = CommandSpec {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: None,
+        env: Vec::new(),
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    ot_agents::process::run(&ClaudeDriver::default(), spec, tx).await?;
+    let mut events = Vec::new();
+    while let Some(event) = rx.recv().await {
+        events.push(event);
+    }
+    std::fs::remove_dir_all(&dir)?;
+    Ok(events)
+}
+
+fn tempfile_dir() -> anyhow::Result<PathBuf> {
+    let dir = std::env::temp_dir().join(format!("ot-agents-{}", Uuid::now_v7()));
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+#[tokio::test]
+async fn a_process_run_ends_with_exactly_one_finished() -> anyhow::Result<()> {
+    let done = replay_through_process("simple-turn").await?;
+    assert_eq!(
+        done.iter()
+            .filter(|e| matches!(e, AgentEvent::Finished { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(finished(&done), Some((&Outcome::Success, Some("pong"))));
+
+    // Killed with SIGTERM mid-run (exit 143): no result event, so the runner supplies the outcome.
+    let killed = replay_through_process("interrupt").await?;
+    assert_eq!(
+        killed
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::Finished { .. }))
+            .count(),
+        1
+    );
+    assert!(
+        matches!(finished(&killed), Some((Outcome::Error { message }, None)) if message.contains("143"))
+    );
+    Ok(())
+}

@@ -1,0 +1,6 @@
+[application]
+name = "OpenThrottle"
+
+[bundle]
+identifier = "ai.openthrottle.apex.dioxus"
+publisher = "OpenThrottle"

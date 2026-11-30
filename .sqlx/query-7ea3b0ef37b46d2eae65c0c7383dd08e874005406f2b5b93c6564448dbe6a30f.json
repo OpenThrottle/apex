@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO search_dirty (kind, id) VALUES (?1, ?2)\n                 ON CONFLICT (kind, id) DO UPDATE SET version = version + 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "7ea3b0ef37b46d2eae65c0c7383dd08e874005406f2b5b93c6564448dbe6a30f"
+}

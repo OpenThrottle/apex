@@ -1,0 +1,458 @@
+//! The `plan_runs` table.
+
+use ot_api::domain::normalize_path;
+use ot_api::domain::{JobId, PlanId, PlanRun, RunId, RunSkill, RunStatus, UnixMillis};
+use sqlx::SqliteConnection;
+
+use crate::ledger::record_run_artifacts_in;
+use crate::repositories::resolve_checkout_in;
+use crate::{Store, StoreError};
+
+/// A `plan_runs` row as SQLite returns it, before the domain types check it.
+struct RunRow {
+    id: String,
+    plan_id: String,
+    driver: String,
+    model: Option<String>,
+    branch: Option<String>,
+    checkout: Option<String>,
+    checkout_id: Option<String>,
+    status: String,
+    attempts: i64,
+    cancel_requested_at: Option<i64>,
+    last_heartbeat_at: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
+    settled_at: Option<i64>,
+    head_sha: Option<String>,
+    pr_number: Option<i64>,
+    settled_reason: Option<String>,
+    job_id: Option<String>,
+}
+
+impl TryFrom<RunRow> for PlanRun {
+    type Error = StoreError;
+
+    fn try_from(row: RunRow) -> Result<Self, StoreError> {
+        Ok(Self {
+            id: row.id.parse().map_err(StoreError::corrupt)?,
+            plan_id: row.plan_id.parse().map_err(StoreError::corrupt)?,
+            driver: row.driver,
+            model: row.model,
+            branch: row.branch,
+            checkout: row.checkout,
+            checkout_id: row
+                .checkout_id
+                .map(|id| id.parse().map_err(StoreError::corrupt))
+                .transpose()?,
+            status: row.status.parse().map_err(StoreError::corrupt)?,
+            attempts: row.attempts,
+            cancel_requested_at: row.cancel_requested_at.map(UnixMillis),
+            last_heartbeat_at: row.last_heartbeat_at.map(UnixMillis),
+            created_at: UnixMillis(row.created_at),
+            updated_at: UnixMillis(row.updated_at),
+            settled_at: row.settled_at.map(UnixMillis),
+            head_sha: row.head_sha,
+            pr_number: row.pr_number,
+            settled_reason: row.settled_reason,
+            job_id: row
+                .job_id
+                .map(|id| id.parse::<JobId>().map_err(StoreError::corrupt))
+                .transpose()?,
+        })
+    }
+}
+
+/// A run to insert. The caller picks the id so it can put it in the job's payload first.
+#[derive(Clone, Debug)]
+pub struct NewRun {
+    pub id: RunId,
+    pub plan_id: PlanId,
+    pub driver: String,
+    pub model: Option<String>,
+    pub branch: Option<String>,
+    /// `Queued` for a run a worker will pick up, `InProgress` for one that is already under way.
+    pub status: RunStatus,
+    pub job_id: Option<JobId>,
+}
+
+async fn get_run_in(conn: &mut SqliteConnection, id: &str) -> Result<Option<PlanRun>, StoreError> {
+    sqlx::query_as!(
+        RunRow,
+        "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,
+                cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,
+                head_sha, pr_number, settled_reason, job_id
+         FROM plan_runs WHERE id = ?1",
+        id,
+    )
+    .fetch_optional(conn)
+    .await?
+    .map(PlanRun::try_from)
+    .transpose()
+}
+
+async fn run_skills_in(
+    conn: &mut SqliteConnection,
+    id: RunId,
+) -> Result<Vec<RunSkill>, StoreError> {
+    let id_text = id.to_string();
+    Ok(sqlx::query!(
+        "SELECT skill_slug, source FROM run_skills WHERE run_id = ?1 ORDER BY skill_slug",
+        id_text,
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(|row| RunSkill {
+        run_id: id,
+        skill_slug: row.skill_slug,
+        source: row.source,
+    })
+    .collect())
+}
+
+impl Store {
+    /// Insert a run. Takes a connection so the caller can do it in the same transaction as the
+    /// job that executes it.
+    pub async fn create_run_in(
+        &self,
+        conn: &mut SqliteConnection,
+        new: NewRun,
+    ) -> Result<PlanRun, StoreError> {
+        if new.status.is_settled() {
+            return Err(StoreError::Invalid(
+                "a run is created open; settle it afterwards".to_owned(),
+            ));
+        }
+        let id = new.id.to_string();
+        let plan_id = new.plan_id.to_string();
+        let status = new.status.as_str();
+        let job_id = new.job_id.map(|id| id.to_string());
+        let now = UnixMillis::now().0;
+        // An interactive run starts alive; a queued one has not been seen by anyone yet.
+        let heartbeat = (new.status == RunStatus::InProgress).then_some(now);
+        let attempts = i64::from(new.status == RunStatus::InProgress);
+        sqlx::query!(
+            "INSERT INTO plan_runs (id, plan_id, driver, model, branch, status, attempts,
+                                    last_heartbeat_at, created_at, updated_at, job_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+            id,
+            plan_id,
+            new.driver,
+            new.model,
+            new.branch,
+            status,
+            attempts,
+            heartbeat,
+            now,
+            job_id,
+        )
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| StoreError::or_missing(err, "plan"))?;
+        get_run_in(conn, &id)
+            .await?
+            .ok_or(StoreError::NotFound("run"))
+    }
+
+    /// Register a run an agent session drives itself: `IN_PROGRESS`, alive now, no job.
+    pub async fn register_run(
+        &self,
+        plan_id: PlanId,
+        driver: String,
+        model: String,
+        branch: String,
+    ) -> Result<PlanRun, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        self.create_run_in(
+            &mut conn,
+            NewRun {
+                id: RunId::new_v7(),
+                plan_id,
+                driver,
+                model: Some(model),
+                branch: Some(branch),
+                status: RunStatus::InProgress,
+                job_id: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn get_run(&self, id: RunId) -> Result<Option<PlanRun>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        get_run_in(&mut conn, &id.to_string()).await
+    }
+
+    async fn require_run(&self, id: RunId) -> Result<PlanRun, StoreError> {
+        self.get_run(id).await?.ok_or(StoreError::NotFound("run"))
+    }
+
+    /// A plan's runs, newest first.
+    pub async fn list_runs(&self, plan_id: PlanId) -> Result<Vec<PlanRun>, StoreError> {
+        let plan_id = plan_id.to_string();
+        sqlx::query_as!(
+            RunRow,
+            "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,
+                    cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,
+                    head_sha, pr_number, settled_reason, job_id
+             FROM plan_runs WHERE plan_id = ?1 ORDER BY created_at DESC, id DESC",
+            plan_id,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(PlanRun::try_from)
+        .collect()
+    }
+
+    /// Record the folder the run works in. When the path is inside a registered checkout the run
+    /// is linked to it (the longest match wins); otherwise any earlier link is cleared. The path
+    /// is kept as given.
+    pub async fn set_run_checkout(&self, id: RunId, checkout: &str) -> Result<PlanRun, StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        let linked = match normalize_path(checkout) {
+            Ok(path) => resolve_checkout_in(&mut tx, &path)
+                .await?
+                .map(|found| found.id.to_string()),
+            Err(_) => None,
+        };
+        sqlx::query!(
+            "UPDATE plan_runs SET checkout = ?2, checkout_id = ?3, updated_at = ?4 WHERE id = ?1",
+            id_text,
+            checkout,
+            linked,
+            now,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let run = get_run_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("run"))?;
+        tx.commit().await?;
+        Ok(run)
+    }
+
+    /// Record the branch the run works on, when it was derived rather than named at start.
+    pub async fn set_run_branch(&self, id: RunId, branch: &str) -> Result<PlanRun, StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        sqlx::query!(
+            "UPDATE plan_runs SET branch = ?2, updated_at = ?3 WHERE id = ?1",
+            id_text,
+            branch,
+            now,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let run = get_run_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("run"))?;
+        tx.commit().await?;
+        Ok(run)
+    }
+
+    /// Record the skills the run injects and where they came from, then return all of the run's
+    /// skills. A skill already recorded keeps one row: its source is replaced.
+    pub async fn record_run_skills(
+        &self,
+        id: RunId,
+        slugs: &[String],
+        source: &str,
+    ) -> Result<Vec<RunSkill>, StoreError> {
+        let id_text = id.to_string();
+        let mut tx = self.begin().await?;
+        for slug in slugs {
+            sqlx::query!(
+                "INSERT INTO run_skills (run_id, skill_slug, source) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (run_id, skill_slug) DO UPDATE SET source = excluded.source",
+                id_text,
+                slug,
+                source,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| StoreError::or_missing(err, "run"))?;
+        }
+        if slugs.is_empty() && get_run_in(&mut tx, &id_text).await?.is_none() {
+            return Err(StoreError::NotFound("run"));
+        }
+        let skills = run_skills_in(&mut tx, id).await?;
+        tx.commit().await?;
+        Ok(skills)
+    }
+
+    /// The skills a run injects, by slug.
+    pub async fn run_skills(&self, id: RunId) -> Result<Vec<RunSkill>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        if get_run_in(&mut conn, &id.to_string()).await?.is_none() {
+            return Err(StoreError::NotFound("run"));
+        }
+        run_skills_in(&mut conn, id).await
+    }
+
+    /// Stamp an open run as alive. A settled run is left as it is.
+    pub async fn heartbeat_run(&self, id: RunId) -> Result<PlanRun, StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now().0;
+        sqlx::query!(
+            "UPDATE plan_runs SET last_heartbeat_at = ?2, updated_at = ?2
+             WHERE id = ?1 AND status IN ('QUEUED', 'IN_PROGRESS')",
+            id_text,
+            now,
+        )
+        .execute(&self.pool)
+        .await?;
+        self.require_run(id).await
+    }
+
+    /// Ask an open run to stop. The first request's time is kept. A settled run is left as it is.
+    pub async fn request_run_cancel(&self, id: RunId) -> Result<PlanRun, StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now().0;
+        sqlx::query!(
+            "UPDATE plan_runs
+             SET cancel_requested_at = coalesce(cancel_requested_at, ?2), updated_at = ?2
+             WHERE id = ?1 AND status IN ('QUEUED', 'IN_PROGRESS')",
+            id_text,
+            now,
+        )
+        .execute(&self.pool)
+        .await?;
+        self.require_run(id).await
+    }
+
+    /// End an open run. One statement, so of two racing settles exactly one wins and the other
+    /// finds the run settled: it changes nothing and gets the run back as it is.
+    pub async fn settle_run(
+        &self,
+        id: RunId,
+        status: RunStatus,
+        head_sha: Option<&str>,
+        pr_number: Option<i64>,
+        reason: Option<&str>,
+    ) -> Result<PlanRun, StoreError> {
+        if !status.is_settled() {
+            return Err(StoreError::Invalid(format!(
+                "a run settles as COMPLETED, FAILED, CANCELLED or STALE, not {status}"
+            )));
+        }
+        let id_text = id.to_string();
+        let completed = status == RunStatus::Completed;
+        let status = status.as_str();
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        let done = sqlx::query!(
+            "UPDATE plan_runs
+             SET status = ?2, settled_at = ?3, updated_at = ?3, head_sha = ?4, pr_number = ?5,
+                 settled_reason = ?6
+             WHERE id = ?1 AND status IN ('QUEUED', 'IN_PROGRESS')",
+            id_text,
+            status,
+            now,
+            head_sha,
+            pr_number,
+            reason,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let run = get_run_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("run"))?;
+        // What a completed run shipped goes on the work ledger in the same transaction, so a
+        // crash cannot settle it without. Only the settle that won writes; recording is
+        // idempotent anyway. A ledger failure must not keep a run from settling.
+        if completed
+            && done.rows_affected() == 1
+            && let Err(err) = record_run_artifacts_in(&mut tx, &run).await
+        {
+            tracing::error!(run_id = %run.id, %err, "could not record a settled run's artifacts");
+        }
+        tx.commit().await?;
+        Ok(run)
+    }
+
+    /// An executor is starting the run (or starting it again after a crash): `IN_PROGRESS`, one
+    /// more attempt, alive now. A settled run is left as it is; check the returned status.
+    pub async fn start_run(&self, id: RunId) -> Result<PlanRun, StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now().0;
+        sqlx::query!(
+            "UPDATE plan_runs
+             SET status = 'IN_PROGRESS', attempts = attempts + 1, last_heartbeat_at = ?2,
+                 updated_at = ?2
+             WHERE id = ?1 AND status IN ('QUEUED', 'IN_PROGRESS')",
+            id_text,
+            now,
+        )
+        .execute(&self.pool)
+        .await?;
+        self.require_run(id).await
+    }
+
+    /// Settle `STALE` the open runs nothing is going to finish, and return them.
+    ///
+    /// Two cases, one `UPDATE` each, so each is atomic against a racing settle:
+    /// - a job-backed run whose job is `FAILED` or `COMPLETED` (the jobs layer failed it, for
+    ///   example on its last lease expiry, without calling the handler, or the handler returned
+    ///   without settling). A job still `QUEUED`, or `RUNNING` (live or merely expired, which the
+    ///   queue reclaims itself), is left alone;
+    /// - an interactive run (no job) whose last heartbeat, or creation when it never had one, is
+    ///   older than `heartbeat_timeout`.
+    pub async fn sweep_stale_runs(
+        &self,
+        heartbeat_timeout: std::time::Duration,
+    ) -> Result<Vec<PlanRun>, StoreError> {
+        let now = UnixMillis::now().0;
+        let timeout = i64::try_from(heartbeat_timeout.as_millis()).unwrap_or(i64::MAX);
+        let cutoff = now.saturating_sub(timeout);
+        let mut tx = self.begin().await?;
+        let mut rows = sqlx::query_as!(
+            RunRow,
+            r#"UPDATE plan_runs
+               SET status = 'STALE', settled_at = ?1, updated_at = ?1,
+                   settled_reason = 'its job ' || (SELECT lower(j.status) FROM jobs j
+                                                   WHERE j.id = plan_runs.job_id)
+                                    || ' while the run was still open'
+               WHERE status IN ('QUEUED', 'IN_PROGRESS')
+                 AND job_id IN (SELECT id FROM jobs WHERE status IN ('FAILED', 'COMPLETED'))
+               RETURNING id AS "id!", plan_id AS "plan_id!", driver AS "driver!", model AS "model?", branch AS "branch?",
+                         checkout AS "checkout?", checkout_id AS "checkout_id?", status AS "status!", attempts AS "attempts!",
+                         cancel_requested_at AS "cancel_requested_at?",
+                         last_heartbeat_at AS "last_heartbeat_at?", created_at AS "created_at!",
+                         updated_at AS "updated_at!", settled_at AS "settled_at?", head_sha AS "head_sha?",
+                         pr_number AS "pr_number?",
+                         settled_reason AS "settled_reason?", job_id AS "job_id?""#,
+            now,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        rows.extend(
+            sqlx::query_as!(
+                RunRow,
+                r#"UPDATE plan_runs
+                   SET status = 'STALE', settled_at = ?1, updated_at = ?1,
+                       settled_reason = 'no heartbeat for ' || (?2 / 1000) || 's'
+                   WHERE status IN ('QUEUED', 'IN_PROGRESS') AND job_id IS NULL
+                     AND coalesce(last_heartbeat_at, created_at) < ?3
+                   RETURNING id AS "id!", plan_id AS "plan_id!", driver AS "driver!", model AS "model?", branch AS "branch?",
+                             checkout AS "checkout?", checkout_id AS "checkout_id?", status AS "status!", attempts AS "attempts!",
+                             cancel_requested_at AS "cancel_requested_at?",
+                         last_heartbeat_at AS "last_heartbeat_at?", created_at AS "created_at!",
+                             updated_at AS "updated_at!", settled_at AS "settled_at?", head_sha AS "head_sha?",
+                         pr_number AS "pr_number?",
+                             settled_reason AS "settled_reason?", job_id AS "job_id?""#,
+                now,
+                timeout,
+                cutoff,
+            )
+            .fetch_all(&mut *tx)
+            .await?,
+        );
+        tx.commit().await?;
+        rows.into_iter().map(PlanRun::try_from).collect()
+    }
+}

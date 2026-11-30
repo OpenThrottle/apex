@@ -1,7 +1,88 @@
 //! SQLite persistence through compile-checked sqlx queries.
 //!
-//! Empty until a plan task gives it work; it exists so the dependency graph is real from day one.
+//! [`Store`] owns the connection pool and the in-process event channel that replaces Redis
+//! pub/sub: every write that changes a task's status records a [`TaskStatusChanged`] in the durable
+//! `events` table, in the same transaction, and then publishes it. The broadcast is only the live
+//! wake-up; a subscriber that was away or lagged replays from the table (`events_after`).
 
-// Placeholder edges: they make the dependency graph real before any code uses it. Delete each
-// line once the crate imports from that dependency for real.
-use ot_api as _;
+mod db;
+mod error;
+mod events;
+mod ledger;
+mod messages;
+mod notes;
+mod output;
+mod plans;
+mod repositories;
+mod runs;
+mod search;
+mod sessions;
+mod tasks;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use ot_api::TaskStatusChanged;
+use sqlx::SqlitePool;
+use tokio::sync::{Notify, broadcast};
+
+pub use db::open_pool;
+pub use error::StoreError;
+pub use events::EVENT_RETENTION_DAYS;
+pub use ot_api::domain;
+pub use runs::NewRun;
+pub use search::{DirtyEntity, SearchText};
+
+/// How many unread events a slow subscriber may fall behind by before it misses some.
+const EVENT_BUFFER: usize = 1024;
+
+/// The daemon's handle on its SQLite file. Cheap to clone.
+#[derive(Clone, Debug)]
+pub struct Store {
+    pool: SqlitePool,
+    events: broadcast::Sender<TaskStatusChanged>,
+    /// Woken after a write that changed indexed text; see [`Store::search_wake`].
+    search_wake: Arc<Notify>,
+}
+
+impl Store {
+    /// Open (creating if needed) and migrate the database at `path`.
+    pub async fn open(path: &Path) -> Result<Self, StoreError> {
+        Ok(Self::from_pool(open_pool(path).await?))
+    }
+
+    /// Wrap a pool that is already open and migrated.
+    #[must_use]
+    pub fn from_pool(pool: SqlitePool) -> Self {
+        let (events, _) = broadcast::channel(EVENT_BUFFER);
+        Self {
+            pool,
+            events,
+            search_wake: Arc::new(Notify::new()),
+        }
+    }
+
+    /// The pool, for crates that keep their own tables in the same file (`ot-jobs`).
+    #[must_use]
+    pub const fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    /// A wake-up for each task status change committed from now on. It can lag and lose events;
+    /// the `events` table (see `events_after`) is the record.
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<TaskStatusChanged> {
+        self.events.subscribe()
+    }
+
+    /// Begin a write transaction that takes the write lock now (`BEGIN IMMEDIATE`), so a
+    /// read-then-write sequence cannot be overtaken by another writer between its steps.
+    pub async fn begin(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, StoreError> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
+    fn publish(&self, event: TaskStatusChanged) {
+        // No subscribers is not an error.
+        let _ = self.events.send(event);
+    }
+}

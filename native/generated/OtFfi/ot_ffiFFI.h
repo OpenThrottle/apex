@@ -243,9 +243,76 @@ typedef void (*UniffiForeignFutureCompleteVoid)(uint64_t, UniffiForeignFutureRes
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_APP_VIEW_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_APP_VIEW_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceAppViewListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_VIEW_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_VIEW_LISTENER
+typedef struct UniffiVTableCallbackInterfaceAppViewListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceAppViewListenerMethod0 _Nonnull render;
+} UniffiVTableCallbackInterfaceAppViewListener;
+
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_APPHANDLE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_APPHANDLE
+uint64_t uniffi_ot_ffi_fn_clone_apphandle(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_APPHANDLE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_APPHANDLE
+void uniffi_ot_ffi_fn_free_apphandle(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DAEMON
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DAEMON
+uint64_t uniffi_ot_ffi_fn_constructor_apphandle_daemon(uint64_t listener, RustBuffer socket, RustBuffer cache_dir, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DEMO
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DEMO
+uint64_t uniffi_ot_ffi_fn_constructor_apphandle_demo(uint64_t listener, uint32_t lines_per_second, int8_t autostart, int8_t start_on_run, RustBuffer cache_dir, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_SEND
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_SEND
+void uniffi_ot_ffi_fn_method_apphandle_send(uint64_t ptr, RustBuffer intent, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_APPVIEWLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_APPVIEWLISTENER
+uint64_t uniffi_ot_ffi_fn_clone_appviewlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_APPVIEWLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_APPVIEWLISTENER
+void uniffi_ot_ffi_fn_free_appviewlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_INIT_CALLBACK_VTABLE_APPVIEWLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_INIT_CALLBACK_VTABLE_APPVIEWLISTENER
+void uniffi_ot_ffi_fn_init_callback_vtable_appviewlistener(const UniffiVTableCallbackInterfaceAppViewListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPVIEWLISTENER_RENDER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPVIEWLISTENER_RENDER
+void uniffi_ot_ffi_fn_method_appviewlistener_render(uint64_t ptr, RustBuffer view, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CORE_VERSION
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CORE_VERSION
 RustBuffer uniffi_ot_ffi_fn_func_core_version(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_MARK_FIRST_FRAME
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_MARK_FIRST_FRAME
+void uniffi_ot_ffi_fn_func_mark_first_frame(RustCallStatus *_Nonnull out_status
     
 );
 #endif
@@ -512,6 +579,36 @@ void ffi_ot_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonn
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CORE_VERSION
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CORE_VERSION
 uint16_t uniffi_ot_ffi_checksum_func_core_version(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MARK_FIRST_FRAME
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MARK_FIRST_FRAME
+uint16_t uniffi_ot_ffi_checksum_func_mark_first_frame(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_SEND
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_SEND
+uint16_t uniffi_ot_ffi_checksum_method_apphandle_send(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPVIEWLISTENER_RENDER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPVIEWLISTENER_RENDER
+uint16_t uniffi_ot_ffi_checksum_method_appviewlistener_render(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_APPHANDLE_DAEMON
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_APPHANDLE_DAEMON
+uint16_t uniffi_ot_ffi_checksum_constructor_apphandle_daemon(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_APPHANDLE_DEMO
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_CONSTRUCTOR_APPHANDLE_DEMO
+uint16_t uniffi_ot_ffi_checksum_constructor_apphandle_demo(void
     
 );
 #endif
