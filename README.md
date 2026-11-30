@@ -13,8 +13,10 @@ clients over a typed JSON-RPC API.
 cargo xtask install-hooks
 bash skills/ot-skill-sync/scripts/sync.sh
 cargo check --workspace
-cargo xtask check-boundaries
+cargo xtask ci        # the whole local gate
 ```
+
+CI is paused while the workspace is brought up locally, so `cargo xtask ci` is the only gate for now.
 
 Contributor and agent guidance: [AGENTS.md](AGENTS.md).
 

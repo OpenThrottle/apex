@@ -1,3 +1,16 @@
+# ⏸ CI IS PAUSED (2026-11-30). Nothing runs on pull requests, pushes or the nightly schedule; the
+# only trigger is a manual run (Actions → CI → Run workflow, or `gh workflow run CI`). The user wants
+# the workspace working locally before apex spends CI minutes, so the local gate is the only gate
+# meanwhile: `cargo xtask ci` (see AGENTS.md § Commands).
+#
+# To resume, once the user says the local loop is solid, restore these triggers under `on:` (ADR-11):
+#   pull_request:
+#   push:
+#     branches: [main]
+#   schedule:
+#     - cron: "17 6 * * *"
+# and drop `workflow_dispatch` from the Linux job's `if:` if manual runs should go back to Apple-only.
+#
 # CI for apex (ADR-11). apex is private, where macOS minutes cost about 10× Linux minutes, so:
 # - Linux runs on every PR, scoped to the crates the change affects (`cargo xtask affected`).
 # - Apple targets (UniFFI Swift smoke build, iOS cross-compile) run only on PRs touching
@@ -7,11 +20,6 @@
 name: CI
 
 on:
-  pull_request:
-  push:
-    branches: [main]
-  schedule:
-    - cron: "17 6 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -49,7 +57,7 @@ jobs:
 
   linux:
     name: Linux (fmt, clippy, nextest, deny, boundaries)
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     env:
       RUSTC_WRAPPER: sccache
