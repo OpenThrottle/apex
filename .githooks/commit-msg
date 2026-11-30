@@ -1,0 +1,11 @@
+#!/bin/sh
+# Installed by `cargo xtask install-hooks` (git config core.hooksPath .githooks).
+#
+# 1. Strip agent-attribution lines, loudly: several harnesses inject them, and failing here would
+#    teach `--no-verify`. The guard and its patterns ship with the github-pull-request skill.
+# 2. Lint the message as a conventional commit (`cargo xtask lint-commit`; rules in
+#    xtask/src/commit_lint.rs).
+set -eu
+root=$(git rev-parse --show-toplevel)
+sh "$root/skills/github-pull-request/scripts/check-attribution.sh" --strip "$1"
+exec cargo xtask lint-commit "$1"

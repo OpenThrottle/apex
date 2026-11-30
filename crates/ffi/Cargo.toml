@@ -1,0 +1,29 @@
+[package]
+name = "ot-ffi"
+description = "UniFFI bindings over app-core and client, for the Swift apps."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ot_ffi"
+crate-type = ["lib", "staticlib", "cdylib"]
+
+# The bindings generator, built only for `cargo xtask codegen` so the library never carries clap.
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[lints]
+workspace = true
+
+[dependencies]
+ot-app-core.workspace = true
+ot-client.workspace = true
+uniffi.workspace = true

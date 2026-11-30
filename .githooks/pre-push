@@ -1,0 +1,7 @@
+#!/bin/sh
+# Installed by `cargo xtask install-hooks`. Refuses a push whose new commits carry agent
+# attribution; CI's attribution guard checks the same thing server-side.
+set -eu
+root=$(git rev-parse --show-toplevel)
+exec sh "$root/skills/github-pull-request/scripts/check-attribution.sh" \
+  --allow-file "$root/.github/attribution-allow" --push-refs -

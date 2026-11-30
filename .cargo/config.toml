@@ -1,0 +1,16 @@
+[alias]
+xtask = "run --package xtask --quiet --"
+
+# mold on Linux: link times are the bulk of an incremental rebuild. Install it (`apt install mold`,
+# or rui314/setup-mold in CI). macOS uses Apple's ld, which is already fast.
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+[target.aarch64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+# sccache is opt-in through the environment, not forced here, so a machine without it still builds:
+#   export RUSTC_WRAPPER=sccache
+# CI sets it (mozilla-actions/sccache-action). See AGENTS.md § Speed.

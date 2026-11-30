@@ -1,0 +1,6 @@
+# Pinned so every machine and CI builds with the same compiler. Bump deliberately, in its own PR.
+# Apple targets (iOS) are added by the jobs that need them, so Linux CI does not download them.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

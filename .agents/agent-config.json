@@ -1,0 +1,39 @@
+{
+  "_readme": [
+    "Hand-written single source of truth for the MCP servers and permission policy every agent tool in this repo gets.",
+    "Edit THIS file, then run `cargo xtask agent-config` to regenerate .claude/settings.json and .mcp.json; `--check` fails on drift (CI runs it).",
+    "No MCP server is listed yet: until apex's own ot-mcp lands (plan 9be2c046, task 9), v1's openthrottle-mcp is registered at user scope."
+  ],
+  "mcpServers": {},
+  "permissions": {
+    "allow": [
+      { "shell": "cargo build *" },
+      { "shell": "cargo check *" },
+      { "shell": "cargo clippy *" },
+      { "shell": "cargo fmt *" },
+      { "shell": "cargo nextest *" },
+      { "shell": "cargo test *" },
+      { "shell": "cargo xtask *" },
+      { "shell": "gh pr create *" },
+      { "shell": "gh pr list *" },
+      { "shell": "gh pr ready *" },
+      { "shell": "gh pr view *" },
+      { "shell": "git branch *" },
+      { "shell": "git diff *" },
+      { "shell": "git log *" },
+      { "shell": "git push --force-with-lease*" },
+      { "shell": "git push -u origin *" },
+      { "shell": "git push origin *" },
+      { "shell": "git show *" },
+      { "shell": "git status *" },
+      { "mcpServer": "openthrottle-mcp" }
+    ],
+    "deny": [
+      { "shell": "git push*main*" },
+      { "shell": "git push*--force *" },
+      { "shell": "git push*--force" },
+      { "shell": "git push*-f *" },
+      { "shell": "git push*+*" }
+    ]
+  }
+}

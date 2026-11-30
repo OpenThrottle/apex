@@ -1,0 +1,327 @@
+//! `cargo xtask check-boundaries`: the crate dependency rules, read from `cargo metadata`.
+//!
+//! Two rules:
+//! 1. **Direction.** Each workspace crate may depend only on the crates [`LAYERS`] lists for it and,
+//!    transitively, on what those may depend on. So `ot-loop` may use `ot-domain`, but `ot-client`
+//!    may never use `ot-store`. A crate missing from the table is itself a violation: adding a crate
+//!    means deciding where it sits.
+//! 2. **UI-free core.** No crate in [`UI_FREE`] may reach a UI framework, directly or transitively
+//!    (keep-the-door-open rule 1, ADR-08), so the screen models stay portable across Dioxus and
+//!    SwiftUI.
+//!
+//! Dev-dependencies are ignored: a test may use whatever helps it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::Path;
+
+use anyhow::bail;
+use cargo_metadata::DependencyKind;
+
+use crate::workspace;
+
+/// Each workspace crate, and the crates it may depend on directly. The rest of what it may use is
+/// the transitive closure. Mirrors the dependency direction in AGENTS.md § Layout:
+/// `domain ← api ← {store, jobs, search, agents} ← loop ← service ← daemon`,
+/// `api ← client ← app-core ← ui ← app`, `ffi ← {app-core, client}`.
+pub(crate) const LAYERS: &[(&str, &[&str])] = &[
+    ("ot-domain", &[]),
+    ("ot-api", &["ot-domain"]),
+    ("ot-store", &["ot-api"]),
+    ("ot-jobs", &["ot-api"]),
+    ("ot-search", &["ot-api"]),
+    ("ot-agents", &["ot-api"]),
+    (
+        "ot-loop",
+        &["ot-store", "ot-jobs", "ot-search", "ot-agents"],
+    ),
+    ("ot-service", &["ot-loop"]),
+    ("otd", &["ot-service"]),
+    ("ot-client", &["ot-api"]),
+    ("ot-app-core", &["ot-client"]),
+    ("ot-design-tokens", &[]),
+    ("ot-ui", &["ot-app-core", "ot-design-tokens"]),
+    ("ot-app", &["ot-ui"]),
+    ("ot-ffi", &["ot-app-core", "ot-client", "ot-design-tokens"]),
+    ("ot-mcp", &["ot-client"]),
+    ("ot", &["ot-client"]),
+    ("xtask", &[]),
+];
+
+/// Crates that must never reach a UI framework, even transitively.
+pub(crate) const UI_FREE: &[&str] = &["ot-app-core"];
+
+/// UI framework crates. A package matches when its name equals an entry or starts with
+/// `<entry>-` (so `dioxus` also catches `dioxus-desktop`).
+pub(crate) const UI_FRAMEWORKS: &[&str] = &[
+    "cacao",
+    "dioxus",
+    "eframe",
+    "egui",
+    "gpui",
+    "gtk",
+    "gtk4",
+    "iced",
+    "leptos",
+    "objc2-app-kit",
+    "objc2-ui-kit",
+    "relm4",
+    "slint",
+    "sycamore",
+    "tao",
+    "tauri",
+    "winit",
+    "wry",
+    "yew",
+];
+
+/// The dependency graph, by package name, without dev-dependencies.
+#[derive(Debug, Default)]
+pub(crate) struct Graph {
+    pub(crate) workspace: BTreeSet<String>,
+    pub(crate) deps: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Violation {
+    Unlisted { krate: String },
+    Forbidden { from: String, to: String },
+    UiFramework { krate: String, framework: String },
+}
+
+impl fmt::Display for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unlisted { krate } => write!(
+                f,
+                "{krate} is not in the boundary table: add it to LAYERS in xtask/src/boundaries.rs"
+            ),
+            Self::Forbidden { from, to } => {
+                write!(f, "{from} may not depend on {to} (see AGENTS.md § Layout)")
+            }
+            Self::UiFramework { krate, framework } => write!(
+                f,
+                "{krate} must stay UI-framework-free, but reaches {framework} (ADR-08)"
+            ),
+        }
+    }
+}
+
+pub(crate) fn run(root: &Path) -> anyhow::Result<()> {
+    let graph = graph_from_metadata(&workspace::metadata(root)?);
+    let violations = check(&graph);
+    if violations.is_empty() {
+        println!(
+            "check-boundaries: {} crates, no violations",
+            graph.workspace.len()
+        );
+        return Ok(());
+    }
+    for violation in &violations {
+        eprintln!("error: {violation}");
+    }
+    bail!("check-boundaries: {} violation(s)", violations.len())
+}
+
+fn graph_from_metadata(metadata: &cargo_metadata::Metadata) -> Graph {
+    let name_of = |id: &cargo_metadata::PackageId| metadata[id].name.to_string();
+    let mut graph = Graph {
+        workspace: metadata.workspace_members.iter().map(name_of).collect(),
+        ..Graph::default()
+    };
+    let Some(resolve) = &metadata.resolve else {
+        return graph;
+    };
+    for node in &resolve.nodes {
+        let deps = node
+            .deps
+            .iter()
+            .filter(|dep| {
+                dep.dep_kinds
+                    .iter()
+                    .any(|info| info.kind != DependencyKind::Development)
+            })
+            .map(|dep| name_of(&dep.pkg));
+        graph
+            .deps
+            .entry(name_of(&node.id))
+            .or_default()
+            .extend(deps);
+    }
+    graph
+}
+
+pub(crate) fn check(graph: &Graph) -> Vec<Violation> {
+    let layers: BTreeMap<&str, &[&str]> = LAYERS.iter().copied().collect();
+    let mut violations = Vec::new();
+    for krate in &graph.workspace {
+        if !layers.contains_key(krate.as_str()) {
+            violations.push(Violation::Unlisted {
+                krate: krate.clone(),
+            });
+            continue;
+        }
+        let allowed = allowed_for(&layers, krate);
+        for dep in graph.deps.get(krate).into_iter().flatten() {
+            if graph.workspace.contains(dep) && !allowed.contains(dep.as_str()) {
+                violations.push(Violation::Forbidden {
+                    from: krate.clone(),
+                    to: dep.clone(),
+                });
+            }
+        }
+    }
+    for &krate in UI_FREE {
+        for framework in reachable(graph, krate)
+            .into_iter()
+            .filter(|name| is_ui_framework(name))
+        {
+            violations.push(Violation::UiFramework {
+                krate: krate.to_owned(),
+                framework,
+            });
+        }
+    }
+    violations
+}
+
+/// Every crate `krate` may depend on: the transitive closure of its row in [`LAYERS`].
+fn allowed_for<'a>(layers: &BTreeMap<&'a str, &'a [&'a str]>, krate: &str) -> BTreeSet<&'a str> {
+    let mut allowed = BTreeSet::new();
+    let mut stack: Vec<&str> = layers.get(krate).copied().unwrap_or_default().to_vec();
+    while let Some(next) = stack.pop() {
+        if allowed.insert(next) {
+            stack.extend(layers.get(next).copied().unwrap_or_default());
+        }
+    }
+    allowed
+}
+
+/// Every package reachable from `krate` through non-dev dependencies.
+fn reachable(graph: &Graph, krate: &str) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![krate.to_owned()];
+    while let Some(next) = stack.pop() {
+        for dep in graph.deps.get(&next).into_iter().flatten() {
+            if seen.insert(dep.clone()) {
+                stack.push(dep.clone());
+            }
+        }
+    }
+    seen
+}
+
+fn is_ui_framework(name: &str) -> bool {
+    UI_FRAMEWORKS.iter().any(|framework| {
+        name == *framework
+            || name
+                .strip_prefix(framework)
+                .is_some_and(|rest| rest.starts_with('-'))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The real layering, as a graph: every crate depends on exactly what LAYERS lists.
+    fn clean_graph() -> Graph {
+        let mut graph = Graph::default();
+        for (krate, deps) in LAYERS {
+            graph.workspace.insert((*krate).to_owned());
+            graph.deps.insert(
+                (*krate).to_owned(),
+                deps.iter().map(|dep| (*dep).to_owned()).collect(),
+            );
+        }
+        graph
+    }
+
+    fn add_dep(graph: &mut Graph, from: &str, to: &str) {
+        graph
+            .deps
+            .entry(from.to_owned())
+            .or_default()
+            .insert(to.to_owned());
+    }
+
+    #[test]
+    fn the_declared_layering_passes() {
+        assert_eq!(check(&clean_graph()), vec![]);
+    }
+
+    #[test]
+    fn a_transitively_allowed_dependency_passes() {
+        let mut graph = clean_graph();
+        add_dep(&mut graph, "ot-loop", "ot-domain");
+        add_dep(&mut graph, "otd", "ot-api");
+        assert_eq!(check(&graph), vec![]);
+    }
+
+    #[test]
+    fn the_client_may_not_reach_into_the_store() {
+        let mut graph = clean_graph();
+        add_dep(&mut graph, "ot-client", "ot-store");
+        assert_eq!(
+            check(&graph),
+            vec![Violation::Forbidden {
+                from: "ot-client".into(),
+                to: "ot-store".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_lower_layer_may_not_depend_upwards() {
+        let mut graph = clean_graph();
+        add_dep(&mut graph, "ot-domain", "ot-api");
+        assert_eq!(
+            check(&graph),
+            vec![Violation::Forbidden {
+                from: "ot-domain".into(),
+                to: "ot-api".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn an_unlisted_crate_is_a_violation() {
+        let mut graph = clean_graph();
+        graph.workspace.insert("ot-new".into());
+        assert_eq!(
+            check(&graph),
+            vec![Violation::Unlisted {
+                krate: "ot-new".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn app_core_may_not_reach_a_ui_framework_even_transitively() {
+        let mut graph = clean_graph();
+        add_dep(&mut graph, "ot-client", "some-helper");
+        add_dep(&mut graph, "some-helper", "dioxus-core");
+        assert_eq!(
+            check(&graph),
+            vec![Violation::UiFramework {
+                krate: "ot-app-core".into(),
+                framework: "dioxus-core".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn ui_may_use_a_ui_framework() {
+        let mut graph = clean_graph();
+        add_dep(&mut graph, "ot-ui", "dioxus");
+        assert_eq!(check(&graph), vec![]);
+    }
+
+    #[test]
+    fn framework_matching_needs_a_whole_name_or_a_dash() {
+        assert!(is_ui_framework("dioxus"));
+        assert!(is_ui_framework("dioxus-desktop"));
+        assert!(!is_ui_framework("taolib"));
+        assert!(!is_ui_framework("eguide"));
+    }
+}

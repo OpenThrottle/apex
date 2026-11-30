@@ -1,0 +1,86 @@
+//! `cargo xtask <command>`: the repo's own automation, in Rust so it needs nothing but cargo.
+
+mod affected;
+mod agent_config;
+mod boundaries;
+mod codegen;
+mod commit_lint;
+mod workspace;
+
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand, ValueEnum};
+
+#[derive(Debug, Parser)]
+#[command(name = "cargo xtask", about = "Repo automation for apex")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Fail when a crate depends on one it may not, or app-core pulls in a UI framework.
+    CheckBoundaries,
+    /// Print the workspace crates a change touches, plus every crate that depends on them.
+    Affected {
+        /// The ref to diff against, through its merge-base with HEAD.
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+        #[arg(long, value_enum, default_value_t = affected::Format::Lines)]
+        format: affected::Format,
+    },
+    /// Generate the UniFFI Swift bindings into native/generated/.
+    Codegen {
+        /// Generate into a temporary directory and fail if the committed bindings differ.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Compile the committed Swift bindings against the Rust static library and run them (macOS).
+    SwiftSmoke,
+    /// Lint commit messages as conventional commits.
+    LintCommit {
+        /// A commit message file (what git passes the commit-msg hook).
+        #[arg(conflicts_with = "range", required_unless_present = "range")]
+        file: Option<PathBuf>,
+        /// A revision range, e.g. origin/main..HEAD: lint every commit in it.
+        #[arg(long)]
+        range: Option<String>,
+    },
+    /// Point git at .githooks/ (commit-msg lint and attribution guard).
+    InstallHooks,
+    /// Regenerate every agent tool's config from .agents/agent-config.json.
+    AgentConfig {
+        /// Fail if a generated file is out of date instead of writing it.
+        #[arg(long)]
+        check: bool,
+    },
+}
+
+/// Whether a generator writes its output or verifies the committed copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Mode {
+    Write,
+    Check,
+}
+
+impl Mode {
+    fn from_check(check: bool) -> Self {
+        if check { Self::Check } else { Self::Write }
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    let root = workspace::root()?;
+    match Cli::parse().command {
+        Command::CheckBoundaries => boundaries::run(&root),
+        Command::Affected { base, format } => affected::run(&root, &base, format),
+        Command::Codegen { check } => codegen::run(&root, Mode::from_check(check)),
+        Command::SwiftSmoke => codegen::swift_smoke(&root),
+        Command::LintCommit { file, range } => {
+            commit_lint::run(&root, file.as_deref(), range.as_deref())
+        }
+        Command::InstallHooks => workspace::install_hooks(&root),
+        Command::AgentConfig { check } => agent_config::run(&root, Mode::from_check(check)),
+    }
+}

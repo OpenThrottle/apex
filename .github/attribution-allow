@@ -1,0 +1,5 @@
+# Co-author identities the attribution guard does NOT treat as tool attribution.
+#
+# Read by the CI attribution guard from the BASE commit, never the PR head, so a PR cannot allow its
+# own co-author. One exact `Co-authored-by: Name <email>` trailer per line; any other shape is
+# rejected. Empty on purpose: apex has no release App yet.

@@ -1,0 +1,14 @@
+[package]
+name = "ot-client"
+description = "Typed client for the daemon's API over a Unix socket or TCP+TLS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ot-api.workspace = true

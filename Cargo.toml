@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = ["applications/*", "crates/*", "xtask"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# Workspace crates. The allowed direction between them is enforced by `cargo xtask check-boundaries`.
+ot-domain = { path = "crates/domain" }
+ot-api = { path = "crates/api" }
+ot-store = { path = "crates/store" }
+ot-jobs = { path = "crates/jobs" }
+ot-search = { path = "crates/search" }
+ot-agents = { path = "crates/agents" }
+ot-loop = { path = "crates/loop" }
+ot-service = { path = "crates/service" }
+ot-client = { path = "crates/client" }
+ot-app-core = { path = "crates/app-core" }
+ot-ui = { path = "crates/ui" }
+ot-design-tokens = { path = "crates/design-tokens" }
+
+# Third-party crates. Members take them with `<name>.workspace = true`; never pin a version in a member.
+anyhow = "1.0.105"
+cargo_metadata = "0.23.1"
+clap = { version = "4.6.10", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+uniffi = "0.33.0"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "deny"
+print_stderr = "allow"
+
+[profile.dev]
+# Line tables only: most of the debug-info cost for nearly all of the backtrace value.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,176 @@
+# CI for apex (ADR-11). apex is private, where macOS minutes cost about 10× Linux minutes, so:
+# - Linux runs on every PR, scoped to the crates the change affects (`cargo xtask affected`).
+# - Apple targets (UniFFI Swift smoke build, iOS cross-compile) run only on PRs touching
+#   app-core, client, ffi, ui or native/, plus nightly on main.
+# Push once per plan: every push to a PR branch is a full run.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  changes:
+    name: Changed paths
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      apple: ${{ steps.filter.outputs.apple }}
+    steps:
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            apple:
+              - 'crates/app-core/**'
+              - 'crates/client/**'
+              - 'crates/ffi/**'
+              - 'crates/ui/**'
+              - 'native/**'
+
+  linux:
+    name: Linux (fmt, clippy, nextest, deny, boundaries)
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: rui314/setup-mold@v1
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: "false"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny
+
+      - name: Affected crates
+        id: affected
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            base="origin/$BASE_REF"
+          elif git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            base="$BEFORE"
+          else
+            base="$(git rev-list --max-parents=0 HEAD | tail -1)"
+          fi
+          args="$(cargo xtask affected --base "$base" --format cargo-args)"
+          echo "args=$args" >> "$GITHUB_OUTPUT"
+          echo "Affected since $base: ${args:-none}"
+
+      - name: Format
+        if: steps.affected.outputs.args != ''
+        run: cargo fmt ${{ steps.affected.outputs.args }} --check
+      - name: Clippy
+        if: steps.affected.outputs.args != ''
+        run: cargo clippy --locked ${{ steps.affected.outputs.args }} --all-targets -- -D warnings
+      - name: Tests
+        if: steps.affected.outputs.args != ''
+        run: cargo nextest run --locked ${{ steps.affected.outputs.args }} --no-tests=pass
+      - name: UniFFI bindings drift
+        if: contains(format('{0} ', steps.affected.outputs.args), '-p ot-ffi ')
+        run: cargo xtask codegen --check
+      - name: Boundaries
+        run: cargo xtask check-boundaries
+      - name: Agent config drift
+        run: cargo xtask agent-config --check
+      - name: cargo-deny
+        run: cargo deny --locked check
+
+  commits:
+    name: Commit messages and attribution
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: rui314/setup-mold@v1
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: "false"
+      - name: Conventional commits
+        env:
+          RANGE: origin/${{ github.base_ref }}..${{ github.event.pull_request.head.sha }}
+        run: cargo xtask lint-commit --range "$RANGE"
+      - name: Attribution guard
+        env:
+          BASE: origin/${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          # The allow-list comes from the base branch, never the PR, so a PR cannot allow itself.
+          git show "$BASE:.github/attribution-allow" > "$RUNNER_TEMP/allow" 2>/dev/null || : > "$RUNNER_TEMP/allow"
+          printf '%s\n' "$TITLE" > "$RUNNER_TEMP/title"
+          printf '%s\n' "$BODY" > "$RUNNER_TEMP/body"
+          set --
+          for sha in $(git rev-list --no-merges "$BASE..$HEAD_SHA"); do
+            git log -1 --format=%B "$sha" > "$RUNNER_TEMP/msg-$sha"
+            set -- "$@" --message-file "$RUNNER_TEMP/msg-$sha"
+          done
+          sh skills/github-pull-request/scripts/check-attribution.sh \
+            --allow-file "$RUNNER_TEMP/allow" \
+            --title-file "$RUNNER_TEMP/title" \
+            --body-file "$RUNNER_TEMP/body" "$@"
+
+  apple:
+    name: Apple (UniFFI Swift smoke, iOS)
+    needs: changes
+    if: >-
+      !cancelled() && (
+        github.event_name == 'schedule' ||
+        github.event_name == 'workflow_dispatch' ||
+        needs.changes.outputs.apple == 'true'
+      )
+    runs-on: macos-latest
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: "false"
+      - name: Add iOS targets
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - name: UniFFI bindings drift
+        run: cargo xtask codegen --check
+      - name: Swift smoke build
+        run: cargo xtask swift-smoke
+      - name: iOS cross-compile
+        run: |
+          cargo build --locked --package ot-ffi --target aarch64-apple-ios-sim
+          cargo build --locked --package ot-ffi --target aarch64-apple-ios
