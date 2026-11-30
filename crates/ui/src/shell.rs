@@ -4,13 +4,14 @@ use dioxus::prelude::*;
 use ot_app_core::{AppView, ConnectionView, Intent, ScreenView, Tab};
 
 use crate::common::{Banner, Pill, send};
-use crate::{detail, plans, run, search, settings};
+use crate::{detail, plans, run, search, settings, task};
 
 #[component]
 pub fn Shell(view: AppView) -> Element {
     let stale = match &view.screen {
         ScreenView::Plans { view } => view.stale,
         ScreenView::PlanDetail { view } => view.stale,
+        ScreenView::TaskDetail { view } => view.stale,
         ScreenView::Run { view } => view.stale,
         ScreenView::Search { view } => view.stale,
         ScreenView::Settings { .. } => false,
@@ -33,6 +34,7 @@ pub fn Shell(view: AppView) -> Element {
                     match view.screen {
                         ScreenView::Plans { view } => rsx! { plans::PlansScreen { view } },
                         ScreenView::PlanDetail { view } => rsx! { detail::DetailScreen { view } },
+                        ScreenView::TaskDetail { view } => rsx! { task::TaskScreen { view } },
                         ScreenView::Run { view } => rsx! { run::RunScreen { view } },
                         ScreenView::Search { view } => rsx! { search::SearchScreen { view } },
                         ScreenView::Settings { view } => rsx! { settings::SettingsScreen { view } },

@@ -12,7 +12,7 @@
 //!    UniFFI that is `AppHandle.daemon(..)` / `AppHandle.demo(..)` and an `AppViewListener`.
 //! 2. Render: the sink gets an [`AppView`] whenever something changed, at most once per 16 ms
 //!    frame, on a driver thread. Hop to the UI thread and replace the previous view; never
-//!    mutate it. `AppView::screen` is one of [`ScreenView`]'s five screens, `title`, `tab` and
+//!    mutate it. `AppView::screen` is one of [`ScreenView`]'s six screens, `title`, `tab` and
 //!    `can_go_back` drive the chrome, and `connection` is the indicator.
 //! 3. Act: send an [`Intent`] (`Controller::intent`, or `AppHandle.send`). Intents carry the string
 //!    ids the views carry; the model decides what they mean and whether they are allowed. A button
@@ -27,6 +27,7 @@
 //! | --- | --- | --- |
 //! | plans list | [`plans::PlansScreen`] | [`PlansView`] |
 //! | plan detail | [`detail::PlanDetailScreen`] | [`PlanDetailView`] |
+//! | task detail | read from the plan's [`detail::PlanDetailScreen`] by [`task::view`] | [`TaskDetailView`] |
 //! | live run | [`run_screen::RunScreen`] | [`RunView`] |
 //! | search | [`search::SearchScreen`] | [`SearchView`] |
 //! | settings (phone access, devices, pairing a phone) | [`settings::SettingsScreen`] | [`SettingsView`] |
@@ -51,6 +52,7 @@ pub mod run_screen;
 pub mod search;
 pub mod settings;
 pub mod source;
+pub mod task;
 #[cfg(test)]
 mod testing;
 
@@ -69,3 +71,4 @@ pub use run_screen::{LOG_WINDOW, RunView, TaskRowView, TaskSnapshot};
 pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
 pub use settings::{DeviceRowView, PairingView, PhoneAccessView, SettingsView};
 pub use source::{SourceError, source_from_env};
+pub use task::TaskDetailView;

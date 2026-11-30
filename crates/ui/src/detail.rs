@@ -67,15 +67,25 @@ pub fn DetailScreen(view: PlanDetailView) -> Element {
             } else {
                 ol { class: "card list",
                     for task in view.tasks.iter() {
-                        li { key: "{task.id}", class: "row static",
-                            Dot { tone: task.tone, active: task.is_active }
-                            div { class: "row-main",
-                                div { class: "row-title", "{task.title}" }
-                                if let Some(description) = &task.description {
-                                    div { class: "row-sub clamp", "{description}" }
+                        {
+                            let (plan_id, task_id) = (plan_id.clone(), task.id.clone());
+                            rsx! {
+                                li { key: "{task.id}",
+                                    button {
+                                        class: "row",
+                                        onclick: move |_| send(Intent::OpenTask { plan_id: plan_id.clone(), task_id: task_id.clone() }),
+                                        Dot { tone: task.tone, active: task.is_active }
+                                        div { class: "row-main",
+                                            div { class: "row-title", "{task.title}" }
+                                            if let Some(description) = &task.description {
+                                                div { class: "row-sub clamp", "{description}" }
+                                            }
+                                        }
+                                        span { class: "row-status {crate::common::tone(task.tone)}", "{task.status_label}" }
+                                        div { class: "row-trailing", "›" }
+                                    }
                                 }
                             }
-                            span { class: "row-status {crate::common::tone(task.tone)}", "{task.status_label}" }
                         }
                     }
                 }
