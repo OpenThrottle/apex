@@ -2777,6 +2777,156 @@ public func FfiConverterTypeTaskDetailRowView_lift(_ buf: RustBuffer) throws -> 
 }
 
 
+public struct TaskDetailView: Equatable, Hashable {
+    public var planId: String
+    public var taskId: String
+    public var planTitle: String
+    public var title: String
+    public var statusLabel: String
+    public var tone: Tone
+    public var isActive: Bool
+    public var position: String
+    public var description: String?
+    public var summary: String?
+    public var category: String?
+    public var assignee: String?
+    public var wave: Int64?
+    public var skill: String?
+    public var requirements: [String]
+    public var parentTaskId: String?
+    public var parentTaskTitle: String?
+    public var createdAtMs: Int64
+    public var updatedAtMs: Int64
+    public var completedAtMs: Int64?
+    public var previousTaskId: String?
+    public var nextTaskId: String?
+    public var loading: Bool
+    public var stale: Bool
+    public var banner: String?
+    public var bannerTone: Tone
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(planId: String, taskId: String, planTitle: String, title: String, statusLabel: String, tone: Tone, isActive: Bool, position: String, description: String?, summary: String?, category: String?, assignee: String?, wave: Int64?, skill: String?, requirements: [String], parentTaskId: String?, parentTaskTitle: String?, createdAtMs: Int64, updatedAtMs: Int64, completedAtMs: Int64?, previousTaskId: String?, nextTaskId: String?, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
+        self.planId = planId
+        self.taskId = taskId
+        self.planTitle = planTitle
+        self.title = title
+        self.statusLabel = statusLabel
+        self.tone = tone
+        self.isActive = isActive
+        self.position = position
+        self.description = description
+        self.summary = summary
+        self.category = category
+        self.assignee = assignee
+        self.wave = wave
+        self.skill = skill
+        self.requirements = requirements
+        self.parentTaskId = parentTaskId
+        self.parentTaskTitle = parentTaskTitle
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+        self.completedAtMs = completedAtMs
+        self.previousTaskId = previousTaskId
+        self.nextTaskId = nextTaskId
+        self.loading = loading
+        self.stale = stale
+        self.banner = banner
+        self.bannerTone = bannerTone
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TaskDetailView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTaskDetailView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TaskDetailView {
+        return
+            try TaskDetailView(
+                planId: FfiConverterString.read(from: &buf), 
+                taskId: FfiConverterString.read(from: &buf), 
+                planTitle: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                statusLabel: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                isActive: FfiConverterBool.read(from: &buf), 
+                position: FfiConverterString.read(from: &buf), 
+                description: FfiConverterOptionString.read(from: &buf), 
+                summary: FfiConverterOptionString.read(from: &buf), 
+                category: FfiConverterOptionString.read(from: &buf), 
+                assignee: FfiConverterOptionString.read(from: &buf), 
+                wave: FfiConverterOptionInt64.read(from: &buf), 
+                skill: FfiConverterOptionString.read(from: &buf), 
+                requirements: FfiConverterSequenceString.read(from: &buf), 
+                parentTaskId: FfiConverterOptionString.read(from: &buf), 
+                parentTaskTitle: FfiConverterOptionString.read(from: &buf), 
+                createdAtMs: FfiConverterInt64.read(from: &buf), 
+                updatedAtMs: FfiConverterInt64.read(from: &buf), 
+                completedAtMs: FfiConverterOptionInt64.read(from: &buf), 
+                previousTaskId: FfiConverterOptionString.read(from: &buf), 
+                nextTaskId: FfiConverterOptionString.read(from: &buf), 
+                loading: FfiConverterBool.read(from: &buf), 
+                stale: FfiConverterBool.read(from: &buf), 
+                banner: FfiConverterOptionString.read(from: &buf), 
+                bannerTone: FfiConverterTypeTone.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TaskDetailView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.planId, into: &buf)
+        FfiConverterString.write(value.taskId, into: &buf)
+        FfiConverterString.write(value.planTitle, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.statusLabel, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterBool.write(value.isActive, into: &buf)
+        FfiConverterString.write(value.position, into: &buf)
+        FfiConverterOptionString.write(value.description, into: &buf)
+        FfiConverterOptionString.write(value.summary, into: &buf)
+        FfiConverterOptionString.write(value.category, into: &buf)
+        FfiConverterOptionString.write(value.assignee, into: &buf)
+        FfiConverterOptionInt64.write(value.wave, into: &buf)
+        FfiConverterOptionString.write(value.skill, into: &buf)
+        FfiConverterSequenceString.write(value.requirements, into: &buf)
+        FfiConverterOptionString.write(value.parentTaskId, into: &buf)
+        FfiConverterOptionString.write(value.parentTaskTitle, into: &buf)
+        FfiConverterInt64.write(value.createdAtMs, into: &buf)
+        FfiConverterInt64.write(value.updatedAtMs, into: &buf)
+        FfiConverterOptionInt64.write(value.completedAtMs, into: &buf)
+        FfiConverterOptionString.write(value.previousTaskId, into: &buf)
+        FfiConverterOptionString.write(value.nextTaskId, into: &buf)
+        FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterBool.write(value.stale, into: &buf)
+        FfiConverterOptionString.write(value.banner, into: &buf)
+        FfiConverterTypeTone.write(value.bannerTone, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTaskDetailView_lift(_ buf: RustBuffer) throws -> TaskDetailView {
+    return try FfiConverterTypeTaskDetailView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTaskDetailView_lower(_ value: TaskDetailView) -> RustBuffer {
+    return FfiConverterTypeTaskDetailView.lower(value)
+}
+
+
 public struct TaskRowView: Equatable, Hashable {
     public var id: String
     public var title: String
@@ -2923,6 +3073,8 @@ public enum Intent: Equatable, Hashable {
     )
     case openPlan(planId: String
     )
+    case openTask(planId: String, taskId: String
+    )
     case openRun(planId: String, runId: String?
     )
     case back
@@ -2969,36 +3121,39 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         case 2: return .openPlan(planId: try FfiConverterString.read(from: &buf)
         )
         
-        case 3: return .openRun(planId: try FfiConverterString.read(from: &buf), runId: try FfiConverterOptionString.read(from: &buf)
+        case 3: return .openTask(planId: try FfiConverterString.read(from: &buf), taskId: try FfiConverterString.read(from: &buf)
         )
         
-        case 4: return .back
-        
-        case 5: return .refresh
-        
-        case 6: return .setPlanFilter(filter: try FfiConverterTypePlanFilter.read(from: &buf)
+        case 4: return .openRun(planId: try FfiConverterString.read(from: &buf), runId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 7: return .startRun
+        case 5: return .back
         
-        case 8: return .cancelRun
+        case 6: return .refresh
         
-        case 9: return .setQuery(query: try FfiConverterString.read(from: &buf)
+        case 7: return .setPlanFilter(filter: try FfiConverterTypePlanFilter.read(from: &buf)
         )
         
-        case 10: return .submitQuery
+        case 8: return .startRun
         
-        case 11: return .startPairing
+        case 9: return .cancelRun
         
-        case 12: return .dismissPairing
-        
-        case 13: return .revokeDevice(deviceId: try FfiConverterString.read(from: &buf)
+        case 10: return .setQuery(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 14: return .setPhoneAccess(enabled: try FfiConverterBool.read(from: &buf)
+        case 11: return .submitQuery
+        
+        case 12: return .startPairing
+        
+        case 13: return .dismissPairing
+        
+        case 14: return .revokeDevice(deviceId: try FfiConverterString.read(from: &buf)
         )
         
-        case 15: return .setPhoneAddresses(bind: try FfiConverterString.read(from: &buf), advertise: try FfiConverterString.read(from: &buf)
+        case 15: return .setPhoneAccess(enabled: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 16: return .setPhoneAddresses(bind: try FfiConverterString.read(from: &buf), advertise: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -3019,62 +3174,68 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             FfiConverterString.write(planId, into: &buf)
             
         
-        case let .openRun(planId,runId):
+        case let .openTask(planId,taskId):
             writeInt(&buf, Int32(3))
+            FfiConverterString.write(planId, into: &buf)
+            FfiConverterString.write(taskId, into: &buf)
+            
+        
+        case let .openRun(planId,runId):
+            writeInt(&buf, Int32(4))
             FfiConverterString.write(planId, into: &buf)
             FfiConverterOptionString.write(runId, into: &buf)
             
         
         case .back:
-            writeInt(&buf, Int32(4))
-        
-        
-        case .refresh:
             writeInt(&buf, Int32(5))
         
         
-        case let .setPlanFilter(filter):
+        case .refresh:
             writeInt(&buf, Int32(6))
+        
+        
+        case let .setPlanFilter(filter):
+            writeInt(&buf, Int32(7))
             FfiConverterTypePlanFilter.write(filter, into: &buf)
             
         
         case .startRun:
-            writeInt(&buf, Int32(7))
-        
-        
-        case .cancelRun:
             writeInt(&buf, Int32(8))
         
         
-        case let .setQuery(query):
+        case .cancelRun:
             writeInt(&buf, Int32(9))
+        
+        
+        case let .setQuery(query):
+            writeInt(&buf, Int32(10))
             FfiConverterString.write(query, into: &buf)
             
         
         case .submitQuery:
-            writeInt(&buf, Int32(10))
-        
-        
-        case .startPairing:
             writeInt(&buf, Int32(11))
         
         
-        case .dismissPairing:
+        case .startPairing:
             writeInt(&buf, Int32(12))
         
         
-        case let .revokeDevice(deviceId):
+        case .dismissPairing:
             writeInt(&buf, Int32(13))
+        
+        
+        case let .revokeDevice(deviceId):
+            writeInt(&buf, Int32(14))
             FfiConverterString.write(deviceId, into: &buf)
             
         
         case let .setPhoneAccess(enabled):
-            writeInt(&buf, Int32(14))
+            writeInt(&buf, Int32(15))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setPhoneAddresses(bind,advertise):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(16))
             FfiConverterString.write(bind, into: &buf)
             FfiConverterString.write(advertise, into: &buf)
             
@@ -3200,6 +3361,8 @@ public enum ScreenView: Equatable, Hashable {
     )
     case planDetail(view: PlanDetailView
     )
+    case taskDetail(view: TaskDetailView
+    )
     case run(view: RunView
     )
     case search(view: SearchView
@@ -3233,13 +3396,16 @@ public struct FfiConverterTypeScreenView: FfiConverterRustBuffer {
         case 2: return .planDetail(view: try FfiConverterTypePlanDetailView.read(from: &buf)
         )
         
-        case 3: return .run(view: try FfiConverterTypeRunView.read(from: &buf)
+        case 3: return .taskDetail(view: try FfiConverterTypeTaskDetailView.read(from: &buf)
         )
         
-        case 4: return .search(view: try FfiConverterTypeSearchView.read(from: &buf)
+        case 4: return .run(view: try FfiConverterTypeRunView.read(from: &buf)
         )
         
-        case 5: return .settings(view: try FfiConverterTypeSettingsView.read(from: &buf)
+        case 5: return .search(view: try FfiConverterTypeSearchView.read(from: &buf)
+        )
+        
+        case 6: return .settings(view: try FfiConverterTypeSettingsView.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -3260,18 +3426,23 @@ public struct FfiConverterTypeScreenView: FfiConverterRustBuffer {
             FfiConverterTypePlanDetailView.write(view, into: &buf)
             
         
-        case let .run(view):
+        case let .taskDetail(view):
             writeInt(&buf, Int32(3))
+            FfiConverterTypeTaskDetailView.write(view, into: &buf)
+            
+        
+        case let .run(view):
+            writeInt(&buf, Int32(4))
             FfiConverterTypeRunView.write(view, into: &buf)
             
         
         case let .search(view):
-            writeInt(&buf, Int32(4))
+            writeInt(&buf, Int32(5))
             FfiConverterTypeSearchView.write(view, into: &buf)
             
         
         case let .settings(view):
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(6))
             FfiConverterTypeSettingsView.write(view, into: &buf)
             
         }

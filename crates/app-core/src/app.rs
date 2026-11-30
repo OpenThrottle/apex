@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use ot_client::TaskStatusChanged;
-use ot_client::domain::{PlanId, PlanRun, RunId};
+use ot_client::domain::{PlanId, PlanRun, RunId, TaskId};
 
 use crate::cache::{self, CacheData};
 use crate::client::{ClientFailure, FailureKind};
@@ -18,6 +18,7 @@ use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
 use crate::run_screen::{self, POLL_INTERVAL, RunScreen, RunView};
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::settings::{self, SettingsScreen, SettingsView};
+use crate::task::{self, TaskDetailView};
 
 /// The top-level destinations. The tab stays highlighted while a plan or run opened from it is
 /// on screen.
@@ -38,6 +39,12 @@ pub enum Intent {
     /// Push the plan detail.
     OpenPlan {
         plan_id: String,
+    },
+    /// Show one task of a plan. From another task of the same plan (its previous or next) it
+    /// replaces that task, so Back still returns to the plan; from anywhere else it is pushed.
+    OpenTask {
+        plan_id: String,
+        task_id: String,
     },
     /// Push the live run screen: `run_id`, or by default the plan's active run, else its newest.
     OpenRun {
@@ -155,6 +162,10 @@ impl Default for AppConfig {
 enum Route {
     Plans,
     Detail(PlanId),
+    Task {
+        plan_id: PlanId,
+        task_id: TaskId,
+    },
     Run {
         plan_id: PlanId,
         run_id: Option<RunId>,
@@ -164,9 +175,17 @@ enum Route {
 }
 
 impl Route {
+    /// The plan whose detail screen this route reads from.
+    const fn detail_plan(&self) -> Option<PlanId> {
+        match self {
+            Self::Detail(plan_id) | Self::Task { plan_id, .. } => Some(*plan_id),
+            _ => None,
+        }
+    }
+
     const fn tab(&self) -> Tab {
         match self {
-            Self::Plans | Self::Detail(_) | Self::Run { .. } => Tab::Plans,
+            Self::Plans | Self::Detail(_) | Self::Task { .. } | Self::Run { .. } => Tab::Plans,
             Self::Search => Tab::Search,
             Self::Settings => Tab::Settings,
         }
@@ -204,6 +223,7 @@ pub enum ConnectionStatus {
 pub enum ScreenView {
     Plans { view: PlansView },
     PlanDetail { view: PlanDetailView },
+    TaskDetail { view: TaskDetailView },
     Run { view: RunView },
     Search { view: SearchView },
     Settings { view: SettingsView },
@@ -428,12 +448,11 @@ impl App {
     /// nothing changes unseen between the snapshot and the first event.
     fn reload(&mut self) -> Vec<Effect> {
         let mut effects = self.plans.update(plans::Event::Refresh);
-        if let Some(detail) = self.detail.as_mut().filter(|d| {
-            in_stack(
-                &self.stack,
-                |r| matches!(r, Route::Detail(id) if *id == d.plan_id()),
-            )
-        }) {
+        if let Some(detail) = self
+            .detail
+            .as_mut()
+            .filter(|d| in_stack(&self.stack, |r| r.detail_plan() == Some(d.plan_id())))
+        {
             effects.extend(detail.update(detail::Event::Refresh));
         }
         if let Some(run) = self.run.as_mut().filter(|r| {
@@ -516,6 +535,25 @@ impl App {
                 }
                 Err(_) => Vec::new(),
             },
+            Intent::OpenTask { plan_id, task_id } => {
+                let (Ok(plan_id), Ok(task_id)) = (plan_id.parse(), task_id.parse()) else {
+                    return Vec::new();
+                };
+                let route = Route::Task { plan_id, task_id };
+                match self.stack.last() {
+                    Some(Route::Task { plan_id: on, .. }) if *on == plan_id => {
+                        // Stepping along the plan: no reload, the plan is already on hand.
+                        if let Some(top) = self.stack.last_mut() {
+                            *top = route;
+                        }
+                        Vec::new()
+                    }
+                    _ => {
+                        self.stack.push(route);
+                        self.enter()
+                    }
+                }
+            }
             Intent::OpenRun { plan_id, run_id } => {
                 let Ok(plan_id) = plan_id.parse() else {
                     return Vec::new();
@@ -534,7 +572,7 @@ impl App {
             }
             Intent::Refresh => match self.stack.last().cloned() {
                 Some(Route::Plans) => self.plans.update(plans::Event::Refresh),
-                Some(Route::Detail(_)) => self
+                Some(Route::Detail(_) | Route::Task { .. }) => self
                     .detail
                     .as_mut()
                     .map_or_else(Vec::new, |d| d.update(detail::Event::Refresh)),
@@ -594,7 +632,7 @@ impl App {
     fn enter(&mut self) -> Vec<Effect> {
         match self.stack.last().cloned() {
             Some(Route::Plans) => self.plans.update(plans::Event::Opened),
-            Some(Route::Detail(plan_id)) => {
+            Some(Route::Detail(plan_id) | Route::Task { plan_id, .. }) => {
                 if self.detail.as_ref().map(PlanDetailScreen::plan_id) != Some(plan_id) {
                     self.remember();
                     let mut screen = PlanDetailScreen::new(plan_id);
@@ -682,6 +720,14 @@ impl App {
                 let title = view.title.clone();
                 (ScreenView::PlanDetail { view }, title)
             }
+            Route::Task { plan_id, task_id } => {
+                let view = match self.detail.as_ref().filter(|d| d.plan_id() == *plan_id) {
+                    Some(screen) => task::view(screen, *task_id),
+                    None => task::view(&PlanDetailScreen::new(*plan_id), *task_id),
+                };
+                let title = view.title.clone();
+                (ScreenView::TaskDetail { view }, title)
+            }
             Route::Run { plan_id, .. } => {
                 let screen = self.run.as_ref().filter(|r| r.plan_id() == *plan_id);
                 let view = screen.map_or_else(
@@ -738,6 +784,7 @@ mod tests {
         match app.view().screen {
             ScreenView::Plans { .. } => "plans",
             ScreenView::PlanDetail { .. } => "detail",
+            ScreenView::TaskDetail { .. } => "task",
             ScreenView::Run { .. } => "run",
             ScreenView::Search { .. } => "search",
             ScreenView::Settings { .. } => "settings",
@@ -832,6 +879,111 @@ mod tests {
             "settings",
             "an id that does not parse is ignored"
         );
+    }
+
+    #[test]
+    fn a_task_opens_from_its_plan_steps_along_it_and_backs_out_to_the_plan() {
+        let mut app = app();
+        let p = plan("Spikes", WorkStatus::InProgress, 1);
+        let tasks = [
+            task(p.id, 1, WorkStatus::Completed),
+            task(p.id, 2, WorkStatus::Pending),
+        ];
+        let open_task = |t: &ot_client::domain::Task| Intent::OpenTask {
+            plan_id: p.id.to_string(),
+            task_id: t.id.to_string(),
+        };
+        intent(
+            &mut app,
+            Intent::OpenPlan {
+                plan_id: p.id.to_string(),
+            },
+        );
+        app.update(Event::Detail(detail::Event::Loaded {
+            plan_id: p.id,
+            plan: Some(p.clone()),
+            tasks: tasks.to_vec(),
+            runs: Vec::new(),
+        }));
+
+        assert_eq!(
+            intent(&mut app, open_task(&tasks[0])),
+            [Effect::LoadPlan { plan_id: p.id }],
+            "opening refreshes the plan it reads from"
+        );
+        let view = app.view();
+        assert_eq!((screen_name(&app), view.tab), ("task", Tab::Plans));
+        assert_eq!(view.title, "task 1");
+        let ScreenView::TaskDetail { view: shown } = view.screen else {
+            panic!("expected the task screen");
+        };
+        assert_eq!(shown.next_task_id, Some(tasks[1].id.to_string()));
+
+        assert_eq!(
+            intent(&mut app, open_task(&tasks[1])),
+            [],
+            "the next task of the same plan needs no reload"
+        );
+        assert_eq!(app.view().title, "task 2");
+        assert_eq!(
+            intent(&mut app, Intent::Refresh),
+            [Effect::LoadPlan { plan_id: p.id }]
+        );
+        intent(&mut app, Intent::Back);
+        assert_eq!(screen_name(&app), "detail", "stepping replaced, not pushed");
+
+        assert!(
+            intent(
+                &mut app,
+                Intent::OpenTask {
+                    plan_id: p.id.to_string(),
+                    task_id: "junk".to_owned(),
+                }
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            screen_name(&app),
+            "detail",
+            "an id that does not parse is ignored"
+        );
+    }
+
+    #[test]
+    fn a_task_opened_away_from_its_plan_loads_the_plan_and_follows_status() {
+        let mut app = app();
+        let p = plan("Spikes", WorkStatus::InProgress, 1);
+        let t = task(p.id, 1, WorkStatus::Pending);
+        intent(&mut app, Intent::OpenTab { tab: Tab::Search });
+        assert_eq!(
+            intent(
+                &mut app,
+                Intent::OpenTask {
+                    plan_id: p.id.to_string(),
+                    task_id: t.id.to_string(),
+                }
+            ),
+            [Effect::LoadPlan { plan_id: p.id }]
+        );
+        assert_eq!(app.view().title, "Loading…");
+        app.update(Event::Detail(detail::Event::Loaded {
+            plan_id: p.id,
+            plan: Some(p.clone()),
+            tasks: vec![t.clone()],
+            runs: Vec::new(),
+        }));
+        app.update(Event::StatusChanged(TaskStatusChanged {
+            event_id: 1,
+            task_id: t.id,
+            plan_id: p.id,
+            status: WorkStatus::InProgress,
+            at: ot_client::domain::UnixMillis(0),
+        }));
+        let view = app.view();
+        assert_eq!(view.tab, Tab::Search);
+        assert!(matches!(&view.screen, ScreenView::TaskDetail { view } if view.is_active));
+        intent(&mut app, Intent::Back);
+        assert_eq!(screen_name(&app), "search");
     }
 
     #[test]

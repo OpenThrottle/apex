@@ -19,7 +19,7 @@ use ot_app_core::{
     AppView, ConnectionStatus, ConnectionView, Credentials, DeviceRowView, FilterChipView, Intent,
     PairView, PairingView, PhoneAccessView, PlanDetailView, PlanFilter, PlanRowView, PlansView,
     RunRowView, RunView, ScreenView, SearchGroupView, SearchHitView, SearchView, SettingsView,
-    SourceKind, Tab, TaskDetailRowView, TaskRowView, Tone,
+    SourceKind, Tab, TaskDetailRowView, TaskDetailView, TaskRowView, Tone,
 };
 
 uniffi::setup_scaffolding!();
@@ -84,6 +84,10 @@ pub enum Intent {
     },
     OpenPlan {
         plan_id: String,
+    },
+    OpenTask {
+        plan_id: String,
+        task_id: String,
     },
     OpenRun {
         plan_id: String,
@@ -202,6 +206,36 @@ pub struct PlanDetailView {
     pub start_disabled_reason: Option<String>,
     pub can_cancel_run: bool,
     pub cancel_disabled_reason: Option<String>,
+    pub loading: bool,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct TaskDetailView {
+    pub plan_id: String,
+    pub task_id: String,
+    pub plan_title: String,
+    pub title: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub is_active: bool,
+    pub position: String,
+    pub description: Option<String>,
+    pub summary: Option<String>,
+    pub category: Option<String>,
+    pub assignee: Option<String>,
+    pub wave: Option<i64>,
+    pub skill: Option<String>,
+    pub requirements: Vec<String>,
+    pub parent_task_id: Option<String>,
+    pub parent_task_title: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub completed_at_ms: Option<i64>,
+    pub previous_task_id: Option<String>,
+    pub next_task_id: Option<String>,
     pub loading: bool,
     pub stale: bool,
     pub banner: Option<String>,
@@ -360,6 +394,7 @@ pub struct Credentials {
 pub enum ScreenView {
     Plans { view: PlansView },
     PlanDetail { view: PlanDetailView },
+    TaskDetail { view: TaskDetailView },
     Run { view: RunView },
     Search { view: SearchView },
     Settings { view: SettingsView },

@@ -168,6 +168,35 @@ impl PlanDetailScreen {
         self.plan.as_ref().map_or("Plan", |p| p.title.as_str())
     }
 
+    /// The plan, once loaded (or restored from the cache).
+    pub(crate) const fn plan(&self) -> Option<&Plan> {
+        self.plan.as_ref()
+    }
+
+    /// The plan's tasks, in run order.
+    pub(crate) fn tasks(&self) -> &[Task] {
+        &self.tasks
+    }
+
+    pub(crate) const fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// From the offline cache, or the daemon is unreachable.
+    pub(crate) const fn is_stale(&self) -> bool {
+        self.from_cache || !self.online
+    }
+
+    /// The daemon said the plan does not exist.
+    pub(crate) const fn is_not_found(&self) -> bool {
+        self.not_found
+    }
+
+    /// The last load or write failure, to show.
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     pub(crate) fn restore(&mut self, snapshot: DetailSnapshot) {
         self.plan = Some(snapshot.plan);
         self.tasks = snapshot.tasks;

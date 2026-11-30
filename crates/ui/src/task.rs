@@ -1,0 +1,103 @@
+//! The task detail: one task's fields and requirements, with steps to its neighbours in the plan.
+
+use dioxus::prelude::*;
+use ot_app_core::{Intent, TaskDetailView};
+
+use crate::common::{Empty, Field, Pill, date_time, send};
+use crate::shell::ScreenBanner;
+
+#[component]
+pub fn TaskScreen(view: TaskDetailView) -> Element {
+    let plan_id = view.plan_id.clone();
+    let open = move |task_id: String| {
+        let plan_id = plan_id.clone();
+        move |_| {
+            send(Intent::OpenTask {
+                plan_id: plan_id.clone(),
+                task_id: task_id.clone(),
+            });
+        }
+    };
+    rsx! {
+        div { class: "screen",
+            ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
+            section { class: "card pad",
+                div { class: "subtitle", "{view.plan_title}" }
+                div { class: "title-row",
+                    h2 { class: "h2", "{view.title}" }
+                    if !view.status_label.is_empty() {
+                        Pill { label: view.status_label.clone(), tone: view.tone }
+                    }
+                }
+                if !view.position.is_empty() {
+                    div { class: "subtitle", "{view.position}" }
+                }
+                if let Some(description) = &view.description {
+                    p { class: "para pre", "{description}" }
+                }
+                div { class: "fields",
+                    if let Some(category) = &view.category {
+                        Field { label: "Category", value: category.clone() }
+                    }
+                    if let Some(assignee) = &view.assignee {
+                        Field { label: "Assignee", value: assignee.clone() }
+                    }
+                    if let Some(wave) = view.wave {
+                        Field { label: "Wave", value: wave.to_string() }
+                    }
+                    if let Some(skill) = &view.skill {
+                        Field { label: "Skill", value: skill.clone() }
+                    }
+                    if view.created_at_ms > 0 {
+                        Field { label: "Created", value: date_time(view.created_at_ms) }
+                        Field { label: "Updated", value: date_time(view.updated_at_ms) }
+                    }
+                    if let Some(completed) = view.completed_at_ms {
+                        Field { label: "Completed", value: date_time(completed) }
+                    }
+                }
+                if let Some(parent_id) = view.parent_task_id.clone() {
+                    div { class: "actions",
+                        button { class: "btn", onclick: open(parent_id),
+                            match &view.parent_task_title {
+                                Some(title) => rsx! { "Split from: {title}" },
+                                None => rsx! { "Split from another task" },
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(summary) = &view.summary {
+                h3 { class: "section", "Summary" }
+                section { class: "card pad",
+                    p { class: "para pre", "{summary}" }
+                }
+            }
+            h3 { class: "section", "Requirements" }
+            if view.requirements.is_empty() {
+                Empty { text: "No requirements recorded" }
+            } else {
+                ul { class: "card list",
+                    for (n, requirement) in view.requirements.iter().enumerate() {
+                        li { key: "{n}", class: "row static",
+                            span { class: "req-mark", "•" }
+                            div { class: "row-main",
+                                div { class: "row-sub pre", "{requirement}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if view.previous_task_id.is_some() || view.next_task_id.is_some() {
+                div { class: "actions step",
+                    if let Some(id) = view.previous_task_id.clone() {
+                        button { class: "btn", onclick: open(id), "‹ Previous task" }
+                    }
+                    if let Some(id) = view.next_task_id.clone() {
+                        button { class: "btn step-next", onclick: open(id), "Next task ›" }
+                    }
+                }
+            }
+        }
+    }
+}

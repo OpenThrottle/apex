@@ -105,6 +105,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .title-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ot-space-sm); }
 .subtitle { color: var(--ot-color-text-muted); margin-top: var(--ot-space-xs); }
 .para { margin: var(--ot-space-sm) 0; }
+.pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.req-mark { color: var(--ot-color-text-muted); align-self: flex-start; }
+.step-next { margin-left: auto; }
 
 .card { border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); }
 .card.pad { padding: var(--ot-space-lg); display: flex; flex-direction: column; gap: var(--ot-space-sm); }

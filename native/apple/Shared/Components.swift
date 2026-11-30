@@ -37,6 +37,7 @@ extension ScreenView {
         switch self {
         case let .plans(view): view.stale
         case let .planDetail(view): view.stale
+        case let .taskDetail(view): view.stale
         case let .run(view): view.stale
         case let .search(view): view.stale
         case .settings: false

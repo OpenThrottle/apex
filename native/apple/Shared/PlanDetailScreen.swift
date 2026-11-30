@@ -66,7 +66,10 @@ struct PlanDetailScreen: View {
                 VStack(spacing: 0) {
                     ForEach(Array(view.tasks.enumerated()), id: \.element.id) { index, task in
                         if index > 0 { Divider().overlay(Tokens.Colors.border) }
-                        TaskDetailRow(index: index + 1, task: task)
+                        Button { send(.openTask(planId: view.planId, taskId: task.id)) } label: {
+                            TaskDetailRow(index: index + 1, task: task)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -125,7 +128,8 @@ private struct ActionButton: View {
     }
 }
 
-private struct FieldRow: View {
+/// A label and its value, as one row of a fields card.
+struct FieldRow: View {
     let label: String
     let value: String
     var last = false
@@ -163,6 +167,9 @@ private struct TaskDetailRow: View {
                 Text(task.statusLabel)
                     .font(.ot(Tokens.FontSize.caption, weight: .semibold))
                     .foregroundStyle(task.tone.color)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Tokens.Colors.textMuted)
             }
             if let description = task.description {
                 Text(description)
@@ -178,6 +185,7 @@ private struct TaskDetailRow: View {
         .padding(.vertical, Tokens.Space.sm)
         .padding(.horizontal, Tokens.Space.md)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 

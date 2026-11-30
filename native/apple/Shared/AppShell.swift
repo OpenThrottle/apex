@@ -151,6 +151,7 @@ struct ScreenContent: View {
         switch screen {
         case let .plans(view): PlansScreen(view: view, send: send)
         case let .planDetail(view): PlanDetailScreen(view: view, send: send)
+        case let .taskDetail(view): TaskDetailScreen(view: view, send: send)
         case let .run(view): RunScreen(view: view, send: send)
         case let .search(view): SearchScreen(view: view, send: send)
         case let .settings(view): SettingsScreen(view: view, send: send)

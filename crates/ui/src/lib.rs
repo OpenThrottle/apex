@@ -15,6 +15,7 @@ mod run;
 mod search;
 mod settings;
 mod shell;
+mod task;
 
 use std::sync::{Arc, OnceLock};
 
