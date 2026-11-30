@@ -3,6 +3,7 @@
 mod affected;
 mod agent_config;
 mod boundaries;
+mod ci;
 mod codegen;
 mod commit_lint;
 mod workspace;
@@ -20,6 +21,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Run the whole local gate (fmt, clippy, nextest, every drift check, deny, and on macOS the
+    /// Swift smoke build), stopping at the first failure.
+    Ci,
     /// Fail when a crate depends on one it may not, or app-core pulls in a UI framework.
     CheckBoundaries,
     /// Print the workspace crates a change touches, plus every crate that depends on them.
@@ -73,6 +77,7 @@ impl Mode {
 fn main() -> anyhow::Result<()> {
     let root = workspace::root()?;
     match Cli::parse().command {
+        Command::Ci => ci::run(&root),
         Command::CheckBoundaries => boundaries::run(&root),
         Command::Affected { base, format } => affected::run(&root, &base, format),
         Command::Codegen { check } => codegen::run(&root, Mode::from_check(check)),

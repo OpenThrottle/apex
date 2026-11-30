@@ -49,7 +49,12 @@ new crate fails the check until it is added there.
 
 ## Commands
 
+> **CI is paused** (2026-11-30): `.github/workflows/ci.yml` runs only when started by hand, so nothing
+> checks a PR for you. Until it resumes, `cargo xtask ci` is the only gate. Run it, and see it pass,
+> before every push.
+
 ```bash
+cargo xtask ci                           # the whole local gate; stops at the first failure
 cargo check --workspace                  # the fast gate
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
@@ -64,7 +69,9 @@ cargo xtask install-hooks                # once per clone: commit-msg lint + att
 bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for agents
 ```
 
-Before pushing, run fmt, clippy, nextest and check-boundaries for what you touched. Change anything in
+`cargo xtask ci` runs, in order: fmt, clippy, nextest, check-boundaries, agent-config `--check`,
+codegen `--check`, the skill layout check, cargo-deny, and on macOS swift-smoke. While CI is paused,
+run it before every push. Change anything in
 `crates/ffi` and regenerate the bindings with `cargo xtask codegen`, committing the result.
 
 ## Speed
@@ -95,6 +102,8 @@ install it). Set `RUSTC_WRAPPER=sccache` locally if you have sccache; CI always 
   guard is `skills/github-pull-request/scripts/check-attribution.sh`.
 - Branch from `main`; never push to `main` directly. PRs open as drafts. Push once per plan: every push
   to a PR branch is a full CI run, and macOS minutes are expensive here (ADR-11).
+- CI is paused for now (see § Commands). A PR shows no checks, so say in its Testing section that
+  `cargo xtask ci` passed on its head commit.
 
 ## Agent config
 
