@@ -1,0 +1,230 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,\n                cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,\n                head_sha, pr_number, settled_reason, job_id\n         FROM plan_runs WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "plan_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "driver",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "driver"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "branch",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "branch"
+          }
+        }
+      },
+      {
+        "name": "checkout",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "checkout"
+          }
+        }
+      },
+      {
+        "name": "checkout_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "checkout_id"
+          }
+        }
+      },
+      {
+        "name": "status",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "attempts",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "name": "cancel_requested_at",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "cancel_requested_at"
+          }
+        }
+      },
+      {
+        "name": "last_heartbeat_at",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "last_heartbeat_at"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "settled_at",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "settled_at"
+          }
+        }
+      },
+      {
+        "name": "head_sha",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "head_sha"
+          }
+        }
+      },
+      {
+        "name": "pr_number",
+        "ordinal": 15,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "pr_number"
+          }
+        }
+      },
+      {
+        "name": "settled_reason",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "settled_reason"
+          }
+        }
+      },
+      {
+        "name": "job_id",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "job_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "d48a8265071e88830b66756db9d155ee52f6c19ed91947d368a4c3c56b4888b7"
+}

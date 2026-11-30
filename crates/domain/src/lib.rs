@@ -1,3 +1,43 @@
-//! Domain types: plans, tasks, runs, sessions, the ledger. No I/O.
+//! Domain types: plans, tasks, runs, sessions, notes, repositories, the ledger. No I/O.
 //!
-//! Empty until a plan task gives it work; it exists so the dependency graph is real from day one.
+//! Every type here is plain data shared by the daemon and every client, so the wire shape and the
+//! storage shape come from one Rust definition (ADR-09: types are the contract).
+
+mod ids;
+mod ledger;
+mod message;
+mod note;
+mod output;
+mod patch;
+mod plan;
+mod repository;
+mod run;
+mod search;
+mod session;
+mod status;
+mod task;
+mod time;
+
+pub use ids::{
+    ArtifactId, CheckoutId, IdParseError, JobId, MessageId, NoteId, PlanId, RepositoryId, RunId,
+    SessionId, TaskId,
+};
+pub use ledger::{
+    ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,
+    squash_pr_number,
+};
+pub use message::{MessageKind, MessageStatus, PlanMessage};
+pub use note::{NewNote, Note, NotePatch};
+pub use output::OutputChunk;
+pub use patch::Patch;
+pub use plan::{NewPlan, Plan, PlanPatch};
+pub use repository::{
+    Checkout, CheckoutKind, NewCheckout, NewRepository, PathError, Repository, ResolvedCheckout,
+    normalize_path, normalize_remote_url,
+};
+pub use run::{PlanRun, RunSkill, RunStatus};
+pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
+pub use session::WorkSession;
+pub use status::{StatusParseError, WorkStatus};
+pub use task::{NewTask, Task, TaskPatch};
+pub use time::UnixMillis;

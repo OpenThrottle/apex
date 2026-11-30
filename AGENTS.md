@@ -63,6 +63,7 @@ cargo deny check                         # cargo install cargo-deny
 cargo xtask check-boundaries
 cargo xtask affected --base origin/main  # changed files → crates to check
 cargo xtask codegen [--check]            # UniFFI Swift bindings into native/generated/
+cargo xtask sqlx-prepare [--check]       # offline sqlx query data into .sqlx/ (no DATABASE_URL needed)
 cargo xtask swift-smoke                  # macOS: compile and run Swift against the bindings
 cargo xtask agent-config [--check]       # regenerate agent tool configs from .agents/agent-config.json
 cargo xtask install-hooks                # once per clone: commit-msg lint + attribution guard
@@ -70,9 +71,10 @@ bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for age
 ```
 
 `cargo xtask ci` runs, in order: fmt, clippy, nextest, check-boundaries, agent-config `--check`,
-codegen `--check`, the skill layout check, cargo-deny, and on macOS swift-smoke. While CI is paused,
-run it before every push. Change anything in
-`crates/ffi` and regenerate the bindings with `cargo xtask codegen`, committing the result.
+codegen `--check`, sqlx-prepare `--check`, the skill layout check, cargo-deny, and on macOS
+swift-smoke. While CI is paused, run it before every push. Change anything in `crates/ffi` and
+regenerate the bindings with `cargo xtask codegen`, committing the result. Add or change a
+`sqlx::query!` or a migration and run `cargo xtask sqlx-prepare`, committing `.sqlx/`.
 
 ## Speed
 

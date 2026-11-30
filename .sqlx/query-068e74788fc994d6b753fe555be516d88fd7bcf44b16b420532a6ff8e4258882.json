@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE work_sessions SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "068e74788fc994d6b753fe555be516d88fd7bcf44b16b420532a6ff8e4258882"
+}

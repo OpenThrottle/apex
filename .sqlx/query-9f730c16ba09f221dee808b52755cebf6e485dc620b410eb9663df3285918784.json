@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE jobs SET\n                 status = CASE WHEN ?3 IS NOT NULL AND attempts < max_attempts\n                               THEN 'QUEUED' ELSE 'FAILED' END,\n                 run_after = coalesce(?3, run_after),\n                 lease_owner = NULL, lease_expires_at = NULL, last_error = ?4, updated_at = ?5\n             WHERE id = ?1 AND lease_owner = ?2 AND status = 'RUNNING'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "9f730c16ba09f221dee808b52755cebf6e485dc620b410eb9663df3285918784"
+}

@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT kind AS \"kind!\", id AS \"id!\", version AS \"version!\"\n               FROM search_dirty ORDER BY kind, id LIMIT ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "kind!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "search_dirty",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "search_dirty",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "version!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "search_dirty",
+            "name": "version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "efd32e822578bd098b7c322ae13b2236fec8e489b06db70dc78e4de2876e54a6"
+}

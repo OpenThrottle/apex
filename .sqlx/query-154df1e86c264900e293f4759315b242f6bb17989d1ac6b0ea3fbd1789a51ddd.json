@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO plan_messages (id, plan_id, kind, body, created_at)\n               VALUES (?1, ?2, ?3, ?4, ?5)\n               RETURNING id AS \"id!\", plan_id AS \"plan_id!\", kind AS \"kind!\", body AS \"body!\",\n                         status AS \"status!\", delivered_to_run_id, delivered_to_task_id,\n                         created_at AS \"created_at!\", delivered_at",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_messages",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "plan_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_messages",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "kind!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_messages",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "body!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_messages",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_messages",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "delivered_to_run_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_messages",
+            "name": "delivered_to_run_id"
+          }
+        }
+      },
+      {
+        "name": "delivered_to_task_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_messages",
+            "name": "delivered_to_task_id"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_messages",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "delivered_at",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_messages",
+            "name": "delivered_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "154df1e86c264900e293f4759315b242f6bb17989d1ac6b0ea3fbd1789a51ddd"
+}

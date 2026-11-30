@@ -1,0 +1,161 @@
+//! A plan's run configuration: the `run` section of its `run_config` JSON.
+//!
+//! ```json
+//! { "run": { "validationCommands": ["cargo test"], "permissionMode": "bypass",
+//!            "remote": "origin", "effort": "high", "model": "opus" } }
+//! ```
+//!
+//! Every key is optional and unknown keys are ignored, so a v1 plan's config still reads.
+
+use ot_agents::PermissionMode;
+use serde::Deserialize;
+use serde_json::Value;
+
+/// How a run of a plan is configured.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunConfig {
+    /// Shell commands run in the worktree, in order, after each task's agent turn. The first
+    /// that exits non-zero fails validation. None configured: validation is skipped.
+    pub validation_commands: Vec<String>,
+    /// What the agent may do unasked. Defaults to bypass: a run works in its own worktree.
+    pub permission: PermissionMode,
+    /// The remote the forge pushes the branch to.
+    pub remote: String,
+    /// Reasoning effort, in the driver's own vocabulary.
+    pub effort: Option<String>,
+    /// A model pinned for every task of the plan; it beats the run's own and per-task routing.
+    pub model: Option<String>,
+}
+
+impl Default for RunConfig {
+    fn default() -> Self {
+        Self {
+            validation_commands: Vec::new(),
+            permission: PermissionMode::Bypass,
+            remote: "origin".to_owned(),
+            effort: None,
+            model: None,
+        }
+    }
+}
+
+/// A `run_config` the runner cannot use.
+#[derive(Debug, thiserror::Error)]
+#[error("the plan's run config is invalid: {0}")]
+pub struct RunConfigError(String);
+
+#[derive(Debug, Default, Deserialize)]
+struct File {
+    #[serde(default)]
+    run: Option<Section>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Section {
+    #[serde(default)]
+    validation_commands: Vec<String>,
+    #[serde(default)]
+    permission_mode: Option<String>,
+    #[serde(default)]
+    remote: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+}
+
+impl RunConfig {
+    /// Read a plan's `run_config`; none at all is the default configuration.
+    pub fn from_plan(run_config: Option<&Value>) -> Result<Self, RunConfigError> {
+        let mut config = Self::default();
+        let Some(value) = run_config.filter(|value| !value.is_null()) else {
+            return Ok(config);
+        };
+        let file: File =
+            serde_json::from_value(value.clone()).map_err(|err| RunConfigError(err.to_string()))?;
+        let Some(section) = file.run else {
+            return Ok(config);
+        };
+        config.validation_commands = section
+            .validation_commands
+            .into_iter()
+            .map(|command| command.trim().to_owned())
+            .filter(|command| !command.is_empty())
+            .collect();
+        if let Some(mode) = section.permission_mode {
+            config.permission = match mode.as_str() {
+                "default" => PermissionMode::Default,
+                "acceptEdits" => PermissionMode::AcceptEdits,
+                "bypass" | "bypassPermissions" => PermissionMode::Bypass,
+                other => {
+                    return Err(RunConfigError(format!(
+                        "permissionMode {other:?} is not default, acceptEdits or bypass"
+                    )));
+                }
+            };
+        }
+        if let Some(remote) = section.remote {
+            let remote = remote.trim();
+            if remote.is_empty() || remote.starts_with('-') {
+                return Err(RunConfigError(format!("{remote:?} is not a remote name")));
+            }
+            remote.clone_into(&mut config.remote);
+        }
+        config.effort = section.effort.filter(|effort| !effort.trim().is_empty());
+        config.model = section
+            .model
+            .map(|model| model.trim().to_owned())
+            .filter(|model| !model.is_empty());
+        Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn no_config_is_the_default() -> Result<(), RunConfigError> {
+        assert_eq!(RunConfig::from_plan(None)?, RunConfig::default());
+        assert_eq!(
+            RunConfig::from_plan(Some(&json!({"other": 1})))?,
+            RunConfig::default()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_run_section_is_read() -> Result<(), RunConfigError> {
+        let config = RunConfig::from_plan(Some(&json!({
+            "version": 2,
+            "run": {
+                "validationCommands": ["cargo test", "  "],
+                "permissionMode": "acceptEdits",
+                "remote": "upstream",
+                "effort": "high",
+                "model": " opus ",
+                "somethingNew": true
+            }
+        })))?;
+        assert_eq!(config.validation_commands, ["cargo test"]);
+        assert_eq!(config.permission, PermissionMode::AcceptEdits);
+        assert_eq!(config.remote, "upstream");
+        assert_eq!(config.effort.as_deref(), Some("high"));
+        assert_eq!(config.model.as_deref(), Some("opus"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_bad_config_is_refused() {
+        for bad in [
+            json!({"run": {"permissionMode": "yolo"}}),
+            json!({"run": {"remote": "--upload-pack=x"}}),
+            json!({"run": {"validationCommands": "cargo test"}}),
+        ] {
+            assert!(RunConfig::from_plan(Some(&bad)).is_err(), "{bad}");
+        }
+    }
+}

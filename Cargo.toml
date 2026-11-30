@@ -27,11 +27,27 @@ ot-design-tokens = { path = "crates/design-tokens" }
 # Third-party crates. Members take them with `<name>.workspace = true`; never pin a version in a member.
 anyhow = "1.0.105"
 cargo_metadata = "0.23.1"
-clap = { version = "4.6.10", features = ["derive"] }
+libsqlite3-sys = "0.40.0"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+dioxus = "0.7.10"
+jsonrpsee = "0.26.2"
+regex = "1.13.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sqlite-vec = "0.1.9"
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "migrate", "json"] }
 tempfile = "3.27.0"
+thiserror = "2.0.21"
+toml = "1.2.3"
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "io-util", "process"] }
+tracing = "0.1.44"
+tract-linalg = { version = "0.23.11", features = ["multithread-mm"] }
+tract-onnx = "0.23.11"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uniffi = "0.33.0"
+uuid = { version = "1.29.3", features = ["v7", "serde"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -51,6 +67,32 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Model inference is unusable unoptimised (seconds per embedding), and these crates rarely change,
+# so dev and test builds optimise them anyway.
+[profile.dev.package.tract-core]
+opt-level = 3
+
+[profile.dev.package.tract-data]
+opt-level = 3
+
+[profile.dev.package.tract-hir]
+opt-level = 3
+
+[profile.dev.package.tract-linalg]
+opt-level = 3
+
+[profile.dev.package.tract-nnef]
+opt-level = 3
+
+[profile.dev.package.tract-onnx]
+opt-level = 3
+
+[profile.dev.package.tract-onnx-opl]
+opt-level = 3
+
+[profile.dev.package.tokenizers]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

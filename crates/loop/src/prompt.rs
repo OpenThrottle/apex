@@ -1,0 +1,220 @@
+//! The prompt for one task's agent turn, built from the plan and task rows only, so it works on
+//! any driver: no slash command, no MCP instruction, no skill reference.
+
+use std::fmt::Write as _;
+
+use ot_store::domain::{MessageKind, Plan, PlanMessage, Task};
+
+/// What a prompt is built from.
+#[derive(Clone, Copy, Debug)]
+pub struct PromptInput<'a> {
+    pub plan: &'a Plan,
+    pub task: &'a Task,
+    /// The plan's tasks already completed, in run order.
+    pub done: &'a [Task],
+    /// Operator messages claimed for this task.
+    pub messages: &'a [PlanMessage],
+}
+
+/// The task prompt.
+#[must_use]
+pub fn build_prompt(input: PromptInput<'_>) -> String {
+    let PromptInput {
+        plan,
+        task,
+        done,
+        messages,
+    } = input;
+    let mut prompt = String::from(
+        "You are working one task from a plan, inside a git worktree at the repository root.\n",
+    );
+    let _ = write!(prompt, "\n# Plan\n{}\n", plan.title.trim());
+    if let Some(description) = nonblank(plan.description.as_deref()) {
+        let _ = writeln!(prompt, "\n{description}");
+    }
+    let _ = write!(prompt, "\n# Task\n{}\n", task.title.trim());
+    if let Some(description) = nonblank(task.description.as_deref()) {
+        let _ = writeln!(prompt, "\n{description}");
+    }
+    let requirements: Vec<&str> = task
+        .requirements
+        .iter()
+        .filter_map(|r| nonblank(Some(r)))
+        .collect();
+    if !requirements.is_empty() {
+        prompt.push_str("\n# Acceptance criteria\n");
+        for requirement in requirements {
+            let _ = writeln!(prompt, "- {requirement}");
+        }
+    }
+    if !done.is_empty() {
+        prompt.push_str("\n# Done so far in this plan\n");
+        for earlier in done {
+            let summary = nonblank(earlier.summary.as_deref()).unwrap_or("(no summary)");
+            let _ = writeln!(
+                prompt,
+                "- {}: {}",
+                earlier.title.trim(),
+                one_paragraph(summary)
+            );
+        }
+    }
+    if !messages.is_empty() {
+        prompt.push_str(
+            "\n# Operator guidance\nA STEER overrides the task where they conflict; a QUEUE adds \
+             to it.\n",
+        );
+        for message in messages {
+            let kind = match message.kind {
+                MessageKind::Steer => "STEER",
+                MessageKind::Queue => "QUEUE",
+            };
+            let _ = writeln!(prompt, "- {kind}: {}", message.body.trim());
+        }
+    }
+    prompt.push_str(
+        "\n# Hard rules\n\
+         - Do NOT commit, push, open a pull request, or change any plan or task status. The \
+         runner validates and commits your work after you finish.\n\
+         - Leave your changes in the working tree. Follow the repository's own AGENTS.md / \
+         CLAUDE.md where they apply.\n\
+         - When you are done, reply with one short paragraph saying what you changed: it becomes \
+         the task's summary.\n",
+    );
+    prompt
+}
+
+/// The prompt for the one fix attempt after the commit was refused.
+pub(crate) fn commit_fix_prompt(output: &str) -> String {
+    format!(
+        "The runner tried to commit your changes and the repository's commit hooks refused \
+         them. Fix what the output below reports, leave the fix in the working tree (do NOT \
+         commit), and reply with a one-paragraph summary.\n\n```\n{}\n```\n",
+        tail(output, 80)
+    )
+}
+
+/// The prompt for the one fix attempt after validation went red. `failure` is the failing
+/// command's report: the command, its exit code and the tail of its output.
+pub(crate) fn validation_fix_prompt(failure: &str) -> String {
+    format!(
+        "The runner validated your changes and validation failed. Fix what the output below \
+         reports, leave the fix in the working tree (do NOT commit), and reply with a \
+         one-paragraph summary.\n\n```\n{}\n```\n",
+        tail(failure, 80)
+    )
+}
+
+fn nonblank(text: Option<&str>) -> Option<&str> {
+    text.map(str::trim).filter(|text| !text.is_empty())
+}
+
+fn one_paragraph(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The last `lines` lines of `text`.
+pub(crate) fn tail(text: &str, lines: usize) -> String {
+    let all: Vec<&str> = text.trim_end().lines().collect();
+    all[all.len().saturating_sub(lines)..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_store::domain::{MessageId, MessageStatus, PlanId, TaskId, UnixMillis, WorkStatus};
+
+    use super::*;
+
+    fn plan() -> Plan {
+        Plan {
+            id: PlanId::new_v7(),
+            title: "Greet".to_owned(),
+            description: Some("Say hello in files.".to_owned()),
+            status: WorkStatus::InProgress,
+            author: "a".to_owned(),
+            category: "c".to_owned(),
+            summary: None,
+            created_at: UnixMillis(0),
+            updated_at: UnixMillis(0),
+            completed_at: None,
+            assignee: None,
+            run_config: None,
+            job_run_hooks: None,
+            repository_id: None,
+        }
+    }
+
+    fn task(plan: &Plan, title: &str, summary: Option<&str>) -> Task {
+        Task {
+            id: TaskId::new_v7(),
+            plan_id: plan.id,
+            title: title.to_owned(),
+            description: Some("Details.".to_owned()),
+            category: None,
+            status: WorkStatus::Pending,
+            summary: summary.map(str::to_owned),
+            sort_order: 0,
+            created_at: UnixMillis(0),
+            updated_at: UnixMillis(0),
+            completed_at: None,
+            assignee: None,
+            requirements: vec!["hello.txt exists".to_owned()],
+            wave: None,
+            parent_task_id: None,
+            skill_slug: None,
+        }
+    }
+
+    #[test]
+    fn the_prompt_carries_the_rows_and_the_rules() {
+        let plan = plan();
+        let first = task(&plan, "Create hello.txt", Some("Created it\nwith hi."));
+        let second = task(&plan, "Append a line", None);
+        let message = PlanMessage {
+            id: MessageId::new_v7(),
+            plan_id: plan.id,
+            kind: MessageKind::Steer,
+            body: "Use LF line endings.".to_owned(),
+            status: MessageStatus::Delivered,
+            delivered_to_run_id: None,
+            delivered_to_task_id: None,
+            created_at: UnixMillis(0),
+            delivered_at: None,
+        };
+        let prompt = build_prompt(PromptInput {
+            plan: &plan,
+            task: &second,
+            done: std::slice::from_ref(&first),
+            messages: std::slice::from_ref(&message),
+        });
+        for expected in [
+            "# Plan\nGreet\n\nSay hello in files.",
+            "# Task\nAppend a line\n\nDetails.",
+            "# Acceptance criteria\n- hello.txt exists",
+            "# Done so far in this plan\n- Create hello.txt: Created it with hi.",
+            "- STEER: Use LF line endings.",
+            "Do NOT commit",
+        ] {
+            assert!(
+                prompt.contains(expected),
+                "missing {expected:?} in:\n{prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_sections_are_left_out() {
+        let plan = plan();
+        let mut only = task(&plan, "Only", None);
+        only.requirements.clear();
+        let prompt = build_prompt(PromptInput {
+            plan: &plan,
+            task: &only,
+            done: &[],
+            messages: &[],
+        });
+        assert!(!prompt.contains("# Acceptance criteria"));
+        assert!(!prompt.contains("# Done so far"));
+        assert!(!prompt.contains("# Operator guidance"));
+    }
+}

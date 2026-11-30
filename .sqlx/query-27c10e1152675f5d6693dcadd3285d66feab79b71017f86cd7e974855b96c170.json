@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE jobs SET status = 'COMPLETED', lease_owner = NULL, lease_expires_at = NULL,\n                             last_error = NULL, updated_at = ?3\n             WHERE id = ?1 AND lease_owner = ?2 AND status = 'RUNNING'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "27c10e1152675f5d6693dcadd3285d66feab79b71017f86cd7e974855b96c170"
+}

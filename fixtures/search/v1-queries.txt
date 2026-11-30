@@ -1,0 +1,20 @@
+how do plan runs recover after the server restarts
+worktree port allocation for dev servers
+squash commits and keep task id footers
+usage limit reached reset time
+semantic search embedding model download
+attribution guard for commits and pull requests
+MCP server tool parity
+skill sync links for agent folders
+scheduled agent jobs cron misfire
+local embeddings with nomic
+GraphQL schema codegen for the developer app
+plan output stream narration
+merge queue and auto merge
+Dioxus versus SwiftUI
+SQLite migration from Postgres
+replay fixtures for agent drivers
+work ledger artifacts after merge
+code review conventions for folders
+redis queue prefix per worktree
+voice transcription whisper service

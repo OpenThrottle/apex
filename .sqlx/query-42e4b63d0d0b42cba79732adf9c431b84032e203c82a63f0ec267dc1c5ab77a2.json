@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE ancestors(id) AS (\n                   SELECT ?1\n                   UNION\n                   SELECT t.parent_task_id FROM tasks t JOIN ancestors a ON t.id = a.id\n                   WHERE t.parent_task_id IS NOT NULL)\n               SELECT count(*) AS \"n!: i64\" FROM ancestors WHERE id = ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "42e4b63d0d0b42cba79732adf9c431b84032e203c82a63f0ec267dc1c5ab77a2"
+}

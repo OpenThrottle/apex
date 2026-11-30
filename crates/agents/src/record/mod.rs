@@ -1,0 +1,527 @@
+//! Recording a real agent CLI into `fixtures/replays/` (the format is in that folder's README).
+//!
+//! Dev tooling, driven by `cargo run -p ot-agents --example record_agent`. It lives in this crate
+//! because it needs the drivers: `ot` may depend only on `ot-client` (`cargo xtask
+//! check-boundaries`), so a subcommand there could not build a `CommandSpec`.
+//!
+//! [`record_scenario`] runs each turn in its own fresh temp directory with the real CLI, keeps
+//! stdout line by line, sanitizes everything ([`sanitize`]) and refuses to write a recording that
+//! still leaks a path, an email or a token. Nothing is written unless every turn passes.
+
+pub mod sanitize;
+pub mod scenario;
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::Command;
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use self::sanitize::{Sanitizer, find_leaks, host_paths, is_host_only_line};
+pub use self::scenario::{Scenario, Turn, scenarios};
+use crate::{AgentDriver, CommandSpec, RunRequest, Session};
+
+/// The model scenarios record with, unless they pin their own.
+pub const MODEL: &str = "sonnet";
+/// How long after the first streamed text an interrupt scenario sends SIGTERM.
+const INTERRUPT_AFTER: Duration = Duration::from_secs(2);
+/// How long a CLI gets to end after SIGTERM, or to run at all, before it is killed.
+const GRACE: Duration = Duration::from_secs(15);
+const RUN_LIMIT: Duration = Duration::from_secs(300);
+
+#[derive(Debug, thiserror::Error)]
+pub enum RecordError {
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}: {1}")]
+    Scenario(String, String),
+}
+
+/// What one run of the CLI produced, raw.
+#[derive(Debug)]
+struct Capture {
+    argv: Vec<String>,
+    stdout: Vec<String>,
+    stderr: String,
+    code: Option<i32>,
+    signal: Option<&'static str>,
+}
+
+/// The CLI's version, as `<program> --version` prints it.
+pub async fn cli_version(program: &std::ffi::OsStr) -> Result<String, RecordError> {
+    let out = Command::new(program).arg("--version").output().await?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Record every turn of `scenario` with the real CLI behind `driver`, writing one
+/// `<stem>.ndjson` per turn into `out_dir`. Returns the files written.
+pub async fn record_scenario(
+    driver: &dyn AgentDriver,
+    scenario: &Scenario,
+    out_dir: &Path,
+) -> Result<Vec<PathBuf>, RecordError> {
+    let fail = |msg: String| RecordError::Scenario(scenario.slug.to_owned(), msg);
+    let cwd = tempfile::Builder::new()
+        .prefix("ot-record-cwd-")
+        .tempdir()?;
+    for (name, content) in scenario.seed {
+        let path = cwd.path().join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, content)?;
+    }
+    if driver.id() == "claude" {
+        // The recording host may set `permissions.defaultMode` (`auto`, say) in its user settings,
+        // which would turn a default-posture run into something else. Project settings win over
+        // user settings, so pin the CLI's own default.
+        let dir = cwd.path().join(".claude");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("settings.json"),
+            "{\"permissions\":{\"defaultMode\":\"default\"}}\n",
+        )?;
+    }
+    let mut sanitizer = Sanitizer::new(host_paths(cwd.path()));
+    let model = scenario.model.unwrap_or(MODEL);
+    let session = Uuid::now_v7();
+    let mut pending: Vec<(PathBuf, String)> = Vec::new();
+
+    for (index, turn) in scenario.turns.iter().enumerate() {
+        let request = RunRequest {
+            model: Some(model.to_owned()),
+            permission: turn.permission,
+            effort: turn.effort.map(str::to_owned),
+            append_system_prompt: turn.append_system_prompt.map(str::to_owned),
+            cwd: Some(cwd.path().to_path_buf()),
+            session: if index == 0 {
+                Session::New(session)
+            } else {
+                Session::Resume(session.to_string())
+            },
+            ..RunRequest::new(turn.prompt, session)
+        };
+        let spec = driver
+            .command(&request)
+            .map_err(|e| fail(format!("building the command: {e}")))?;
+        let version = cli_version(&spec.program).await?;
+        let stem = scenario.stem(index);
+        let recorded_at = rfc3339_millis(std::time::SystemTime::now());
+        let capture = capture(&spec, turn.interrupt).await?;
+
+        if !scenario.expect_failure && capture.code != Some(0) {
+            return Err(fail(format!(
+                "{stem}: exited {:?}; stderr: {}",
+                capture.code,
+                capture.stderr.trim()
+            )));
+        }
+        if scenario.expect_failure && capture.code == Some(0) {
+            return Err(fail(format!("{stem}: expected a failure but it exited 0")));
+        }
+        let text = fixture_text(
+            &mut sanitizer,
+            &Header {
+                backend: driver.id(),
+                cli_version: &version,
+                model,
+                recorded_at: &recorded_at,
+                scenario: &stem,
+            },
+            &capture,
+        );
+        let leaks = leaks_in(&text, &sanitizer);
+        if !leaks.is_empty() {
+            return Err(fail(format!(
+                "{stem}: sanitizer missed: {}",
+                leaks.join("; ")
+            )));
+        }
+        pending.push((out_dir.join(format!("{stem}.ndjson")), text));
+    }
+
+    let present: Vec<&str> = scenario
+        .expect_absent
+        .iter()
+        .copied()
+        .filter(|name| cwd.path().join(name).exists())
+        .collect();
+    if !present.is_empty() {
+        return Err(fail(format!(
+            "a denied write happened ({})",
+            present.join(", ")
+        )));
+    }
+
+    std::fs::create_dir_all(out_dir)?;
+    for (path, text) in &pending {
+        std::fs::write(path, text)?;
+    }
+    Ok(pending.into_iter().map(|(path, _)| path).collect())
+}
+
+/// The leak check over the recording text and over each tool input reassembled from its streamed
+/// fragments (a leak split across fragments is invisible in the text).
+fn leaks_in(text: &str, sanitizer: &Sanitizer) -> Vec<String> {
+    let lines: Vec<String> = text
+        .lines()
+        .filter_map(|f| serde_json::from_str::<Value>(f).ok())
+        .filter(|f| f["channel"] == "stdout")
+        .filter_map(|f| f["data"].as_str().map(str::to_owned))
+        .collect();
+    let mut leaks = find_leaks(text, sanitizer.forbidden());
+    leaks.extend(find_leaks(
+        &sanitize::tool_inputs(&lines).join("\n"),
+        sanitizer.forbidden(),
+    ));
+    leaks
+}
+
+/// Re-sanitize every recording in `dir` in place, with no CLI run: for when the sanitizer learns a
+/// new rule. Already-clean content comes out unchanged. Returns each file and whether it changed;
+/// a file that still leaks afterwards is an error and is not written.
+pub fn resanitize_dir(dir: &Path) -> Result<Vec<(PathBuf, bool)>, RecordError> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
+    paths.retain(|p| p.extension().is_some_and(|e| e == "ndjson"));
+    paths.sort();
+    let mut results = Vec::new();
+    for path in paths {
+        let name = path.display().to_string();
+        let original = std::fs::read_to_string(&path)?;
+        // One sanitizer per file: UUIDs already placeholders stay as they are.
+        let mut sanitizer = Sanitizer::new(host_paths(Path::new("/")));
+        let mut frames: Vec<Value> = original
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                serde_json::from_str(l)
+                    .map_err(|e| RecordError::Scenario(name.clone(), e.to_string()))
+            })
+            .collect::<Result<_, _>>()?;
+        for frame in &mut frames {
+            match (frame["type"].as_str(), frame["channel"].as_str()) {
+                (Some("outbound"), _) => {
+                    if let Some(argv) = frame["argv"].as_array_mut() {
+                        for a in argv {
+                            if let Some(t) = a.as_str() {
+                                *a = Value::String(sanitizer.text(t));
+                            }
+                        }
+                    }
+                }
+                (Some("inbound"), Some("stderr")) => {
+                    if let Some(t) = frame["data"].as_str() {
+                        frame["data"] = Value::String(sanitizer.text(t));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let stdout_at: Vec<usize> = frames
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f["type"] == "inbound" && f["channel"] == "stdout")
+            .map(|(i, _)| i)
+            .collect();
+        let lines: Vec<String> = stdout_at
+            .iter()
+            .map(|&i| frames[i]["data"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        for (&i, line) in stdout_at.iter().zip(sanitizer.stdout_lines(&lines)) {
+            frames[i]["data"] = Value::String(line);
+        }
+        let text: String = frames.iter().map(|f| format!("{f}\n")).collect();
+        let leaks = leaks_in(&text, &sanitizer);
+        if !leaks.is_empty() {
+            return Err(RecordError::Scenario(
+                name,
+                format!("still leaks: {}", leaks.join("; ")),
+            ));
+        }
+        let changed = text != original;
+        if changed {
+            std::fs::write(&path, &text)?;
+        }
+        results.push((path, changed));
+    }
+    Ok(results)
+}
+
+struct Header<'a> {
+    backend: &'a str,
+    cli_version: &'a str,
+    model: &'a str,
+    recorded_at: &'a str,
+    scenario: &'a str,
+}
+
+/// The recording: header, argv, one inbound frame per stdout line, stderr, exit. Frame keys come
+/// out alphabetical (serde_json's map), as in v1's.
+fn fixture_text(sanitizer: &mut Sanitizer, header: &Header<'_>, capture: &Capture) -> String {
+    // The argv first, so a caller-chosen session id is the first UUID seen: placeholder `…01`.
+    let argv: Vec<String> = capture.argv.iter().map(|a| sanitizer.text(a)).collect();
+    let mut frames: Vec<Value> = vec![
+        json!({
+            "backend": header.backend,
+            "cliVersion": sanitizer.text(header.cli_version),
+            "model": header.model,
+            "recordedAt": header.recorded_at,
+            "scenario": header.scenario,
+            "schemaVersion": 1,
+            "surface": "conversation",
+            "type": "header",
+        }),
+        json!({"argv": argv, "channel": "argv", "type": "outbound"}),
+    ];
+    let kept: Vec<&String> = capture
+        .stdout
+        .iter()
+        .filter(|l| !is_host_only_line(l))
+        .collect();
+    for line in sanitizer.stdout_lines(&kept) {
+        frames.push(json!({"channel": "stdout", "data": line, "type": "inbound"}));
+    }
+    if !capture.stderr.is_empty() {
+        frames.push(json!({
+            "channel": "stderr",
+            "data": sanitizer.text(&capture.stderr),
+            "type": "inbound",
+        }));
+    }
+    frames.push(json!({"code": capture.code, "signal": capture.signal, "type": "exit"}));
+    frames.iter().map(|f| format!("{f}\n")).collect()
+}
+
+/// Run `spec` and keep its output. With `interrupt`, send SIGTERM [`INTERRUPT_AFTER`] after the
+/// first streamed text delta. Dropped, the child is killed.
+async fn capture(spec: &CommandSpec, interrupt: bool) -> Result<Capture, RecordError> {
+    let mut command = Command::new(&spec.program);
+    command
+        .args(&spec.args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(cwd) = &spec.cwd {
+        command.current_dir(cwd);
+    }
+    command.envs(spec.env.iter().map(|(key, value)| (key, value)));
+    let mut child = command.spawn()?;
+    let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(std::io::Error::other("no stdout or stderr pipe").into());
+    };
+    let stderr_task = tokio::spawn(async move {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text).await;
+        text
+    });
+
+    let started = Instant::now();
+    let mut lines = BufReader::new(stdout).lines();
+    let mut kept = Vec::new();
+    let mut term_at: Option<Instant> = None;
+    let mut termed = false;
+    loop {
+        let deadline = if termed {
+            started + RUN_LIMIT
+        } else {
+            term_at.unwrap_or(started + RUN_LIMIT)
+        };
+        tokio::select! {
+            line = lines.next_line() => match line? {
+                Some(line) => {
+                    if interrupt && term_at.is_none() && line.contains("\"text_delta\"") {
+                        term_at = Some(Instant::now() + INTERRUPT_AFTER);
+                    }
+                    kept.push(line);
+                }
+                None => break,
+            },
+            () = tokio::time::sleep_until(deadline) => {
+                match (termed, term_at) {
+                    (false, Some(_)) => {
+                        send_sigterm(child.id()).await;
+                        termed = true;
+                        // Whatever the CLI does next, it gets GRACE to finish.
+                        term_at = Some(Instant::now() + GRACE);
+                    }
+                    _ => {
+                        child.kill().await?;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let status = child.wait().await?;
+    Ok(Capture {
+        argv: spec
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect(),
+        stdout: kept,
+        stderr: stderr_task.await.unwrap_or_default(),
+        code: status.code(),
+        signal: signal_name(&status),
+    })
+}
+
+/// `kill -TERM`, through the system tool: no `unsafe`, no extra crate.
+async fn send_sigterm(pid: Option<u32>) {
+    if let Some(pid) = pid {
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status()
+            .await;
+    }
+}
+
+#[cfg(unix)]
+fn signal_name(status: &std::process::ExitStatus) -> Option<&'static str> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal().map(|n| match n {
+        1 => "SIGHUP",
+        2 => "SIGINT",
+        6 => "SIGABRT",
+        9 => "SIGKILL",
+        15 => "SIGTERM",
+        _ => "SIGUNKNOWN",
+    })
+}
+
+#[cfg(not(unix))]
+fn signal_name(_: &std::process::ExitStatus) -> Option<&'static str> {
+    None
+}
+
+/// `2026-11-30T07:42:01.123Z`, from the system clock.
+#[must_use]
+pub fn rfc3339_millis(at: std::time::SystemTime) -> String {
+    let since = at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let secs = i64::try_from(since.as_secs()).unwrap_or(0);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's civil-from-days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60,
+        since.subsec_millis()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use super::*;
+    use crate::claude::ClaudeDriver;
+    use crate::replay::Recording;
+
+    #[test]
+    fn timestamps_are_rfc3339() {
+        assert_eq!(rfc3339_millis(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
+        let at = UNIX_EPOCH + Duration::from_millis(1_794_000_123_456);
+        assert_eq!(rfc3339_millis(at), "2026-11-06T21:22:03.456Z");
+        let leap = SystemTime::UNIX_EPOCH + Duration::from_secs(1_709_164_800);
+        assert_eq!(rfc3339_millis(leap), "2024-02-29T00:00:00.000Z");
+    }
+
+    /// The whole path against a stand-in CLI (a shell script), no network: sanitized, replayable,
+    /// and the interrupt scenario's SIGTERM lands.
+    #[tokio::test]
+    async fn a_scripted_cli_is_recorded_and_sanitized() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let script = dir.path().join("fake-claude");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+case "$1" in --version) echo "9.9.9 (Claude Code)"; exit 0;; esac
+sid="$4"
+for a in "$@"; do last="$a"; done
+echo "{\"type\":\"system\",\"subtype\":\"hook_started\",\"cwd\":\"$PWD\"}"
+echo "{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"$PWD\",\"session_id\":\"$(printf '%s' "$@" | grep -o '[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}' | head -1)\",\"tools\":[\"Bash\"],\"email\":\"me@corp.io\"}"
+echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"$last\"}"
+echo "warn: sk-ant-api03-abcdefghijkl" >&2
+"#,
+        )?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let driver = ClaudeDriver {
+            program: script.into_os_string(),
+        };
+        let scenario = scenarios()
+            .into_iter()
+            .find(|s| s.slug == "simple-turn")
+            .ok_or_else(|| anyhow::anyhow!("no scenario"))?;
+        let out = dir.path().join("out");
+        let files = record_scenario(&driver, &scenario, &out).await?;
+        assert_eq!(files.len(), 1);
+
+        let text = std::fs::read_to_string(&files[0])?;
+        assert!(!text.contains("hook_started"), "host-only line dropped");
+        assert!(!text.contains("me@corp.io") && !text.contains("sk-ant"));
+        assert!(
+            !text.contains("/private") && !text.contains("ot-record-cwd"),
+            "{text}"
+        );
+        let recording = Recording::load(&files[0])?;
+        assert_eq!(recording.header.cli_version, "9.9.9 (Claude Code)");
+        assert_eq!(recording.header.scenario, "simple-turn");
+        assert_eq!(recording.exit_code, Some(0));
+        assert_eq!(recording.stdout.len(), 2);
+        assert!(recording.stdout[0].contains("\"cwd\":\"<CWD>\""));
+        assert!(recording.stdout[0].contains("\"tools\":\"<REDACTED>\""));
+        assert!(recording.stdout[0].contains(sanitize::SESSION_PLACEHOLDER));
+        assert!(
+            recording
+                .argv
+                .contains(&sanitize::SESSION_PLACEHOLDER.to_owned())
+        );
+        assert!(recording.stderr.contains("<REDACTED>"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_writes_nothing() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let script = dir.path().join("fake-claude");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncase \"$1\" in --version) echo 1; exit 0;; esac\nexit 3\n",
+        )?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let driver = ClaudeDriver {
+            program: script.into_os_string(),
+        };
+        let scenario = scenarios()
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("no scenario"))?;
+        let out = dir.path().join("out");
+        assert!(record_scenario(&driver, &scenario, &out).await.is_err());
+        assert!(!out.exists());
+        Ok(())
+    }
+}

@@ -1,0 +1,24 @@
+//! The worker's handler: routes each claimed job to the handler for its kind.
+
+use ot_jobs::{Handler, HandlerError, Job};
+use ot_loop::{HarvestRunner, LEDGER_HARVEST, PLAN_RUN, PlanRunner, SEARCH_INDEX, Search};
+use tokio_util::sync::CancellationToken;
+
+/// Dispatches on [`Job::kind`]. A kind nobody handles fails the job for good.
+#[derive(Debug)]
+pub(crate) struct Dispatch {
+    pub(crate) plan_runs: PlanRunner,
+    pub(crate) harvests: HarvestRunner,
+    pub(crate) search: Search,
+}
+
+impl Handler for Dispatch {
+    async fn handle(&self, job: Job, cancel: CancellationToken) -> Result<(), HandlerError> {
+        match job.kind.as_str() {
+            PLAN_RUN => self.plan_runs.handle(job, cancel).await,
+            LEDGER_HARVEST => self.harvests.handle(job, cancel).await,
+            SEARCH_INDEX => self.search.handle(job, cancel).await,
+            other => Err(HandlerError::fatal(format!("unknown job kind {other:?}"))),
+        }
+    }
+}

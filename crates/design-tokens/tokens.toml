@@ -1,0 +1,65 @@
+# Design tokens: the single source for colour, spacing, radius and type across every UI.
+# `cargo xtask tokens` generates CSS (crates/ui/assets/tokens.css) and Swift
+# (native/apple/Shared/Tokens.swift) from this file; `--check` fails when they drift.
+# Colours are sRGB hex, one per appearance.
+
+[color.surface]
+light = "#FFFFFF"
+dark = "#1C1C1E"
+
+[color.surface-raised]
+light = "#F4F4F6"
+dark = "#2C2C2E"
+
+[color.text]
+light = "#1D1D1F"
+dark = "#F5F5F7"
+
+[color.text-muted]
+light = "#6E6E73"
+dark = "#A1A1A6"
+
+[color.border]
+light = "#E3E3E8"
+dark = "#3A3A3C"
+
+[color.log-background]
+light = "#F7F7F9"
+dark = "#141416"
+
+[color.tone-neutral]
+light = "#8E8E93"
+dark = "#8E8E93"
+
+[color.tone-active]
+light = "#0A66D8"
+dark = "#4C9AFF"
+
+[color.tone-success]
+light = "#1E8E3E"
+dark = "#34C759"
+
+[color.tone-warning]
+light = "#B26A00"
+dark = "#FFB340"
+
+[color.tone-danger]
+light = "#C5221F"
+dark = "#FF6961"
+
+[space]
+xs = 4
+sm = 8
+md = 12
+lg = 16
+xl = 24
+
+[radius]
+sm = 6
+md = 10
+
+[font-size]
+caption = 11
+body = 13
+mono = 12
+title = 20

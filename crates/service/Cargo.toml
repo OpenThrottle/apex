@@ -11,4 +11,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+jsonrpsee = { workspace = true, features = ["server"] }
+ot-api.workspace = true
+ot-jobs.workspace = true
 ot-loop.workspace = true
+ot-store.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true

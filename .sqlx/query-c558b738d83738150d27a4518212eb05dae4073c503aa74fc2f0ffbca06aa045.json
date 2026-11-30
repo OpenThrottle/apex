@@ -1,0 +1,182 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO plans (id, title, description, status, author, category, created_at,\n                                  updated_at, assignee, run_config_json, job_run_hooks_json,\n                                  repository_id)\n               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11)\n               RETURNING id AS \"id!\", title AS \"title!\", description, status AS \"status!\",\n                         author AS \"author!\", category AS \"category!\", summary,\n                         created_at AS \"created_at!\", updated_at AS \"updated_at!\", completed_at,\n                         assignee, run_config_json AS \"run_config_json?\", job_run_hooks_json AS \"job_run_hooks_json?\", repository_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "title!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "description",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "author!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "author"
+          }
+        }
+      },
+      {
+        "name": "category!",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "category"
+          }
+        }
+      },
+      {
+        "name": "summary",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "completed_at",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "completed_at"
+          }
+        }
+      },
+      {
+        "name": "assignee",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "assignee"
+          }
+        }
+      },
+      {
+        "name": "run_config_json?",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "run_config_json"
+          }
+        }
+      },
+      {
+        "name": "job_run_hooks_json?",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "job_run_hooks_json"
+          }
+        }
+      },
+      {
+        "name": "repository_id",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "repository_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 11
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "c558b738d83738150d27a4518212eb05dae4073c503aa74fc2f0ffbca06aa045"
+}

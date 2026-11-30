@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE notes SET\n                 content = coalesce(?2, content),\n                 author = CASE WHEN ?3 THEN ?4 ELSE author END,\n                 updated_at = ?5\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "436947189a325a1a13de96dffdef017a7f23028a36b5a11640030c865530095c"
+}

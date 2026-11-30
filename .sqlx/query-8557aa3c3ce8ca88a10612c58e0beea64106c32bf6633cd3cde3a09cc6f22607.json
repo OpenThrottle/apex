@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE plan_runs\n             SET cancel_requested_at = coalesce(cancel_requested_at, ?2), updated_at = ?2\n             WHERE id = ?1 AND status IN ('QUEUED', 'IN_PROGRESS')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "8557aa3c3ce8ca88a10612c58e0beea64106c32bf6633cd3cde3a09cc6f22607"
+}

@@ -12,3 +12,17 @@ workspace = true
 
 [dependencies]
 ot-api.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokenizers.workspace = true
+tracing.workspace = true
+tract-linalg.workspace = true
+tract-onnx.workspace = true
+
+[dev-dependencies]
+ot-store.workspace = true
+anyhow.workspace = true
+tempfile.workspace = true
+serde.workspace = true

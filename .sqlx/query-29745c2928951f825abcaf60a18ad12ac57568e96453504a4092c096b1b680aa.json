@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM search_dirty WHERE kind = ?1 AND id = ?2 AND version = ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "29745c2928951f825abcaf60a18ad12ac57568e96453504a4092c096b1b680aa"
+}

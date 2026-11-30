@@ -1,0 +1,912 @@
+//! The whole app as one model: navigation between the screens, the connection, the status-event
+//! cursor and the offline cache, around the five screen models.
+//!
+//! Both UIs hold exactly one [`App`] (through the driver): they send [`Intent`]s, and render the
+//! [`AppView`] it publishes. See the crate docs for the flow.
+
+use std::time::Duration;
+
+use ot_client::TaskStatusChanged;
+use ot_client::domain::{PlanId, PlanRun, RunId};
+
+use crate::cache::{self, CacheData};
+use crate::client::{ClientFailure, FailureKind};
+use crate::common::Tone;
+use crate::detail::{self, PlanDetailScreen, PlanDetailView};
+use crate::effect::Effect;
+use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
+use crate::run_screen::{self, POLL_INTERVAL, RunScreen, RunView};
+use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
+use crate::settings::{self, SettingsScreen, SettingsView};
+
+/// The top-level destinations. The tab stays highlighted while a plan or run opened from it is
+/// on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tab {
+    Plans,
+    Search,
+    Settings,
+}
+
+/// What the user can do. Ids are the strings the views carry; one that does not parse is ignored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Intent {
+    /// Switch to a top-level screen, dropping any plan or run stacked on the current one.
+    OpenTab {
+        tab: Tab,
+    },
+    /// Push the plan detail.
+    OpenPlan {
+        plan_id: String,
+    },
+    /// Push the live run screen: `run_id`, or by default the plan's active run, else its newest.
+    OpenRun {
+        plan_id: String,
+        run_id: Option<String>,
+    },
+    /// Pop to the previous screen.
+    Back,
+    /// Reload what is on screen.
+    Refresh,
+    SetPlanFilter {
+        filter: PlanFilter,
+    },
+    /// On the plan detail or the run screen: start a run of the plan. From the detail it also
+    /// opens the new run.
+    StartRun,
+    /// On the plan detail or the run screen: ask the active run to stop.
+    CancelRun,
+    /// The query box changed (every keystroke): searches after a pause.
+    SetQuery {
+        query: String,
+    },
+    /// Search now (the return key).
+    SubmitQuery,
+}
+
+/// What the connection to the daemon is doing; the driver reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConnectionEvent {
+    Connected,
+    Lost { reason: String },
+}
+
+/// Everything that can happen to the app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Intent(Intent),
+    Plans(plans::Event),
+    Detail(detail::Event),
+    Run(run_screen::Event),
+    Search(search::Event),
+    Settings(settings::Event),
+    /// A run was started (by either screen's intent).
+    RunStarted {
+        plan_id: PlanId,
+        run: PlanRun,
+    },
+    StartFailed {
+        plan_id: PlanId,
+        failure: ClientFailure,
+    },
+    CancelRequested {
+        run: PlanRun,
+    },
+    CancelFailed {
+        plan_id: PlanId,
+        failure: ClientFailure,
+    },
+    Connection(ConnectionEvent),
+    /// The status stream is established: nothing between the cursor and now is missed from here.
+    StatusSubscribed,
+    StatusSubscribeFailed(ClientFailure),
+    StatusChanged(TaskStatusChanged),
+    /// The stream closed: the daemon went away.
+    StatusStreamEnded,
+}
+
+/// How the app is configured.
+#[derive(Clone, Debug)]
+pub struct AppConfig {
+    /// Where the daemon is, as settings shows it.
+    pub socket_label: String,
+    /// Where the offline cache lives, as settings shows it.
+    pub cache_label: Option<String>,
+    /// How often an open run's output is polled.
+    pub poll_interval: Duration,
+    /// How long typing pauses before a search is sent.
+    pub debounce: Duration,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            socket_label: String::new(),
+            cache_label: None,
+            poll_interval: POLL_INTERVAL,
+            debounce: DEBOUNCE,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Route {
+    Plans,
+    Detail(PlanId),
+    Run {
+        plan_id: PlanId,
+        run_id: Option<RunId>,
+    },
+    Search,
+    Settings,
+}
+
+impl Route {
+    const fn tab(&self) -> Tab {
+        match self {
+            Self::Plans | Self::Detail(_) | Self::Run { .. } => Tab::Plans,
+            Self::Search => Tab::Search,
+            Self::Settings => Tab::Settings,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Connecting,
+    Online,
+    Offline(String),
+}
+
+/// The connection, ready to draw. Every screen's `stale` and disabled write intents follow it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConnectionView {
+    pub status: ConnectionStatus,
+    pub online: bool,
+    /// "Connecting…", "Connected" or "Offline: showing the last known state".
+    pub label: String,
+    pub tone: Tone,
+    /// Why the daemon is unreachable.
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionStatus {
+    Connecting,
+    Online,
+    Offline,
+}
+
+/// The current screen's view.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScreenView {
+    Plans { view: PlansView },
+    PlanDetail { view: PlanDetailView },
+    Run { view: RunView },
+    Search { view: SearchView },
+    Settings { view: SettingsView },
+}
+
+/// The whole app, ready to draw: render [`AppView::screen`] under a navigation bar showing
+/// `title` (and a back button when `can_go_back`), a tab bar with `tab` selected, and a
+/// connection indicator from `connection`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppView {
+    pub screen: ScreenView,
+    /// The navigation bar's title.
+    pub title: String,
+    /// The selected tab.
+    pub tab: Tab,
+    /// `Intent::Back` does something.
+    pub can_go_back: bool,
+    pub connection: ConnectionView,
+}
+
+/// The app model.
+#[derive(Debug)]
+pub struct App {
+    config: AppConfig,
+    link: Link,
+    stack: Vec<Route>,
+    plans: PlansScreen,
+    detail: Option<PlanDetailScreen>,
+    run: Option<RunScreen>,
+    search: SearchScreen,
+    settings: SettingsScreen,
+    /// The newest status event seen: where the stream resumes.
+    cursor: Option<i64>,
+    cache: CacheData,
+}
+
+impl App {
+    /// A new app, optionally restoring the offline `cache`. It starts connecting: the driver
+    /// reports the connection.
+    #[must_use]
+    pub fn new(config: AppConfig, cache: Option<CacheData>, now_ms: i64) -> Self {
+        let cache = cache.unwrap_or(CacheData {
+            version: cache::VERSION,
+            ..CacheData::default()
+        });
+        let mut plans = PlansScreen::new();
+        plans.restore(cache.plans.clone());
+        let mut settings =
+            SettingsScreen::new(config.socket_label.clone(), config.cache_label.clone());
+        settings.set_cache_saved_at((cache.saved_at > 0).then_some(cache.saved_at));
+        Self {
+            search: SearchScreen::new(config.debounce),
+            cursor: cache.usable_cursor(now_ms),
+            config,
+            link: Link::Connecting,
+            stack: vec![Route::Plans],
+            plans,
+            detail: None,
+            run: None,
+            settings,
+            cache,
+        }
+    }
+
+    /// The offline cache as it should be written now.
+    pub fn snapshot(&mut self, now_ms: i64) -> CacheData {
+        self.remember();
+        self.cache.version = cache::VERSION;
+        self.cache.saved_at = now_ms;
+        self.cache.cursor = self.cursor;
+        self.cache.plans = self.plans.snapshot();
+        self.settings.set_cache_saved_at(Some(now_ms));
+        self.cache.clone()
+    }
+
+    fn remember(&mut self) {
+        fn upsert<T>(list: &mut Vec<T>, item: T, same: impl Fn(&T) -> bool) {
+            list.retain(|existing| !same(existing));
+            list.insert(0, item);
+            list.truncate(cache::MAX_PLANS);
+        }
+        if let Some(snapshot) = self.detail.as_ref().and_then(PlanDetailScreen::snapshot) {
+            let id = snapshot.plan.id;
+            upsert(&mut self.cache.details, snapshot, |s| s.plan.id == id);
+        }
+        if let Some(snapshot) = self.run.as_ref().and_then(RunScreen::snapshot) {
+            let id = snapshot.plan_id;
+            upsert(&mut self.cache.runs, snapshot, |s| s.plan_id == id);
+        }
+    }
+
+    fn online(&self) -> bool {
+        self.link == Link::Online
+    }
+
+    fn set_online(&mut self, online: bool) {
+        self.plans.set_online(online);
+        if let Some(detail) = &mut self.detail {
+            detail.set_online(online);
+        }
+        if let Some(run) = &mut self.run {
+            run.set_online(online);
+        }
+        self.search.set_online(online);
+        self.settings.set_online(online);
+    }
+
+    /// Apply an event and return the effects it calls for.
+    pub fn update(&mut self, event: Event) -> Vec<Effect> {
+        let mut effects = match event {
+            Event::Intent(intent) => self.intent(intent),
+            Event::Plans(event) => self.plans.update(event),
+            Event::Detail(event) => self
+                .detail
+                .as_mut()
+                .map_or_else(Vec::new, |d| d.update(event)),
+            Event::Run(event) => self.run.as_mut().map_or_else(Vec::new, |r| r.update(event)),
+            Event::Search(event) => {
+                let effects = self.search.update(event);
+                self.settings.set_search_mode(self.search.last_mode());
+                effects
+            }
+            Event::Settings(event) => self.settings.update(event),
+            Event::RunStarted { plan_id, run } => self.run_started(plan_id, run),
+            Event::StartFailed { plan_id, failure } => self.for_plan(
+                plan_id,
+                |d| {
+                    d.update(detail::Event::StartFailed {
+                        failure: failure.clone(),
+                    })
+                },
+                |r| {
+                    r.update(run_screen::Event::StartFailed {
+                        failure: failure.clone(),
+                    })
+                },
+            ),
+            Event::CancelRequested { run } => {
+                let mut effects = self.detail.as_mut().map_or_else(Vec::new, |d| {
+                    d.update(detail::Event::CancelRequested { run: run.clone() })
+                });
+                effects.extend(self.run.as_mut().map_or_else(Vec::new, |r| {
+                    r.update(run_screen::Event::CancelRequested { run })
+                }));
+                effects
+            }
+            Event::CancelFailed { plan_id, failure } => self.for_plan(
+                plan_id,
+                |d| {
+                    d.update(detail::Event::CancelFailed {
+                        failure: failure.clone(),
+                    })
+                },
+                |r| {
+                    r.update(run_screen::Event::CancelFailed {
+                        failure: failure.clone(),
+                    })
+                },
+            ),
+            Event::Connection(ConnectionEvent::Connected) => {
+                self.link = Link::Online;
+                self.set_online(true);
+                vec![Effect::Subscribe { since: self.cursor }]
+            }
+            Event::Connection(ConnectionEvent::Lost { reason }) => self.lost(reason),
+            Event::StatusSubscribed => self.reload(),
+            Event::StatusSubscribeFailed(failure) => match failure.kind {
+                FailureKind::CursorTooOld => {
+                    // The daemon no longer holds what we missed: forget the cursor and every
+                    // cached detail, subscribe from now and reload.
+                    self.cursor = None;
+                    self.cache.details.clear();
+                    self.cache.runs.clear();
+                    vec![Effect::Subscribe { since: None }]
+                }
+                _ => self.lost(format!("Could not follow task updates: {failure}")),
+            },
+            Event::StatusChanged(change) => self.status_changed(&change),
+            Event::StatusStreamEnded => {
+                if self.online() {
+                    self.lost("The daemon closed the connection".to_owned())
+                } else {
+                    Vec::new()
+                }
+            }
+        };
+        effects.dedup();
+        effects
+    }
+
+    /// Run `detail` and `run` on the screens showing `plan_id`.
+    fn for_plan(
+        &mut self,
+        plan_id: PlanId,
+        detail: impl FnOnce(&mut PlanDetailScreen) -> Vec<Effect>,
+        run: impl FnOnce(&mut RunScreen) -> Vec<Effect>,
+    ) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if let Some(d) = self.detail.as_mut().filter(|d| d.plan_id() == plan_id) {
+            effects.extend(detail(d));
+        }
+        if let Some(r) = self.run.as_mut().filter(|r| r.plan_id() == plan_id) {
+            effects.extend(run(r));
+        }
+        effects
+    }
+
+    fn lost(&mut self, reason: String) -> Vec<Effect> {
+        let was_offline = matches!(self.link, Link::Offline(_));
+        self.link = Link::Offline(reason);
+        self.set_online(false);
+        if was_offline {
+            Vec::new()
+        } else {
+            vec![Effect::Reconnect]
+        }
+    }
+
+    /// Everything on screen is read again: after (re)connecting, once the stream is up, so
+    /// nothing changes unseen between the snapshot and the first event.
+    fn reload(&mut self) -> Vec<Effect> {
+        let mut effects = self.plans.update(plans::Event::Refresh);
+        if let Some(detail) = self.detail.as_mut().filter(|d| {
+            in_stack(
+                &self.stack,
+                |r| matches!(r, Route::Detail(id) if *id == d.plan_id()),
+            )
+        }) {
+            effects.extend(detail.update(detail::Event::Refresh));
+        }
+        if let Some(run) = self.run.as_mut().filter(|r| {
+            in_stack(
+                &self.stack,
+                |route| matches!(route, Route::Run { plan_id, .. } if *plan_id == r.plan_id()),
+            )
+        }) {
+            effects.extend(run.update(run_screen::Event::Refresh));
+        }
+        effects.extend(self.search.update(search::Event::Refresh));
+        if self.stack.last() == Some(&Route::Settings) {
+            effects.extend(self.settings.update(settings::Event::Refresh));
+        }
+        effects
+    }
+
+    fn status_changed(&mut self, change: &TaskStatusChanged) -> Vec<Effect> {
+        self.cursor = Some(
+            self.cursor
+                .map_or(change.event_id, |c| c.max(change.event_id)),
+        );
+        self.plans.update(plans::Event::TaskStatus {
+            plan_id: change.plan_id,
+            task_id: change.task_id,
+            status: change.status,
+        });
+        if let Some(detail) = &mut self.detail {
+            detail.update(detail::Event::TaskStatus {
+                plan_id: change.plan_id,
+                task_id: change.task_id,
+                status: change.status,
+            });
+        }
+        if let Some(run) = &mut self.run {
+            run.update(run_screen::Event::TaskStatusChanged {
+                plan_id: change.plan_id,
+                task_id: change.task_id,
+                status: change.status,
+            });
+        }
+        vec![Effect::Persist]
+    }
+
+    fn run_started(&mut self, plan_id: PlanId, run: PlanRun) -> Vec<Effect> {
+        let from_detail = matches!(self.stack.last(), Some(Route::Detail(id)) if *id == plan_id);
+        let mut effects = self.for_plan(
+            plan_id,
+            |d| d.update(detail::Event::RunStarted { run: run.clone() }),
+            |r| r.update(run_screen::Event::RunStarted { run: run.clone() }),
+        );
+        if from_detail {
+            // Starting from the detail takes you to the live run.
+            self.stack.push(Route::Run {
+                plan_id,
+                run_id: Some(run.id),
+            });
+            effects.extend(self.enter());
+            if let Some(screen) = self.run.as_mut() {
+                effects.extend(screen.update(run_screen::Event::RunStarted { run }));
+            }
+        }
+        effects
+    }
+
+    fn intent(&mut self, intent: Intent) -> Vec<Effect> {
+        match intent {
+            Intent::OpenTab { tab } => {
+                self.stack = vec![match tab {
+                    Tab::Plans => Route::Plans,
+                    Tab::Search => Route::Search,
+                    Tab::Settings => Route::Settings,
+                }];
+                self.enter()
+            }
+            Intent::OpenPlan { plan_id } => match plan_id.parse() {
+                Ok(plan_id) => {
+                    self.stack.push(Route::Detail(plan_id));
+                    self.enter()
+                }
+                Err(_) => Vec::new(),
+            },
+            Intent::OpenRun { plan_id, run_id } => {
+                let Ok(plan_id) = plan_id.parse() else {
+                    return Vec::new();
+                };
+                let run_id = run_id.and_then(|id| id.parse().ok());
+                self.stack.push(Route::Run { plan_id, run_id });
+                self.enter()
+            }
+            Intent::Back => {
+                if self.stack.len() > 1 {
+                    self.stack.pop();
+                    self.enter()
+                } else {
+                    Vec::new()
+                }
+            }
+            Intent::Refresh => match self.stack.last().cloned() {
+                Some(Route::Plans) => self.plans.update(plans::Event::Refresh),
+                Some(Route::Detail(_)) => self
+                    .detail
+                    .as_mut()
+                    .map_or_else(Vec::new, |d| d.update(detail::Event::Refresh)),
+                Some(Route::Run { .. }) => self
+                    .run
+                    .as_mut()
+                    .map_or_else(Vec::new, |r| r.update(run_screen::Event::Refresh)),
+                Some(Route::Search) => self.search.update(search::Event::Refresh),
+                Some(Route::Settings) => self.settings.update(settings::Event::Refresh),
+                None => Vec::new(),
+            },
+            Intent::SetPlanFilter { filter } => self.plans.update(plans::Event::SetFilter(filter)),
+            Intent::StartRun => match self.stack.last() {
+                Some(Route::Detail(_)) => self
+                    .detail
+                    .as_mut()
+                    .map_or_else(Vec::new, |d| d.update(detail::Event::StartTapped)),
+                Some(Route::Run { .. }) => self
+                    .run
+                    .as_mut()
+                    .map_or_else(Vec::new, |r| r.update(run_screen::Event::StartTapped)),
+                _ => Vec::new(),
+            },
+            Intent::CancelRun => match self.stack.last() {
+                Some(Route::Detail(_)) => self
+                    .detail
+                    .as_mut()
+                    .map_or_else(Vec::new, |d| d.update(detail::Event::CancelTapped)),
+                Some(Route::Run { .. }) => self
+                    .run
+                    .as_mut()
+                    .map_or_else(Vec::new, |r| r.update(run_screen::Event::CancelTapped)),
+                _ => Vec::new(),
+            },
+            Intent::SetQuery { query } => {
+                self.update(Event::Search(search::Event::QueryChanged(query)))
+            }
+            Intent::SubmitQuery => self.update(Event::Search(search::Event::Submit)),
+        }
+    }
+
+    /// The screen on top of the stack came into view: build it if needed and let it refresh.
+    fn enter(&mut self) -> Vec<Effect> {
+        match self.stack.last().cloned() {
+            Some(Route::Plans) => self.plans.update(plans::Event::Opened),
+            Some(Route::Detail(plan_id)) => {
+                if self.detail.as_ref().map(PlanDetailScreen::plan_id) != Some(plan_id) {
+                    self.remember();
+                    let mut screen = PlanDetailScreen::new(plan_id);
+                    if let Some(snapshot) = self.cache.details.iter().find(|s| s.plan.id == plan_id)
+                    {
+                        screen.restore(snapshot.clone());
+                    }
+                    screen.set_online(self.online());
+                    self.detail = Some(screen);
+                }
+                self.detail
+                    .as_mut()
+                    .map_or_else(Vec::new, |d| d.update(detail::Event::Opened))
+            }
+            Some(Route::Run { plan_id, run_id }) => {
+                let same = self
+                    .run
+                    .as_ref()
+                    .is_some_and(|r| r.plan_id() == plan_id && r.requested_run() == run_id);
+                if !same {
+                    self.remember();
+                    let mut screen = RunScreen::new(plan_id, run_id, self.config.poll_interval);
+                    if let Some(snapshot) = self.cache.runs.iter().find(|s| {
+                        s.plan_id == plan_id
+                            && run_id.is_none_or(|id| s.run.as_ref().is_some_and(|r| r.id == id))
+                    }) {
+                        screen.restore(snapshot.clone());
+                    }
+                    screen.set_online(self.online());
+                    self.run = Some(screen);
+                }
+                self.run
+                    .as_mut()
+                    .map_or_else(Vec::new, |r| r.update(run_screen::Event::Refresh))
+            }
+            Some(Route::Search) => Vec::new(),
+            Some(Route::Settings) => self.settings.update(settings::Event::Opened),
+            None => Vec::new(),
+        }
+    }
+
+    fn connection_view(&self) -> ConnectionView {
+        match &self.link {
+            Link::Connecting => ConnectionView {
+                status: ConnectionStatus::Connecting,
+                online: false,
+                label: "Connecting…".to_owned(),
+                tone: Tone::Neutral,
+                detail: None,
+            },
+            Link::Online => ConnectionView {
+                status: ConnectionStatus::Online,
+                online: true,
+                label: "Connected".to_owned(),
+                tone: Tone::Success,
+                detail: None,
+            },
+            Link::Offline(reason) => ConnectionView {
+                status: ConnectionStatus::Offline,
+                online: false,
+                label: "Offline: showing the last known state".to_owned(),
+                tone: Tone::Warning,
+                detail: Some(reason.clone()),
+            },
+        }
+    }
+
+    /// The app as a UI should draw it.
+    #[must_use]
+    pub fn view(&self) -> AppView {
+        let connection = self.connection_view();
+        let route = self.stack.last().cloned().unwrap_or(Route::Plans);
+        let (screen, title) = match &route {
+            Route::Plans => (
+                ScreenView::Plans {
+                    view: self.plans.view(),
+                },
+                "Plans".to_owned(),
+            ),
+            Route::Detail(plan_id) => {
+                let view = match self.detail.as_ref().filter(|d| d.plan_id() == *plan_id) {
+                    Some(screen) => screen.view(),
+                    None => PlanDetailScreen::new(*plan_id).view(),
+                };
+                let title = view.title.clone();
+                (ScreenView::PlanDetail { view }, title)
+            }
+            Route::Run { plan_id, .. } => {
+                let screen = self.run.as_ref().filter(|r| r.plan_id() == *plan_id);
+                let view = screen.map_or_else(
+                    || RunScreen::new(*plan_id, None, self.config.poll_interval).view(),
+                    RunScreen::view,
+                );
+                (ScreenView::Run { view }, "Run".to_owned())
+            }
+            Route::Search => (
+                ScreenView::Search {
+                    view: self.search.view(),
+                },
+                "Search".to_owned(),
+            ),
+            Route::Settings => (
+                ScreenView::Settings {
+                    view: self.settings.view((
+                        &connection.label,
+                        connection.tone,
+                        connection.detail.as_deref(),
+                    )),
+                },
+                "Settings".to_owned(),
+            ),
+        };
+        AppView {
+            screen,
+            title,
+            tab: self.stack.first().map_or(Tab::Plans, Route::tab),
+            can_go_back: self.stack.len() > 1,
+            connection,
+        }
+    }
+}
+
+fn in_stack(stack: &[Route], pred: impl Fn(&Route) -> bool) -> bool {
+    stack.iter().any(pred)
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_client::domain::{RunStatus, WorkStatus};
+
+    use super::*;
+    use crate::testing::{plan, run, task};
+
+    fn app() -> App {
+        let mut app = App::new(AppConfig::default(), None, 0);
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        app
+    }
+
+    fn screen_name(app: &App) -> &'static str {
+        match app.view().screen {
+            ScreenView::Plans { .. } => "plans",
+            ScreenView::PlanDetail { .. } => "detail",
+            ScreenView::Run { .. } => "run",
+            ScreenView::Search { .. } => "search",
+            ScreenView::Settings { .. } => "settings",
+        }
+    }
+
+    fn intent(app: &mut App, intent: Intent) -> Vec<Effect> {
+        app.update(Event::Intent(intent))
+    }
+
+    #[test]
+    fn connecting_subscribes_from_the_cursor_and_the_stream_triggers_the_reload() {
+        let mut app = App::new(AppConfig::default(), None, 0);
+        assert_eq!(app.view().connection.status, ConnectionStatus::Connecting);
+        assert_eq!(
+            app.update(Event::Connection(ConnectionEvent::Connected)),
+            [Effect::Subscribe { since: None }]
+        );
+        assert_eq!(app.update(Event::StatusSubscribed), [Effect::LoadPlans]);
+    }
+
+    #[test]
+    fn navigation_pushes_pops_and_switches_tabs() {
+        let mut app = app();
+        let plan_id = PlanId::new_v7();
+        assert_eq!(screen_name(&app), "plans");
+        assert!(!app.view().can_go_back);
+
+        let effects = intent(
+            &mut app,
+            Intent::OpenPlan {
+                plan_id: plan_id.to_string(),
+            },
+        );
+        assert_eq!(effects, [Effect::LoadPlan { plan_id }]);
+        assert_eq!(screen_name(&app), "detail");
+        assert!(app.view().can_go_back);
+
+        let effects = intent(
+            &mut app,
+            Intent::OpenRun {
+                plan_id: plan_id.to_string(),
+                run_id: None,
+            },
+        );
+        assert_eq!(effects, [Effect::LoadRun { plan_id }]);
+        assert_eq!(screen_name(&app), "run");
+
+        intent(&mut app, Intent::Back);
+        assert_eq!(screen_name(&app), "detail");
+        intent(&mut app, Intent::Back);
+        assert_eq!(screen_name(&app), "plans");
+        assert!(
+            intent(&mut app, Intent::Back).is_empty(),
+            "nothing to pop at the root"
+        );
+
+        intent(&mut app, Intent::OpenTab { tab: Tab::Search });
+        assert_eq!((screen_name(&app), app.view().tab), ("search", Tab::Search));
+        // A plan opened from a search hit keeps the search tab selected, and Back returns to it.
+        intent(
+            &mut app,
+            Intent::OpenPlan {
+                plan_id: plan_id.to_string(),
+            },
+        );
+        assert_eq!((screen_name(&app), app.view().tab), ("detail", Tab::Search));
+        intent(&mut app, Intent::Back);
+        assert_eq!(screen_name(&app), "search");
+        assert_eq!(
+            intent(&mut app, Intent::OpenTab { tab: Tab::Settings }),
+            [Effect::Ping]
+        );
+        assert!(
+            intent(
+                &mut app,
+                Intent::OpenPlan {
+                    plan_id: "junk".to_owned()
+                }
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            screen_name(&app),
+            "settings",
+            "an id that does not parse is ignored"
+        );
+    }
+
+    #[test]
+    fn losing_the_connection_marks_everything_stale_once_and_reconnects() {
+        let mut app = app();
+        let lost = || {
+            Event::Connection(ConnectionEvent::Lost {
+                reason: "gone".to_owned(),
+            })
+        };
+        assert_eq!(app.update(lost()), [Effect::Reconnect]);
+        assert_eq!(
+            app.update(lost()),
+            [],
+            "already offline: one reconnect loop is enough"
+        );
+        let view = app.view();
+        assert_eq!(view.connection.status, ConnectionStatus::Offline);
+        assert_eq!(view.connection.detail.as_deref(), Some("gone"));
+        assert!(matches!(&view.screen, ScreenView::Plans { view } if view.stale));
+        // A stream that ends while offline changes nothing.
+        assert_eq!(app.update(Event::StatusStreamEnded), []);
+    }
+
+    #[test]
+    fn starting_from_the_detail_opens_the_new_run() {
+        let mut app = app();
+        let p = plan("Spikes", WorkStatus::Pending, 1);
+        let t = task(p.id, 1, WorkStatus::Pending);
+        intent(
+            &mut app,
+            Intent::OpenPlan {
+                plan_id: p.id.to_string(),
+            },
+        );
+        app.update(Event::Detail(detail::Event::Loaded {
+            plan_id: p.id,
+            plan: Some(p.clone()),
+            tasks: vec![t],
+            runs: Vec::new(),
+        }));
+        assert_eq!(
+            intent(&mut app, Intent::StartRun),
+            [Effect::StartRun { plan_id: p.id }]
+        );
+        let started = run(p.id, RunStatus::InProgress);
+        let effects = app.update(Event::RunStarted {
+            plan_id: p.id,
+            run: started.clone(),
+        });
+        assert_eq!(screen_name(&app), "run");
+        assert!(effects.contains(&Effect::LoadRun { plan_id: p.id }));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::PollOutput { run_id, .. } if *run_id == started.id))
+        );
+    }
+
+    #[test]
+    fn a_status_event_moves_every_screen_and_the_cursor_only_forward() {
+        let mut app = app();
+        let p = plan("Spikes", WorkStatus::Pending, 1);
+        let t = task(p.id, 1, WorkStatus::Pending);
+        app.update(Event::Plans(plans::Event::Loaded(vec![
+            plans::PlanSnapshot {
+                plan: p.clone(),
+                tasks: vec![(t.id, t.status)],
+            },
+        ])));
+        let change = |event_id, status| {
+            Event::StatusChanged(TaskStatusChanged {
+                event_id,
+                task_id: t.id,
+                plan_id: p.id,
+                status,
+                at: ot_client::domain::UnixMillis(0),
+            })
+        };
+        app.update(change(7, WorkStatus::Completed));
+        app.update(change(3, WorkStatus::Completed));
+        assert_eq!(app.snapshot(1).cursor, Some(7));
+        assert!(matches!(&app.view().screen, ScreenView::Plans { view } if view.rows[0].done == 1));
+    }
+
+    #[test]
+    fn the_cache_round_trips_through_a_new_app_and_a_stale_one_drops_its_cursor() {
+        let mut first = app();
+        let p = plan("Spikes", WorkStatus::Pending, 1);
+        first.update(Event::Plans(plans::Event::Loaded(vec![
+            plans::PlanSnapshot {
+                plan: p,
+                tasks: Vec::new(),
+            },
+        ])));
+        first.update(Event::StatusChanged(TaskStatusChanged {
+            event_id: 4,
+            task_id: ot_client::domain::TaskId::new_v7(),
+            plan_id: PlanId::new_v7(),
+            status: WorkStatus::Completed,
+            at: ot_client::domain::UnixMillis(0),
+        }));
+        let saved = first.snapshot(1_000);
+
+        let mut second = App::new(AppConfig::default(), Some(saved.clone()), 2_000);
+        assert!(
+            matches!(&second.view().screen, ScreenView::Plans { view } if view.stale && view.total == 1)
+        );
+        assert_eq!(
+            second.update(Event::Connection(ConnectionEvent::Connected)),
+            [Effect::Subscribe { since: Some(4) }]
+        );
+        let mut old = App::new(
+            AppConfig::default(),
+            Some(saved),
+            1_000 + cache::CURSOR_MAX_AGE_MS + 1,
+        );
+        assert_eq!(
+            old.update(Event::Connection(ConnectionEvent::Connected)),
+            [Effect::Subscribe { since: None }]
+        );
+    }
+}

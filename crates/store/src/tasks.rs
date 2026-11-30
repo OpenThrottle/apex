@@ -1,0 +1,403 @@
+//! The `tasks` table.
+
+use ot_api::TaskStatusChanged;
+use ot_api::domain::{NewTask, PlanId, Task, TaskId, TaskPatch, UnixMillis, WorkStatus};
+use sqlx::SqliteConnection;
+
+use crate::{Store, StoreError};
+
+/// The gap v1 leaves between appended tasks, so one can be slotted between two without renumbering.
+const SORT_GAP: i64 = 1000;
+
+/// The `kind` of the event row a task status change writes.
+pub(crate) const STATUS_CHANGED: &str = "task.statusChanged";
+
+/// A `tasks` row as SQLite returns it, before the domain types check it.
+struct TaskRow {
+    id: String,
+    plan_id: String,
+    title: String,
+    description: Option<String>,
+    category: Option<String>,
+    status: String,
+    summary: Option<String>,
+    sort_order: i64,
+    created_at: i64,
+    updated_at: i64,
+    completed_at: Option<i64>,
+    assignee: Option<String>,
+    requirements: String,
+    wave: Option<i64>,
+    parent_task_id: Option<String>,
+    skill_slug: Option<String>,
+}
+
+impl TryFrom<TaskRow> for Task {
+    type Error = StoreError;
+
+    fn try_from(row: TaskRow) -> Result<Self, StoreError> {
+        Ok(Self {
+            id: row.id.parse().map_err(StoreError::corrupt)?,
+            plan_id: row.plan_id.parse().map_err(StoreError::corrupt)?,
+            title: row.title,
+            description: row.description,
+            category: row.category,
+            status: row.status.parse().map_err(StoreError::corrupt)?,
+            summary: row.summary,
+            sort_order: row.sort_order,
+            created_at: UnixMillis(row.created_at),
+            updated_at: UnixMillis(row.updated_at),
+            completed_at: row.completed_at.map(UnixMillis),
+            assignee: row.assignee,
+            requirements: serde_json::from_str(&row.requirements).map_err(StoreError::corrupt)?,
+            wave: row.wave,
+            parent_task_id: row
+                .parent_task_id
+                .map(|id| id.parse().map_err(StoreError::corrupt))
+                .transpose()?,
+            skill_slug: row.skill_slug,
+        })
+    }
+}
+
+/// A task's parent must be another task of the same plan, and no chain of parents may loop
+/// back to the task. A task being created has no children, so it cannot close a loop.
+async fn check_parent(
+    conn: &mut SqliteConnection,
+    plan_id: &str,
+    task_id: Option<&str>,
+    parent_id: &str,
+) -> Result<(), StoreError> {
+    if task_id == Some(parent_id) {
+        return Err(StoreError::Invalid(
+            "a task cannot be its own parent".to_owned(),
+        ));
+    }
+    let parent_plan = sqlx::query_scalar!("SELECT plan_id FROM tasks WHERE id = ?1", parent_id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(StoreError::NotFound("parent task"))?;
+    if parent_plan != plan_id {
+        return Err(StoreError::Invalid(
+            "a task's parent must be in the same plan".to_owned(),
+        ));
+    }
+    // Walk up from the new parent. `UNION` (not `UNION ALL`) drops repeats, so the walk ends
+    // even if the data already holds a cycle. Reaching the task itself means it would close one.
+    if let Some(task_id) = task_id {
+        let cycle = sqlx::query_scalar!(
+            r#"WITH RECURSIVE ancestors(id) AS (
+                   SELECT ?1
+                   UNION
+                   SELECT t.parent_task_id FROM tasks t JOIN ancestors a ON t.id = a.id
+                   WHERE t.parent_task_id IS NOT NULL)
+               SELECT count(*) AS "n!: i64" FROM ancestors WHERE id = ?2"#,
+            parent_id,
+            task_id,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if cycle > 0 {
+            return Err(StoreError::Invalid(
+                "a task cannot be the parent of one of its own ancestors".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `task_id` is a task of `plan_id`; the check the tables that mention both rely on.
+pub(crate) async fn ensure_task_in_plan(
+    conn: &mut SqliteConnection,
+    plan_id: &str,
+    task_id: &str,
+) -> Result<(), StoreError> {
+    let found = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!: i64" FROM tasks WHERE id = ?1 AND plan_id = ?2"#,
+        task_id,
+        plan_id,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if found == 0 {
+        return Err(StoreError::NotFound("task"));
+    }
+    Ok(())
+}
+
+async fn list_tasks_in(
+    conn: &mut SqliteConnection,
+    plan_id: &str,
+) -> Result<Vec<Task>, StoreError> {
+    sqlx::query_as!(
+        TaskRow,
+        "SELECT id, plan_id, title, description, category, status, summary, sort_order,
+                created_at, updated_at, completed_at, assignee, requirements, wave,
+                parent_task_id, skill_slug
+         FROM tasks WHERE plan_id = ?1 ORDER BY sort_order, created_at, id",
+        plan_id,
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(Task::try_from)
+    .collect()
+}
+
+impl Store {
+    /// Create a task. Without a `sort_order` it goes after the plan's last task.
+    pub async fn create_task(&self, new: NewTask) -> Result<Task, StoreError> {
+        let id = new.id.unwrap_or_else(TaskId::new_v7).to_string();
+        let plan_id = new.plan_id.to_string();
+        let parent = new.parent_task_id.map(|id| id.to_string());
+        let requirements = serde_json::to_string(&new.requirements).map_err(StoreError::corrupt)?;
+        let now = UnixMillis::now().0;
+        let status = WorkStatus::Pending.as_str();
+        let mut tx = self.begin().await?;
+        if let Some(parent) = &parent {
+            check_parent(&mut tx, &plan_id, None, parent).await?;
+        }
+        let row = sqlx::query_as!(
+            TaskRow,
+            r#"INSERT INTO tasks (id, plan_id, title, description, category, status, sort_order,
+                                  created_at, updated_at, assignee, requirements, wave,
+                                  parent_task_id, skill_slug)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6,
+                       coalesce(?7, (SELECT coalesce(max(sort_order), 0) + ?8
+                                     FROM tasks WHERE plan_id = ?2)),
+                       ?9, ?9, ?10, ?11, ?12, ?13, ?14)
+               RETURNING id AS "id!", plan_id AS "plan_id!", title AS "title!", description,
+                         category, status AS "status!", summary, sort_order AS "sort_order!",
+                         created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
+                         assignee AS "assignee?", requirements AS "requirements!", wave AS "wave?",
+                         parent_task_id AS "parent_task_id?", skill_slug AS "skill_slug?""#,
+            id,
+            plan_id,
+            new.title,
+            new.description,
+            new.category,
+            status,
+            new.sort_order,
+            SORT_GAP,
+            now,
+            new.assignee,
+            requirements,
+            new.wave,
+            parent,
+            new.skill_slug,
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| StoreError::or_missing(err, "plan"))?;
+        tx.commit().await?;
+        self.wake_search();
+        row.try_into()
+    }
+
+    pub async fn get_task(&self, id: TaskId) -> Result<Option<Task>, StoreError> {
+        let id = id.to_string();
+        sqlx::query_as!(
+            TaskRow,
+            "SELECT id, plan_id, title, description, category, status, summary, sort_order,
+                    created_at, updated_at, completed_at, assignee, requirements, wave,
+                    parent_task_id, skill_slug
+             FROM tasks WHERE id = ?1",
+            id,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .map(Task::try_from)
+        .transpose()
+    }
+
+    /// A plan's tasks in run order.
+    pub async fn list_tasks(&self, plan_id: PlanId) -> Result<Vec<Task>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        list_tasks_in(&mut conn, &plan_id.to_string()).await
+    }
+
+    /// Apply a patch. A status in the patch also writes a [`TaskStatusChanged`] event row in the
+    /// same transaction, and publishes it to live subscribers once it has committed.
+    pub async fn update_task(&self, id: TaskId, patch: TaskPatch) -> Result<Task, StoreError> {
+        let id = id.to_string();
+        let now = UnixMillis::now().0;
+        let status = patch.status.map(WorkStatus::as_str);
+        let text_changed =
+            patch.title.is_some() || !patch.description.is_keep() || !patch.summary.is_keep();
+        let (set_description, description) = patch.description.into_parts();
+        let (set_summary, summary) = patch.summary.into_parts();
+        let (set_assignee, assignee) = patch.assignee.into_parts();
+        let (set_wave, wave) = patch.wave.into_parts();
+        let (set_parent, parent) = patch.parent_task_id.into_parts();
+        let parent = parent.map(|id| id.to_string());
+        let (set_skill, skill) = patch.skill_slug.into_parts();
+        let requirements = patch
+            .requirements
+            .map(|list| serde_json::to_string(&list))
+            .transpose()
+            .map_err(StoreError::corrupt)?;
+        let mut tx = self.begin().await?;
+        if let Some(parent) = &parent {
+            let plan_id = sqlx::query_scalar!("SELECT plan_id FROM tasks WHERE id = ?1", id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(StoreError::NotFound("task"))?;
+            check_parent(&mut tx, &plan_id, Some(&id), parent).await?;
+        }
+        let row = sqlx::query_as!(
+            TaskRow,
+            r#"UPDATE tasks SET
+                   title = coalesce(?2, title),
+                   description = CASE WHEN ?3 THEN ?4 ELSE description END,
+                   status = coalesce(?5, status),
+                   summary = CASE WHEN ?6 THEN ?7 ELSE summary END,
+                   sort_order = coalesce(?8, sort_order),
+                   assignee = CASE WHEN ?10 THEN ?11 ELSE assignee END,
+                   requirements = coalesce(?12, requirements),
+                   wave = CASE WHEN ?13 THEN ?14 ELSE wave END,
+                   parent_task_id = CASE WHEN ?15 THEN ?16 ELSE parent_task_id END,
+                   skill_slug = CASE WHEN ?17 THEN ?18 ELSE skill_slug END,
+                   updated_at = ?9,
+                   completed_at = CASE
+                       WHEN ?5 = 'COMPLETED' THEN coalesce(completed_at, ?9)
+                       WHEN ?5 IS NOT NULL THEN NULL
+                       ELSE completed_at END
+               WHERE id = ?1
+               RETURNING id AS "id!", plan_id AS "plan_id!", title AS "title!", description,
+                         category, status AS "status!", summary, sort_order AS "sort_order!",
+                         created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
+                         assignee AS "assignee?", requirements AS "requirements!", wave AS "wave?",
+                         parent_task_id AS "parent_task_id?", skill_slug AS "skill_slug?""#,
+            id,
+            patch.title,
+            set_description,
+            description,
+            status,
+            set_summary,
+            summary,
+            patch.sort_order,
+            now,
+            set_assignee,
+            assignee,
+            requirements,
+            set_wave,
+            wave,
+            set_parent,
+            parent,
+            set_skill,
+            skill,
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::NotFound("task"))?;
+        let task = Task::try_from(row)?;
+        let event = if patch.status.is_some() {
+            let payload = serde_json::json!({ "status": task.status }).to_string();
+            let task_id = task.id.to_string();
+            let plan_id = task.plan_id.to_string();
+            let kind = STATUS_CHANGED;
+            let event_id = sqlx::query_scalar!(
+                r#"INSERT INTO events (kind, plan_id, task_id, payload, at)
+                   VALUES (?1, ?2, ?3, ?4, ?5)
+                   RETURNING id AS "id!""#,
+                kind,
+                plan_id,
+                task_id,
+                payload,
+                task.updated_at.0,
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            Some(TaskStatusChanged {
+                event_id,
+                task_id: task.id,
+                plan_id: task.plan_id,
+                status: task.status,
+                at: task.updated_at,
+            })
+        } else {
+            None
+        };
+        tx.commit().await?;
+        // After the commit, so a woken subscriber that re-reads the table finds the row.
+        if let Some(event) = event {
+            self.publish(event);
+        }
+        if text_changed {
+            self.wake_search();
+        }
+        Ok(task)
+    }
+
+    /// Delete a task. Its children are orphaned, not deleted; its work sessions go with it and
+    /// its output stays with the plan.
+    pub async fn delete_task(&self, id: TaskId) -> Result<(), StoreError> {
+        let id = id.to_string();
+        let done = sqlx::query!("DELETE FROM tasks WHERE id = ?1", id)
+            .execute(&self.pool)
+            .await?;
+        if done.rows_affected() == 0 {
+            return Err(StoreError::NotFound("task"));
+        }
+        self.wake_search();
+        Ok(())
+    }
+
+    /// Put a plan's tasks in `order`, rewriting `sort_order` 1000 apart (1000, 2000, ...) in one
+    /// transaction, and return them in the new order. `order` must name every task of the plan
+    /// exactly once, or nothing changes.
+    pub async fn reorder_tasks(
+        &self,
+        plan_id: PlanId,
+        order: &[TaskId],
+    ) -> Result<Vec<Task>, StoreError> {
+        let plan_id = plan_id.to_string();
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        let plan_exists = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!: i64" FROM plans WHERE id = ?1"#,
+            plan_id
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if plan_exists == 0 {
+            return Err(StoreError::NotFound("plan"));
+        }
+        let mut existing: Vec<String> = sqlx::query_scalar!(
+            r#"SELECT id AS "id!" FROM tasks WHERE plan_id = ?1"#,
+            plan_id
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut wanted: Vec<String> = order.iter().map(ToString::to_string).collect();
+        existing.sort();
+        wanted.sort();
+        if wanted.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(StoreError::Invalid(
+                "a task is listed more than once".to_owned(),
+            ));
+        }
+        if wanted != existing {
+            return Err(StoreError::Invalid(
+                "the order must list every task of the plan, and only those".to_owned(),
+            ));
+        }
+        let mut sort_order = 0;
+        for id in order {
+            sort_order += SORT_GAP;
+            let id = id.to_string();
+            sqlx::query!(
+                "UPDATE tasks SET sort_order = ?3, updated_at = ?4 WHERE id = ?1 AND plan_id = ?2",
+                id,
+                plan_id,
+                sort_order,
+                now,
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        let tasks = list_tasks_in(&mut tx, &plan_id).await?;
+        tx.commit().await?;
+        Ok(tasks)
+    }
+}

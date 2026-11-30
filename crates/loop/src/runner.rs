@@ -1,0 +1,1248 @@
+//! The headless plan run: the `plan_run` job's handler.
+//!
+//! ```text
+//! start ── worktree (create or reuse) ── hooks ──┐
+//!                                                 ▼
+//!   ┌──────────────────────── boundary: lease? cancel requested? ── yes ──▶ settle CANCELLED
+//!   │                                 │ no
+//!   │                     next task (IN_PROGRESS first, then PENDING/QUEUED, by sort order)
+//!   │                                 │ none left ──▶ squash ── final gate (validation on the
+//!   │                                 │      squashed head; red ──▶ unsquash, settle FAILED, no PR)
+//!   │                                 │      ── forge PR ──▶ settle COMPLETED
+//!   │                                 ▼
+//!   │   resumed? already committed ──▶ COMPLETED │ else stash the interrupted attempt
+//!   │   IN_PROGRESS ── session ── claim messages ── agent turn ── validate ── commit
+//!   │        │ validation red ──▶ one fix turn (same agent session) ──▶ re-validate
+//!   │        │ agent error / validation red twice / commit refused twice ──▶ stash, BLOCKED,
+//!   │        │                                                         settle FAILED
+//!   │        │ usage limit ──▶ stash, back to PENDING, settle FAILED
+//!   │        │ cancel requested mid-turn ──▶ agent killed, stash, back to PENDING, settle CANCELLED
+//!   └──── COMPLETED (summary = the agent's final answer)
+//! ```
+//!
+//! Safe to re-run after a crash or a lost lease: completed tasks are skipped, a task whose commit
+//! landed is completed without redoing it, and an interrupted task restarts from a clean tree.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ot_agents::claude::ClaudeDriver;
+use ot_agents::{AgentDriver, AgentEvent, HostEnv, Outcome, RunRequest, Session, child_env};
+use ot_jobs::{Handler, HandlerError, Job};
+use ot_store::domain::{
+    CheckoutKind, NewCheckout, Patch, Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId,
+    RunStatus, SessionId, Task, TaskId, TaskPatch, WorkStatus, parse_commit_footers,
+};
+use ot_store::{Store, StoreError};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::config::RunConfig;
+use crate::forge::{Forge, ForgeError, PullRequestRequest};
+use crate::git::{Git, GitError};
+use crate::hooks::{self, HookConfig, RUN_ID_ENV, SOCKET_ENV};
+use crate::output::{Lines, PlanOutput};
+use crate::prompt::{PromptInput, build_prompt, commit_fix_prompt, tail, validation_fix_prompt};
+use crate::routing;
+use crate::worktree::{self, Committed, Placement, Workspace, slug};
+use crate::{PLAN_RUN, PlanRunPayload, STUB_DRIVER, StubPlanRunner};
+
+/// The longest task summary kept.
+const MAX_SUMMARY: usize = 4000;
+/// The longest commit header.
+const MAX_HEADER: usize = 100;
+/// How much of a failed validation's output goes to the plan output.
+const VALIDATION_TAIL: usize = 40;
+
+/// How the runner is set up. The daemon fills it from its flags; tests point it at temp folders.
+#[derive(Clone, Debug)]
+pub struct RunnerConfig {
+    /// Run worktrees are created here, one folder per plan branch.
+    pub worktrees_root: PathBuf,
+    /// The git program.
+    pub git: OsString,
+    /// Register `ot hook` in each run's worktree; `None` registers nothing.
+    pub hooks: Option<HookConfig>,
+    /// The stub runner's pause per task.
+    pub stub_step: Duration,
+    /// How long one validation command may run.
+    pub validation_timeout: Duration,
+    /// How often a running agent turn checks whether a cancel was requested (and beats the
+    /// run's heartbeat).
+    pub cancel_poll: Duration,
+}
+
+impl RunnerConfig {
+    /// Defaults for everything but where worktrees go.
+    #[must_use]
+    pub fn new(worktrees_root: PathBuf) -> Self {
+        Self {
+            worktrees_root,
+            git: "git".into(),
+            hooks: None,
+            stub_step: Duration::from_secs(1),
+            validation_timeout: Duration::from_secs(30 * 60),
+            cancel_poll: Duration::from_secs(1),
+        }
+    }
+}
+
+/// The agent drivers a run can name, by id.
+#[derive(Clone, Default)]
+pub struct Drivers {
+    drivers: BTreeMap<String, Arc<dyn AgentDriver>>,
+}
+
+impl fmt::Debug for Drivers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.drivers.keys()).finish()
+    }
+}
+
+impl Drivers {
+    /// The real drivers: `claude` (the `claude` on PATH, or `OT_CLAUDE_BIN`).
+    #[must_use]
+    pub fn standard() -> Self {
+        Self::default().with("claude", Arc::new(ClaudeDriver::default()))
+    }
+
+    /// Add (or replace) the driver a run names as `id`.
+    #[must_use]
+    pub fn with(mut self, id: &str, driver: Arc<dyn AgentDriver>) -> Self {
+        self.drivers.insert(id.to_owned(), driver);
+        self
+    }
+
+    fn get(&self, id: &str) -> Option<Arc<dyn AgentDriver>> {
+        self.drivers.get(id).cloned()
+    }
+}
+
+/// Executes `plan_run` jobs.
+#[derive(Clone, Debug)]
+pub struct PlanRunner {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    store: Store,
+    config: RunnerConfig,
+    drivers: Drivers,
+    forge: Arc<dyn Forge>,
+    stub: StubPlanRunner,
+    git: Git,
+}
+
+/// Why a run stopped before settling itself.
+enum Stop {
+    /// The job's lease was lost; the agent was killed and the new owner resumes the run.
+    LeaseLost,
+    Store(StoreError),
+    /// The run cannot go on; it is settled `FAILED` with this reason.
+    Fail(String),
+}
+
+impl From<StoreError> for Stop {
+    fn from(err: StoreError) -> Self {
+        Self::Store(err)
+    }
+}
+
+impl From<GitError> for Stop {
+    fn from(err: GitError) -> Self {
+        match err {
+            GitError::Cancelled => Self::LeaseLost,
+            other => Self::Fail(format!("git: {other}")),
+        }
+    }
+}
+
+/// How a task ended.
+enum TaskEnd {
+    Completed,
+    /// `BLOCKED`: the run stops and settles `FAILED` with this reason.
+    Blocked(String),
+    /// Put back to `PENDING` (a usage limit): the run stops and settles `FAILED`.
+    Paused(String),
+    /// A cancel was requested mid-turn: the task is back to `PENDING` and the run settles
+    /// `CANCELLED`.
+    Cancelled,
+}
+
+/// One agent turn's result.
+struct Turn {
+    outcome: Outcome,
+    result: Option<String>,
+    session_id: Option<String>,
+    /// The run was asked to cancel while the agent worked; the agent was killed.
+    cancelled: bool,
+}
+
+/// Everything one run's steps share.
+struct Ctx<'a> {
+    run: PlanRun,
+    plan: Plan,
+    config: RunConfig,
+    driver: Arc<dyn AgentDriver>,
+    ws: Workspace,
+    out: PlanOutput,
+    cancel: &'a CancellationToken,
+}
+
+fn plan_status(status: WorkStatus) -> PlanPatch {
+    PlanPatch {
+        status: Some(status),
+        ..PlanPatch::default()
+    }
+}
+
+fn summary_patch(status: WorkStatus, summary: &str) -> TaskPatch {
+    let mut patch = TaskPatch::status(status);
+    patch.summary = Patch::Set(cut(summary.trim(), MAX_SUMMARY));
+    patch
+}
+
+fn cut(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+fn short(sha: &str) -> &str {
+    sha.get(..12).unwrap_or(sha)
+}
+
+/// The conventional-commit type for a task category.
+fn commit_type(category: Option<&str>) -> &'static str {
+    match category.map(str::to_ascii_lowercase).as_deref() {
+        Some("implementation" | "feature" | "feat") => "feat",
+        Some("fix" | "bug" | "bugfix") => "fix",
+        Some("documentation" | "docs") => "docs",
+        Some("test" | "testing" | "tests") => "test",
+        Some("refactor" | "refactoring") => "refactor",
+        _ => "chore",
+    }
+}
+
+/// `<kind>: <subject>`: the subject's first line, first letter lower-cased, no trailing period,
+/// the whole header at most [`MAX_HEADER`] characters.
+fn header(kind: &str, subject: &str) -> String {
+    let line = subject
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('.');
+    let mut chars = line.chars();
+    let subject: String = chars
+        .next()
+        .map(|first| first.to_lowercase().chain(chars).collect())
+        .unwrap_or_else(|| "update".to_owned());
+    cut(&format!("{kind}: {subject}"), MAX_HEADER)
+}
+
+/// A task's commit message: header plus the `Plan-Id:` / `Task-Id:` footers.
+fn task_message(plan: &Plan, task: &Task) -> String {
+    format!(
+        "{}\n\nPlan-Id: {}\nTask-Id: {}\n",
+        header(commit_type(task.category.as_deref()), &task.title),
+        plan.id,
+        task.id
+    )
+}
+
+/// The squash commit's message: a header for the plan, the task commits' subjects, and every
+/// footer they carried.
+fn squash_message(plan: &Plan, commits: &[worktree::Commit]) -> String {
+    let kinds: Vec<&str> = commits
+        .iter()
+        .filter_map(|c| c.subject.split_once(':').map(|(kind, _)| kind.trim()))
+        .map(|kind| kind.split('(').next().unwrap_or(kind).trim_end_matches('!'))
+        .collect();
+    let kind = ["feat", "fix"]
+        .into_iter()
+        .find(|k| kinds.contains(k))
+        .or_else(|| kinds.first().copied())
+        .unwrap_or("chore");
+    let mut message = header(kind, &plan.title);
+    message.push_str("\n\n");
+    for commit in commits {
+        message.push_str(&format!("- {}\n", commit.subject));
+    }
+    let mut plan_ids = vec![plan.id];
+    let mut task_ids = Vec::new();
+    for commit in commits {
+        let footers = parse_commit_footers(&commit.message);
+        for id in footers.plan_ids {
+            if !plan_ids.contains(&id) {
+                plan_ids.push(id);
+            }
+        }
+        for id in footers.task_ids {
+            if !task_ids.contains(&id) {
+                task_ids.push(id);
+            }
+        }
+    }
+    message.push('\n');
+    for id in plan_ids {
+        message.push_str(&format!("Plan-Id: {id}\n"));
+    }
+    for id in task_ids {
+        message.push_str(&format!("Task-Id: {id}\n"));
+    }
+    message
+}
+
+/// The run's branch: the one it was started with, or `ot/<plan slug>-<plan id prefix>`.
+fn branch_name(run: &PlanRun, plan: &Plan) -> String {
+    if let Some(branch) = run
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+    {
+        return branch.to_owned();
+    }
+    let id = plan.id.to_string();
+    let prefix = id.get(..8).unwrap_or(&id);
+    match slug(&plan.title, 40) {
+        s if s.is_empty() => format!("ot/plan-{prefix}"),
+        s => format!("ot/{s}-{prefix}"),
+    }
+}
+
+impl PlanRunner {
+    #[must_use]
+    pub fn new(
+        store: Store,
+        config: RunnerConfig,
+        drivers: Drivers,
+        forge: Arc<dyn Forge>,
+    ) -> Self {
+        let stub = StubPlanRunner::new(store.clone(), config.stub_step);
+        let git = Git::new(config.git.clone());
+        Self {
+            inner: Arc::new(Inner {
+                store,
+                config,
+                drivers,
+                forge,
+                stub,
+                git,
+            }),
+        }
+    }
+}
+
+impl Inner {
+    /// Run (or resume) the run to a settle.
+    async fn execute(
+        &self,
+        plan_id: ot_store::domain::PlanId,
+        run_id: RunId,
+        cancel: &CancellationToken,
+    ) -> Result<(), Stop> {
+        let run = self.store.start_run(run_id).await?;
+        if run.status.is_settled() {
+            return Ok(());
+        }
+        let plan = self
+            .store
+            .get_plan(plan_id)
+            .await?
+            .ok_or_else(|| Stop::Fail("the plan no longer exists".to_owned()))?;
+        let config = RunConfig::from_plan(plan.run_config.as_ref())
+            .map_err(|err| Stop::Fail(err.to_string()))?;
+        let driver = self
+            .drivers
+            .get(&run.driver)
+            .ok_or_else(|| Stop::Fail(format!("no agent driver named {:?}", run.driver)))?;
+        let out = PlanOutput::new(self.store.clone(), plan.id);
+        let ws = self.workspace(&run, &plan, &config, cancel).await?;
+        self.store
+            .update_plan(plan.id, plan_status(WorkStatus::InProgress))
+            .await?;
+        out.line(
+            None,
+            &format!(
+                "[loop] run {} (attempt {}) in {} on {}",
+                run.id,
+                run.attempts,
+                ws.path.display(),
+                ws.branch
+            ),
+        )
+        .await;
+        let ctx = Ctx {
+            run,
+            plan,
+            config,
+            driver,
+            ws,
+            out,
+            cancel,
+        };
+        loop {
+            if self.at_boundary(&ctx).await? {
+                return Ok(());
+            }
+            let tasks = self.store.list_tasks(ctx.plan.id).await?;
+            let next = tasks
+                .iter()
+                .find(|t| t.status == WorkStatus::InProgress)
+                .or_else(|| {
+                    tasks
+                        .iter()
+                        .find(|t| matches!(t.status, WorkStatus::Pending | WorkStatus::Queued))
+                });
+            let Some(task) = next.cloned() else {
+                break;
+            };
+            match self.work_task(&ctx, &task).await? {
+                TaskEnd::Completed => {}
+                TaskEnd::Blocked(reason) => {
+                    self.store
+                        .update_plan(ctx.plan.id, plan_status(WorkStatus::Blocked))
+                        .await?;
+                    self.settle(&ctx, RunStatus::Failed, None, None, &reason)
+                        .await?;
+                    return Ok(());
+                }
+                TaskEnd::Paused(reason) => {
+                    self.settle(&ctx, RunStatus::Failed, None, None, &reason)
+                        .await?;
+                    return Ok(());
+                }
+                TaskEnd::Cancelled => {
+                    ctx.out
+                        .line(None, "[loop] cancel requested; stopping")
+                        .await;
+                    self.settle(&ctx, RunStatus::Cancelled, None, None, "cancelled")
+                        .await?;
+                    return Ok(());
+                }
+            }
+        }
+        self.finish(&ctx).await
+    }
+
+    /// A task boundary: stop for a lost lease, or settle `CANCELLED` for a cancel request (or a
+    /// run settled from outside). Returns whether the run is over.
+    async fn at_boundary(&self, ctx: &Ctx<'_>) -> Result<bool, Stop> {
+        if ctx.cancel.is_cancelled() {
+            return Err(Stop::LeaseLost);
+        }
+        let run = self.store.heartbeat_run(ctx.run.id).await?;
+        if run.status.is_settled() {
+            return Ok(true);
+        }
+        if run.cancel_requested_at.is_some() {
+            ctx.out
+                .line(None, "[loop] cancel requested; stopping")
+                .await;
+            self.settle(ctx, RunStatus::Cancelled, None, None, "cancelled")
+                .await?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn settle(
+        &self,
+        ctx: &Ctx<'_>,
+        status: RunStatus,
+        head_sha: Option<&str>,
+        pr_number: Option<i64>,
+        reason: &str,
+    ) -> Result<(), StoreError> {
+        let reason = (!reason.is_empty()).then_some(reason);
+        self.store
+            .settle_run(ctx.run.id, status, head_sha, pr_number, reason)
+            .await?;
+        ctx.out
+            .line(
+                None,
+                &format!(
+                    "[loop] run settled {status}{}",
+                    reason.map(|r| format!(": {r}")).unwrap_or_default()
+                ),
+            )
+            .await;
+        Ok(())
+    }
+
+    /// The repository the plan works in, and its primary checkout's folder.
+    async fn repository(&self, plan: &Plan) -> Result<(Repository, PathBuf), Stop> {
+        let id: RepositoryId = plan
+            .repository_id
+            .as_deref()
+            .ok_or_else(|| Stop::Fail("the plan names no repository".to_owned()))?
+            .trim()
+            .parse()
+            .map_err(|_| {
+                Stop::Fail("the plan's repository id is not a registered repository".to_owned())
+            })?;
+        let repository = self
+            .store
+            .get_repository(id)
+            .await?
+            .ok_or_else(|| Stop::Fail("the plan's repository is not registered".to_owned()))?;
+        let primary = self
+            .store
+            .list_checkouts(Some(id))
+            .await?
+            .into_iter()
+            .find(|c| c.kind == CheckoutKind::Primary)
+            .ok_or_else(|| {
+                Stop::Fail(format!(
+                    "repository {} has no primary checkout to branch from",
+                    repository.name
+                ))
+            })?;
+        Ok((repository, PathBuf::from(primary.path)))
+    }
+
+    /// The run's worktree: reused when an earlier attempt made it, else created, registered as a
+    /// checkout and recorded on the run. Writes the hook settings either way.
+    async fn workspace(
+        &self,
+        run: &PlanRun,
+        plan: &Plan,
+        config: &RunConfig,
+        cancel: &CancellationToken,
+    ) -> Result<Workspace, Stop> {
+        let (repository, primary) = self.repository(plan).await?;
+        let branch = branch_name(run, plan);
+        if !worktree::valid_branch(&self.git, &primary, &branch, cancel).await? {
+            return Err(Stop::Fail(format!("{branch:?} is not a valid branch name")));
+        }
+        let base = worktree::base_ref(
+            &self.git,
+            &primary,
+            repository.default_branch.as_deref(),
+            &config.remote,
+            cancel,
+        )
+        .await?;
+        let folder = format!("{}-{}", slug(&repository.name, 40), slug(&branch, 80));
+        let (path, created) = worktree::prepare(
+            &self.git,
+            Placement {
+                primary: &primary,
+                root: &self.config.worktrees_root,
+                folder: &folder,
+                existing: run.checkout.as_deref().map(Path::new),
+                branch: &branch,
+                base: &base,
+            },
+            cancel,
+        )
+        .await?;
+        let path_text = path.to_string_lossy().into_owned();
+        if created || run.checkout.as_deref() != Some(path_text.as_str()) {
+            self.store
+                .register_checkout(NewCheckout {
+                    repository_id: repository.id,
+                    kind: CheckoutKind::Worktree,
+                    path: path_text.clone(),
+                    branch: Some(branch.clone()),
+                    display_name: None,
+                    foreign_skill_injection_enabled: false,
+                })
+                .await?;
+            self.store.set_run_checkout(run.id, &path_text).await?;
+        }
+        if run.branch.as_deref().map(str::trim) != Some(branch.as_str()) {
+            self.store.set_run_branch(run.id, &branch).await?;
+        }
+        if let Some(hooks) = &self.config.hooks
+            && let Err(err) = hooks::write_settings(&path, &hooks.ot_bin)
+        {
+            tracing::warn!(run_id = %run.id, %err, "could not register the agent hooks");
+        }
+        let managed_ignored = worktree::managed_ignored(&self.git, &path, cancel).await?;
+        Ok(Workspace {
+            path,
+            branch,
+            base,
+            managed_ignored,
+        })
+    }
+
+    /// Work one task to an end.
+    async fn work_task(&self, ctx: &Ctx<'_>, task: &Task) -> Result<TaskEnd, Stop> {
+        let git = &self.git;
+        let cancel = ctx.cancel;
+        if task.status == WorkStatus::InProgress {
+            // Left by an interrupted attempt. Commit-then-COMPLETED means a landed commit is
+            // finished work: complete it rather than redo it.
+            if ctx.ws.has_task_commit(git, task.id, cancel).await? {
+                ctx.out
+                    .line(
+                        Some(task.id),
+                        "[loop] already committed before the run was interrupted; completing it",
+                    )
+                    .await;
+                let summary = task
+                    .summary
+                    .clone()
+                    .unwrap_or_else(|| "Committed before the run was interrupted.".to_owned());
+                self.store
+                    .update_task(task.id, summary_patch(WorkStatus::Completed, &summary))
+                    .await?;
+                return Ok(TaskEnd::Completed);
+            }
+            let name = format!("ot-loop {} interrupted attempt", task.id);
+            if ctx.ws.stash(git, &name, cancel).await? {
+                ctx.out
+                    .line(
+                        Some(task.id),
+                        &format!("[loop] restarting from a clean tree; the interrupted attempt is stashed as {name:?}"),
+                    )
+                    .await;
+            }
+        } else {
+            let name = format!("ot-loop run {} leftover", ctx.run.id);
+            if ctx.ws.stash(git, &name, cancel).await? {
+                ctx.out
+                    .line(
+                        None,
+                        &format!("[loop] the tree was not clean; stashed it as {name:?}"),
+                    )
+                    .await;
+            }
+        }
+
+        self.store
+            .update_task(task.id, TaskPatch::status(WorkStatus::InProgress))
+            .await?;
+        let (model, recorded) = Self::model_for(ctx, task);
+        let session = self
+            .store
+            .begin_task_session(ctx.plan.id, task.id, recorded.as_deref())
+            .await?;
+        let messages = self
+            .store
+            .claim_messages(ctx.plan.id, Some(ctx.run.id), Some(task.id))
+            .await?;
+        let done: Vec<Task> = self
+            .store
+            .list_tasks(ctx.plan.id)
+            .await?
+            .into_iter()
+            .filter(|t| t.status == WorkStatus::Completed)
+            .collect();
+        let prompt = build_prompt(PromptInput {
+            plan: &ctx.plan,
+            task,
+            done: &done,
+            messages: &messages,
+        });
+        ctx.out
+            .line(
+                Some(task.id),
+                &format!("[loop] task started: {}", task.title.trim()),
+            )
+            .await;
+        for message in &messages {
+            ctx.out
+                .line(
+                    Some(task.id),
+                    &format!("[loop] delivered {}: {}", message.kind, message.body.trim()),
+                )
+                .await;
+        }
+
+        let start = ctx.ws.head(git, cancel).await?;
+        let model = model.as_deref();
+        let mut turn = self
+            .turn(ctx, task.id, Session::New(Uuid::now_v7()), prompt, model)
+            .await?;
+        let mut fix_used = false;
+        let mut validation_fix_used = false;
+        let summary = loop {
+            if turn.cancelled {
+                return self.cancel_task(ctx, task, session.id).await;
+            }
+            if ctx.ws.uncommit_since(git, &start, cancel).await? {
+                ctx.out
+                    .line(
+                        Some(task.id),
+                        "[loop] the agent committed on its own; its commits were undone (changes kept)",
+                    )
+                    .await;
+            }
+            match &turn.outcome {
+                Outcome::Success => {}
+                Outcome::Error { message } => {
+                    let reason = format!("the agent failed: {}", message.trim());
+                    return self.block(ctx, task, session.id, &reason).await;
+                }
+                Outcome::UsageLimited(limit) => {
+                    let reason = match limit.resets_at {
+                        Some(at) => format!("usage limit reached; it resets at unix {at}"),
+                        None => "usage limit reached".to_owned(),
+                    };
+                    return self.pause(ctx, task, session.id, &reason).await;
+                }
+            }
+            if let Some(reason) = self.validate(ctx, Some(task.id)).await? {
+                if validation_fix_used {
+                    return self.block(ctx, task, session.id, &reason).await;
+                }
+                validation_fix_used = true;
+                ctx.out
+                    .line(Some(task.id), "[loop] validation failed; one fix attempt")
+                    .await;
+                let session = turn
+                    .session_id
+                    .clone()
+                    .map_or_else(|| Session::New(Uuid::now_v7()), Session::Resume);
+                turn = self
+                    .turn(ctx, task.id, session, validation_fix_prompt(&reason), model)
+                    .await?;
+                continue;
+            }
+            match ctx
+                .ws
+                .commit(git, &task_message(&ctx.plan, task), cancel)
+                .await?
+            {
+                Committed::Sha(sha) => {
+                    ctx.out
+                        .line(Some(task.id), &format!("[loop] committed {}", short(&sha)))
+                        .await;
+                    break turn.result;
+                }
+                Committed::Nothing => {
+                    ctx.out
+                        .line(Some(task.id), "[loop] no changes, so no commit")
+                        .await;
+                    break turn.result;
+                }
+                Committed::Refused(output) if !fix_used => {
+                    fix_used = true;
+                    ctx.out
+                        .line(
+                            Some(task.id),
+                            &format!(
+                                "[loop] the commit was refused; one fix attempt:\n{}",
+                                tail(&output, 20)
+                            ),
+                        )
+                        .await;
+                    let session = turn
+                        .session_id
+                        .clone()
+                        .map_or_else(|| Session::New(Uuid::now_v7()), Session::Resume);
+                    turn = self
+                        .turn(ctx, task.id, session, commit_fix_prompt(&output), model)
+                        .await?;
+                }
+                Committed::Refused(output) => {
+                    let reason = format!("the commit was refused twice:\n{}", tail(&output, 20));
+                    return self.block(ctx, task, session.id, &reason).await;
+                }
+            }
+        };
+
+        self.store.end_session(session.id).await?;
+        let summary = summary
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Done.".to_owned());
+        self.store
+            .update_task(task.id, summary_patch(WorkStatus::Completed, &summary))
+            .await?;
+        ctx.out
+            .line(
+                Some(task.id),
+                &format!("[loop] task completed: {}", task.title.trim()),
+            )
+            .await;
+        Ok(TaskEnd::Completed)
+    }
+
+    /// The model a task runs on, as (what the driver is asked for, what the session records).
+    /// A model pinned in the plan's run config wins, then the run's own, then the routing policy
+    /// by the task's category (for the Claude driver, whose aliases it speaks).
+    fn model_for(ctx: &Ctx<'_>, task: &Task) -> (Option<String>, Option<String>) {
+        if let Some(model) = ctx.config.model.as_ref().or(ctx.run.model.as_ref()) {
+            return (Some(model.clone()), Some(model.clone()));
+        }
+        if ctx.driver.id() == "claude"
+            && let Some(route) = routing::route(task.category.as_deref())
+        {
+            return (Some(route.agent_model), Some(route.record_as));
+        }
+        (None, None)
+    }
+
+    /// A cancel arrived mid-turn: stash the task's work (`ot-loop <id> cancelled`) and put the
+    /// task back to `PENDING`.
+    async fn cancel_task(
+        &self,
+        ctx: &Ctx<'_>,
+        task: &Task,
+        session: SessionId,
+    ) -> Result<TaskEnd, Stop> {
+        let name = format!("ot-loop {} cancelled", task.id);
+        let stashed = ctx.ws.stash(&self.git, &name, ctx.cancel).await?;
+        self.store.end_session(session).await?;
+        self.store
+            .update_task(task.id, TaskPatch::status(WorkStatus::Pending))
+            .await?;
+        ctx.out
+            .line(
+                Some(task.id),
+                &format!(
+                    "[loop] task cancelled mid-turn{}",
+                    if stashed {
+                        format!("; its work is stashed as {name:?}")
+                    } else {
+                        String::new()
+                    }
+                ),
+            )
+            .await;
+        Ok(TaskEnd::Cancelled)
+    }
+
+    /// The variables only this run's processes get, on top of the allowlist.
+    fn run_env(&self, ctx: &Ctx<'_>, task_id: Option<TaskId>) -> Vec<(OsString, OsString)> {
+        let mut env: Vec<(OsString, OsString)> = vec![
+            (RUN_ID_ENV.into(), ctx.run.id.to_string().into()),
+            ("OT_PLAN_ID".into(), ctx.plan.id.to_string().into()),
+        ];
+        if let Some(task_id) = task_id {
+            env.push(("OT_TASK_ID".into(), task_id.to_string().into()));
+        }
+        if let Some(hooks) = &self.config.hooks {
+            env.push((SOCKET_ENV.into(), hooks.socket.clone().into_os_string()));
+        }
+        env
+    }
+
+    /// Wait until the run is asked to cancel (`true`) or settled from outside (`false`),
+    /// beating its heartbeat meanwhile.
+    async fn watch_cancel(&self, ctx: &Ctx<'_>) -> Result<bool, StoreError> {
+        loop {
+            tokio::time::sleep(self.config.cancel_poll).await;
+            let run = self.store.heartbeat_run(ctx.run.id).await?;
+            if run.status.is_settled() {
+                return Ok(false);
+            }
+            if run.cancel_requested_at.is_some() {
+                return Ok(true);
+            }
+        }
+    }
+
+    /// End a task `BLOCKED`: its leftover work is stashed (named for the task) so nothing leaks
+    /// into a later commit, and the summary says so.
+    async fn block(
+        &self,
+        ctx: &Ctx<'_>,
+        task: &Task,
+        session: SessionId,
+        reason: &str,
+    ) -> Result<TaskEnd, Stop> {
+        let name = format!("ot-loop {}", task.id);
+        let mut summary = reason.to_owned();
+        if ctx.ws.stash(&self.git, &name, ctx.cancel).await? {
+            summary.push_str(&format!(
+                "\n\nIts uncommitted changes were not kept in the branch: they are stashed as \
+                 {name:?} in {}.",
+                ctx.ws.path.display()
+            ));
+        }
+        self.store.end_session(session).await?;
+        self.store
+            .update_task(task.id, summary_patch(WorkStatus::Blocked, &summary))
+            .await?;
+        ctx.out
+            .line(Some(task.id), &format!("[loop] task blocked: {summary}"))
+            .await;
+        Ok(TaskEnd::Blocked(format!(
+            "task {} blocked: {}",
+            task.id,
+            reason.lines().next().unwrap_or(reason)
+        )))
+    }
+
+    /// Put a task back to `PENDING` for a later run (its work stashed).
+    async fn pause(
+        &self,
+        ctx: &Ctx<'_>,
+        task: &Task,
+        session: SessionId,
+        reason: &str,
+    ) -> Result<TaskEnd, Stop> {
+        let name = format!("ot-loop {} paused", task.id);
+        let stashed = ctx.ws.stash(&self.git, &name, ctx.cancel).await?;
+        self.store.end_session(session).await?;
+        self.store
+            .update_task(task.id, TaskPatch::status(WorkStatus::Pending))
+            .await?;
+        ctx.out
+            .line(
+                Some(task.id),
+                &format!(
+                    "[loop] task paused: {reason}{}",
+                    if stashed {
+                        format!("; its work is stashed as {name:?}")
+                    } else {
+                        String::new()
+                    }
+                ),
+            )
+            .await;
+        Ok(TaskEnd::Paused(reason.to_owned()))
+    }
+
+    /// One agent turn in the worktree, its events streamed to the plan output. Dropping it (the
+    /// lease lost) kills the agent.
+    async fn turn(
+        &self,
+        ctx: &Ctx<'_>,
+        task_id: TaskId,
+        session: Session,
+        prompt: String,
+        model: Option<&str>,
+    ) -> Result<Turn, Stop> {
+        let request = RunRequest {
+            prompt,
+            session,
+            model: model.map(str::to_owned),
+            permission: ctx.config.permission,
+            effort: ctx.config.effort.clone(),
+            append_system_prompt: None,
+            cwd: Some(ctx.ws.path.clone()),
+            partial: true,
+        };
+        let mut spec = match ctx.driver.command(&request) {
+            Ok(spec) => spec,
+            Err(why) => {
+                return Ok(Turn {
+                    outcome: Outcome::Error { message: why },
+                    result: None,
+                    session_id: None,
+                    cancelled: false,
+                });
+            }
+        };
+        spec.env.extend(self.run_env(ctx, Some(task_id)));
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let driver = Arc::clone(&ctx.driver);
+        let process = async move { ot_agents::process::run(driver.as_ref(), spec, tx).await };
+        let consume = async {
+            let mut lines = Lines::default();
+            let mut finished = None;
+            let mut session_id = None;
+            while let Some(event) = rx.recv().await {
+                ctx.out.lines(Some(task_id), lines.push(&event)).await;
+                match event {
+                    AgentEvent::SessionStarted { session_id: id, .. } => session_id = Some(id),
+                    AgentEvent::Finished {
+                        outcome, result, ..
+                    } => finished = Some((outcome, result)),
+                    _ => {}
+                }
+            }
+            ctx.out.lines(Some(task_id), lines.flush()).await;
+            (finished, session_id)
+        };
+        let (exit, (finished, session_id)) = tokio::select! {
+            joined = async { tokio::join!(process, consume) } => joined,
+            () = ctx.cancel.cancelled() => return Err(Stop::LeaseLost),
+            watched = self.watch_cancel(ctx) => {
+                // Leaving the select drops the process future, which kills the agent.
+                return if watched? {
+                    Ok(Turn {
+                        outcome: Outcome::Error { message: "cancelled".to_owned() },
+                        result: None,
+                        session_id: None,
+                        cancelled: true,
+                    })
+                } else {
+                    Err(Stop::LeaseLost)
+                };
+            }
+        };
+        let (outcome, result) = match (exit, finished) {
+            (Err(err), _) => (
+                Outcome::Error {
+                    message: err.to_string(),
+                },
+                None,
+            ),
+            (Ok(_), Some(finished)) => finished,
+            (Ok(_), None) => (
+                Outcome::Error {
+                    message: "the agent ended without a result".to_owned(),
+                },
+                None,
+            ),
+        };
+        Ok(Turn {
+            outcome,
+            result,
+            session_id,
+            cancelled: false,
+        })
+    }
+
+    /// Run the plan's validation commands in order, with the same allowlisted environment as the
+    /// agent (minus its login). `Some(reason)` when one fails. `task_id` tags the output; `None`
+    /// is the final gate.
+    async fn validate(
+        &self,
+        ctx: &Ctx<'_>,
+        task_id: Option<TaskId>,
+    ) -> Result<Option<String>, Stop> {
+        for command in &ctx.config.validation_commands {
+            ctx.out
+                .line(task_id, &format!("[validate] {command}"))
+                .await;
+            let env = child_env::current(HostEnv::NONE, &self.run_env(ctx, task_id));
+            let mut child = Command::new("/bin/sh");
+            child
+                .env_clear()
+                .envs(env.vars)
+                .arg("-c")
+                .arg(command)
+                .current_dir(&ctx.ws.path)
+                .stdin(Stdio::null())
+                .kill_on_drop(true);
+            let output = tokio::select! {
+                output = tokio::time::timeout(self.config.validation_timeout, child.output()) => output,
+                () = ctx.cancel.cancelled() => return Err(Stop::LeaseLost),
+            };
+            let (code, text) = match output {
+                Err(_) => (
+                    Some(124),
+                    format!("timed out after {:?}", self.config.validation_timeout),
+                ),
+                Ok(Err(err)) => (None, format!("could not run it: {err}")),
+                Ok(Ok(output)) if output.status.success() => continue,
+                Ok(Ok(output)) => (
+                    output.status.code(),
+                    format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    ),
+                ),
+            };
+            let tail = tail(&text, VALIDATION_TAIL);
+            ctx.out.line(task_id, &tail).await;
+            let code = code.map_or_else(|| "on a signal".to_owned(), |c| c.to_string());
+            return Ok(Some(format!(
+                "validation failed: `{command}` exited {code}\n{tail}"
+            )));
+        }
+        Ok(None)
+    }
+
+    /// After the last task: squash the branch, open its pull request and settle the run.
+    async fn finish(&self, ctx: &Ctx<'_>) -> Result<(), Stop> {
+        if self.at_boundary(ctx).await? {
+            return Ok(());
+        }
+        let git = &self.git;
+        let commits = ctx.ws.commits(git, ctx.cancel).await?;
+        if commits.is_empty() {
+            self.complete_plan(ctx).await?;
+            self.settle(ctx, RunStatus::Completed, None, None, "no changes to ship")
+                .await?;
+            return Ok(());
+        }
+        let message = squash_message(&ctx.plan, &commits);
+        let already = matches!(commits.as_slice(), [only] if only.message.trim() == message.trim());
+        let before = ctx.ws.head(git, ctx.cancel).await?;
+        let head = if already {
+            before.clone()
+        } else {
+            let head = ctx.ws.squash(git, &message, ctx.cancel).await?;
+            ctx.out
+                .line(
+                    None,
+                    &format!(
+                        "[loop] squashed {} commits into {}",
+                        commits.len(),
+                        short(&head)
+                    ),
+                )
+                .await;
+            head
+        };
+        if !ctx.config.validation_commands.is_empty() {
+            ctx.out
+                .line(None, "[loop] final gate: validating the squashed head")
+                .await;
+            if let Some(failure) = self.validate(ctx, None).await? {
+                if !already {
+                    ctx.ws.restore(git, &before, ctx.cancel).await?;
+                    ctx.out
+                        .line(
+                            None,
+                            &format!("[loop] the branch is back at {}", short(&before)),
+                        )
+                        .await;
+                }
+                let reason = format!("final validation failed: {failure}");
+                self.settle(ctx, RunStatus::Failed, None, None, &reason)
+                    .await?;
+                return Ok(());
+            }
+        }
+        let title = message.lines().next().unwrap_or_default().to_owned();
+        let body = format!(
+            "{}\n\nOpened by the OT Loop (run {}).",
+            message
+                .split_once("\n\n")
+                .map_or("", |(_, rest)| rest)
+                .trim(),
+            ctx.run.id
+        );
+        let request = PullRequestRequest {
+            worktree: ctx.ws.path.clone(),
+            remote: ctx.config.remote.clone(),
+            branch: ctx.ws.branch.clone(),
+            base: ctx
+                .ws
+                .base
+                .strip_prefix(&format!("{}/", ctx.config.remote))
+                .unwrap_or(&ctx.ws.base)
+                .to_owned(),
+            head_sha: head.clone(),
+            title,
+            body,
+        };
+        match self.forge.open_pull_request(&request, ctx.cancel).await {
+            Ok(number) => {
+                ctx.out
+                    .line(None, &format!("[loop] opened pull request #{number}"))
+                    .await;
+                self.complete_plan(ctx).await?;
+                self.settle(ctx, RunStatus::Completed, Some(&head), Some(number), "")
+                    .await?;
+                Ok(())
+            }
+            Err(ForgeError::Cancelled) => Err(Stop::LeaseLost),
+            Err(ForgeError::Failed(why)) => {
+                let reason = format!("could not open the pull request: {why}");
+                self.settle(ctx, RunStatus::Failed, Some(&head), None, &reason)
+                    .await?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Mark the plan `COMPLETED` when nothing in it is left open; otherwise leave it.
+    async fn complete_plan(&self, ctx: &Ctx<'_>) -> Result<(), StoreError> {
+        match self
+            .store
+            .update_plan(ctx.plan.id, plan_status(WorkStatus::Completed))
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(StoreError::Invalid(why)) => {
+                tracing::info!(plan_id = %ctx.plan.id, %why, "plan left open");
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
+    }
+}
+
+impl Handler for PlanRunner {
+    async fn handle(&self, job: Job, cancel: CancellationToken) -> Result<(), HandlerError> {
+        if job.kind != PLAN_RUN {
+            return Err(HandlerError::fatal(format!(
+                "unknown job kind {:?}",
+                job.kind
+            )));
+        }
+        let inner = &self.inner;
+        let payload: PlanRunPayload = serde_json::from_value(job.payload.clone())
+            .map_err(|err| HandlerError::fatal(format!("bad plan_run payload: {err}")))?;
+        let driver = match inner.store.get_run(payload.run_id).await {
+            Ok(Some(run)) => run.driver,
+            Ok(None) => return Err(HandlerError::fatal("the run no longer exists")),
+            Err(err) => return Err(HandlerError::retry(err.to_string())),
+        };
+        if driver == STUB_DRIVER {
+            return inner.stub.handle(job, cancel).await;
+        }
+        let last_attempt = job.attempts >= job.max_attempts;
+        let (reason, retryable) = match inner
+            .execute(payload.plan_id, payload.run_id, &cancel)
+            .await
+        {
+            Ok(()) => return Ok(()),
+            Err(Stop::LeaseLost) => {
+                return Err(HandlerError::retry("lease lost; agent stopped"));
+            }
+            Err(Stop::Fail(reason)) => (reason, false),
+            Err(Stop::Store(err)) => {
+                let retryable = !matches!(
+                    err,
+                    StoreError::NotFound(_) | StoreError::Corrupt(_) | StoreError::Invalid(_)
+                );
+                (err.to_string(), retryable)
+            }
+        };
+        if !retryable || last_attempt {
+            // No further attempt will settle the run, so do it here.
+            if let Err(err) = inner
+                .store
+                .settle_run(payload.run_id, RunStatus::Failed, None, None, Some(&reason))
+                .await
+            {
+                tracing::error!(run_id = %payload.run_id, %err, "could not settle a failed run");
+            }
+            if let Err(err) = inner
+                .store
+                .append_output(
+                    payload.plan_id,
+                    None,
+                    None,
+                    &format!("[loop] run failed: {reason}"),
+                )
+                .await
+            {
+                tracing::warn!(%err, "could not append plan output");
+            }
+        }
+        Err(if retryable {
+            HandlerError::retry(reason)
+        } else {
+            HandlerError::fatal(reason)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headers_are_conventional_and_short() {
+        assert_eq!(
+            header("feat", "Create hello.txt."),
+            "feat: create hello.txt"
+        );
+        assert_eq!(header("chore", ""), "chore: update");
+        assert_eq!(header("fix", &"x".repeat(300)).chars().count(), MAX_HEADER);
+        assert_eq!(commit_type(Some("Implementation")), "feat");
+        assert_eq!(commit_type(None), "chore");
+    }
+}

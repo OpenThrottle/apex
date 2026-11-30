@@ -1,0 +1,206 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE tasks SET\n                   title = coalesce(?2, title),\n                   description = CASE WHEN ?3 THEN ?4 ELSE description END,\n                   status = coalesce(?5, status),\n                   summary = CASE WHEN ?6 THEN ?7 ELSE summary END,\n                   sort_order = coalesce(?8, sort_order),\n                   assignee = CASE WHEN ?10 THEN ?11 ELSE assignee END,\n                   requirements = coalesce(?12, requirements),\n                   wave = CASE WHEN ?13 THEN ?14 ELSE wave END,\n                   parent_task_id = CASE WHEN ?15 THEN ?16 ELSE parent_task_id END,\n                   skill_slug = CASE WHEN ?17 THEN ?18 ELSE skill_slug END,\n                   updated_at = ?9,\n                   completed_at = CASE\n                       WHEN ?5 = 'COMPLETED' THEN coalesce(completed_at, ?9)\n                       WHEN ?5 IS NOT NULL THEN NULL\n                       ELSE completed_at END\n               WHERE id = ?1\n               RETURNING id AS \"id!\", plan_id AS \"plan_id!\", title AS \"title!\", description,\n                         category, status AS \"status!\", summary, sort_order AS \"sort_order!\",\n                         created_at AS \"created_at!\", updated_at AS \"updated_at!\", completed_at,\n                         assignee AS \"assignee?\", requirements AS \"requirements!\", wave AS \"wave?\",\n                         parent_task_id AS \"parent_task_id?\", skill_slug AS \"skill_slug?\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "plan_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "title!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "description",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "name": "category",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "category"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "summary",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "sort_order!",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "sort_order"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "completed_at",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "completed_at"
+          }
+        }
+      },
+      {
+        "name": "assignee?",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "assignee"
+          }
+        }
+      },
+      {
+        "name": "requirements!",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "requirements"
+          }
+        }
+      },
+      {
+        "name": "wave?",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "wave"
+          }
+        }
+      },
+      {
+        "name": "parent_task_id?",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "parent_task_id"
+          }
+        }
+      },
+      {
+        "name": "skill_slug?",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "skill_slug"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 18
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "feb732fafb8bc5b85725089a55417aff625f7cba0b518fc4eccd9149337d236d"
+}

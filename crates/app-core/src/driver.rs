@@ -1,0 +1,334 @@
+//! Running the app: perform its effects, feed results back as events, publish views.
+//!
+//! The driver owns the [`App`]. Every event goes through it in order; the view is published at
+//! most once per [`FRAME`], so a log streaming thousands of lines a second costs the UI one render
+//! per frame, not one per line. It also owns the connection: it connects, reconnects with a
+//! backoff, forwards the status-event stream, and writes the offline cache at most once a second.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use ot_client::domain::{PlanId, UnixMillis};
+use tokio::sync::{Notify, mpsc};
+use tokio::task::AbortHandle;
+
+pub use crate::memory::Demo;
+
+use crate::app::{App, AppConfig, AppView, ConnectionEvent, Event, Intent};
+use crate::cache;
+use crate::client::{AppClient, Connector, UnixConnector};
+use crate::effect::Effect;
+use crate::effects::{self, Out};
+use crate::memory::MemoryDaemon;
+use crate::search;
+
+/// The longest a new state waits before the UI sees it.
+pub const FRAME: Duration = Duration::from_millis(16);
+
+/// Receives each new view. Called from the driver's task, never concurrently.
+pub trait ViewSink: Send + Sync + 'static {
+    fn render(&self, view: AppView);
+}
+
+/// Where the app's data comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A real `otd`, over its Unix socket.
+    Daemon { socket: PathBuf },
+    /// An in-memory daemon with realistic data for every screen and a simulated run: no daemon
+    /// needed. For demos, UI work and the log-streaming benchmark.
+    Demo(Demo),
+}
+
+/// How the driver behaves around the app.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Where the offline cache is read at startup and written while running; none for no cache.
+    pub cache_dir: Option<PathBuf>,
+    /// The first wait between reconnect attempts; it doubles up to five times this.
+    pub reconnect_delay: Duration,
+    /// The shortest time between cache writes.
+    pub persist_interval: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            cache_dir: None,
+            reconnect_delay: Duration::from_secs(1),
+            persist_interval: Duration::from_secs(1),
+        }
+    }
+}
+
+/// Stops the driver when the last [`Controller`] is dropped.
+#[derive(Debug)]
+struct Alive(Arc<Notify>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
+}
+
+/// The UI's handle on a running app. Clones share it; dropping the last one stops the driver.
+#[derive(Clone, Debug)]
+pub struct Controller {
+    events: mpsc::UnboundedSender<Event>,
+    _alive: Arc<Alive>,
+}
+
+impl Controller {
+    /// Send a user intent to the app.
+    pub fn intent(&self, intent: Intent) {
+        self.send(Event::Intent(intent));
+    }
+
+    /// Send any event to the app.
+    pub fn send(&self, event: Event) {
+        // The driver is gone only once the UI dropped it; nothing to do then.
+        let _ = self.events.send(event);
+    }
+}
+
+/// Start the whole app on `source` on the current tokio runtime.
+pub fn spawn(source: Source, options: Options, sink: Arc<dyn ViewSink>) -> Controller {
+    let cache_label = options.cache_dir.as_ref().map(|d| d.display().to_string());
+    match source {
+        Source::Daemon { socket } => {
+            let config = AppConfig {
+                socket_label: socket.display().to_string(),
+                cache_label,
+                ..AppConfig::default()
+            };
+            spawn_with(UnixConnector { socket }, config, options, sink, None)
+        }
+        Source::Demo(demo) => {
+            let daemon = MemoryDaemon::new(demo.clone());
+            let config = AppConfig {
+                socket_label: "Demo data (no daemon)".to_owned(),
+                cache_label,
+                poll_interval: Duration::from_millis(100),
+                ..AppConfig::default()
+            };
+            let open_run = demo.start_on_run.then(|| daemon.bench_plan_id());
+            spawn_with(daemon, config, options, sink, open_run)
+        }
+    }
+}
+
+/// Start the app against any [`Connector`] (a fake, in tests). With `open_run`, the app starts on
+/// that plan's live run screen.
+pub fn spawn_with<K: Connector>(
+    connector: K,
+    config: AppConfig,
+    options: Options,
+    sink: Arc<dyn ViewSink>,
+    open_run: Option<PlanId>,
+) -> Controller {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let stop = Arc::new(Notify::new());
+    let controller = Controller {
+        events: tx.clone(),
+        _alive: Arc::new(Alive(Arc::clone(&stop))),
+    };
+    tokio::spawn(run(
+        Arc::new(connector),
+        config,
+        options,
+        sink,
+        tx,
+        rx,
+        stop,
+        open_run,
+    ));
+    controller
+}
+
+fn now_ms() -> i64 {
+    UnixMillis::now().0
+}
+
+/// What the driver shares with the tasks it spawns.
+struct Shared<K: Connector> {
+    connector: Arc<K>,
+    options: Options,
+    out: Out,
+    client: Mutex<Option<Arc<K::Client>>>,
+    subscription: Mutex<Option<AbortHandle>>,
+    reconnecting: AtomicBool,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl<K: Connector> Shared<K> {
+    fn client(&self) -> Option<Arc<K::Client>> {
+        lock(&self.client).clone()
+    }
+
+    fn stop_subscription(&self) {
+        if let Some(handle) = lock(&self.subscription).take() {
+            handle.abort();
+        }
+    }
+
+    /// Make a new connection in the background, backing off until one is made.
+    fn reconnect(self: &Arc<Self>) {
+        if self.reconnecting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let shared = Arc::clone(self);
+        tokio::spawn(async move {
+            let base = shared.options.reconnect_delay;
+            let mut delay = Duration::ZERO;
+            loop {
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                match shared.connector.connect().await {
+                    Ok(client) => {
+                        *lock(&shared.client) = Some(client);
+                        shared.reconnecting.store(false, Ordering::SeqCst);
+                        shared
+                            .out
+                            .send(Event::Connection(ConnectionEvent::Connected));
+                        return;
+                    }
+                    Err(failure) => {
+                        if shared.out.0.is_closed() {
+                            return;
+                        }
+                        shared.out.send(Event::Connection(ConnectionEvent::Lost {
+                            reason: failure.message,
+                        }));
+                        delay = if delay.is_zero() {
+                            base
+                        } else {
+                            (delay * 2).min(base * 5)
+                        };
+                    }
+                }
+            }
+        });
+    }
+
+    fn perform(self: &Arc<Self>, effect: Effect) {
+        match effect {
+            Effect::Persist => {}
+            Effect::Reconnect => {
+                self.stop_subscription();
+                *lock(&self.client) = None;
+                self.reconnect();
+            }
+            Effect::Debounce { token, delay } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    out.send(Event::Search(search::Event::DebounceElapsed { token }));
+                });
+            }
+            Effect::Subscribe { since } => {
+                let Some(client) = self.client() else { return };
+                self.stop_subscription();
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    match client.subscribe_status(since).await {
+                        Err(failure) => out.send(Event::StatusSubscribeFailed(failure)),
+                        Ok(mut changes) => {
+                            out.send(Event::StatusSubscribed);
+                            while let Some(change) = changes.recv().await {
+                                out.send(Event::StatusChanged(change));
+                            }
+                            out.send(Event::StatusStreamEnded);
+                        }
+                    }
+                });
+                *lock(&self.subscription) = Some(handle.abort_handle());
+            }
+            other => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                tokio::spawn(async move { effects::perform(&*client, other, &out).await });
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run<K: Connector>(
+    connector: Arc<K>,
+    config: AppConfig,
+    options: Options,
+    sink: Arc<dyn ViewSink>,
+    tx: mpsc::UnboundedSender<Event>,
+    mut rx: mpsc::UnboundedReceiver<Event>,
+    stop: Arc<Notify>,
+    open_run: Option<PlanId>,
+) {
+    let cache_dir = options.cache_dir.clone();
+    let persist_interval = options.persist_interval;
+    let cached = cache_dir.as_deref().and_then(cache::load);
+    let mut app = App::new(config, cached, now_ms());
+    let shared = Arc::new(Shared {
+        connector,
+        options,
+        out: Out(tx),
+        client: Mutex::new(None),
+        subscription: Mutex::new(None),
+        reconnecting: AtomicBool::new(false),
+    });
+    if let Some(plan_id) = open_run {
+        // Offline at this point: it only builds the screen.
+        app.update(Event::Intent(Intent::OpenRun {
+            plan_id: plan_id.to_string(),
+            run_id: None,
+        }));
+    }
+    // What the cache held shows at once, stale, while the connection is made.
+    sink.render(app.view());
+    shared.reconnect();
+
+    let mut frame = tokio::time::interval(FRAME);
+    frame.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut persist = tokio::time::interval(persist_interval);
+    persist.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let (mut dirty, mut persist_pending) = (false, false);
+    loop {
+        tokio::select! {
+            () = stop.notified() => break,
+            event = rx.recv() => {
+                let Some(event) = event else { break };
+                for effect in app.update(event) {
+                    if effect == Effect::Persist {
+                        persist_pending = true;
+                    } else {
+                        shared.perform(effect);
+                    }
+                }
+                dirty = true;
+            }
+            _ = frame.tick(), if dirty => {
+                sink.render(app.view());
+                dirty = false;
+            }
+            _ = persist.tick(), if persist_pending => {
+                persist_pending = false;
+                if let Some(dir) = cache_dir.clone() {
+                    let data = app.snapshot(now_ms());
+                    tokio::task::spawn_blocking(move || {
+                        // A cache that cannot be written only costs the offline view.
+                        let _ = cache::save(&dir, &data);
+                    });
+                }
+            }
+        }
+    }
+    shared.stop_subscription();
+    if persist_pending && let Some(dir) = cache_dir {
+        let _ = cache::save(&dir, &app.snapshot(now_ms()));
+    }
+}

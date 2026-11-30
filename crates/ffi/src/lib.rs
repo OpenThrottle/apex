@@ -1,22 +1,418 @@
 //! UniFFI bindings over `app-core` and `client`, consumed by the Swift apps.
 //!
 //! The generated Swift lives in `native/generated/` and is drift-gated by `cargo xtask codegen
-//! --check`. Until the UI spike lands this exports one function, so the binding pipeline is proven
-//! end to end from day one (keep-the-door-open rule 3).
+//! --check`. Swift gets the same app the Dioxus views render: an [`AppHandle`] runs the app-core
+//! driver on a Rust runtime, pushes each [`AppView`] to a Swift [`AppViewListener`], and takes the
+//! user's [`Intent`]s. The view types are app-core's own, exposed as remote records and enums, so
+//! there are no Swift-side copies to keep in step (see `ot_app_core` for how a UI consumes them).
 
 // UniFFI's scaffolding macros expand to `unsafe` FFI glue.
 #![allow(unsafe_code)]
 
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
+use ot_app_core::{
+    AppView, ConnectionStatus, ConnectionView, DeviceRowView, FilterChipView, Intent,
+    PlanDetailView, PlanFilter, PlanRowView, PlansView, RunRowView, RunView, ScreenView,
+    SearchGroupView, SearchHitView, SearchView, SettingsView, SourceKind, Tab, TaskDetailRowView,
+    TaskRowView, Tone,
+};
+
 uniffi::setup_scaffolding!();
 
-// Placeholder edges until the bindings export real screen models.
-use ot_app_core as _;
+// Placeholder edge: Swift reaches the daemon through app-core's driver, not ot-client directly.
 use ot_client as _;
 
 /// The core library's version, so a Swift caller can prove the bindings link and run.
 #[uniffi::export]
 pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
+}
+
+// The app-core view types, exposed as they are: no Swift-side copies to keep in step. Each
+// declaration repeats the type's fields, so a change in app-core fails to compile here until the
+// declaration follows it.
+
+#[uniffi::remote(Enum)]
+pub enum Tone {
+    Neutral,
+    Active,
+    Success,
+    Warning,
+    Danger,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Tab {
+    Plans,
+    Search,
+    Settings,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PlanFilter {
+    All,
+    InProgress,
+    Pending,
+    Blocked,
+    Completed,
+    Closed,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SourceKind {
+    Plan,
+    Task,
+    Note,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ConnectionStatus {
+    Connecting,
+    Online,
+    Offline,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Intent {
+    OpenTab {
+        tab: Tab,
+    },
+    OpenPlan {
+        plan_id: String,
+    },
+    OpenRun {
+        plan_id: String,
+        run_id: Option<String>,
+    },
+    Back,
+    Refresh,
+    SetPlanFilter {
+        filter: PlanFilter,
+    },
+    StartRun,
+    CancelRun,
+    SetQuery {
+        query: String,
+    },
+    SubmitQuery,
+}
+
+#[uniffi::remote(Record)]
+pub struct PlanRowView {
+    pub id: String,
+    pub title: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub category: String,
+    pub done: u32,
+    pub total: u32,
+    pub progress_label: String,
+    pub progress: f32,
+    pub is_active: bool,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[uniffi::remote(Record)]
+pub struct FilterChipView {
+    pub filter: PlanFilter,
+    pub label: String,
+    pub count: u32,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PlansView {
+    pub rows: Vec<PlanRowView>,
+    pub filters: Vec<FilterChipView>,
+    pub filter: PlanFilter,
+    pub total: u32,
+    pub loading: bool,
+    pub stale: bool,
+    pub empty_message: Option<String>,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct TaskDetailRowView {
+    pub id: String,
+    pub title: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub is_active: bool,
+    pub description: Option<String>,
+    pub category: Option<String>,
+    pub wave: Option<i64>,
+    pub requirements: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RunRowView {
+    pub id: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub is_active: bool,
+    pub driver: String,
+    pub model: Option<String>,
+    pub branch: Option<String>,
+    pub pr_number: Option<i64>,
+    pub settled_reason: Option<String>,
+    pub created_at_ms: i64,
+    pub settled_at_ms: Option<i64>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PlanDetailView {
+    pub plan_id: String,
+    pub title: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub description: Option<String>,
+    pub summary: Option<String>,
+    pub author: String,
+    pub category: String,
+    pub assignee: Option<String>,
+    pub repository: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub subtitle: String,
+    pub progress: f32,
+    pub tasks: Vec<TaskDetailRowView>,
+    pub runs: Vec<RunRowView>,
+    pub active_run_id: Option<String>,
+    pub can_start_run: bool,
+    pub start_disabled_reason: Option<String>,
+    pub can_cancel_run: bool,
+    pub cancel_disabled_reason: Option<String>,
+    pub loading: bool,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct TaskRowView {
+    pub id: String,
+    pub title: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub is_active: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct RunView {
+    pub plan_id: String,
+    pub run_id: Option<String>,
+    pub title: String,
+    pub subtitle: String,
+    pub progress: f32,
+    pub run_status_label: String,
+    pub run_tone: Tone,
+    pub run_detail: Option<String>,
+    pub is_running: bool,
+    pub tasks: Vec<TaskRowView>,
+    pub log_lines: Vec<String>,
+    pub log_hidden: u64,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+    pub can_start: bool,
+    pub start_disabled_reason: Option<String>,
+    pub can_cancel: bool,
+    pub cancel_disabled_reason: Option<String>,
+    pub is_live: bool,
+    pub stale: bool,
+    pub loading: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SearchHitView {
+    pub source: SourceKind,
+    pub source_label: String,
+    pub id: String,
+    pub title: String,
+    pub snippet: String,
+    pub plan_id: Option<String>,
+    pub task_id: Option<String>,
+    pub can_open: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SearchGroupView {
+    pub source: SourceKind,
+    pub label: String,
+    pub hits: Vec<SearchHitView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SearchView {
+    pub query: String,
+    pub searching: bool,
+    pub can_search: bool,
+    pub offline_reason: Option<String>,
+    pub groups: Vec<SearchGroupView>,
+    pub hit_count: u32,
+    pub lexical_notice: Option<String>,
+    pub empty_message: Option<String>,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+    pub stale: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct DeviceRowView {
+    pub id: String,
+    pub name: String,
+    pub last_seen_ms: Option<i64>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SettingsView {
+    pub socket_path: String,
+    pub connection_label: String,
+    pub connection_tone: Tone,
+    pub online: bool,
+    pub connection_detail: Option<String>,
+    pub latency_ms: Option<u64>,
+    pub search_mode: Option<String>,
+    pub search_note: Option<String>,
+    pub cache_path: Option<String>,
+    pub cache_saved_at_ms: Option<i64>,
+    pub devices: Vec<DeviceRowView>,
+    pub devices_empty_message: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScreenView {
+    Plans { view: PlansView },
+    PlanDetail { view: PlanDetailView },
+    Run { view: RunView },
+    Search { view: SearchView },
+    Settings { view: SettingsView },
+}
+
+#[uniffi::remote(Record)]
+pub struct ConnectionView {
+    pub status: ConnectionStatus,
+    pub online: bool,
+    pub label: String,
+    pub tone: Tone,
+    pub detail: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AppView {
+    pub screen: ScreenView,
+    pub title: String,
+    pub tab: Tab,
+    pub can_go_back: bool,
+    pub connection: ConnectionView,
+}
+
+/// Implemented in Swift: receives each new view, on a Rust thread.
+#[uniffi::export(with_foreign)]
+pub trait AppViewListener: Send + Sync {
+    fn render(&self, view: AppView);
+}
+
+struct ListenerSink(Arc<dyn AppViewListener>);
+
+impl ViewSink for ListenerSink {
+    fn render(&self, view: AppView) {
+        self.0.render(view);
+    }
+}
+
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap_or_else(|err| panic!("cannot start the core runtime: {err}"))
+    })
+}
+
+/// The running app. Dropping it (Swift releasing the last reference) stops the driver.
+#[derive(Debug, uniffi::Object)]
+pub struct AppHandle {
+    controller: Controller,
+}
+
+impl AppHandle {
+    fn spawn(
+        source: Source,
+        cache_dir: Option<String>,
+        listener: Arc<dyn AppViewListener>,
+    ) -> Arc<Self> {
+        let _guard = runtime().enter();
+        let options = Options {
+            cache_dir: cache_dir.map(PathBuf::from),
+            ..Options::default()
+        };
+        let controller = driver::spawn(source, options, Arc::new(ListenerSink(listener)));
+        Arc::new(Self { controller })
+    }
+}
+
+#[uniffi::export]
+impl AppHandle {
+    /// The whole app over a real daemon's Unix socket. `cache_dir` is where the offline cache
+    /// lives (created if missing); pass nil to run without one.
+    #[uniffi::constructor]
+    pub fn daemon(
+        listener: Arc<dyn AppViewListener>,
+        socket: String,
+        cache_dir: Option<String>,
+    ) -> Arc<Self> {
+        Self::spawn(
+            Source::Daemon {
+                socket: PathBuf::from(socket),
+            },
+            cache_dir,
+            listener,
+        )
+    }
+
+    /// The whole app over realistic fake data and a simulated run: no daemon needed. With
+    /// `start_on_run` it opens the simulated plan's live run screen at startup, and with
+    /// `autostart` that run is already underway. `lines_per_second` is the simulated output rate.
+    #[uniffi::constructor]
+    pub fn demo(
+        listener: Arc<dyn AppViewListener>,
+        lines_per_second: u32,
+        autostart: bool,
+        start_on_run: bool,
+        cache_dir: Option<String>,
+    ) -> Arc<Self> {
+        Self::spawn(
+            Source::Demo(Demo {
+                lines_per_second,
+                autostart,
+                start_on_run,
+                task_duration: Duration::from_secs(3),
+                ..Demo::default()
+            }),
+            cache_dir,
+            listener,
+        )
+    }
+
+    /// Send what the user did. Ids are the strings the views carry.
+    pub fn send(&self, intent: Intent) {
+        self.controller.intent(intent);
+    }
+}
+
+/// See `ot_app_core::mark_first_frame`.
+#[uniffi::export]
+pub fn mark_first_frame() {
+    ot_app_core::mark_first_frame();
 }
 
 #[cfg(test)]

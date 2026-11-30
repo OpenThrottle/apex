@@ -1,0 +1,182 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE plans SET\n                   title = coalesce(?2, title),\n                   description = CASE WHEN ?3 THEN ?4 ELSE description END,\n                   status = coalesce(?5, status),\n                   summary = CASE WHEN ?6 THEN ?7 ELSE summary END,\n                   assignee = CASE WHEN ?9 THEN ?10 ELSE assignee END,\n                   run_config_json = CASE WHEN ?11 THEN ?12 ELSE run_config_json END,\n                   job_run_hooks_json = CASE WHEN ?13 THEN ?14 ELSE job_run_hooks_json END,\n                   repository_id = CASE WHEN ?15 THEN ?16 ELSE repository_id END,\n                   updated_at = ?8,\n                   completed_at = CASE\n                       WHEN ?5 = 'COMPLETED' THEN coalesce(completed_at, ?8)\n                       WHEN ?5 IS NOT NULL THEN NULL\n                       ELSE completed_at END\n               WHERE id = ?1\n                 AND NOT (coalesce(?5, '') = 'COMPLETED' AND EXISTS (\n                     SELECT 1 FROM tasks\n                     WHERE plan_id = ?1\n                       AND status IN ('BLOCKED', 'IN_PROGRESS', 'PENDING', 'QUEUED')))\n               RETURNING id AS \"id!\", title AS \"title!\", description, status AS \"status!\",\n                         author AS \"author!\", category AS \"category!\", summary,\n                         created_at AS \"created_at!\", updated_at AS \"updated_at!\", completed_at,\n                         assignee, run_config_json AS \"run_config_json?\", job_run_hooks_json AS \"job_run_hooks_json?\", repository_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "title!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "description",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "author!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "author"
+          }
+        }
+      },
+      {
+        "name": "category!",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "category"
+          }
+        }
+      },
+      {
+        "name": "summary",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "completed_at",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "completed_at"
+          }
+        }
+      },
+      {
+        "name": "assignee",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "assignee"
+          }
+        }
+      },
+      {
+        "name": "run_config_json?",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "run_config_json"
+          }
+        }
+      },
+      {
+        "name": "job_run_hooks_json?",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "job_run_hooks_json"
+          }
+        }
+      },
+      {
+        "name": "repository_id",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "repository_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 16
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "5ffcbd5c4c7019b3e00ad314850da5795f73fe73fc6ea7877afc09bc352a7021"
+}

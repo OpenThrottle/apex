@@ -108,7 +108,7 @@ pub(crate) fn swift_smoke(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn target_dir(root: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn target_dir(root: &Path) -> anyhow::Result<PathBuf> {
     Ok(workspace::metadata_no_deps(root)?
         .target_directory
         .into_std_path_buf())
@@ -124,7 +124,7 @@ fn dynamic_library_name() -> String {
     }
 }
 
-fn read_dir_files(dir: &Path) -> anyhow::Result<BTreeMap<String, String>> {
+pub(crate) fn read_dir_files(dir: &Path) -> anyhow::Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
     for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let path = entry?.path();
@@ -141,7 +141,10 @@ fn read_dir_files(dir: &Path) -> anyhow::Result<BTreeMap<String, String>> {
 }
 
 /// Names of files that differ, are missing from `committed`, or should no longer be there.
-fn drift(committed: &BTreeMap<String, String>, fresh: &BTreeMap<String, String>) -> Vec<String> {
+pub(crate) fn drift(
+    committed: &BTreeMap<String, String>,
+    fresh: &BTreeMap<String, String>,
+) -> Vec<String> {
     let mut names: Vec<String> = fresh
         .iter()
         .filter(|(name, contents)| committed.get(*name) != Some(*contents))

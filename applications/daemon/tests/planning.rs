@@ -1,0 +1,263 @@
+//! Plans and tasks, complete: the v1 fields, delete, reorder and the COMPLETED guard, through a
+//! real `otd`.
+
+mod common;
+
+use common::{Daemon, Timing, is_code, plan_with_tasks};
+use ot_client::domain::{
+    NewPlan, NewTask, Patch, PlanId, PlanPatch, TaskId, TaskPatch, WorkStatus,
+};
+use ot_client::{OtApiClient, codes};
+use serde_json::json;
+
+const FAST: Timing = Timing {
+    lease_ms: 5_000,
+    stub_step_ms: 20,
+};
+
+#[tokio::test]
+async fn the_v1_fields_travel_the_wire_and_patch_three_ways() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+
+    let plan = client
+        .plan_create(NewPlan {
+            title: "p".to_owned(),
+            author: "visormatt".to_owned(),
+            category: "spike".to_owned(),
+            assignee: Some("visormatt".to_owned()),
+            run_config: Some(json!({ "version": 1, "run": { "model": "opus" } })),
+            job_run_hooks: Some(json!({ "hooks": [] })),
+            repository_id: Some("repo-1".to_owned()),
+            ..NewPlan::default()
+        })
+        .await?;
+    assert_eq!(client.plan_get(plan.id).await?, Some(plan.clone()));
+    assert_eq!(plan.repository_id.as_deref(), Some("repo-1"));
+
+    // Absent keeps, null clears, a value sets.
+    let patched = client
+        .plan_update(
+            plan.id,
+            PlanPatch {
+                assignee: Patch::Clear,
+                run_config: Patch::Set(json!({ "version": 2 })),
+                ..PlanPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(patched.assignee, None);
+    assert_eq!(patched.run_config, Some(json!({ "version": 2 })));
+    assert_eq!(patched.job_run_hooks, Some(json!({ "hooks": [] })));
+    assert_eq!(patched.repository_id.as_deref(), Some("repo-1"));
+    let cleared = client
+        .plan_update(
+            plan.id,
+            PlanPatch {
+                job_run_hooks: Patch::Clear,
+                repository_id: Patch::Clear,
+                ..PlanPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!((cleared.job_run_hooks, cleared.repository_id), (None, None));
+
+    let parent = client.task_create(NewTask::new(plan.id, "parent")).await?;
+    let task = client
+        .task_create(NewTask {
+            assignee: Some("visormatt".to_owned()),
+            requirements: vec!["builds".to_owned(), "has tests".to_owned()],
+            wave: Some(1),
+            parent_task_id: Some(parent.id),
+            skill_slug: Some("ot-plans".to_owned()),
+            ..NewTask::new(plan.id, "child")
+        })
+        .await?;
+    assert_eq!(client.task_get(task.id).await?, Some(task.clone()));
+    assert_eq!(task.requirements, ["builds", "has tests"]);
+    assert_eq!(task.parent_task_id, Some(parent.id));
+
+    let patched = client
+        .task_update(
+            task.id,
+            TaskPatch {
+                requirements: Some(vec![]),
+                wave: Patch::Set(3),
+                skill_slug: Patch::Clear,
+                assignee: Patch::Clear,
+                ..TaskPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(
+        (
+            patched.requirements.len(),
+            patched.wave,
+            patched.skill_slug,
+            patched.assignee
+        ),
+        (0, Some(3), None, None)
+    );
+    assert_eq!(patched.parent_task_id, Some(parent.id), "absent is kept");
+    let cleared = client
+        .task_update(
+            task.id,
+            TaskPatch {
+                wave: Patch::Clear,
+                parent_task_id: Patch::Clear,
+                ..TaskPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!((cleared.wave, cleared.parent_task_id), (None, None));
+    Ok(())
+}
+
+#[tokio::test]
+async fn bad_task_fields_are_invalid_not_internal() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let (plan, tasks) = plan_with_tasks(&client, 1).await?;
+    let (_, elsewhere) = plan_with_tasks(&client, 1).await?;
+
+    for wave in [0, -1] {
+        let created = client
+            .task_create(NewTask {
+                wave: Some(wave),
+                ..NewTask::new(plan.id, "w")
+            })
+            .await;
+        assert!(
+            is_code(&created, codes::INVALID),
+            "wave {wave}: {created:?}"
+        );
+        let updated = client
+            .task_update(
+                tasks[0].id,
+                TaskPatch {
+                    wave: Patch::Set(wave),
+                    ..TaskPatch::default()
+                },
+            )
+            .await;
+        assert!(
+            is_code(&updated, codes::INVALID),
+            "wave {wave}: {updated:?}"
+        );
+    }
+    let foreign_parent = client
+        .task_create(NewTask {
+            parent_task_id: Some(elsewhere[0].id),
+            ..NewTask::new(plan.id, "x")
+        })
+        .await;
+    assert!(
+        is_code(&foreign_parent, codes::INVALID),
+        "{foreign_parent:?}"
+    );
+    let ghost_parent = client
+        .task_create(NewTask {
+            parent_task_id: Some(TaskId::new_v7()),
+            ..NewTask::new(plan.id, "x")
+        })
+        .await;
+    assert!(is_code(&ghost_parent, codes::NOT_FOUND), "{ghost_parent:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn delete_removes_a_plan_with_its_tasks_and_a_task_alone() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let (plan, tasks) = plan_with_tasks(&client, 2).await?;
+
+    client.task_delete(tasks[0].id).await?;
+    assert_eq!(client.task_get(tasks[0].id).await?, None);
+    assert_eq!(client.task_list_by_plan(plan.id).await?.len(), 1);
+    let again = client.task_delete(tasks[0].id).await;
+    assert!(is_code(&again, codes::NOT_FOUND), "{again:?}");
+
+    client.plan_delete(plan.id).await?;
+    assert_eq!(client.plan_get(plan.id).await?, None);
+    assert_eq!(
+        client.task_get(tasks[1].id).await?,
+        None,
+        "tasks go with the plan"
+    );
+    assert!(client.plan_list().await?.iter().all(|p| p.id != plan.id));
+    let again = client.plan_delete(plan.id).await;
+    assert!(is_code(&again, codes::NOT_FOUND), "{again:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn reorder_returns_the_new_order_a_thousand_apart() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let (plan, tasks) = plan_with_tasks(&client, 3).await?;
+    let [a, b, c] = [tasks[0].id, tasks[1].id, tasks[2].id];
+
+    let reordered = client.task_reorder(plan.id, vec![c, a, b]).await?;
+    assert_eq!(
+        reordered.iter().map(|t| t.id).collect::<Vec<_>>(),
+        [c, a, b]
+    );
+    assert_eq!(
+        reordered.iter().map(|t| t.sort_order).collect::<Vec<_>>(),
+        [1000, 2000, 3000]
+    );
+    assert_eq!(client.task_list_by_plan(plan.id).await?, reordered);
+
+    for bad in [vec![c, a], vec![c, a, b, b], vec![c, a, TaskId::new_v7()]] {
+        let refused = client.task_reorder(plan.id, bad).await;
+        assert!(is_code(&refused, codes::INVALID), "{refused:?}");
+    }
+    assert_eq!(
+        client.task_list_by_plan(plan.id).await?,
+        reordered,
+        "unchanged"
+    );
+    let ghost = client.task_reorder(PlanId::new_v7(), vec![]).await;
+    assert!(is_code(&ghost, codes::NOT_FOUND), "{ghost:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plan_refuses_completed_while_a_task_is_unresolved() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let (plan, tasks) = plan_with_tasks(&client, 2).await?;
+    let complete = PlanPatch {
+        status: Some(WorkStatus::Completed),
+        ..PlanPatch::default()
+    };
+
+    let refused = client.plan_update(plan.id, complete.clone()).await;
+    assert!(is_code(&refused, codes::INVALID), "{refused:?}");
+    assert_eq!(
+        client.plan_get(plan.id).await?.map(|p| p.status),
+        Some(WorkStatus::Pending)
+    );
+
+    client
+        .task_update(tasks[0].id, TaskPatch::status(WorkStatus::Completed))
+        .await?;
+    let still = client.plan_update(plan.id, complete.clone()).await;
+    assert!(
+        is_code(&still, codes::INVALID),
+        "one task is still PENDING: {still:?}"
+    );
+
+    client
+        .task_update(tasks[1].id, TaskPatch::status(WorkStatus::Skipped))
+        .await?;
+    let done = client.plan_update(plan.id, complete).await?;
+    assert_eq!(done.status, WorkStatus::Completed);
+    assert!(done.completed_at.is_some());
+    Ok(())
+}

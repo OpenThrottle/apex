@@ -27,3 +27,4 @@ workspace = true
 ot-app-core.workspace = true
 ot-client.workspace = true
 uniffi.workspace = true
+tokio.workspace = true

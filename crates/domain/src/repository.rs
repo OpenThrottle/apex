@@ -1,0 +1,227 @@
+//! Repositories and their checkouts: the folders on disk a repository lives in.
+
+use std::fmt;
+use std::path::{Component, Path};
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{CheckoutId, RepositoryId, StatusParseError, UnixMillis};
+
+/// A repository: one project's identity, however many folders it is checked out in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Repository {
+    pub id: RepositoryId,
+    pub name: String,
+    /// The normalized remote (see [`normalize_remote_url`]); none for a local-only repository.
+    pub remote_url: Option<String>,
+    pub default_branch: Option<String>,
+    pub created_at: UnixMillis,
+    pub updated_at: UnixMillis,
+}
+
+/// What a caller supplies to register a repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewRepository {
+    #[serde(default)]
+    pub id: Option<RepositoryId>,
+    pub name: String,
+    /// Any form of the remote (`git@host:org/repo.git`, `https://...`); stored normalized.
+    #[serde(default)]
+    pub remote_url: Option<String>,
+    #[serde(default)]
+    pub default_branch: Option<String>,
+}
+
+/// Whether a checkout is the repository's main folder or a git worktree of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckoutKind {
+    Primary,
+    Worktree,
+}
+
+impl CheckoutKind {
+    /// The stored and wire form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Worktree => "worktree",
+        }
+    }
+}
+
+impl FromStr for CheckoutKind {
+    type Err = StatusParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        [Self::Primary, Self::Worktree]
+            .into_iter()
+            .find(|kind| kind.as_str() == s)
+            .ok_or_else(|| StatusParseError::new(s.to_owned()))
+    }
+}
+
+impl fmt::Display for CheckoutKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A folder a repository is checked out in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Checkout {
+    pub id: CheckoutId,
+    pub repository_id: RepositoryId,
+    pub kind: CheckoutKind,
+    /// Absolute and normalized (see [`normalize_path`]); unique across checkouts.
+    pub path: String,
+    pub branch: Option<String>,
+    pub display_name: String,
+    /// Whether OpenThrottle's curated skills may be projected into this folder on runs.
+    pub foreign_skill_injection_enabled: bool,
+    /// Derived, never stored: an unsettled plan run works in this checkout.
+    pub busy: bool,
+    pub created_at: UnixMillis,
+    pub updated_at: UnixMillis,
+}
+
+/// What a caller supplies to register a checkout. Registering a path again updates the checkout.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewCheckout {
+    pub repository_id: RepositoryId,
+    pub kind: CheckoutKind,
+    pub path: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// Defaults to the path's last folder name.
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub foreign_skill_injection_enabled: bool,
+}
+
+/// What a path resolved to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedCheckout {
+    pub checkout: Checkout,
+    pub repository: Repository,
+}
+
+/// A path that cannot name a checkout.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PathError {
+    #[error("{0:?} is not an absolute path")]
+    NotAbsolute(String),
+    #[error("the filesystem root cannot be a checkout")]
+    Root,
+}
+
+/// Tidy an absolute path lexically (no filesystem access): drop `.`, empty parts and trailing
+/// slashes, and fold `..`. The root itself is refused, since every path would resolve into it.
+pub fn normalize_path(path: &str) -> Result<String, PathError> {
+    let path = path.trim();
+    if !Path::new(path).is_absolute() {
+        return Err(PathError::NotAbsolute(path.to_owned()));
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for component in Path::new(path).components() {
+        match component {
+            Component::Normal(part) => parts.extend(part.to_str()),
+            Component::ParentDir => {
+                parts.pop();
+            }
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    if parts.is_empty() {
+        return Err(PathError::Root);
+    }
+    Ok(format!("/{}", parts.join("/")))
+}
+
+/// The canonical https form of a git remote, so every spelling of one remote is the same
+/// repository: ssh and scp forms become https, credentials, `.git` and trailing slashes go, and
+/// the host is lower-cased. `None` when the text is not a remote with a host and a path.
+#[must_use]
+pub fn normalize_remote_url(raw: &str) -> Option<String> {
+    let mut url = raw.trim().to_owned();
+    if url.is_empty() {
+        return None;
+    }
+    if let Some(rest) = url.strip_prefix("git@")
+        && let Some((host, path)) = rest.split_once(':')
+        && !host.contains('/')
+    {
+        url = format!("https://{host}/{path}");
+    }
+    for scheme in ["ssh://", "http://", "https://", "git://"] {
+        if let Some(rest) = url.strip_prefix(scheme) {
+            // Drop credentials (`user@`, `user:token@`) from the authority.
+            let (authority, path) = rest.split_once('/')?;
+            let host = authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host);
+            url = format!("https://{host}/{path}");
+            break;
+        }
+    }
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/')?;
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let path = path.trim_end_matches('/');
+    if host.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some(format!("https://{}/{path}", host.to_lowercase()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_are_tidied_and_must_be_absolute() {
+        assert_eq!(normalize_path("/a/b/"), Ok("/a/b".to_owned()));
+        assert_eq!(normalize_path("/a//b/./c/../d"), Ok("/a/b/d".to_owned()));
+        assert_eq!(
+            normalize_path("a/b"),
+            Err(PathError::NotAbsolute("a/b".to_owned()))
+        );
+        assert_eq!(normalize_path("/"), Err(PathError::Root));
+        assert_eq!(normalize_path("/a/.."), Err(PathError::Root));
+    }
+
+    #[test]
+    fn every_spelling_of_a_remote_normalizes_alike() {
+        let want = Some("https://github.com/org/repo".to_owned());
+        for raw in [
+            "git@github.com:org/repo.git",
+            "ssh://git@GitHub.com/org/repo.git",
+            "http://github.com/org/repo/",
+            "https://user:tok@github.com/org/repo.git",
+            "https://github.com/org/repo",
+        ] {
+            assert_eq!(normalize_remote_url(raw), want, "{raw}");
+        }
+        assert_eq!(normalize_remote_url(""), None);
+        assert_eq!(normalize_remote_url("/local/path"), None);
+        assert_eq!(normalize_remote_url("https://github.com"), None);
+    }
+
+    #[test]
+    fn kinds_round_trip_and_match_serde() -> Result<(), Box<dyn std::error::Error>> {
+        for kind in [CheckoutKind::Primary, CheckoutKind::Worktree] {
+            assert_eq!(kind.as_str().parse::<CheckoutKind>()?, kind);
+            assert_eq!(serde_json::to_string(&kind)?, format!("\"{kind}\""));
+        }
+        Ok(())
+    }
+}

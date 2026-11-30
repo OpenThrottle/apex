@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT last_sha FROM ledger_harvest_cursors WHERE repository_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "last_sha",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ledger_harvest_cursors",
+            "name": "last_sha"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0f8de962faa9091979591ddbc5d51e7ae4c20aadf81c34ae8525b2dd949f5811"
+}

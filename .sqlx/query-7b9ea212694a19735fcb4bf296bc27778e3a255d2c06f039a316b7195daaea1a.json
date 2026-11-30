@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT n.content,\n                          (SELECT group_concat(tag, ' ') FROM\n                               (SELECT tag FROM note_tags WHERE note_id = n.id ORDER BY tag))\n                              AS \"tags: String\"\n                   FROM notes n WHERE n.id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "content",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notes",
+            "name": "content"
+          }
+        }
+      },
+      {
+        "name": "tags: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "7b9ea212694a19735fcb4bf296bc27778e3a255d2c06f039a316b7195daaea1a"
+}

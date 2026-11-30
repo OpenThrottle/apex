@@ -45,7 +45,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-ffi", &["ot-app-core", "ot-client", "ot-design-tokens"]),
     ("ot-mcp", &["ot-client"]),
     ("ot", &["ot-client"]),
-    ("xtask", &[]),
+    ("xtask", &["ot-design-tokens"]),
 ];
 
 /// Crates that must never reach a UI framework, even transitively.

@@ -1,0 +1,117 @@
+// Bridges the Rust app (app-core through ot-ffi) into SwiftUI. The driver pushes each AppView on a
+// Rust thread, at most once per frame; the model republishes it on the main actor. It keeps nothing
+// else: navigation, selection and every enabled/disabled decision live in app-core.
+
+import Foundation
+import SwiftUI
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published private(set) var view: AppView?
+    private var handle: AppHandle?
+
+    init(source: Source, startTab: Tab? = nil, script: [String]? = nil) {
+        if let script { self.script = script }
+        let listener = Listener(model: self)
+        let cacheDir = Self.cacheDirectory()
+        switch source {
+        case let .demo(linesPerSecond, autostart):
+            handle = AppHandle.demo(
+                listener: listener, linesPerSecond: linesPerSecond, autostart: autostart,
+                startOnRun: false, cacheDir: cacheDir
+            )
+        case let .daemon(socket):
+            handle = AppHandle.daemon(listener: listener, socket: socket, cacheDir: cacheDir)
+        }
+        if let startTab {
+            send(.openTab(tab: startTab))
+        }
+    }
+
+    func send(_ intent: Intent) {
+        handle?.send(intent: intent)
+    }
+
+    /// A Binding for the selected tab: reads the view, writes an intent.
+    var tab: Binding<Tab> {
+        Binding(get: { self.view?.tab ?? .plans }, set: { self.send(.openTab(tab: $0)) })
+    }
+
+    fileprivate func receive(_ view: AppView) {
+        self.view = view
+        advanceScript(view)
+    }
+
+    // Screenshot driver: `OT_APP_SCRIPT=plan,run` opens the first plan, then its first run;
+    // `OT_APP_SCRIPT=query:rust` searches. Each step fires once, when its screen is showing.
+    private var script: [String] = (ProcessInfo.processInfo.environment["OT_APP_SCRIPT"] ?? "")
+        .split(separator: ",").map(String.init)
+
+    private func advanceScript(_ view: AppView) {
+        guard let step = script.first else { return }
+        switch (step, view.screen) {
+        case let ("plan", .plans(plans)):
+            if let row = plans.rows.first { script.removeFirst(); send(.openPlan(planId: row.id)) }
+        case let ("run", .planDetail(detail)):
+            if let run = detail.runs.first {
+                script.removeFirst()
+                send(.openRun(planId: detail.planId, runId: run.id))
+            }
+        case (_, .search) where step.hasPrefix("query:"):
+            script.removeFirst()
+            send(.setQuery(query: String(step.dropFirst(6))))
+            send(.submitQuery)
+        default: break
+        }
+    }
+
+    private static func cacheDirectory() -> String? {
+        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        else { return nil }
+        let dir = base.appendingPathComponent("ai.openthrottle.apex", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.path
+    }
+
+    enum Source {
+        case demo(linesPerSecond: UInt32, autostart: Bool)
+        case daemon(socket: String)
+
+        /// The same switches the Dioxus app reads.
+        static func fromEnvironment() -> Source {
+            let env = ProcessInfo.processInfo.environment
+            if env["OT_SOURCE"] == "daemon" {
+                let home = NSHomeDirectory()
+                return .daemon(socket: env["OTD_SOCKET"] ?? "\(home)/.openthrottle/apex/otd.sock")
+            }
+            return .demo(
+                linesPerSecond: UInt32(env["OT_DEMO_LINES_PER_SECOND"] ?? "") ?? 200,
+                autostart: env["OT_DEMO_AUTOSTART"] != nil
+            )
+        }
+
+        /// `OT_APP_START_TAB=plans|search|settings`, for screenshots.
+        static func startTabFromEnvironment() -> Tab? {
+            switch ProcessInfo.processInfo.environment["OT_APP_START_TAB"] {
+            case "plans": .plans
+            case "search": .search
+            case "settings": .settings
+            default: nil
+            }
+        }
+    }
+}
+
+private final class Listener: AppViewListener, @unchecked Sendable {
+    weak var model: AppModel?
+
+    init(model: AppModel) {
+        self.model = model
+    }
+
+    func render(view: AppView) {
+        Task { @MainActor [weak model] in
+            model?.receive(view)
+        }
+    }
+}

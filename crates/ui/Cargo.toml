@@ -11,5 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+dioxus.workspace = true
 ot-app-core.workspace = true
 ot-design-tokens.workspace = true
+tokio.workspace = true

@@ -1,0 +1,136 @@
+//! Plan runs.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{CheckoutId, JobId, PlanId, RunId, StatusParseError, UnixMillis};
+
+/// Where a run is. `Queued` and `InProgress` are open; the rest are settled and never change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RunStatus {
+    Queued,
+    InProgress,
+    Completed,
+    Failed,
+    Cancelled,
+    /// Contact was lost with whoever was executing it.
+    Stale,
+}
+
+impl RunStatus {
+    /// Every status, in declaration order.
+    pub const ALL: [Self; 6] = [
+        Self::Queued,
+        Self::InProgress,
+        Self::Completed,
+        Self::Failed,
+        Self::Cancelled,
+        Self::Stale,
+    ];
+
+    /// The stored and wire form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "QUEUED",
+            Self::InProgress => "IN_PROGRESS",
+            Self::Completed => "COMPLETED",
+            Self::Failed => "FAILED",
+            Self::Cancelled => "CANCELLED",
+            Self::Stale => "STALE",
+        }
+    }
+
+    /// Whether the run is over: nothing more will happen on it.
+    #[must_use]
+    pub const fn is_settled(self) -> bool {
+        !matches!(self, Self::Queued | Self::InProgress)
+    }
+}
+
+impl FromStr for RunStatus {
+    type Err = StatusParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == s)
+            .ok_or_else(|| StatusParseError::new(s.to_owned()))
+    }
+}
+
+impl fmt::Display for RunStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One execution of a plan: queued on the daemon's job runner, or registered by an interactive
+/// agent session that reports its own progress.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanRun {
+    pub id: RunId,
+    pub plan_id: PlanId,
+    /// Who executes it: an agent driver such as `claude`, or `stub`.
+    pub driver: String,
+    pub model: Option<String>,
+    pub branch: Option<String>,
+    /// The folder the run works in.
+    pub checkout: Option<String>,
+    /// The registered checkout the folder resolved to, when it did. Cleared if that checkout is
+    /// deregistered; `checkout` keeps the path.
+    pub checkout_id: Option<CheckoutId>,
+    pub status: RunStatus,
+    /// How many times an executor started it. More than one means it survived a crash.
+    pub attempts: i64,
+    /// When a stop was asked for. The executor notices at its next boundary and settles the run
+    /// `CANCELLED`.
+    pub cancel_requested_at: Option<UnixMillis>,
+    pub last_heartbeat_at: Option<UnixMillis>,
+    pub created_at: UnixMillis,
+    pub updated_at: UnixMillis,
+    pub settled_at: Option<UnixMillis>,
+    /// The commit the run ended on.
+    pub head_sha: Option<String>,
+    pub pr_number: Option<i64>,
+    /// Why it settled the way it did, when that is worth saying (a failure's cause).
+    pub settled_reason: Option<String>,
+    /// The job that executes it; none for an interactive run.
+    pub job_id: Option<JobId>,
+}
+
+/// A skill a run injects, and where it came from (for example `repository`, `plan`, `foreign`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSkill {
+    pub run_id: RunId,
+    pub skill_slug: String,
+    pub source: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn statuses_round_trip_and_match_serde() -> Result<(), Box<dyn std::error::Error>> {
+        for status in RunStatus::ALL {
+            assert_eq!(status.as_str().parse::<RunStatus>()?, status);
+            assert_eq!(serde_json::to_string(&status)?, format!("\"{status}\""));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_queued_and_in_progress_are_open() {
+        let open: Vec<_> = RunStatus::ALL
+            .into_iter()
+            .filter(|s| !s.is_settled())
+            .collect();
+        assert_eq!(open, [RunStatus::Queued, RunStatus::InProgress]);
+    }
+}

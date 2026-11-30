@@ -21,6 +21,12 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# NCSA (permissive, BSD-like) for one crate only: dioxus-desktop -> image -> rav1e -> libfuzzer-sys,
+# reached through rav1e's fuzzing feature. Added by the UI spike; revisit if Dioxus is not picked.
+[[licenses.exceptions]]
+crate = "libfuzzer-sys"
+allow = ["NCSA"]
+
 [licenses.private]
 # Workspace crates are `publish = false`; their licence is the repo's.
 ignore = true

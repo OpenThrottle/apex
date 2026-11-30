@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.id AS \"id!\", a.kind AS \"kind!\", a.repository_id AS \"repository_id!\",\n                      a.external_key AS \"external_key!\", a.sha AS \"sha?\",\n                      a.pr_number AS \"pr_number?\", s.plan_id AS \"plan_id!\",\n                      s.task_id AS \"task_id?\", a.run_id AS \"run_id?\", a.created_at AS \"created_at!\"\n               FROM work_artifacts a JOIN work_artifact_subjects s ON s.artifact_id = a.id\n               WHERE s.task_id = ?1\n               ORDER BY a.created_at, a.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "kind!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "external_key!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "external_key"
+          }
+        }
+      },
+      {
+        "name": "sha?",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "sha"
+          }
+        }
+      },
+      {
+        "name": "pr_number?",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "pr_number"
+          }
+        }
+      },
+      {
+        "name": "plan_id!",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifact_subjects",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "task_id?",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifact_subjects",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "run_id?",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "run_id"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "work_artifacts",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "f35401949ad986fde32c8d0e33932a630740131f45772452587e10830e4f16c1"
+}

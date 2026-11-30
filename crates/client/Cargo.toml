@@ -11,4 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+jsonrpsee = { workspace = true, features = ["async-client", "client-ws-transport-no-tls"] }
 ot-api.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
