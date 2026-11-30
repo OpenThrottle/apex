@@ -38,16 +38,18 @@ impl Out {
 /// the driver's own.
 pub(crate) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out) {
     match effect {
-        Effect::LoadPlans => {
-            let event = match load_plans(client).await {
-                Ok(rows) => plans::Event::Loaded(rows),
-                Err(failure) => {
-                    out.failed(&failure);
-                    plans::Event::LoadFailed(failure)
+        Effect::LoadPlans => match load_plans(client).await {
+            Ok((rows, partial)) => {
+                out.send(Event::Plans(plans::Event::Loaded(rows)));
+                if let Some(failure) = partial {
+                    out.send(Event::Plans(plans::Event::LoadFailed(failure)));
                 }
-            };
-            out.send(Event::Plans(event));
-        }
+            }
+            Err(failure) => {
+                out.failed(&failure);
+                out.send(Event::Plans(plans::Event::LoadFailed(failure)));
+            }
+        },
         Effect::LoadPlan { plan_id } => {
             let event = match load_plan(client, plan_id).await {
                 Ok((plan, tasks, runs)) => detail::Event::Loaded {
@@ -241,16 +243,40 @@ pub(crate) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
     }
 }
 
-async fn load_plans<C: AppClient>(client: &C) -> Result<Vec<PlanSnapshot>, ClientFailure> {
+/// Every plan with its tasks' statuses. A plan whose tasks fail to load stays in the list, without
+/// progress, and the failure comes back beside the rows: one bad row must not hide every plan.
+/// Only an unreachable daemon fails the whole load.
+async fn load_plans<C: AppClient>(
+    client: &C,
+) -> Result<(Vec<PlanSnapshot>, Option<ClientFailure>), ClientFailure> {
     let mut rows = Vec::new();
+    let mut failed: Vec<(String, ClientFailure)> = Vec::new();
     for plan in client.plan_list().await? {
-        let tasks = client.task_list_by_plan(plan.id).await?;
-        rows.push(PlanSnapshot {
-            tasks: tasks.iter().map(|t| (t.id, t.status)).collect(),
-            plan,
-        });
+        let tasks = match client.task_list_by_plan(plan.id).await {
+            Ok(tasks) => tasks.iter().map(|t| (t.id, t.status)).collect(),
+            Err(failure) if failure.is_unreachable() => return Err(failure),
+            Err(failure) => {
+                failed.push((plan.title.clone(), failure));
+                Vec::new()
+            }
+        };
+        rows.push(PlanSnapshot { tasks, plan });
     }
-    Ok(rows)
+    Ok((rows, partial_failure(failed)))
+}
+
+/// One failure for the plans whose tasks did not load, naming the first.
+fn partial_failure(failed: Vec<(String, ClientFailure)>) -> Option<ClientFailure> {
+    let count = failed.len();
+    let (title, first) = failed.into_iter().next()?;
+    let which = match count {
+        1 => format!("\u{201c}{title}\u{201d}"),
+        n => format!("{n} plans, including \u{201c}{title}\u{201d}"),
+    };
+    Some(ClientFailure::new(
+        first.kind,
+        format!("Could not load the tasks of {which}: {}", first.message),
+    ))
 }
 
 type Loaded = (

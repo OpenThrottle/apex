@@ -45,7 +45,8 @@ pub(crate) fn run_status(v1: &str, reason: Option<&str>) -> (&'static str, Optio
     }
 }
 
-/// A task's requirements as a JSON array of strings' text; anything else is an empty array.
+/// A task's requirements as JSON array text, its items kept as v1 stored them (strings, or
+/// structured values); anything but an array is an empty one.
 pub(crate) fn requirements(text: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(text) {
         Ok(value) if value.is_array() => value.to_string(),
@@ -246,6 +247,10 @@ mod tests {
     #[test]
     fn requirements_are_always_an_array() {
         assert_eq!(requirements(r#"["a","b"]"#), r#"["a","b"]"#);
+        assert_eq!(
+            requirements(r#"[{"kind":"post"},"b"]"#),
+            r#"[{"kind":"post"},"b"]"#
+        );
         assert_eq!(requirements(r#"{"a":1}"#), "[]");
         assert_eq!(requirements("not json"), "[]");
     }

@@ -25,7 +25,7 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             format!(
                 "Create a new task in OpenThrottle. Requires planId and title; optional \
                  description, category, status (one of: {statuses}; uppercase; default: PENDING), \
-                 requirements (a list of strings, or a JSON string holding one), summary, assignee \
+                 requirements (a list of strings or any JSON values, kept as given; or a JSON string holding one), summary, assignee \
                  (e.g. GitHub username), sortOrder (execution order within plan; auto-assigned \
                  when omitted), wave (coarse concurrency layer >= 1; tasks sharing a wave may be \
                  worked concurrently; omit/null = unassigned, runs sequentially. Not consumed for \

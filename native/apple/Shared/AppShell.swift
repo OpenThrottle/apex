@@ -88,7 +88,12 @@ struct ScreenContainer: View {
                 if let view = model.view {
                     VStack(spacing: 0) {
                         if view.screen.stale {
-                            Banner(text: "Showing cached data. The daemon is unreachable.", tone: .warning)
+                            Banner(
+                                text: view.connection.online
+                                    ? "Showing cached data. It has not been refreshed yet."
+                                    : "Showing cached data. The daemon is unreachable.",
+                                tone: .warning
+                            )
                                 .padding([.horizontal, .top], Tokens.Space.lg)
                         }
                         ScreenContent(screen: view.screen, send: model.send)

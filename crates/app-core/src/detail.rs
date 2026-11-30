@@ -1,7 +1,7 @@
 //! Plan detail: the plan's fields, its tasks in order, its runs, and the intents to start a run and
 //! cancel the active one.
 
-use ot_client::domain::{Plan, PlanId, PlanRun, Task, TaskId, WorkStatus};
+use ot_client::domain::{Plan, PlanId, PlanRun, Task, TaskId, WorkStatus, requirement_text};
 use serde::{Deserialize, Serialize};
 
 use crate::client::ClientFailure;
@@ -373,7 +373,11 @@ impl PlanDetailScreen {
                     description: t.description.clone(),
                     category: t.category.clone(),
                     wave: t.wave,
-                    requirements: t.requirements.clone(),
+                    requirements: t
+                        .requirements
+                        .iter()
+                        .map(|r| requirement_text(r).into_owned())
+                        .collect(),
                 })
                 .collect(),
             runs: self

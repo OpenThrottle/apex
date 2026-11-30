@@ -31,7 +31,8 @@ extension Font {
 }
 
 extension ScreenView {
-    /// Whether the screen shows cached data (the daemon is unreachable).
+    /// Whether the screen shows cached data: the daemon is unreachable, or the first load has not
+    /// finished (or failed).
     var stale: Bool {
         switch self {
         case let .plans(view): view.stale

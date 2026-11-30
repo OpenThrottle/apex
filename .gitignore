@@ -4,11 +4,11 @@
 *.db-shm
 *.db-wal
 
+# SwiftPM build output for native/Package.swift (Xcode Previews).
+/native/.build/
+
 # Start 🔄 Managed by OpenThrottle ot-skill-sync
 .agents/skills/*
 !.agents/skills/*/
 .claude/skills/
 # End 🔄 Managed by OpenThrottle ot-skill-sync
-
-# SwiftPM build output for native/Package.swift (Xcode Previews).
-/native/.build/

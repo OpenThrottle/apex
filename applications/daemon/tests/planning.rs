@@ -68,7 +68,7 @@ async fn the_v1_fields_travel_the_wire_and_patch_three_ways() -> anyhow::Result<
     let task = client
         .task_create(NewTask {
             assignee: Some("visormatt".to_owned()),
-            requirements: vec!["builds".to_owned(), "has tests".to_owned()],
+            requirements: vec!["builds".into(), "has tests".into()],
             wave: Some(1),
             parent_task_id: Some(parent.id),
             skill_slug: Some("ot-plans".to_owned()),

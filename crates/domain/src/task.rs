@@ -1,8 +1,24 @@
 //! Tasks.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{Patch, PlanId, TaskId, UnixMillis, WorkStatus};
+
+/// One acceptance criterion. Usually text, but any JSON value is kept as given: v1 stored any
+/// JSON here, and some plans keep structured items (a post's text, date and media) that an agent
+/// reads and updates. Read it with [`requirement_text`].
+pub type Requirement = serde_json::Value;
+
+/// How a requirement reads to a person or an agent: text as it is, anything else as compact JSON.
+#[must_use]
+pub fn requirement_text(requirement: &Requirement) -> Cow<'_, str> {
+    match requirement {
+        Requirement::String(text) => Cow::Borrowed(text),
+        other => Cow::Owned(other.to_string()),
+    }
+}
 
 /// One unit of work in a plan, run in `sort_order`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,7 +37,7 @@ pub struct Task {
     pub completed_at: Option<UnixMillis>,
     pub assignee: Option<String>,
     /// What must be true for the task to count as done.
-    pub requirements: Vec<String>,
+    pub requirements: Vec<Requirement>,
     /// A coarse layer (from 1): tasks sharing a wave may be worked concurrently. `sort_order`
     /// stays the run order.
     pub wave: Option<i64>,
@@ -48,7 +64,7 @@ pub struct NewTask {
     #[serde(default)]
     pub assignee: Option<String>,
     #[serde(default)]
-    pub requirements: Vec<String>,
+    pub requirements: Vec<Requirement>,
     #[serde(default)]
     pub wave: Option<i64>,
     #[serde(default)]
@@ -111,7 +127,7 @@ pub struct TaskPatch {
     pub assignee: Patch<String>,
     /// Replaces the whole list; `None` keeps it.
     #[serde(default)]
-    pub requirements: Option<Vec<String>>,
+    pub requirements: Option<Vec<Requirement>>,
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
     pub wave: Patch<i64>,
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
@@ -128,5 +144,21 @@ impl TaskPatch {
             status: Some(status),
             ..Self::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::requirement_text;
+
+    #[test]
+    fn a_requirement_reads_as_its_text_or_compact_json() {
+        assert_eq!(requirement_text(&json!("it builds")), "it builds");
+        assert_eq!(
+            requirement_text(&json!({ "kind": "post", "ids": [] })),
+            r#"{"ids":[],"kind":"post"}"#
+        );
     }
 }
