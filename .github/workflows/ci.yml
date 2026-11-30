@@ -101,6 +101,10 @@ jobs:
         run: cargo xtask check-boundaries
       - name: Agent config drift
         run: cargo xtask agent-config --check
+      - name: Skill layout
+        run: |
+          bash skills/ot-skill-sync/scripts/sync.sh
+          bash skills/ot-skill-sync/scripts/sync.sh --check
       - name: cargo-deny
         run: cargo deny --locked check
 

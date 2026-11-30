@@ -11,6 +11,7 @@ clients over a typed JSON-RPC API.
 
 ```bash
 cargo xtask install-hooks
+bash skills/ot-skill-sync/scripts/sync.sh
 cargo check --workspace
 cargo xtask check-boundaries
 ```

@@ -29,7 +29,7 @@ or update them and `ot-loop` to execute one. The rebuild itself is plan
 | `tests/` | Cross-crate integration tests |
 | `fixtures/replays/` | Recorded agent streams, the agent drivers' spec |
 | `xtask/` | Repo automation (`cargo xtask …`) |
-| `skills/` | Agent skills authored or carried here; fanned out to `.agents/skills/` and `.claude/skills/` |
+| `skills/` | Agent skills authored or carried here; `ot-skill-sync` links them into `.agents/skills/` and `.claude/skills/` |
 | `docs/` | Decision records and other docs |
 
 Package names carry an `ot-` prefix (`crates/store` is `ot-store`); the binaries are `otd`, `ot`,
@@ -61,6 +61,7 @@ cargo xtask codegen [--check]            # UniFFI Swift bindings into native/gen
 cargo xtask swift-smoke                  # macOS: compile and run Swift against the bindings
 cargo xtask agent-config [--check]       # regenerate agent tool configs from .agents/agent-config.json
 cargo xtask install-hooks                # once per clone: commit-msg lint + attribution guard
+bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for agents
 ```
 
 Before pushing, run fmt, clippy, nextest and check-boundaries for what you touched. Change anything in
@@ -99,5 +100,15 @@ install it). Set `RUSTC_WRAPPER=sccache` locally if you have sccache; CI always 
 
 `.agents/agent-config.json` is the single source for MCP servers and the permission policy;
 `.claude/settings.json` and `.mcp.json` are generated from it (`cargo xtask agent-config`). Never edit
-a generated file. Skills are authored in `skills/`; `.agents/skills/` links to them (third-party skills
-are vendored there, pinned in `skills-lock.json`) and `.claude/skills/` links to `.agents/skills/`.
+a generated file.
+
+Skills are authored in `skills/`, once. The `ot-skill-sync` skill generates the links:
+`.agents/skills/<name>` → `skills/<name>`, and `.claude/skills/<name>` → `.agents/skills/<name>`. The
+links are gitignored by its managed `.gitignore` block, so never commit them. Third-party skills are the
+exception: they are vendored as real folders in `.agents/skills/` and pinned in `skills-lock.json`.
+After cloning, or after adding or renaming a skill, run:
+
+```bash
+bash skills/ot-skill-sync/scripts/sync.sh           # create the links
+bash skills/ot-skill-sync/scripts/sync.sh --check   # verify the layout (CI runs both)
+```

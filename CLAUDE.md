@@ -6,8 +6,8 @@ specific to Claude Code.
 ## Claude Code config
 
 `.claude/settings.json` and `.mcp.json` are generated from `.agents/agent-config.json` by
-`cargo xtask agent-config`; never hand-edit them. `.claude/skills/` links to `.agents/skills/`; edit
-skills in `skills/`.
+`cargo xtask agent-config`; never hand-edit them. `.claude/skills/` is generated and gitignored: run
+`bash skills/ot-skill-sync/scripts/sync.sh` to create it, and edit skills in `skills/`.
 
 ## Picking the right models for workflows and subagents
 
