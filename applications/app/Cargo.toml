@@ -1,0 +1,18 @@
+[package]
+name = "ot-app"
+description = "The desktop and mobile app shell."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ot-app"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+ot-ui.workspace = true

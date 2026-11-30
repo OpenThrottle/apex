@@ -1,0 +1,18 @@
+[package]
+name = "ot-mcp"
+description = "ot-mcp: the MCP server, talking to otd through the client crate."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ot-mcp"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+ot-client.workspace = true

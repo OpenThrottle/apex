@@ -1,0 +1,13 @@
+[package]
+name = "ot-design-tokens"
+description = "Design tokens as data, generated into CSS and Swift."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

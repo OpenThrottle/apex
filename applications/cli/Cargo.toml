@@ -1,0 +1,20 @@
+[package]
+name = "ot"
+description = "ot: the command-line tool. Hooks run as `ot hook <event>`; `ot doctor` reports health."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ot"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ot-client.workspace = true

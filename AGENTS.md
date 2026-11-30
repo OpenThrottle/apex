@@ -1,0 +1,114 @@
+# AGENTS.md
+
+Guidance for every agent (Claude Code, Codex, Cursor, …) working in **apex**, the Rust-native rebuild of
+OpenThrottle. Tier files add detail for their folder: [applications/AGENTS.md](applications/AGENTS.md),
+[crates/AGENTS.md](crates/AGENTS.md).
+
+## What apex is
+
+`otd`, a Rust daemon, owns one SQLite file, the job runner and agent runs. Every UI (the macOS and iOS
+apps, `ot`, `ot-mcp`) is a thin client of it over a typed JSON-RPC API. Local-only, single user, no
+Node on the user's machine. The decisions behind this are in [docs/decisions/](docs/decisions/README.md);
+read the relevant ADR before changing anything it covers, and supersede it with a new record rather than
+working around it.
+
+## Plans live in OpenThrottle
+
+Plans and tasks live in OpenThrottle (OT), never in Markdown files here. Use the `ot-plans` skill to read
+or update them and `ot-loop` to execute one. The rebuild itself is plan
+`9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8`.
+
+## Layout
+
+| Folder | Holds |
+| --- | --- |
+| `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`) |
+| `crates/` | Libraries: `domain`, `api`, `store`, `jobs`, `search`, `agents`, `loop`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `databases/openthrottle/migrations/` | `sqlx` migrations |
+| `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
+| `tests/` | Cross-crate integration tests |
+| `fixtures/replays/` | Recorded agent streams, the agent drivers' spec |
+| `xtask/` | Repo automation (`cargo xtask …`) |
+| `skills/` | Agent skills authored or carried here; `ot-skill-sync` links them into `.agents/skills/` and `.claude/skills/` |
+| `docs/` | Decision records and other docs |
+
+Package names carry an `ot-` prefix (`crates/store` is `ot-store`); the binaries are `otd`, `ot`,
+`ot-mcp` and `ot-app`.
+
+**Dependency direction** (an arrow points at what a crate may use):
+
+```
+domain ← api ← {store, jobs, search, agents} ← loop ← service ← daemon
+              api ← client ← app-core ← ui ← app
+                     ffi ← {app-core, client}          mcp, cli ← client
+```
+
+A crate may use anything below it, transitively. `app-core` must never reach a UI framework (ADR-08).
+`cargo xtask check-boundaries` enforces both; the table is `LAYERS` in `xtask/src/boundaries.rs`, and a
+new crate fails the check until it is added there.
+
+## Commands
+
+```bash
+cargo check --workspace                  # the fast gate
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo nextest run --workspace            # cargo install cargo-nextest
+cargo deny check                         # cargo install cargo-deny
+cargo xtask check-boundaries
+cargo xtask affected --base origin/main  # changed files → crates to check
+cargo xtask codegen [--check]            # UniFFI Swift bindings into native/generated/
+cargo xtask swift-smoke                  # macOS: compile and run Swift against the bindings
+cargo xtask agent-config [--check]       # regenerate agent tool configs from .agents/agent-config.json
+cargo xtask install-hooks                # once per clone: commit-msg lint + attribution guard
+bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for agents
+```
+
+Before pushing, run fmt, clippy, nextest and check-boundaries for what you touched. Change anything in
+`crates/ffi` and regenerate the bindings with `cargo xtask codegen`, committing the result.
+
+## Speed
+
+Keep crates small: the compile loop is the agent loop. Linux links with mold (`.cargo/config.toml`;
+install it). Set `RUSTC_WRAPPER=sccache` locally if you have sccache; CI always does. Prefer
+`cargo check` while iterating.
+
+## Rust conventions
+
+- Edition 2024, toolchain pinned in `rust-toolchain.toml`. Bump it deliberately, in its own PR.
+- Third-party versions live once, in the root `[workspace.dependencies]`; members write
+  `<name>.workspace = true`. Every member has `[lints] workspace = true`.
+- Clippy runs with `all = deny`; `unwrap()` is denied outside tests. Return `Result` and add context.
+- Types are the contract: share them from `domain` and `api` rather than redefining shapes per layer.
+  SQL goes through compile-checked `sqlx::query!`.
+- A placeholder crate keeps `use <dep> as _;` lines so the dependency graph is real before code uses it;
+  delete each line once the crate imports from that dependency for real.
+
+## Git
+
+- Conventional commits: `type(scope): subject`, lower-case subject, header ≤ 100 characters. The scope
+  is optional and must be a crate (folder or package name) or one of the extras in
+  `xtask/src/commit_lint.rs`. The `commit-msg` hook and CI both run `cargo xtask lint-commit`.
+- Commits made for an OT task carry `Plan-Id: <uuid>` and `Task-Id: <uuid>` footers.
+- Never add tool or model attribution (`Co-authored-by:` an assistant, "Generated with …", 🤖) to a
+  commit, PR title or PR body. The `commit-msg` hook strips it, and `pre-push` and CI fail on it; the
+  guard is `skills/github-pull-request/scripts/check-attribution.sh`.
+- Branch from `main`; never push to `main` directly. PRs open as drafts. Push once per plan: every push
+  to a PR branch is a full CI run, and macOS minutes are expensive here (ADR-11).
+
+## Agent config
+
+`.agents/agent-config.json` is the single source for MCP servers and the permission policy;
+`.claude/settings.json` and `.mcp.json` are generated from it (`cargo xtask agent-config`). Never edit
+a generated file.
+
+Skills are authored in `skills/`, once. The `ot-skill-sync` skill generates the links:
+`.agents/skills/<name>` → `skills/<name>`, and `.claude/skills/<name>` → `.agents/skills/<name>`. The
+links are gitignored by its managed `.gitignore` block, so never commit them. Third-party skills are the
+exception: they are vendored as real folders in `.agents/skills/` and pinned in `skills-lock.json`.
+After cloning, or after adding or renaming a skill, run:
+
+```bash
+bash skills/ot-skill-sync/scripts/sync.sh           # create the links
+bash skills/ot-skill-sync/scripts/sync.sh --check   # verify the layout (CI runs both)
+```
