@@ -1,0 +1,64 @@
+//! The re-runnable v1 to v2 importer (ADR-18): v1's Postgres in, apex's SQLite file out. It backs
+//! `ot import v1`, runs as often as needed before cutover, and is retired after one last run at
+//! cutover.
+//!
+//! # Write rules
+//!
+//! 1. **v1 always wins for imported rows.** Every imported row is upserted by its v1 id (ADR-17
+//!    keeps v1's UUIDs, so `Plan-Id:` and `Task-Id:` footers still resolve), and the upsert
+//!    overwrites every imported column. An edit made in v2 to a row that came from v1 is lost on
+//!    the next run.
+//! 2. **Rows created in v2 are never touched.** v2 gives its own rows new ids, so no upsert
+//!    addresses them, and the importer issues no `DELETE` but one: a plan it imports gets exactly
+//!    v1's tags (its existing `plan_tags` rows are cleared and v1's written), because tags have no
+//!    id of their own to upsert by and a tag removed in v1 must go. A v2-created plan's tags, and
+//!    those of a plan v1 has deleted (rule 4), are not addressed. Where v1 and v2 can both hold the same
+//!    thing under different ids (a repository by its remote, a checkout by its path, a commit or
+//!    pull request in the ledger), the v2 row is kept as it is and the v1 row is skipped, with
+//!    v1's references following the v2 row.
+//! 3. **v1 is only read.** Every Postgres session is opened with
+//!    `default_transaction_read_only=on` and checked before anything is read.
+//! 4. **Deletions in v1 do not propagate.** A row soft-deleted in v1 is skipped; a copy an earlier
+//!    run made stays, because removing it could cascade into rows v2 created beneath it.
+//! 5. **Embeddings are copied, not recomputed.** v1's stored vectors (nomic-embed-text-v1.5, which
+//!    v2's embedder matches at a median cosine of 0.992) go into the search index, and the
+//!    index's dirty mark for each entity is cleared so the daemon does not embed it again.
+//!
+//! Everything but the search index is written in one transaction, so a failed run changes nothing
+//! there; the index is written afterwards, and a failure leaves the dirty marks in place, so
+//! running again (or letting the daemon's `search_index` job run) finishes the work.
+//!
+//! # What is imported
+//!
+//! Repositories and checkouts (ledger artifacts and runs need them), plans, plan tags (`plan_tags`:
+//! tag, dimension and source; v1's confidence is dropped), tasks, plan runs, work
+//! sessions, plan output, shipped ledger artifacts (landed commits and merged pull requests),
+//! plan messages, notes, and the plan and task embeddings. Per-user, project, task-tag, tag-vocabulary and tag-rule, hook, scheduling
+//! and conversation data is out of scope for v2. Each table's mapping is documented on its
+//! function in `write.rs`; the pure rules are in `rows.rs`.
+
+mod rows;
+mod summary;
+pub mod v1;
+mod write;
+
+use std::path::Path;
+
+use anyhow::Context;
+use ot_store::Store;
+use sqlx::postgres::PgConnectOptions;
+
+pub use summary::{Summary, TableSummary};
+pub use write::import;
+
+/// Read v1 through `v1` (read-only) and import it into the SQLite file at `db`, creating and
+/// migrating the file if needed.
+pub async fn import_v1(db: &Path, v1: PgConnectOptions) -> anyhow::Result<Summary> {
+    let pool = v1::connect_read_only(v1).await?;
+    let snapshot = v1::read(&pool).await?;
+    pool.close().await;
+    let store = Store::open(db)
+        .await
+        .with_context(|| format!("cannot open {}", db.display()))?;
+    import(&store, &snapshot).await
+}

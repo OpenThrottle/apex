@@ -92,6 +92,12 @@ impl Search {
         })
     }
 
+    /// The model cache and whether the embedder is loaded, for `ot doctor`.
+    #[must_use]
+    pub fn model_status(&self) -> ot_search::ModelStatus {
+        self.embedder.status()
+    }
+
     /// Whether the embedding model is in memory right now.
     #[must_use]
     pub fn model_loaded(&self) -> bool {

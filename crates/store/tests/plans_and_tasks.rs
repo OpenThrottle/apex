@@ -1,6 +1,9 @@
 //! Plans and tasks against a real SQLite file.
 
-use ot_api::domain::{NewPlan, NewTask, Patch, PlanId, PlanPatch, TaskPatch, WorkStatus};
+use ot_api::domain::{
+    NewPlan, NewPlanTag, NewTask, Patch, PlanDraft, PlanId, PlanPatch, TaskDraft, TaskPatch,
+    WorkStatus,
+};
 use ot_store::{Store, StoreError};
 
 async fn store() -> anyhow::Result<(tempfile::TempDir, Store)> {
@@ -181,5 +184,219 @@ async fn events_replay_in_order_and_old_ones_are_pruned() -> anyhow::Result<()> 
     let cutoff = ot_api::domain::UnixMillis::now().plus_millis(1_000);
     assert_eq!(store.prune_events_before(cutoff).await?, 2);
     assert!(store.events_after(0, None, 10).await?.is_empty());
+    Ok(())
+}
+
+fn plan_draft(title: &str) -> PlanDraft {
+    PlanDraft {
+        plan: new_plan(title),
+        status: None,
+        summary: None,
+    }
+}
+
+fn task_draft(plan_id: PlanId, title: &str) -> TaskDraft {
+    TaskDraft {
+        task: new_task(plan_id, title),
+        status: None,
+        summary: None,
+    }
+}
+
+#[tokio::test]
+async fn create_plans_keeps_order_status_and_summary() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let plans = store
+        .create_plans(vec![
+            plan_draft("a"),
+            PlanDraft {
+                status: Some(WorkStatus::Completed),
+                summary: Some("done".to_owned()),
+                ..plan_draft("b")
+            },
+        ])
+        .await?;
+    assert_eq!(plans.len(), 2);
+    assert_eq!(plans[0].title, "a");
+    assert_eq!(plans[0].status, WorkStatus::Pending);
+    assert_eq!(plans[1].status, WorkStatus::Completed);
+    assert_eq!(plans[1].summary.as_deref(), Some("done"));
+    assert!(plans[1].completed_at.is_some());
+    assert_eq!(store.get_plan(plans[1].id).await?, Some(plans[1].clone()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failing_plan_in_a_batch_leaves_no_rows() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let id = PlanId::new_v7();
+    let clashing = |title: &str| PlanDraft {
+        plan: NewPlan {
+            id: Some(id),
+            ..new_plan(title)
+        },
+        ..plan_draft(title)
+    };
+    let failed = store
+        .create_plans(vec![plan_draft("first"), clashing("dup"), clashing("dup2")])
+        .await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert!(store.list_plans().await?.is_empty());
+    assert_eq!(store.search_dirty_count().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn create_tasks_appends_in_array_order_with_gaps() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let plan = store.create_plan(new_plan("p")).await?;
+    let before = store.create_task(new_task(plan.id, "before")).await?;
+    let mut events = store.subscribe();
+    let tasks = store
+        .create_tasks(vec![
+            task_draft(plan.id, "a"),
+            TaskDraft {
+                task: NewTask {
+                    sort_order: Some(10_000),
+                    ..new_task(plan.id, "explicit")
+                },
+                ..task_draft(plan.id, "explicit")
+            },
+            TaskDraft {
+                status: Some(WorkStatus::Completed),
+                summary: Some("s".to_owned()),
+                ..task_draft(plan.id, "c")
+            },
+        ])
+        .await?;
+    let orders: Vec<_> = tasks.iter().map(|t| t.sort_order).collect();
+    assert_eq!(before.sort_order, 1000);
+    assert_eq!(orders, vec![2000, 10_000, 11_000]);
+    assert_eq!(tasks[2].status, WorkStatus::Completed);
+    assert_eq!(tasks[2].summary.as_deref(), Some("s"));
+    assert!(tasks[2].completed_at.is_some());
+    // Only the non-PENDING one wrote a status event, and it was published.
+    let event = events.try_recv()?;
+    assert_eq!(event.task_id, tasks[2].id);
+    assert!(events.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failing_task_in_a_batch_leaves_no_rows() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let plan = store.create_plan(new_plan("p")).await?;
+    let mut events = store.subscribe();
+    let failed = store
+        .create_tasks(vec![
+            TaskDraft {
+                status: Some(WorkStatus::Completed),
+                ..task_draft(plan.id, "one")
+            },
+            task_draft(plan.id, "two"),
+            TaskDraft {
+                task: NewTask {
+                    parent_task_id: Some(ot_api::domain::TaskId::new_v7()),
+                    ..new_task(plan.id, "bad parent")
+                },
+                ..task_draft(plan.id, "x")
+            },
+        ])
+        .await;
+    assert!(matches!(failed, Err(StoreError::NotFound(_))), "{failed:?}");
+    assert!(store.list_tasks(plan.id).await?.is_empty());
+    assert!(events.try_recv().is_err());
+
+    let missing_plan = store
+        .create_tasks(vec![
+            task_draft(plan.id, "ok"),
+            task_draft(PlanId::new_v7(), "orphan"),
+        ])
+        .await;
+    assert!(matches!(missing_plan, Err(StoreError::NotFound("plan"))));
+    assert!(store.list_tasks(plan.id).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn tags_are_stored_with_the_plan_in_one_transaction() -> anyhow::Result<()> {
+    use ot_api::domain::{TagDimension, TagSource};
+    let (_dir, store) = store().await?;
+    let tagged = |title: &str, tags: &[&str]| PlanDraft {
+        plan: NewPlan {
+            tags: tags.iter().copied().map(NewPlanTag::new).collect(),
+            ..new_plan(title)
+        },
+        ..plan_draft(title)
+    };
+
+    let single = store
+        .create_plan(NewPlan {
+            tags: vec![
+                NewPlanTag::new("follow-up"),
+                NewPlanTag {
+                    tag: "review".to_owned(),
+                    dimension: TagDimension::Phase,
+                    source: TagSource::Human,
+                },
+                NewPlanTag::new("follow-up"),
+            ],
+            ..new_plan("one")
+        })
+        .await?;
+    let tags = store.plan_tags(single.id).await?;
+    assert_eq!(tags.len(), 2, "a repeated tag is kept once");
+    assert_eq!(tags[0].tag, "follow-up");
+    assert_eq!(tags[0].dimension, TagDimension::Domain);
+    assert_eq!(tags[0].source, TagSource::Agent);
+    assert_eq!(tags[1].dimension, TagDimension::Phase);
+    assert_eq!(tags[1].source, TagSource::Human);
+
+    let plans = store
+        .create_plans(vec![tagged("a", &["x"]), tagged("b", &[])])
+        .await?;
+    assert_eq!(store.plan_tags(plans[0].id).await?.len(), 1);
+    assert!(store.plan_tags(plans[1].id).await?.is_empty());
+
+    // An invalid tag refuses the create, and in a batch leaves nothing behind.
+    let bad = store
+        .create_plan(NewPlan {
+            tags: vec![NewPlanTag::new("Bad Tag")],
+            ..new_plan("bad")
+        })
+        .await;
+    assert!(matches!(bad, Err(StoreError::Invalid(_))), "{bad:?}");
+    let before = store.list_plans().await?.len();
+    let failed = store
+        .create_plans(vec![tagged("c", &["ok"]), tagged("d", &["a--b"])])
+        .await;
+    assert!(matches!(failed, Err(StoreError::Invalid(_))), "{failed:?}");
+    assert_eq!(store.list_plans().await?.len(), before);
+
+    // Tags go with the plan.
+    store.delete_plan(single.id).await?;
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM plan_tags WHERE plan_id = ?1")
+        .bind(single.id.to_string())
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(left, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_database_refuses_a_malformed_tag() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let plan = store.create_plan(new_plan("p")).await?;
+    for tag in ["", "Up", "a b", "-a", "a-", "a--b", "a_b"] {
+        let refused = sqlx::query(
+            "INSERT INTO plan_tags (plan_id, tag, dimension, source, created_at)
+             VALUES (?1, ?2, 'domain', 'agent', 1)",
+        )
+        .bind(plan.id.to_string())
+        .bind(tag)
+        .execute(store.pool())
+        .await;
+        assert!(refused.is_err(), "{tag:?} was stored");
+    }
     Ok(())
 }

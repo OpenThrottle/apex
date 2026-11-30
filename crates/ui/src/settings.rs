@@ -1,9 +1,11 @@
-//! Settings: connection, search, cache and paired devices.
+//! Settings: connection, search, cache, phone access and paired devices.
 
 use dioxus::prelude::*;
 use ot_app_core::SettingsView;
 
-use crate::common::{Empty, Field, Pill, date_time};
+use crate::common::{Field, Pill, date_time};
+use crate::pairing::DevicesSection;
+use crate::phone::PhoneAccessSection;
 
 #[component]
 pub fn SettingsScreen(view: SettingsView) -> Element {
@@ -42,23 +44,10 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
                     }
                 }
             }
-            h3 { class: "section", "Paired devices" }
-            if view.devices.is_empty() {
-                Empty { text: view.devices_empty_message.clone() }
-            } else {
-                ul { class: "card list",
-                    for device in view.devices.iter() {
-                        li { key: "{device.id}", class: "row static",
-                            div { class: "row-main",
-                                div { class: "row-title", "{device.name}" }
-                                if let Some(ms) = device.last_seen_ms {
-                                    div { class: "row-sub", "Last seen {date_time(ms)}" }
-                                }
-                            }
-                        }
-                    }
-                }
+            if let Some(phone) = view.phone_access.clone() {
+                PhoneAccessSection { view: phone }
             }
+            DevicesSection { view: view.clone() }
         }
     }
 }

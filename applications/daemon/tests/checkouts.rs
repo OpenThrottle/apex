@@ -157,7 +157,12 @@ async fn a_run_links_to_its_checkout_which_is_busy_until_the_run_settles() -> an
         .await?;
     let (plan, _) = plan_with_tasks(&client, 1).await?;
     let run = client
-        .run_register(plan.id, "opus".to_owned(), "feat".to_owned(), None)
+        .run_register(
+            plan.id,
+            Some("opus".to_owned()),
+            Some("feat".to_owned()),
+            None,
+        )
         .await?;
     assert_eq!(run.checkout_id, None);
 
@@ -234,7 +239,7 @@ async fn a_run_records_and_lists_the_skills_it_injects() -> anyhow::Result<()> {
     let client = otd.unix().await?;
     let (plan, _) = plan_with_tasks(&client, 0).await?;
     let run = client
-        .run_register(plan.id, "opus".to_owned(), "b".to_owned(), None)
+        .run_register(plan.id, Some("opus".to_owned()), Some("b".to_owned()), None)
         .await?;
     assert_eq!(client.run_skills(run.id).await?, []);
 

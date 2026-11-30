@@ -77,6 +77,19 @@ impl NewTask {
     }
 }
 
+/// One item of a batch create: a [`NewTask`] plus the fields a plain create leaves at their default,
+/// so a batch needs no follow-up update (and the batch stays one transaction).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDraft {
+    pub task: NewTask,
+    /// The starting status; `None` is `PENDING`.
+    #[serde(default)]
+    pub status: Option<WorkStatus>,
+    #[serde(default)]
+    pub summary: Option<String>,
+}
+
 /// A partial update: a `None` or [`Patch::Keep`] field is left alone; a nullable field can also be
 /// cleared with [`Patch::Clear`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +97,8 @@ impl NewTask {
 pub struct TaskPatch {
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    pub category: Patch<String>,
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
     pub description: Patch<String>,
     #[serde(default)]

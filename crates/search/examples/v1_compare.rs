@@ -6,13 +6,19 @@
 //! `chunks.jsonl` and `entities.jsonl` (exported from v1) and `queries.txt` (the review used
 //! `fixtures/search/v1-queries.txt`). Writes `v2.jsonl`. The ranking is `ot_search::hybrid`, the
 //! same query building and fusion the daemon's index uses.
+//!
+//! `cargo run -p ot-search --release --example v1_compare -- --imported <apex.db> <queries.txt> <out.jsonl>`
+//! instead measures the importer's result (`ot import v1`): it runs each query through the real
+//! [`Index`] over the imported file, with the imported vectors, and writes the same record format
+//! as above (entity keys are `plan:<id>` / `task:<id>` / `note:<id>`), for the same comparison
+//! against v1's ranking. It needs no export directory.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use ot_search::hybrid::{CANDIDATES, fts_query, fuse};
-use ot_search::{Embedder, cosine, default_model_dir};
+use ot_search::{Embedder, Index, cosine, default_model_dir};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::{Row, SqlitePool};
@@ -99,8 +105,49 @@ async fn build(pool: &SqlitePool, dir: &Path) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
+/// `--imported`: rank each query over an imported apex file with the real index.
+async fn imported(db: &Path, queries: &Path, out: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let pool = ot_store::open_pool(db).await?;
+    let index = Index::open(pool).await?;
+    ot_search::use_threads(4);
+    let home = PathBuf::from(std::env::var("HOME")?);
+    let embedder = Embedder::load(&default_model_dir(&home))?;
+    eprintln!("{} entities indexed", index.count().await?);
+    let mut out = std::fs::File::create(out)?;
+    for query in std::fs::read_to_string(queries)?
+        .lines()
+        .filter(|l| !l.is_empty())
+    {
+        let qv = embedder.query(query)?;
+        let t = Instant::now();
+        // 100 is v1's candidate depth, so the vector ranks of the top five are all in range.
+        let hits = index.search(query, Some(&qv), &[], CANDIDATES).await?;
+        let took = t.elapsed();
+        let key = |hit: &ot_search::Hit| format!("{}:{}", hit.source.as_str(), hit.id);
+        let mut semantic: Vec<_> = hits.iter().filter(|h| h.vector_rank.is_some()).collect();
+        semantic.sort_by_key(|hit| hit.vector_rank);
+        writeln!(
+            out,
+            "{}",
+            json!({ "query": query,
+                    "top": hits.iter().take(5).map(key).collect::<Vec<_>>(),
+                    "semantic_top": semantic.iter().take(5).map(|h| key(h)).collect::<Vec<_>>(),
+                    "lexical_hits": hits.iter().filter(|h| h.text_rank.is_some()).count(),
+                    "ms": took.as_secs_f64() * 1000.0,
+                    "vector": format!("[{}]", qv.iter().map(f32::to_string).collect::<Vec<_>>().join(",")) })
+        )?;
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, db, queries, out] = args.as_slice()
+        && flag == "--imported"
+    {
+        return imported(Path::new(db), Path::new(queries), Path::new(out)).await;
+    }
     let dir = PathBuf::from(std::env::args().nth(1).ok_or("usage: v1_compare <dir>")?);
     let pool = ot_store::open_pool(&dir.join("v2.db")).await?;
     let start = Instant::now();

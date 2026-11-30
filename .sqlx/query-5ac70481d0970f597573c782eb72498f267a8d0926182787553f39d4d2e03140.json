@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "INSERT INTO plans (id, title, description, status, author, category, created_at,\n                                  updated_at, assignee, run_config_json, job_run_hooks_json,\n                                  repository_id)\n               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11)\n               RETURNING id AS \"id!\", title AS \"title!\", description, status AS \"status!\",\n                         author AS \"author!\", category AS \"category!\", summary,\n                         created_at AS \"created_at!\", updated_at AS \"updated_at!\", completed_at,\n                         assignee, run_config_json AS \"run_config_json?\", job_run_hooks_json AS \"job_run_hooks_json?\", repository_id",
+  "query": "INSERT INTO plans (id, title, description, status, author, category, summary,\n                              created_at, updated_at, completed_at, assignee, run_config_json,\n                              job_run_hooks_json, repository_id)\n           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13)\n           RETURNING id AS \"id!\", title AS \"title!\", description, status AS \"status!\",\n                     author AS \"author!\", category AS \"category!\", summary,\n                     created_at AS \"created_at!\", updated_at AS \"updated_at!\", completed_at,\n                     assignee, run_config_json AS \"run_config_json?\", job_run_hooks_json AS \"job_run_hooks_json?\", repository_id",
   "describe": {
     "columns": [
       {
@@ -159,7 +159,7 @@
       }
     ],
     "parameters": {
-      "Right": 11
+      "Right": 13
     },
     "nullable": [
       false,
@@ -178,5 +178,5 @@
       true
     ]
   },
-  "hash": "c558b738d83738150d27a4518212eb05dae4073c503aa74fc2f0ffbca06aa045"
+  "hash": "5ac70481d0970f597573c782eb72498f267a8d0926182787553f39d4d2e03140"
 }

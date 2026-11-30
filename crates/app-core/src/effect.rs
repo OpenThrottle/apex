@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use ot_client::domain::{PlanId, RunId};
+use ot_client::PhoneAccessUpdate;
+use ot_client::domain::{DeviceId, PlanId, RunId};
 
 /// Every effect any screen can ask for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +49,23 @@ pub enum Effect {
     /// Start the one status-event stream (every plan), replaying from `since`.
     Subscribe {
         since: Option<i64>,
+    },
+    /// After `delay`, read the paired devices. `generation` is echoed back so a pairing poll that
+    /// was dismissed stops itself.
+    LoadDevices {
+        delay: Duration,
+        generation: u64,
+    },
+    /// Ask the daemon for a one-time pairing code.
+    BeginPairing,
+    RevokeDevice {
+        device_id: DeviceId,
+    },
+    /// Read whether the daemon serves phones.
+    LoadPhoneAccess,
+    /// Change whether (and where) the daemon serves phones.
+    SetPhoneAccess {
+        update: PhoneAccessUpdate,
     },
     /// Drop the connection and keep trying to make a new one.
     Reconnect,

@@ -30,6 +30,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-store", &["ot-api"]),
     ("ot-jobs", &["ot-api"]),
     ("ot-search", &["ot-api"]),
+    // The v1 importer (ADR-18) writes the SQLite file and its search index directly; retired at
+    // cutover. Only `ot` may use it.
+    ("ot-import", &["ot-store", "ot-search"]),
     ("ot-agents", &["ot-api"]),
     (
         "ot-loop",
@@ -44,7 +47,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-app", &["ot-ui"]),
     ("ot-ffi", &["ot-app-core", "ot-client", "ot-design-tokens"]),
     ("ot-mcp", &["ot-client"]),
-    ("ot", &["ot-client"]),
+    ("ot", &["ot-client", "ot-import"]),
     ("xtask", &["ot-design-tokens"]),
 ];
 

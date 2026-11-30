@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "UPDATE tasks SET\n                   title = coalesce(?2, title),\n                   description = CASE WHEN ?3 THEN ?4 ELSE description END,\n                   status = coalesce(?5, status),\n                   summary = CASE WHEN ?6 THEN ?7 ELSE summary END,\n                   sort_order = coalesce(?8, sort_order),\n                   assignee = CASE WHEN ?10 THEN ?11 ELSE assignee END,\n                   requirements = coalesce(?12, requirements),\n                   wave = CASE WHEN ?13 THEN ?14 ELSE wave END,\n                   parent_task_id = CASE WHEN ?15 THEN ?16 ELSE parent_task_id END,\n                   skill_slug = CASE WHEN ?17 THEN ?18 ELSE skill_slug END,\n                   updated_at = ?9,\n                   completed_at = CASE\n                       WHEN ?5 = 'COMPLETED' THEN coalesce(completed_at, ?9)\n                       WHEN ?5 IS NOT NULL THEN NULL\n                       ELSE completed_at END\n               WHERE id = ?1\n               RETURNING id AS \"id!\", plan_id AS \"plan_id!\", title AS \"title!\", description,\n                         category, status AS \"status!\", summary, sort_order AS \"sort_order!\",\n                         created_at AS \"created_at!\", updated_at AS \"updated_at!\", completed_at,\n                         assignee AS \"assignee?\", requirements AS \"requirements!\", wave AS \"wave?\",\n                         parent_task_id AS \"parent_task_id?\", skill_slug AS \"skill_slug?\"",
+  "query": "INSERT INTO tasks (id, plan_id, title, description, category, status, summary,\n                              sort_order, created_at, updated_at, completed_at, assignee,\n                              requirements, wave, parent_task_id, skill_slug)\n           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,\n                   coalesce(?8, (SELECT coalesce(max(sort_order), 0) + ?9\n                                 FROM tasks WHERE plan_id = ?2)),\n                   ?10, ?10, ?11, ?12, ?13, ?14, ?15, ?16)\n           RETURNING id AS \"id!\", plan_id AS \"plan_id!\", title AS \"title!\", description,\n                     category, status AS \"status!\", summary, sort_order AS \"sort_order!\",\n                     created_at AS \"created_at!\", updated_at AS \"updated_at!\", completed_at,\n                     assignee AS \"assignee?\", requirements AS \"requirements!\", wave AS \"wave?\",\n                     parent_task_id AS \"parent_task_id?\", skill_slug AS \"skill_slug?\"",
   "describe": {
     "columns": [
       {
@@ -181,7 +181,7 @@
       }
     ],
     "parameters": {
-      "Right": 18
+      "Right": 16
     },
     "nullable": [
       false,
@@ -197,10 +197,10 @@
       true,
       true,
       false,
-      false,
-      false,
+      true,
+      true,
       true
     ]
   },
-  "hash": "feb732fafb8bc5b85725089a55417aff625f7cba0b518fc4eccd9149337d236d"
+  "hash": "93728251e3811eb8af8221ad686265001d4c96f9564e15ff8e0376e43a8f0bbc"
 }

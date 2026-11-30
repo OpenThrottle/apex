@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT\n                 (SELECT count(*) FROM work_artifacts a\n                   WHERE a.kind = 'git_commit' AND a.created_at >= ?1 AND a.created_at < ?2\n                     AND EXISTS (SELECT 1 FROM work_artifact_subjects s WHERE s.artifact_id = a.id))\n               + (SELECT count(*) FROM plan_output WHERE created_at >= ?1 AND created_at < ?2)\n               + (SELECT count(*) FROM tasks WHERE updated_at >= ?1 AND updated_at < ?2)\n               + (SELECT count(*) FROM plans WHERE updated_at >= ?1 AND updated_at < ?2)\n               + (SELECT count(*) FROM work_sessions\n                   WHERE coalesce(ended_at, started_at) >= ?1 AND coalesce(ended_at, started_at) < ?2)\n               + (SELECT count(*) FROM plan_runs\n                   WHERE coalesce(settled_at, created_at) >= ?1\n                     AND coalesce(settled_at, created_at) < ?2)\n               AS \"total!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "total!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0a7171cd112db263f0e6e8d25f9c882bbb17d6669ab0d9e4230ccf667ab06903"
+}

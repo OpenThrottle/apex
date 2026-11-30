@@ -1,7 +1,11 @@
 //! The `plans` table.
 
-use ot_api::domain::{NewPlan, Plan, PlanId, PlanPatch, UnixMillis, WorkStatus};
+use ot_api::domain::{
+    NewPlan, NewPlanTag, Plan, PlanDraft, PlanId, PlanPatch, PlanTag, UnixMillis, WorkStatus,
+    check_tag,
+};
 use serde_json::Value;
+use sqlx::SqliteConnection;
 
 use crate::{Store, StoreError};
 
@@ -51,39 +55,104 @@ impl TryFrom<PlanRow> for Plan {
     }
 }
 
+/// Insert one plan row on `conn`. The caller owns the transaction (or accepts a lone statement).
+async fn insert_plan(
+    conn: &mut SqliteConnection,
+    draft: PlanDraft,
+    now: i64,
+) -> Result<PlanRow, StoreError> {
+    let mut new = draft.plan;
+    let tags = std::mem::take(&mut new.tags);
+    for tag in &tags {
+        check_tag(&tag.tag).map_err(|err| StoreError::Invalid(err.to_string()))?;
+    }
+    let id = new.id.unwrap_or_else(PlanId::new_v7).to_string();
+    let status = draft.status.unwrap_or(WorkStatus::Pending);
+    let completed_at = (status == WorkStatus::Completed).then_some(now);
+    let status = status.as_str();
+    let run_config = new.run_config.map(|v| v.to_string());
+    let job_run_hooks = new.job_run_hooks.map(|v| v.to_string());
+    let row = sqlx::query_as!(
+        PlanRow,
+        r#"INSERT INTO plans (id, title, description, status, author, category, summary,
+                              created_at, updated_at, completed_at, assignee, run_config_json,
+                              job_run_hooks_json, repository_id)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13)
+           RETURNING id AS "id!", title AS "title!", description, status AS "status!",
+                     author AS "author!", category AS "category!", summary,
+                     created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
+                     assignee, run_config_json AS "run_config_json?", job_run_hooks_json AS "job_run_hooks_json?", repository_id"#,
+        id,
+        new.title,
+        new.description,
+        status,
+        new.author,
+        new.category,
+        draft.summary,
+        now,
+        completed_at,
+        new.assignee,
+        run_config,
+        job_run_hooks,
+        new.repository_id,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    insert_tags(conn, &row.id, &tags, now).await?;
+    Ok(row)
+}
+
+/// Attach `tags` to the plan `plan_id`; a tag named twice is kept once, as its first mention has it.
+async fn insert_tags(
+    conn: &mut SqliteConnection,
+    plan_id: &str,
+    tags: &[NewPlanTag],
+    now: i64,
+) -> Result<(), StoreError> {
+    for tag in tags {
+        let dimension = tag.dimension.as_str();
+        let source = tag.source.as_str();
+        sqlx::query!(
+            "INSERT INTO plan_tags (plan_id, tag, dimension, source, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (plan_id, tag) DO NOTHING",
+            plan_id,
+            tag.tag,
+            dimension,
+            source,
+            now,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
 impl Store {
     pub async fn create_plan(&self, new: NewPlan) -> Result<Plan, StoreError> {
-        let id = new.id.unwrap_or_else(PlanId::new_v7).to_string();
-        let now = UnixMillis::now().0;
-        let status = WorkStatus::Pending.as_str();
-        let run_config = new.run_config.map(|v| v.to_string());
-        let job_run_hooks = new.job_run_hooks.map(|v| v.to_string());
-        let row = sqlx::query_as!(
-            PlanRow,
-            r#"INSERT INTO plans (id, title, description, status, author, category, created_at,
-                                  updated_at, assignee, run_config_json, job_run_hooks_json,
-                                  repository_id)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11)
-               RETURNING id AS "id!", title AS "title!", description, status AS "status!",
-                         author AS "author!", category AS "category!", summary,
-                         created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
-                         assignee, run_config_json AS "run_config_json?", job_run_hooks_json AS "job_run_hooks_json?", repository_id"#,
-            id,
-            new.title,
-            new.description,
-            status,
-            new.author,
-            new.category,
-            now,
-            new.assignee,
-            run_config,
-            job_run_hooks,
-            new.repository_id,
-        )
-        .fetch_one(&self.pool)
-        .await?;
+        let draft = PlanDraft {
+            plan: new,
+            status: None,
+            summary: None,
+        };
+        let mut tx = self.begin().await?;
+        let row = insert_plan(&mut tx, draft, UnixMillis::now().0).await?;
+        tx.commit().await?;
         self.wake_search();
         row.try_into()
+    }
+
+    /// Create plans in one transaction, in order: if any fails, none is created. Each starts at
+    /// its draft's status and summary, as a create followed by an update would leave it.
+    pub async fn create_plans(&self, drafts: Vec<PlanDraft>) -> Result<Vec<Plan>, StoreError> {
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        let mut plans = Vec::with_capacity(drafts.len());
+        for draft in drafts {
+            plans.push(Plan::try_from(insert_plan(&mut tx, draft, now).await?)?);
+        }
+        tx.commit().await?;
+        self.wake_search();
+        Ok(plans)
     }
 
     pub async fn get_plan(&self, id: PlanId) -> Result<Option<Plan>, StoreError> {
@@ -100,6 +169,27 @@ impl Store {
         .await?
         .map(Plan::try_from)
         .transpose()
+    }
+
+    /// The tags of a plan, oldest first, then alphabetical (a plan's tags are written together, so usually alphabetical).
+    pub async fn plan_tags(&self, id: PlanId) -> Result<Vec<PlanTag>, StoreError> {
+        let id = id.to_string();
+        sqlx::query!(
+            "SELECT tag, dimension, source FROM plan_tags WHERE plan_id = ?1
+             ORDER BY created_at, tag",
+            id,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(PlanTag {
+                tag: row.tag,
+                dimension: row.dimension.parse().map_err(StoreError::corrupt)?,
+                source: row.source.parse().map_err(StoreError::corrupt)?,
+            })
+        })
+        .collect()
     }
 
     /// Every plan, newest first.
@@ -146,6 +236,8 @@ impl Store {
                    run_config_json = CASE WHEN ?11 THEN ?12 ELSE run_config_json END,
                    job_run_hooks_json = CASE WHEN ?13 THEN ?14 ELSE job_run_hooks_json END,
                    repository_id = CASE WHEN ?15 THEN ?16 ELSE repository_id END,
+                   author = coalesce(?17, author),
+                   category = coalesce(?18, category),
                    updated_at = ?8,
                    completed_at = CASE
                        WHEN ?5 = 'COMPLETED' THEN coalesce(completed_at, ?8)
@@ -176,6 +268,8 @@ impl Store {
             hooks,
             set_repository,
             repository,
+            patch.author,
+            patch.category,
         )
         .fetch_optional(&self.pool)
         .await?;

@@ -1,10 +1,13 @@
-// Settings: connection, search, cache and paired devices, as a grouped Form.
+// Settings: connection, search, cache, phone access, and phone pairing with the paired devices, as a
+// grouped Form.
 
 import SwiftUI
 
 struct SettingsScreen: View {
     let view: SettingsView
     let send: (Intent) -> Void
+    @Environment(\.forgetPairing) private var forgetPairing: (() -> Void)?
+    @State private var revoking: DeviceRowView?
 
     var body: some View {
         Form {
@@ -21,6 +24,9 @@ struct SettingsScreen: View {
                 }
                 LabeledContent("Latency", value: view.latencyMs.map { "\($0) ms" } ?? "n/a")
                 Button("Refresh") { send(.refresh) }
+                if let forgetPairing {
+                    Button("Forget this daemon", role: .destructive, action: forgetPairing)
+                }
             }
             Section("Search") {
                 LabeledContent("Mode", value: view.searchMode ?? "n/a")
@@ -37,20 +43,177 @@ struct SettingsScreen: View {
                     "Saved", value: view.cacheSavedAtMs.map(formatDate(ms:)) ?? "Never"
                 )
             }
+            if let phone = view.phoneAccess {
+                // A phone cannot change phone access, so only the desktop shows the section.
+                PhoneAccessSection(phone: phone, send: send)
+            }
             Section("Paired devices") {
+                if let pairing = view.pairing {
+                    PairingCode(pairing: pairing) { send(.dismissPairing) }
+                } else if forgetPairing == nil {
+                    // A phone cannot pair other phones, so only the Mac shows the button.
+                    HStack {
+                        Button("Pair a phone…") { send(.startPairing) }
+                            .disabled(!view.canPair)
+                        if view.pairNeedsPhoneAccess, let phone = view.phoneAccess {
+                            Button("Turn on phone access") { send(.setPhoneAccess(enabled: true)) }
+                                .disabled(!phone.canChange)
+                        }
+                        if view.pairingBusy { ProgressView().controlSize(.small) }
+                    }
+                    if view.pairNeedsPhoneAccess {
+                        Text("A phone can pair only while phone access is on: it is what lets a phone reach this Mac. Turn it on here or above, then pair.")
+                            .font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+                    } else if let reason = view.pairDisabledReason {
+                        Text(reason).font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+                    }
+                }
+                if let error = view.devicesError {
+                    Text(error).font(.otBody).foregroundStyle(Tokens.Colors.toneDanger)
+                }
+                if let notice = view.devicesNotice {
+                    Label(notice, systemImage: "checkmark.circle")
+                        .font(.otBody).foregroundStyle(Tokens.Colors.toneSuccess)
+                }
                 if view.devices.isEmpty {
                     Text(view.devicesEmptyMessage).foregroundStyle(Tokens.Colors.textMuted)
                 } else {
                     ForEach(view.devices, id: \.id) { device in
-                        LabeledContent(
-                            device.name,
-                            value: device.lastSeenMs.map { "Seen \(formatDate(ms: $0))" } ?? "Never seen"
-                        )
+                        HStack {
+                            LabeledContent(
+                                device.name,
+                                value: device.lastSeenMs.map { "Seen \(formatDate(ms: $0))" }
+                                    ?? "Never connected"
+                            )
+                            if device.canRevoke {
+                                Button("Revoke", role: .destructive) { revoking = device }
+                            }
+                        }
                     }
                 }
             }
         }
         .font(.otBody)
         .formStyle(.grouped)
+        .confirmationDialog(
+            "Revoke \(revoking?.name ?? "this device")?",
+            isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
+            titleVisibility: .visible,
+            presenting: revoking
+        ) { device in
+            Button("Revoke", role: .destructive) { send(.revokeDevice(deviceId: device.id)) }
+        } message: { _ in
+            Text("It is disconnected at once and has to pair again to come back.")
+        }
+    }
+}
+
+/// Phone access: the switch that lets phones reach the daemon, with the addresses it listens on and
+/// tells phones to use. The daemon applies a change at once and saves it.
+private struct PhoneAccessSection: View {
+    let phone: PhoneAccessView
+    let send: (Intent) -> Void
+    @State private var bind = ""
+    @State private var advertise = ""
+
+    var body: some View {
+        Section("Phone access") {
+            Toggle(
+                "Let phones reach this Mac",
+                isOn: Binding(
+                    get: { phone.enabled },
+                    set: { send(.setPhoneAccess(enabled: $0)) }
+                )
+            )
+            .disabled(!phone.canChange)
+            HStack(spacing: Tokens.Space.xs + 2) {
+                Circle().fill(phone.tone.color).frame(width: 8, height: 8)
+                Text(phone.status).font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+                if phone.busy { ProgressView().controlSize(.small) }
+            }
+            if let reason = phone.changeDisabledReason, !phone.canChange {
+                Text(reason).font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            if let error = phone.error {
+                Text(error).font(.otBody).foregroundStyle(Tokens.Colors.toneDanger)
+            }
+            if let notice = phone.notice {
+                Label(notice, systemImage: "checkmark.circle")
+                    .font(.otBody).foregroundStyle(Tokens.Colors.toneSuccess)
+            }
+            Text(phone.explanation).font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+            if !phone.addresses.isEmpty {
+                LabeledContent("A pairing code points at", value: phone.addresses.joined(separator: ", "))
+            }
+            if let fingerprint = phone.fingerprint {
+                LabeledContent("Certificate") {
+                    Text(fingerprint).font(.system(.caption2, design: .monospaced))
+                        .textSelection(.enabled).multilineTextAlignment(.trailing)
+                }
+            }
+            TextField("Listen on (host:port)", text: $bind, prompt: Text("0.0.0.0:7420"))
+                .disabled(!phone.canChange)
+            TextField(
+                "Tell phones to use (comma-separated)", text: $advertise,
+                prompt: Text("192.168.1.20:7420, my-mac.tailnet.ts.net:7420")
+            )
+            .disabled(!phone.canChange)
+            Button("Save addresses") {
+                send(.setPhoneAddresses(bind: bind, advertise: advertise))
+            }
+            .disabled(!phone.canChange || (bind == phone.bind && advertise == phone.advertise))
+        }
+        .onAppear(perform: reset)
+        .onChange(of: phone.bind) { _, _ in reset() }
+        .onChange(of: phone.advertise) { _, _ in reset() }
+    }
+
+    /// Show what the daemon has saved.
+    private func reset() {
+        bind = phone.bind
+        advertise = phone.advertise
+    }
+}
+
+/// The one-time code: a QR code to scan, the same text to paste, and what the phone will connect to.
+private struct PairingCode: View {
+    let pairing: PairingView
+    let dismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.md) {
+            Text("Scan this with the OpenThrottle app on your phone, or paste the code below.")
+                .font(.otBody)
+            QRCodeView(text: pairing.payload)
+                .frame(maxWidth: .infinity)
+            Text(pairing.payload)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+                .lineLimit(3)
+                .foregroundStyle(Tokens.Colors.textMuted)
+            LabeledContent("Reach it at", value: pairing.addresses.joined(separator: ", "))
+            LabeledContent("Certificate") {
+                Text(pairing.fingerprint).font(.system(.caption2, design: .monospaced))
+                    .textSelection(.enabled).multilineTextAlignment(.trailing)
+            }
+            Text("Works once, until \(formatDate(ms: pairing.expiresAtMs)). The phone must be on this network or on Tailscale.")
+                .font(.otCaption)
+                .foregroundStyle(Tokens.Colors.textMuted)
+            HStack {
+                Button("Copy code") { copy(pairing.payload) }
+                Spacer()
+                Button("Done", action: dismiss)
+            }
+        }
+        .padding(.vertical, Tokens.Space.xs)
+    }
+
+    private func copy(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #else
+        UIPasteboard.general.string = text
+        #endif
     }
 }

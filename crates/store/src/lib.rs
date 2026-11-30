@@ -5,7 +5,9 @@
 //! `events` table, in the same transaction, and then publishes it. The broadcast is only the live
 //! wake-up; a subscriber that was away or lagged replays from the table (`events_after`).
 
+mod activity;
 mod db;
+mod devices;
 mod error;
 mod events;
 mod ledger;
@@ -60,6 +62,17 @@ impl Store {
             events,
             search_wake: Arc::new(Notify::new()),
         }
+    }
+
+    /// The latest applied migration's version, or `None` when none is applied (`ot doctor`).
+    pub async fn schema_version(&self) -> Result<Option<i64>, StoreError> {
+        // A runtime query: sqlx's own bookkeeping table is not part of the checked schema.
+        let version = sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT MAX(version) FROM _sqlx_migrations WHERE success = 1",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(version)
     }
 
     /// The pool, for crates that keep their own tables in the same file (`ot-jobs`).

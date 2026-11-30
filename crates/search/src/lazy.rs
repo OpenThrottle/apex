@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::{Embedder, use_threads};
+use crate::{EmbedError, Embedder, use_threads};
 
 /// Why there are no vectors.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -23,12 +23,54 @@ pub enum Unavailable {
     Run(String),
 }
 
+/// What the lazy wrapper needs from a model: [`Embedder`], or a fake in tests.
+pub trait Encode: std::fmt::Debug + Send + Sync + 'static {
+    fn query(&self, text: &str) -> Result<Vec<f32>, EmbedError>;
+    fn document(&self, text: &str) -> Result<Vec<f32>, EmbedError>;
+}
+
+impl Encode for Embedder {
+    fn query(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
+        Self::query(self, text)
+    }
+
+    fn document(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
+        Self::document(self, text)
+    }
+}
+
+/// Loads the model from its folder; the real one is [`Embedder::load`].
+type LoadFn = dyn Fn(&Path) -> Result<Arc<dyn Encode>, EmbedError> + Send + Sync;
+
+#[derive(Clone)]
+struct Loader(Arc<LoadFn>);
+
+impl std::fmt::Debug for Loader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Loader")
+    }
+}
+
+/// A snapshot of the model cache and the embedder, for `ot doctor`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelStatus {
+    pub dir: PathBuf,
+    /// Every file the model needs is in `dir`.
+    pub present: bool,
+    /// Total size of those files, in bytes; 0 when any is missing.
+    pub size_bytes: u64,
+    /// The embedder is in memory right now.
+    pub loaded: bool,
+    /// How long without use before it is dropped.
+    pub idle: Duration,
+}
+
 /// What the model needs, relative to its folder.
 const FILES: [&str; 2] = ["onnx/model_quantized.onnx", "tokenizer.json"];
 
 #[derive(Debug)]
 struct State {
-    embedder: Option<Arc<Embedder>>,
+    embedder: Option<Arc<dyn Encode>>,
     last_used: Instant,
     /// Whether a timer task is running that will drop the embedder.
     sweeping: bool,
@@ -39,6 +81,7 @@ struct Shared {
     dir: PathBuf,
     idle: Duration,
     threads: usize,
+    loader: Loader,
     /// Held while loading, so concurrent first callers load the model once.
     loading: tokio::sync::Mutex<()>,
     state: Mutex<State>,
@@ -61,11 +104,26 @@ impl LazyEmbedder {
     /// `threads` threads (v1's measurements: 4 is the knee).
     #[must_use]
     pub fn new(dir: &Path, idle: Duration, threads: usize) -> Self {
+        Self::with_loader(dir, idle, threads, |dir| {
+            Ok(Arc::new(Embedder::load(dir)?) as Arc<dyn Encode>)
+        })
+    }
+
+    /// [`LazyEmbedder::new`] with a custom loader, so tests can use a small fake model.
+    #[must_use]
+    pub fn with_loader(
+        dir: &Path,
+        idle: Duration,
+        threads: usize,
+        loader: impl Fn(&Path) -> Result<Arc<dyn Encode>, EmbedError> + Send + Sync + 'static,
+    ) -> Self {
+        let loader = Loader(Arc::new(loader));
         Self {
             shared: Arc::new(Shared {
                 dir: dir.to_owned(),
                 idle,
                 threads,
+                loader,
                 loading: tokio::sync::Mutex::new(()),
                 state: Mutex::new(State {
                     embedder: None,
@@ -82,6 +140,27 @@ impl LazyEmbedder {
         self.shared.state().embedder.is_some()
     }
 
+    /// The model cache and the embedder's state, without loading anything.
+    #[must_use]
+    pub fn status(&self) -> ModelStatus {
+        let sizes: Option<Vec<u64>> = FILES
+            .iter()
+            .map(|file| {
+                std::fs::metadata(self.shared.dir.join(file))
+                    .ok()
+                    .filter(std::fs::Metadata::is_file)
+                    .map(|meta| meta.len())
+            })
+            .collect();
+        ModelStatus {
+            dir: self.shared.dir.clone(),
+            present: sizes.is_some(),
+            size_bytes: sizes.map_or(0, |sizes| sizes.iter().sum()),
+            loaded: self.is_loaded(),
+            idle: self.shared.idle,
+        }
+    }
+
     /// Whether the model's files are there, without loading it.
     pub fn check(&self) -> Result<(), Unavailable> {
         if FILES
@@ -94,7 +173,7 @@ impl LazyEmbedder {
         }
     }
 
-    fn loaded(&self) -> Option<Arc<Embedder>> {
+    fn loaded(&self) -> Option<Arc<dyn Encode>> {
         let mut state = self.shared.state();
         let embedder = state.embedder.clone()?;
         state.last_used = Instant::now();
@@ -106,7 +185,7 @@ impl LazyEmbedder {
     }
 
     /// The loaded model, loading it first if need be.
-    pub async fn get(&self) -> Result<Arc<Embedder>, Unavailable> {
+    pub async fn get(&self) -> Result<Arc<dyn Encode>, Unavailable> {
         if let Some(embedder) = self.loaded() {
             return Ok(embedder);
         }
@@ -116,16 +195,16 @@ impl LazyEmbedder {
             return Ok(embedder);
         }
         let (dir, threads) = (self.shared.dir.clone(), self.shared.threads);
+        let loader = self.shared.loader.clone();
         let started = Instant::now();
         let embedder = tokio::task::spawn_blocking(move || {
             use_threads(threads);
-            Embedder::load(&dir)
+            (loader.0)(&dir)
         })
         .await
         .map_err(|err| Unavailable::Load(err.to_string()))?
         .map_err(|err| Unavailable::Load(err.to_string()))?;
         tracing::info!(took = ?started.elapsed(), "embedding model loaded");
-        let embedder = Arc::new(embedder);
         let spawn_sweeper = {
             let mut state = self.shared.state();
             state.embedder = Some(Arc::clone(&embedder));
@@ -211,5 +290,72 @@ mod tests {
         );
         assert!(!lazy.is_loaded());
         assert_eq!(lazy.check(), Err(reason));
+    }
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct Fake;
+
+    impl Encode for Fake {
+        fn query(&self, _: &str) -> Result<Vec<f32>, EmbedError> {
+            Ok(vec![1.0])
+        }
+
+        fn document(&self, _: &str) -> Result<Vec<f32>, EmbedError> {
+            Ok(vec![2.0])
+        }
+    }
+
+    /// A model folder with the two files present (their contents are never read) and a loader
+    /// that counts its loads.
+    fn fake_model(idle: Duration) -> (tempfile::TempDir, LazyEmbedder, Arc<AtomicUsize>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("onnx")).expect("mkdir");
+        std::fs::write(dir.path().join("onnx/model_quantized.onnx"), [0_u8; 10]).expect("write");
+        std::fs::write(dir.path().join("tokenizer.json"), [0_u8; 5]).expect("write");
+        let loads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&loads);
+        let lazy = LazyEmbedder::with_loader(dir.path(), idle, 1, move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(Arc::new(Fake) as Arc<dyn Encode>)
+        });
+        (dir, lazy, loads)
+    }
+
+    #[tokio::test]
+    async fn the_model_is_dropped_after_idling_and_reloaded_on_next_use() {
+        let (_dir, lazy, loads) = fake_model(Duration::from_millis(150));
+        let status = lazy.status();
+        assert!(status.present && !status.loaded);
+        assert_eq!(status.size_bytes, 15);
+        assert_eq!(status.idle, Duration::from_millis(150));
+
+        assert_eq!(lazy.query("a").await.expect("query"), vec![1.0]);
+        assert_eq!(
+            lazy.documents(vec!["b".into()]).await.expect("docs"),
+            [[2.0]]
+        );
+        assert!(lazy.is_loaded());
+        assert_eq!(loads.load(Ordering::SeqCst), 1, "loaded once, kept");
+
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(!lazy.is_loaded(), "dropped once idle");
+        assert!(!lazy.status().loaded);
+
+        assert_eq!(lazy.query("again").await.expect("query"), vec![1.0]);
+        assert!(lazy.is_loaded());
+        assert_eq!(loads.load(Ordering::SeqCst), 2, "reloaded on next use");
+    }
+
+    #[tokio::test]
+    async fn use_keeps_the_model_loaded() {
+        let (_dir, lazy, loads) = fake_model(Duration::from_millis(400));
+        for _ in 0..5 {
+            lazy.query("busy").await.expect("query");
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        assert!(lazy.is_loaded(), "calls inside the idle window keep it");
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
     }
 }

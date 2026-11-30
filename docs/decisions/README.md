@@ -11,7 +11,7 @@ Foundational decisions for apex, grilled and accepted on 2026-11-29 in OT plan `
 | [05](0005-hooks-as-ot-subcommands.md) | Hooks are subcommands of `ot` |
 | [06](0006-first-release-scope.md) | The first release's scope |
 | [07](0007-repository-and-licence.md) | The repository: `OpenThrottle/apex`, private, Apache-2.0 plus EULA |
-| [08](0008-ui-framework-decided-by-spike.md) | The UI framework is decided by a spike |
+| [08](0008-ui-framework-decided-by-spike.md) | The UI framework is decided by a spike (superseded by 22) |
 | [09](0009-typed-rpc-no-graphql.md) | No GraphQL: a typed RPC defined in the `api` crate |
 | [10](0010-phone-pairing-by-qr.md) | The phone pairs by QR code |
 | [11](0011-ci-cost-model.md) | CI: Linux on every PR, Apple targets on demand |
@@ -25,3 +25,4 @@ Foundational decisions for apex, grilled and accepted on 2026-11-29 in OT plan `
 | [19](0019-distribution.md) | Distribution: notarized DMG and TestFlight |
 | [20](0020-claude-code-only-at-cutover.md) | Only Claude Code is required at cutover |
 | [21](0021-local-logging-and-doctor.md) | Local logging and `ot doctor` |
+| [22](0022-swiftui-and-dioxus-both-kept.md) | Keep both UI frameworks: SwiftUI on Apple, Dioxus everywhere |

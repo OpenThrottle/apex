@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT o.id AS \"id!\", o.created_at AS \"created_at!\", o.plan_id AS \"plan_id!\",\n                      p.title AS \"plan_title!\", o.task_id AS \"task_id?\", o.iteration AS \"iteration?\",\n                      o.content AS \"content!\"\n               FROM plan_output o JOIN plans p ON p.id = o.plan_id\n               WHERE o.created_at >= ?1 AND o.created_at < ?2\n               ORDER BY o.created_at DESC, o.id DESC\n               LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "plan_id!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "plan_title!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "task_id?",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "iteration?",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "iteration"
+          }
+        }
+      },
+      {
+        "name": "content!",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "content"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "73a713fcf1c0823bea65a5b5987a960dedb91509a077c0ca6ada65496e3350f9"
+}

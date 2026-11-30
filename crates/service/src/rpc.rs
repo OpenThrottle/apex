@@ -1,20 +1,27 @@
 //! The API methods.
 
+use std::path::Path;
+
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
-    ArtifactKind, Checkout, JobId, MessageKind, MessageStatus, NewArtifact, NewCheckout, NewNote,
-    NewPlan, NewRepository, NewTask, Note, NoteId, NotePatch, OutputChunk, Plan, PlanId,
-    PlanMessage, PlanPatch, PlanRun, Repository, RepositoryId, ResolvedCheckout, RunId, RunSkill,
-    RunStatus, SearchResults, SearchSource, SessionId, Task, TaskId, TaskPatch, WorkArtifact,
-    WorkSession,
+    Activity, ArtifactKind, Checkout, Device, DeviceId, JobId, LastActivity, MessageKind,
+    MessageStatus, NewArtifact, NewCheckout, NewNote, NewPlan, NewRepository, NewTask, Note,
+    NoteId, NotePatch, OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun,
+    PlanTag, Repository, RepositoryId, ResolvedCheckout, RunId, RunSkill, RunStatus, SearchResults,
+    SearchSource, SessionId, Task, TaskDraft, TaskId, TaskPatch, UnixMillis, WorkArtifact,
+    WorkSession, activity_window,
 };
-use ot_api::{ApiError, OtApiServer, RpcResult};
+use ot_api::{
+    ApiError, DaemonInfo, ModelCacheInfo, OtApiServer, PairedDevice, PairedDevices, PairingInvite,
+    PhoneAccess, PhoneAccessUpdate, RpcResult,
+};
 use ot_loop::{LoopError, SearchError, StartOptions};
 use ot_store::StoreError;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::Service;
+use crate::pairing::{Refusal, new_token};
+use crate::{Caller, Service};
 
 /// How many events one replay query reads.
 const REPLAY_PAGE: i64 = 500;
@@ -69,10 +76,164 @@ fn search_error(err: SearchError) -> jsonrpsee::types::ErrorObjectOwned {
     ApiError::Internal(err.to_string()).into()
 }
 
+/// The longest device name `pairing.complete` accepts.
+const DEVICE_NAME_MAX: usize = 64;
+
+impl Service {
+    /// Refuse a call a paired phone must not make.
+    fn local_only(&self, what: &str) -> RpcResult<()> {
+        match self.caller {
+            Caller::Local => Ok(()),
+            Caller::Device(_) | Caller::Anonymous => {
+                Err(ApiError::Forbidden(format!("only a local client may {what}")).into())
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl OtApiServer for Service {
     async fn ping(&self) -> RpcResult<String> {
         Ok("pong".to_owned())
+    }
+
+    async fn system_info(&self) -> RpcResult<DaemonInfo> {
+        let schema_version = self.store.schema_version().await.map_err(store_error)?;
+        let model = self.search.model_status();
+        let data_dir = self
+            .db_path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        Ok(DaemonInfo {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            pid: std::process::id(),
+            started_at: self.started_at,
+            uptime_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            data_dir: data_dir.display().to_string(),
+            schema_version,
+            log_dir: self
+                .config
+                .log_dir
+                .as_ref()
+                .map(|dir| dir.display().to_string()),
+            model: ModelCacheInfo {
+                dir: model.dir.display().to_string(),
+                present: model.present,
+                size_bytes: model.size_bytes,
+                loaded: model.loaded,
+                idle_drop_ms: u64::try_from(model.idle.as_millis()).unwrap_or(u64::MAX),
+            },
+            phone_access: self.phone.status().await,
+            paired_devices: {
+                let endpoint = self.pairing.endpoint();
+                PairedDevices {
+                    supported: endpoint.is_some(),
+                    count: self.store.count_devices().await.map_err(store_error)?,
+                    fingerprint: endpoint.as_ref().map(|e| e.fingerprint.clone()),
+                    listen: endpoint.map(|e| e.listen),
+                }
+            },
+        })
+    }
+
+    async fn phone_access_get(&self) -> RpcResult<PhoneAccess> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        Ok(self.phone.status().await)
+    }
+
+    async fn phone_access_set(&self, update: PhoneAccessUpdate) -> RpcResult<PhoneAccess> {
+        // A phone must never open, close or re-point the door it came in by.
+        self.local_only("change phone access")?;
+        Ok(self.phone.update(self, update).await?)
+    }
+
+    async fn pairing_begin(&self) -> RpcResult<PairingInvite> {
+        self.local_only("start pairing")?;
+        self.pairing.begin().map_err(|refusal| match refusal {
+            Refusal::Unavailable => ApiError::Invalid(
+                "phone access is off: turn it on (`ot phone-access on`, or Settings) to pair phones".to_owned(),
+            )
+            .into(),
+            Refusal::Invalid | Refusal::TooManyAttempts => {
+                ApiError::Internal("could not start pairing".to_owned()).into()
+            }
+        })
+    }
+
+    async fn pairing_complete(&self, secret: String, name: String) -> RpcResult<PairedDevice> {
+        if matches!(self.caller, Caller::Device(_)) {
+            return Err(ApiError::Forbidden("this phone is already paired".to_owned()).into());
+        }
+        let name = name.trim();
+        if name.is_empty()
+            || name.chars().count() > DEVICE_NAME_MAX
+            || name.chars().any(char::is_control)
+        {
+            return invalid("a device name is 1 to 64 characters, with no control characters");
+        }
+        self.pairing
+            .complete(&secret)
+            .map_err(|refusal| match refusal {
+                Refusal::Invalid | Refusal::Unavailable => {
+                    ApiError::Invalid("the pairing code is invalid or has expired".to_owned())
+                }
+                Refusal::TooManyAttempts => ApiError::Forbidden(
+                    "too many wrong pairing codes; wait a minute and start again".to_owned(),
+                ),
+            })?;
+        let id = DeviceId::new_v7();
+        let (token, hash) = new_token(id)
+            .map_err(|err| ApiError::Internal(format!("no randomness for a token: {err}")))?;
+        let device = self
+            .store
+            .create_device(id, name, &hash)
+            .await
+            .map_err(store_error)?;
+        tracing::info!(device = %device.id, name = %device.name, "paired a device");
+        Ok(PairedDevice { device, token })
+    }
+
+    async fn device_list(&self) -> RpcResult<Vec<Device>> {
+        match self.caller {
+            Caller::Local => self.store.list_devices().await.map_err(store_error),
+            Caller::Device(me) => Ok(self
+                .store
+                .get_device(me)
+                .await
+                .map_err(store_error)?
+                .into_iter()
+                .collect()),
+            Caller::Anonymous => Err(ApiError::Forbidden("not authenticated".to_owned()).into()),
+        }
+    }
+
+    async fn device_revoke(&self, id: DeviceId) -> RpcResult<()> {
+        match self.caller {
+            Caller::Local => {}
+            Caller::Device(me) if me == id => {}
+            Caller::Device(_) | Caller::Anonymous => {
+                return Err(
+                    ApiError::Forbidden("a device may revoke only itself".to_owned()).into(),
+                );
+            }
+        }
+        if !self.store.delete_device(id).await.map_err(store_error)? {
+            return Err(ApiError::NotFound("device".to_owned()).into());
+        }
+        tracing::info!(device = %id, "revoked a device");
+        // The row is gone, so no new connection can authenticate; this closes the open ones.
+        let _ = self.revoked.send(id);
+        Ok(())
+    }
+
+    async fn system_shutdown(&self) -> RpcResult<()> {
+        self.local_only("shut the daemon down")?;
+        tracing::info!("shutdown requested over the API");
+        self.shutdown_requested.notify_one();
+        Ok(())
     }
 
     async fn plan_create(&self, plan: NewPlan) -> RpcResult<Plan> {
@@ -82,8 +243,19 @@ impl OtApiServer for Service {
         self.store.create_plan(plan).await.map_err(store_error)
     }
 
+    async fn plan_create_many(&self, plans: Vec<PlanDraft>) -> RpcResult<Vec<Plan>> {
+        if plans.iter().any(|draft| draft.plan.title.trim().is_empty()) {
+            return invalid("a plan needs a title");
+        }
+        self.store.create_plans(plans).await.map_err(store_error)
+    }
+
     async fn plan_get(&self, id: PlanId) -> RpcResult<Option<Plan>> {
         self.store.get_plan(id).await.map_err(store_error)
+    }
+
+    async fn plan_tags(&self, id: PlanId) -> RpcResult<Vec<PlanTag>> {
+        self.store.plan_tags(id).await.map_err(store_error)
     }
 
     async fn plan_list(&self) -> RpcResult<Vec<Plan>> {
@@ -94,6 +266,11 @@ impl OtApiServer for Service {
         if patch.title.as_deref().is_some_and(blank) {
             return invalid("a plan needs a title");
         }
+        if patch.author.as_deref().is_some_and(blank)
+            || patch.category.as_deref().is_some_and(blank)
+        {
+            return invalid("a plan needs an author and a category");
+        }
         self.store.update_plan(id, patch).await.map_err(store_error)
     }
 
@@ -103,6 +280,16 @@ impl OtApiServer for Service {
         }
         check_wave(task.wave)?;
         self.store.create_task(task).await.map_err(store_error)
+    }
+
+    async fn task_create_many(&self, tasks: Vec<TaskDraft>) -> RpcResult<Vec<Task>> {
+        for draft in &tasks {
+            if draft.task.title.trim().is_empty() {
+                return invalid("a task needs a title");
+            }
+            check_wave(draft.task.wave)?;
+        }
+        self.store.create_tasks(tasks).await.map_err(store_error)
     }
 
     async fn task_get(&self, id: TaskId) -> RpcResult<Option<Task>> {
@@ -162,12 +349,12 @@ impl OtApiServer for Service {
     async fn run_register(
         &self,
         plan_id: PlanId,
-        model: String,
-        branch: String,
+        model: Option<String>,
+        branch: Option<String>,
         driver: Option<String>,
     ) -> RpcResult<PlanRun> {
-        if blank(&model) || blank(&branch) {
-            return invalid("a run needs a model and a branch");
+        if model.as_deref().is_some_and(blank) || branch.as_deref().is_some_and(blank) {
+            return invalid("a run's model and branch cannot be blank");
         }
         let driver = driver.unwrap_or_else(|| "claude".to_owned());
         if blank(&driver) {
@@ -474,6 +661,48 @@ impl OtApiServer for Service {
             .await
             .map_err(loop_error)?;
         Ok(JobId::from(job.id))
+    }
+
+    async fn activity_by_date(
+        &self,
+        date: Option<String>,
+        days_back: Option<i64>,
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> RpcResult<Activity> {
+        let (start, end) = activity_window(date.as_deref(), days_back, UnixMillis::now())
+            .map_err(ApiError::Invalid)?;
+        self.store
+            .activity_between(start, end, limit, offset)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn activity_by_range(
+        &self,
+        start: UnixMillis,
+        end: UnixMillis,
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> RpcResult<Activity> {
+        if end < start {
+            return invalid("end must not be before start");
+        }
+        self.store
+            .activity_between(start, end, limit, offset)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn activity_last(
+        &self,
+        plan_id: PlanId,
+        task_id: Option<TaskId>,
+    ) -> RpcResult<Option<LastActivity>> {
+        self.store
+            .last_activity(plan_id, task_id)
+            .await
+            .map_err(store_error)
     }
 
     async fn search_query(

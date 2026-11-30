@@ -1,29 +1,39 @@
 //! Service layer that implements the api traits for the daemon.
 //!
 //! [`Service`] implements [`OtApiServer`] over the store and the loop; [`serve`] puts it on a Unix
-//! socket and a TCP port, both speaking JSON-RPC over WebSocket so subscriptions work on each.
+//! socket (mode 0600) and, when enabled, a TCP port inside pinned self-signed TLS with per-device
+//! tokens (ADR-10, ADR-15), both speaking JSON-RPC over WebSocket so subscriptions work on each.
 
 mod dispatch;
+mod pairing;
+mod phone;
 mod rpc;
 mod serve;
+mod tls;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use ot_api::OtApiServer as _;
+use ot_api::domain::DeviceId;
 use ot_jobs::KindFilter;
 use ot_jobs::{Jobs, JobsError, Worker, WorkerConfig};
 use ot_loop::{
     Drivers, FakeForge, Forge, GhForge, HarvestRunner, LedgerHarvests, PlanRunner, PlanRuns,
     RunnerConfig, SEARCH_INDEX, Search, SearchError, SearchQueue,
 };
+use ot_store::domain::UnixMillis;
 use ot_store::{EVENT_RETENTION_DAYS, Store, StoreError};
-use tokio::sync::watch;
+use tokio::sync::{Notify, broadcast, watch};
 
 use crate::dispatch::Dispatch;
+use crate::pairing::{Pairing, hashes_equal, sha256_hex, split_token};
+use crate::phone::PhoneState;
 
 pub use ot_loop::HookConfig;
-pub use serve::{Listeners, ServeError, Serving, serve};
+pub use serve::{Listeners, ServeError, Serving, TcpListen, serve};
+pub use tls::{TlsError, TlsIdentity, load_or_create as load_tls_identity};
 
 /// Where finished runs' branches go.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,6 +77,13 @@ pub struct Config {
     pub model_dir: PathBuf,
     /// How long the embedding model stays in memory without being used.
     pub embedder_idle: Duration,
+    /// Where the daemon writes its rotating logs, reported by `system.info`; `None` when it logs
+    /// to stderr only.
+    pub log_dir: Option<PathBuf>,
+    /// Where the TLS certificate and key live. Default: `tls` beside the database.
+    pub tls_dir: Option<PathBuf>,
+    /// How long a pairing secret works (ADR-10).
+    pub pairing_ttl: Duration,
 }
 
 /// `~/.openthrottle/models/nomic-ai/nomic-embed-text-v1.5`, v1's shared model cache (ADR-13).
@@ -90,8 +107,22 @@ impl Default for Config {
             forge: ForgeChoice::default(),
             model_dir: default_model_dir(),
             embedder_idle: Duration::from_secs(10 * 60),
+            log_dir: None,
+            tls_dir: None,
+            pairing_ttl: Duration::from_secs(5 * 60),
         }
     }
+}
+
+/// Who is on the other end of a connection, which decides what a method may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Caller {
+    /// A client on the Unix socket: trusted as the local user.
+    Local,
+    /// A phone that presented a valid token. It can act only as itself.
+    Device(DeviceId),
+    /// A TCP client on the pairing path, which has no token yet.
+    Anonymous,
 }
 
 /// The daemon's state. Cheap to clone.
@@ -104,6 +135,16 @@ pub struct Service {
     search: Search,
     search_queue: SearchQueue,
     config: Config,
+    db_path: PathBuf,
+    started_at: UnixMillis,
+    started: Instant,
+    /// Notified by `system.shutdown`; the daemon's main waits on it beside its signals.
+    shutdown_requested: Arc<Notify>,
+    caller: Caller,
+    pairing: Arc<Pairing>,
+    phone: Arc<PhoneState>,
+    /// Told the id of each device as it is revoked, so its open connections can close.
+    revoked: broadcast::Sender<DeviceId>,
 }
 
 impl Service {
@@ -119,6 +160,7 @@ impl Service {
         let harvests = LedgerHarvests::new(store.clone(), jobs.clone());
         let search = Search::open(store.clone(), &config.model_dir, config.embedder_idle).await?;
         let search_queue = SearchQueue::new(store.clone(), jobs.clone());
+        let config_ttl = config.pairing_ttl;
         Ok(Self {
             store,
             runs,
@@ -127,7 +169,80 @@ impl Service {
             search,
             search_queue,
             config,
+            db_path: path.to_owned(),
+            started_at: UnixMillis::now(),
+            started: Instant::now(),
+            shutdown_requested: Arc::new(Notify::new()),
+            caller: Caller::Local,
+            pairing: Arc::new(Pairing::new(config_ttl)),
+            phone: Arc::new(PhoneState::load(path.with_file_name(phone::FILE))),
+            revoked: broadcast::channel(64).0,
         })
+    }
+
+    /// The folder holding the TLS certificate and key.
+    fn tls_dir(&self) -> PathBuf {
+        self.config
+            .tls_dir
+            .clone()
+            .unwrap_or_else(|| self.db_path.with_file_name("tls"))
+    }
+
+    /// A clone that answers as `caller`.
+    fn as_caller(&self, caller: Caller) -> Self {
+        Self {
+            caller,
+            ..self.clone()
+        }
+    }
+
+    /// The methods a connection of this kind may call.
+    pub(crate) fn methods_for(
+        &self,
+        caller: Caller,
+    ) -> Result<jsonrpsee::Methods, jsonrpsee::core::RegisterMethodError> {
+        let module = self.as_caller(caller).into_rpc();
+        Ok(match caller {
+            Caller::Anonymous => serve::pairing_only(module),
+            Caller::Local | Caller::Device(_) => module.into(),
+        })
+    }
+
+    /// A feed of revoked device ids, from now on.
+    pub(crate) fn revocations(&self) -> broadcast::Receiver<DeviceId> {
+        self.revoked.subscribe()
+    }
+
+    /// Whether `device` is still paired.
+    pub(crate) async fn device_is_paired(&self, device: DeviceId) -> Result<bool, StoreError> {
+        Ok(self.store.get_device(device).await?.is_some())
+    }
+
+    /// Check a bearer token: `Ok(device)` only if it is that device's current token. Every
+    /// failure looks the same to the caller (`Err(())`), and the hash comparison runs in constant
+    /// time even when the device is unknown.
+    pub(crate) async fn authenticate(&self, token: Option<&str>) -> Result<DeviceId, ()> {
+        let (id, secret) = token.and_then(split_token).ok_or(())?;
+        let stored = self.store.device_token_hash(id).await.map_err(|err| {
+            tracing::error!(%err, "could not look up a device token");
+        })?;
+        let presented = sha256_hex(secret);
+        let known = stored.is_some();
+        let stored = stored.unwrap_or_else(|| "0".repeat(64));
+        if hashes_equal(&stored, &presented) && known {
+            if let Err(err) = self.store.touch_device(id).await {
+                tracing::warn!(%err, "could not record a device's last-seen time");
+            }
+            Ok(id)
+        } else {
+            Err(())
+        }
+    }
+
+    /// Notified when a client calls `system.shutdown`. A request made before anyone waits is kept.
+    #[must_use]
+    pub fn shutdown_requested(&self) -> Arc<Notify> {
+        Arc::clone(&self.shutdown_requested)
     }
 
     /// Settle `STALE` the open runs nothing will finish: see [`Store::sweep_stale_runs`]. Returns

@@ -95,7 +95,7 @@ async fn settling_records_the_commit_and_pull_request_once() -> anyhow::Result<(
     let (plan, tasks) = plan_with_tasks(&client, 1).await?;
 
     let run = client
-        .run_register(plan.id, "m".to_owned(), "b".to_owned(), None)
+        .run_register(plan.id, Some("m".to_owned()), Some("b".to_owned()), None)
         .await?;
     client
         .run_set_checkout(run.id, work.path().to_string_lossy().into_owned())
@@ -190,7 +190,7 @@ async fn the_harvest_reads_footers_links_squashes_and_runs_at_startup() -> anyho
 
     // A settled run that opened PR 9, then the squash commit GitHub would land for it.
     let run = client
-        .run_register(plan.id, "m".to_owned(), "b".to_owned(), None)
+        .run_register(plan.id, Some("m".to_owned()), Some("b".to_owned()), None)
         .await?;
     client
         .run_set_checkout(run.id, work.path().to_string_lossy().into_owned())

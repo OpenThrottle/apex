@@ -18,7 +18,7 @@ pub use crate::memory::Demo;
 
 use crate::app::{App, AppConfig, AppView, ConnectionEvent, Event, Intent};
 use crate::cache;
-use crate::client::{AppClient, Connector, UnixConnector};
+use crate::client::{AppClient, Connector, RemoteConnector, UnixConnector};
 use crate::effect::Effect;
 use crate::effects::{self, Out};
 use crate::memory::MemoryDaemon;
@@ -33,13 +33,41 @@ pub trait ViewSink: Send + Sync + 'static {
 }
 
 /// Where the app's data comes from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Source {
     /// A real `otd`, over its Unix socket.
     Daemon { socket: PathBuf },
+    /// A real `otd` over TCP+TLS, as a paired phone (ADR-10, ADR-15): pinned to the daemon's
+    /// certificate and authenticated with the device token. It cannot pair other phones.
+    Remote {
+        /// `host:port`, tried in order.
+        addresses: Vec<String>,
+        fingerprint: String,
+        token: String,
+    },
     /// An in-memory daemon with realistic data for every screen and a simulated run: no daemon
     /// needed. For demos, UI work and the log-streaming benchmark.
     Demo(Demo),
+}
+
+// Not derived: the phone's token must never reach a log.
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Daemon { socket } => f.debug_struct("Daemon").field("socket", socket).finish(),
+            Self::Remote {
+                addresses,
+                fingerprint,
+                ..
+            } => f
+                .debug_struct("Remote")
+                .field("addresses", addresses)
+                .field("fingerprint", fingerprint)
+                .field("token", &"<redacted>")
+                .finish(),
+            Self::Demo(demo) => f.debug_tuple("Demo").field(demo).finish(),
+        }
+    }
 }
 
 /// How the driver behaves around the app.
@@ -104,6 +132,26 @@ pub fn spawn(source: Source, options: Options, sink: Arc<dyn ViewSink>) -> Contr
                 ..AppConfig::default()
             };
             spawn_with(UnixConnector { socket }, config, options, sink, None)
+        }
+        Source::Remote {
+            addresses,
+            fingerprint,
+            token,
+        } => {
+            let config = AppConfig {
+                socket_label: addresses.first().cloned().unwrap_or_default(),
+                cache_label,
+                pairing_unavailable: Some(
+                    "Pair phones from the desktop app: a phone cannot pair other phones".to_owned(),
+                ),
+                ..AppConfig::default()
+            };
+            let connector = RemoteConnector {
+                addresses,
+                fingerprint,
+                token,
+            };
+            spawn_with(connector, config, options, sink, None)
         }
         Source::Demo(demo) => {
             let daemon = MemoryDaemon::new(demo.clone());

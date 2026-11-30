@@ -1,0 +1,730 @@
+//! The importer against a real migrated SQLite file and a synthetic v1 snapshot, so no Postgres is
+//! needed. `a_live_import_matches_v1` is the exception: it reads the developer's v1 database and
+//! is ignored unless asked for (`cargo nextest run -p ot-import --run-ignored all`).
+
+use ot_import::v1::{self, Snapshot};
+use ot_import::{Summary, import};
+use ot_search::{DIMS, Index};
+use ot_store::Store;
+use ot_store::domain::SearchSource;
+use sqlx::Row;
+
+type Result = anyhow::Result<()>;
+
+fn id(n: u32) -> String {
+    format!("00000000-0000-4000-8000-{n:012}")
+}
+
+fn unit(axis: usize) -> Vec<f32> {
+    let mut vector = vec![0.0; DIMS];
+    vector[axis] = 1.0;
+    vector
+}
+
+fn plan(n: u32, title: &str) -> v1::Plan {
+    v1::Plan {
+        id: id(n),
+        title: title.to_owned(),
+        description: Some("the description".to_owned()),
+        status: "IN_PROGRESS".to_owned(),
+        author: "matt".to_owned(),
+        category: "feature".to_owned(),
+        summary: None,
+        assignee: None,
+        repository_id: Some(id(900)),
+        run_config: Some(r#"{"a":1}"#.to_owned()),
+        job_run_hooks: Some("{}".to_owned()),
+        created_at: 1_000,
+        updated_at: 2_000,
+        completed_at: None,
+        deleted: false,
+    }
+}
+
+fn plan_tag(plan: u32, tag: &str, dimension: &str, source: &str) -> v1::PlanTag {
+    v1::PlanTag {
+        plan_id: id(plan),
+        tag: tag.to_owned(),
+        dimension: dimension.to_owned(),
+        source: source.to_owned(),
+        created_at: 3_000,
+    }
+}
+
+fn task(n: u32, plan: u32, title: &str, parent: Option<u32>) -> v1::Task {
+    v1::Task {
+        id: id(n),
+        plan_id: id(plan),
+        title: title.to_owned(),
+        description: None,
+        category: None,
+        status: "SCHEDULED".to_owned(),
+        summary: Some("a summary".to_owned()),
+        assignee: None,
+        requirements: r#"["one"]"#.to_owned(),
+        wave: Some(0),
+        parent_task_id: parent.map(id),
+        skill_slug: None,
+        sort_order: i64::from(n),
+        created_at: 1_000,
+        updated_at: 2_000,
+        completed_at: None,
+        deleted: false,
+    }
+}
+
+fn artifact(
+    n: u32,
+    session: u32,
+    kind: &str,
+    lifecycle: &str,
+    payload: &str,
+    at: i64,
+) -> v1::Artifact {
+    v1::Artifact {
+        id: id(n),
+        session_id: id(session),
+        kind: kind.to_owned(),
+        lifecycle: Some(lifecycle.to_owned()),
+        payload: payload.to_owned(),
+        produced_at: at,
+    }
+}
+
+fn subject(n: u32, session: u32, plan: u32, task: Option<u32>) -> v1::Subject {
+    v1::Subject {
+        id: id(n),
+        session_id: id(session),
+        plan_id: id(plan),
+        task_id: task.map(id),
+        attached_at: i64::from(n),
+    }
+}
+
+/// Two plans (one soft-deleted), three tasks, a run, sessions, output, a ledger, a note, vectors.
+fn snapshot() -> Snapshot {
+    let mut deleted = plan(2, "gone");
+    deleted.deleted = true;
+    Snapshot {
+        repositories: vec![v1::Repository {
+            id: id(900),
+            name: "Acme/Widgets".to_owned(),
+            remote_url: Some("https://github.com/Acme/Widgets".to_owned()),
+            default_branch: Some("main".to_owned()),
+            created_at: 1,
+            updated_at: 2,
+            deleted: false,
+        }],
+        checkouts: vec![v1::Checkout {
+            id: id(910),
+            repository_id: id(900),
+            kind: "primary".to_owned(),
+            path: "/work/widgets".to_owned(),
+            display_name: "widgets".to_owned(),
+            foreign_skill_injection: true,
+            created_at: 1,
+            updated_at: 2,
+            deleted: false,
+        }],
+        plans: vec![plan(1, "Ship the widget"), deleted],
+        plan_tags: vec![
+            plan_tag(1, "follow-up", "domain", "agent"),
+            plan_tag(1, "review", "phase", "human"),
+            // Its plan is soft-deleted, so it is not imported.
+            plan_tag(2, "follow-up", "domain", "agent"),
+            // Not a slug v2 (or v1's own constraint) accepts.
+            plan_tag(1, "Not A Slug", "domain", "agent"),
+        ],
+        tasks: vec![
+            // The child comes first: the parent link must not depend on order.
+            task(11, 1, "Child", Some(10)),
+            task(10, 1, "Parent", None),
+            task(12, 2, "Orphan of a deleted plan", None),
+        ],
+        runs: vec![
+            v1::Run {
+                id: id(20),
+                plan_id: id(1),
+                driver: "claude".to_owned(),
+                status: "IN_PROGRESS".to_owned(),
+                model: None,
+                branch: Some("feat/x".to_owned()),
+                checkout_id: Some(id(910)),
+                cancel_requested_at: None,
+                last_heartbeat_at: Some(1_500),
+                settled_reason: None,
+                created_at: 1_100,
+                updated_at: 1_600,
+            },
+            v1::Run {
+                id: id(21),
+                plan_id: id(1),
+                driver: "claude".to_owned(),
+                status: "COMPLETED".to_owned(),
+                model: Some("opus".to_owned()),
+                branch: None,
+                checkout_id: None,
+                cancel_requested_at: None,
+                last_heartbeat_at: None,
+                settled_reason: None,
+                created_at: 1_100,
+                updated_at: 1_900,
+            },
+        ],
+        sessions: vec![
+            v1::Session {
+                id: id(30),
+                plan_run_id: Some(id(21)),
+                model: Some("opus".to_owned()),
+                started_at: 1_000,
+                ended_at: None,
+            },
+            v1::Session {
+                id: id(31),
+                plan_run_id: None,
+                model: None,
+                started_at: 1_100,
+                ended_at: Some(1_200),
+            },
+        ],
+        subjects: vec![
+            subject(40, 30, 1, Some(10)),
+            subject(41, 30, 1, Some(11)),
+            subject(42, 31, 1, None),
+        ],
+        artifacts: vec![
+            artifact(
+                50,
+                30,
+                "git_commit",
+                "landed",
+                r#"{"repo":"acme/widgets","sha":"a1","landedSha":"b2"}"#,
+                10,
+            ),
+            artifact(
+                51,
+                31,
+                "git_commit",
+                "landed",
+                r#"{"repo":"Acme/Widgets","sha":"b2"}"#,
+                20,
+            ),
+            artifact(
+                52,
+                30,
+                "git_commit",
+                "created",
+                r#"{"repo":"Acme/Widgets","sha":"c3"}"#,
+                30,
+            ),
+            artifact(
+                53,
+                30,
+                "pull_request",
+                "merged",
+                r#"{"repo":"Acme/Widgets","number":7}"#,
+                40,
+            ),
+            artifact(54, 30, "status_change", "none", r#"{"to":"COMPLETED"}"#, 50),
+        ],
+        output: vec![
+            v1::Output {
+                id: id(60),
+                plan_id: id(1),
+                task_id: Some(id(10)),
+                iteration: Some(1),
+                content: "first".to_owned(),
+                created_at: 1_000,
+            },
+            v1::Output {
+                id: id(61),
+                plan_id: id(1),
+                task_id: None,
+                iteration: None,
+                content: "second".to_owned(),
+                created_at: 1_001,
+            },
+        ],
+        notes: vec![v1::Note {
+            id: id(70),
+            content: "remember the milk".to_owned(),
+            author: Some("matt".to_owned()),
+            created_at: 5,
+            updated_at: 6,
+            deleted: false,
+        }],
+        messages: vec![v1::Message {
+            id: id(80),
+            plan_id: id(1),
+            kind: "STEER".to_owned(),
+            body: "go left".to_owned(),
+            status: "DELIVERED".to_owned(),
+            plan_run_id: Some(id(21)),
+            delivered_to_task_id: None,
+            delivered_at: None,
+            created_at: 7,
+            updated_at: 8,
+        }],
+        plan_embeddings: vec![v1::Embedding {
+            entity_id: id(1),
+            content: "Ship the widget".to_owned(),
+            model: Some("nomic-embed-text-v1.5".to_owned()),
+            vector: Some(unit(0)),
+        }],
+        task_embeddings: vec![
+            v1::Embedding {
+                entity_id: id(10),
+                content: "Parent".to_owned(),
+                model: Some("nomic-embed-text-v1.5".to_owned()),
+                vector: Some(unit(1)),
+            },
+            v1::Embedding {
+                entity_id: id(11),
+                content: "Child".to_owned(),
+                model: Some("some-other-model".to_owned()),
+                vector: Some(unit(2)),
+            },
+            v1::Embedding {
+                entity_id: id(12),
+                content: "Orphan".to_owned(),
+                model: Some("nomic-embed-text-v1.5".to_owned()),
+                vector: Some(unit(3)),
+            },
+        ],
+    }
+}
+
+async fn open() -> anyhow::Result<(tempfile::TempDir, Store)> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(&dir.path().join("apex.db")).await?;
+    Ok((dir, store))
+}
+
+async fn count(store: &Store, table: &str) -> anyhow::Result<i64> {
+    let sql = match table {
+        "plans" => "SELECT count(*) FROM plans",
+        "tasks" => "SELECT count(*) FROM tasks",
+        "plan_runs" => "SELECT count(*) FROM plan_runs",
+        "work_sessions" => "SELECT count(*) FROM work_sessions",
+        "plan_output" => "SELECT count(*) FROM plan_output",
+        "work_artifacts" => "SELECT count(*) FROM work_artifacts",
+        "work_artifact_subjects" => "SELECT count(*) FROM work_artifact_subjects",
+        "notes" => "SELECT count(*) FROM notes",
+        "plan_messages" => "SELECT count(*) FROM plan_messages",
+        "plan_tags" => "SELECT count(*) FROM plan_tags",
+        "repositories" => "SELECT count(*) FROM repositories",
+        "repository_checkouts" => "SELECT count(*) FROM repository_checkouts",
+        other => anyhow::bail!("unlisted table {other}"),
+    };
+    Ok(sqlx::query_scalar(sql).fetch_one(store.pool()).await?)
+}
+
+const TABLES: &[&str] = &[
+    "plans",
+    "tasks",
+    "plan_runs",
+    "work_sessions",
+    "plan_output",
+    "work_artifacts",
+    "work_artifact_subjects",
+    "notes",
+    "plan_messages",
+    "plan_tags",
+    "repositories",
+    "repository_checkouts",
+];
+
+async fn counts(store: &Store) -> anyhow::Result<Vec<i64>> {
+    let mut all = Vec::new();
+    for table in TABLES {
+        all.push(count(store, table).await?);
+    }
+    Ok(all)
+}
+
+fn assert_accounted(summary: &Summary) {
+    for table in &summary.tables {
+        assert_eq!(
+            table.v1,
+            table.imported + table.merged + table.skipped_total(),
+            "{table:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_v1_snapshot_lands_with_v1_ids_and_every_row_accounted_for() -> Result {
+    let (_dir, store) = open().await?;
+    let summary = import(&store, &snapshot()).await?;
+    assert_accounted(&summary);
+    println!("{summary}");
+
+    // Ids are v1's.
+    let status: String = sqlx::query_scalar("SELECT status FROM plans WHERE id = ?1")
+        .bind(id(1))
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(status, "IN_PROGRESS");
+    let task = sqlx::query("SELECT status, parent_task_id, wave FROM tasks WHERE id = ?1")
+        .bind(id(11))
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(
+        task.try_get::<String, _>("status")?,
+        "PENDING",
+        "SCHEDULED maps to PENDING"
+    );
+    assert_eq!(
+        task.try_get::<Option<String>, _>("parent_task_id")?,
+        Some(id(10))
+    );
+    assert_eq!(
+        task.try_get::<Option<i64>, _>("wave")?,
+        None,
+        "wave 0 is unassigned"
+    );
+
+    // The soft-deleted plan and its task were left out, and said so.
+    assert_eq!(count(&store, "plans").await?, 1);
+    assert_eq!(count(&store, "tasks").await?, 2);
+    assert_eq!(summary.table("tasks").map(|t| t.skipped_total()), Some(1));
+
+    // A run v1 still has open is not adopted as live work.
+    let run = sqlx::query(
+        "SELECT status, checkout, checkout_id, settled_at FROM plan_runs WHERE id = ?1",
+    )
+    .bind(id(20))
+    .fetch_one(store.pool())
+    .await?;
+    assert_eq!(run.try_get::<String, _>("status")?, "STALE");
+    assert_eq!(
+        run.try_get::<Option<String>, _>("checkout")?.as_deref(),
+        Some("/work/widgets")
+    );
+    assert_eq!(
+        run.try_get::<Option<String>, _>("checkout_id")?,
+        Some(id(910))
+    );
+    assert_eq!(run.try_get::<Option<i64>, _>("settled_at")?, Some(1_600));
+
+    // One session, two tasks: two rows, the first under the session's id, both closed.
+    assert_eq!(count(&store, "work_sessions").await?, 2);
+    let open: i64 = sqlx::query_scalar("SELECT count(*) FROM work_sessions WHERE ended_at IS NULL")
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(open, 0);
+    assert_eq!(
+        summary.table("work_sessions").map(|t| t.skipped_total()),
+        Some(1),
+        "plan-level only"
+    );
+
+    // The two sessions that recorded the same landed commit became one artifact with both
+    // subjects; the work commit and the status change were not carried over.
+    assert_eq!(count(&store, "work_artifacts").await?, 2);
+    let commit =
+        sqlx::query("SELECT id, sha, run_id FROM work_artifacts WHERE kind = 'git_commit'")
+            .fetch_one(store.pool())
+            .await?;
+    assert_eq!(commit.try_get::<String, _>("id")?, id(50));
+    assert_eq!(
+        commit.try_get::<Option<String>, _>("sha")?.as_deref(),
+        Some("b2")
+    );
+    assert_eq!(commit.try_get::<Option<String>, _>("run_id")?, Some(id(21)));
+    assert_eq!(summary.table("work_artifacts").map(|t| t.merged), Some(1));
+
+    assert_eq!(count(&store, "plan_output").await?, 2);
+    assert_eq!(count(&store, "notes").await?, 1);
+    assert_eq!(count(&store, "plan_messages").await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_tags_keep_v1s_shape_and_v1_wins_only_for_imported_plans() -> Result {
+    let (_dir, store) = open().await?;
+    let summary = import(&store, &snapshot()).await?;
+    let tags = summary.table("plan_tags").expect("a plan_tags row");
+    assert_eq!((tags.v1, tags.imported, tags.skipped_total()), (4, 2, 2));
+    assert_eq!(tags.skipped.get("its plan was not imported"), Some(&1));
+    assert_accounted(&summary);
+
+    let plan: ot_store::domain::PlanId = id(1).parse()?;
+    let stored = store.plan_tags(plan).await?;
+    let shape: Vec<_> = stored
+        .iter()
+        .map(|t| (t.tag.as_str(), t.dimension.as_str(), t.source.as_str()))
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            ("follow-up", "domain", "agent"),
+            ("review", "phase", "human")
+        ]
+    );
+
+    // A v2-created plan with a tag, and an extra tag on the imported plan.
+    let mine = store
+        .create_plan(ot_store::domain::NewPlan {
+            title: "mine".to_owned(),
+            author: "me".to_owned(),
+            category: "feature".to_owned(),
+            tags: vec![ot_store::domain::NewPlanTag::new("follow-up")],
+            ..Default::default()
+        })
+        .await?;
+    sqlx::query(
+        "INSERT INTO plan_tags (plan_id, tag, dimension, source, created_at)
+         VALUES (?1, 'added-in-v2', 'domain', 'human', 1)",
+    )
+    .bind(id(1))
+    .execute(store.pool())
+    .await?;
+
+    // v1 drops `review` and changes `follow-up`'s source: the imported plan ends up with v1's tags.
+    let mut changed = snapshot();
+    changed.plan_tags.remove(1);
+    changed.plan_tags[0].source = "human".to_owned();
+    let summary = import(&store, &changed).await?;
+    assert_accounted(&summary);
+    let shape: Vec<_> = store
+        .plan_tags(plan)
+        .await?
+        .into_iter()
+        .map(|t| (t.tag, t.source.as_str().to_owned()))
+        .collect();
+    assert_eq!(shape, vec![("follow-up".to_owned(), "human".to_owned())]);
+    // The v2-created plan is untouched.
+    assert_eq!(store.plan_tags(mine.id).await?.len(), 1);
+    assert_eq!(count(&store, "plan_tags").await?, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stored_vectors_are_indexed_not_recomputed_and_the_dirty_marks_cleared() -> Result {
+    let (_dir, store) = open().await?;
+    import(&store, &snapshot()).await?;
+    let index = Index::open(store.pool().clone()).await?;
+
+    let plan = index.get(SearchSource::Plan, &id(1)).await?;
+    assert!(plan.is_some_and(|indexed| indexed.embedded));
+    let parent = index.get(SearchSource::Task, &id(10)).await?;
+    assert!(parent.is_some_and(|indexed| indexed.embedded));
+    // A vector from another model is not trusted, and an entity that was not imported is absent.
+    assert!(
+        !index
+            .get(SearchSource::Task, &id(11))
+            .await?
+            .is_some_and(|i| i.embedded)
+    );
+    assert!(index.get(SearchSource::Task, &id(12)).await?.is_none());
+
+    // The imported vector answers a query vector that points the same way.
+    let hits = index.search("zzz", Some(&unit(1)), &[], 3).await?;
+    assert_eq!(hits.first().map(|hit| hit.id.clone()), Some(id(10)));
+    assert!(hits[0].similarity.is_some_and(|s| s > 0.999));
+
+    // What was embedded is no longer queued for the daemon to embed; the rest still is.
+    let still: Vec<(SearchSource, String)> = store
+        .search_dirty_batch(100)
+        .await?
+        .into_iter()
+        .map(|d| (d.source, d.id))
+        .collect();
+    assert!(!still.contains(&(SearchSource::Plan, id(1))));
+    assert!(!still.contains(&(SearchSource::Task, id(10))));
+    assert!(
+        still.contains(&(SearchSource::Task, id(11))),
+        "no usable vector: left for the daemon"
+    );
+    assert!(
+        still.contains(&(SearchSource::Note, id(70))),
+        "v1 never embedded notes"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn importing_twice_changes_nothing_and_adds_no_duplicates() -> Result {
+    let (_dir, store) = open().await?;
+    let first = import(&store, &snapshot()).await?;
+    let after_first = counts(&store).await?;
+    let second = import(&store, &snapshot()).await?;
+    assert_eq!(counts(&store).await?, after_first);
+    assert_eq!(first, second);
+    assert_accounted(&second);
+
+    let index = Index::open(store.pool().clone()).await?;
+    assert_eq!(
+        index.count().await?,
+        2,
+        "the plan and the parent; the child has no usable vector"
+    );
+    // The unchanged re-run did not queue the embedded entities for the daemon again.
+    let dirty: Vec<String> = store
+        .search_dirty_batch(100)
+        .await?
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert!(!dirty.contains(&id(1)) && !dirty.contains(&id(10)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn v1_wins_for_imported_rows_and_v2_rows_are_never_touched() -> Result {
+    let (_dir, store) = open().await?;
+    import(&store, &snapshot()).await?;
+
+    // A user edits an imported plan in v2, and creates rows of their own.
+    let mine = "01900000-0000-7000-8000-000000000001";
+    for statement in [
+        format!(
+            "UPDATE plans SET title = 'edited in v2' WHERE id = '{}'",
+            id(1)
+        ),
+        format!(
+            "UPDATE notes SET content = 'edited in v2' WHERE id = '{}'",
+            id(70)
+        ),
+        format!(
+            "INSERT INTO plans (id, title, author, category, created_at, updated_at) VALUES ('{mine}', 'mine', 'me', 'feature', 1, 1)"
+        ),
+        format!(
+            "INSERT INTO tasks (id, plan_id, title, sort_order, created_at, updated_at) VALUES ('{mine}', '{}', 'my task under a v1 plan', 99, 1, 1)",
+            id(1)
+        ),
+        format!(
+            "INSERT INTO plan_output (plan_id, content, created_at) VALUES ('{}', 'v2 narration', 5)",
+            id(1)
+        ),
+        format!(
+            "INSERT INTO notes (id, content, created_at, updated_at) VALUES ('{mine}', 'my note', 1, 1)"
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(store.pool())
+            .await?;
+    }
+    let mut changed = snapshot();
+    changed.plans[0].title = "Ship the widget, renamed in v1".to_owned();
+    let fingerprint = "SELECT title || '|' || author || '|' || category || '|' || status || '|' || created_at || '|' || updated_at FROM plans WHERE id = ?1";
+    let before_mine: String = sqlx::query_scalar(fingerprint)
+        .bind(mine)
+        .fetch_one(store.pool())
+        .await?;
+    let summary = import(&store, &changed).await?;
+
+    let title: String = sqlx::query_scalar("SELECT title FROM plans WHERE id = ?1")
+        .bind(id(1))
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(title, "Ship the widget, renamed in v1", "v1 wins");
+    let note: String = sqlx::query_scalar("SELECT content FROM notes WHERE id = ?1")
+        .bind(id(70))
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(note, "remember the milk", "v1 wins");
+
+    // Everything v2 made is exactly as it was.
+    let after_mine: String = sqlx::query_scalar(fingerprint)
+        .bind(mine)
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(before_mine, after_mine);
+    assert_eq!(count(&store, "plans").await?, 2);
+    assert_eq!(count(&store, "tasks").await?, 3);
+    let own_output: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM plan_output WHERE v1_id IS NULL AND content = 'v2 narration'",
+    )
+    .fetch_one(store.pool())
+    .await?;
+    assert_eq!(own_output, 1);
+    assert_eq!(count(&store, "plan_output").await?, 3);
+    let own_note: String = sqlx::query_scalar("SELECT content FROM notes WHERE id = ?1")
+        .bind(mine)
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(own_note, "my note");
+
+    assert_accounted(&summary);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_remote_v2_already_registered_keeps_its_row_and_v1_follows_it() -> Result {
+    let (_dir, store) = open().await?;
+    let mine = "01900000-0000-7000-8000-000000000002";
+    sqlx::query("INSERT INTO repositories (id, name, remote_url, created_at, updated_at) VALUES (?1, 'hand registered', 'https://github.com/Acme/Widgets', 1, 1)")
+        .bind(mine)
+        .execute(store.pool())
+        .await?;
+    // v2 also recorded the landed commit itself, under its own id.
+    sqlx::query("INSERT INTO work_artifacts (id, kind, repository_id, external_key, sha, created_at) VALUES (?1, 'git_commit', ?1, 'b2', 'b2', 1)")
+        .bind(mine)
+        .execute(store.pool())
+        .await?;
+    let summary = import(&store, &snapshot()).await?;
+    assert_eq!(count(&store, "repositories").await?, 1);
+    let name: String = sqlx::query_scalar("SELECT name FROM repositories")
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(name, "hand registered");
+    // v1's checkout and ledger rows attach to the v2 repository.
+    let owner: String = sqlx::query_scalar("SELECT repository_id FROM repository_checkouts")
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(owner, mine);
+    let artifact_owner: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT repository_id FROM work_artifacts")
+            .fetch_all(store.pool())
+            .await?;
+    assert_eq!(artifact_owner, [mine]);
+    // The commit v2 recorded is kept; v1's two records of it were skipped, not merged into it.
+    let commits: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM work_artifacts WHERE kind = 'git_commit'")
+            .fetch_all(store.pool())
+            .await?;
+    assert_eq!(commits, [mine]);
+    let table = summary
+        .table("work_artifacts")
+        .ok_or_else(|| anyhow::anyhow!("no table"))?;
+    assert_eq!(
+        table.skipped.get("already recorded in v2 (v2 row kept)"),
+        Some(&2),
+        "{table:?}"
+    );
+    assert_accounted(&summary);
+    Ok(())
+}
+
+/// Counts the real v1 database and the importer's result for it. Needs v1's Postgres.
+#[tokio::test]
+#[ignore = "reads the developer's v1 Postgres on localhost:6010"]
+async fn a_live_import_matches_v1() -> Result {
+    let repo =
+        std::path::PathBuf::from(std::env::var("HOME")?).join("Development/openthrottle/monorepo");
+    let pool = v1::connect_read_only(v1::options_from_repo(&repo)?).await?;
+    let snapshot = v1::read(&pool).await?;
+    let live_plans: i64 = sqlx::query_scalar("SELECT count(*) FROM plans WHERE deleted_at IS NULL")
+        .fetch_one(&pool)
+        .await?;
+    let (_dir, store) = open().await?;
+    let first = import(&store, &snapshot).await?;
+    let after_first = counts(&store).await?;
+    import(&store, &snapshot).await?;
+    assert_eq!(
+        counts(&store).await?,
+        after_first,
+        "a second run adds nothing"
+    );
+    assert_eq!(count(&store, "plans").await?, live_plans);
+    let live_tags: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM plan_tags t JOIN plans p ON p.id = t.plan_id WHERE p.deleted_at IS NULL",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count(&store, "plan_tags").await?, live_tags);
+    assert_accounted(&first);
+    Ok(())
+}

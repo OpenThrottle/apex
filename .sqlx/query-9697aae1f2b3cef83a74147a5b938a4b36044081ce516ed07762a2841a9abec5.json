@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT created_at AS \"created_at!\", content AS \"content!\", iteration,\n                      task_id AS \"task_id?\"\n               FROM plan_output\n               WHERE plan_id = ?1 AND (?2 IS NULL OR task_id = ?2)\n               ORDER BY created_at DESC, id DESC\n               LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "created_at!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "content!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "content"
+          }
+        }
+      },
+      {
+        "name": "iteration",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "iteration"
+          }
+        }
+      },
+      {
+        "name": "task_id?",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_output",
+            "name": "task_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "9697aae1f2b3cef83a74147a5b938a4b36044081ce516ed07762a2841a9abec5"
+}

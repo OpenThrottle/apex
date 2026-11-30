@@ -11,7 +11,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+http.workspace = true
 jsonrpsee = { workspace = true, features = ["async-client", "client-ws-transport-no-tls"] }
 ot-api.workspace = true
+rustls.workspace = true
+sha2.workspace = true
+subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true

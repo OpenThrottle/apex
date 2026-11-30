@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::Parser;
-use ot_service::{Config, ForgeChoice, HookConfig, Listeners, Service};
+use ot_service::{Config, ForgeChoice, HookConfig, Listeners, Service, TcpListen};
 use tokio::sync::watch;
 
 /// The OpenThrottle daemon.
@@ -20,9 +20,25 @@ struct Args {
     /// The Unix socket for local clients. Default: next to the database, `otd.sock`.
     #[arg(long, env = "OTD_SOCKET")]
     socket: Option<PathBuf>,
-    /// Also serve on this TCP address, e.g. `127.0.0.1:7420`. Off by default.
+    /// Also serve phones on this TCP address, e.g. `0.0.0.0:7420`, inside TLS with a self-signed
+    /// certificate and per-device tokens (ADR-10, ADR-15). Bind a private-network address (a LAN
+    /// or Tailscale IP) or `0.0.0.0`; never expose it to the internet. Without it, the "Phone
+    /// access" setting saved in `phone-access.json` beside the database decides (off until turned
+    /// on in Settings or with `ot phone-access on`); with it, this flag (and `OTD_TCP`, and
+    /// `--advertise`) wins for the run and the saved setting cannot be changed until restart.
     #[arg(long, env = "OTD_TCP")]
     tcp: Option<SocketAddr>,
+    /// The `host:port` a phone should use to reach `--tcp`, put in the pairing QR code; repeat for
+    /// several (say a LAN address and a Tailscale one). Default: the bind address, or this
+    /// machine's LAN address when binding `0.0.0.0`.
+    #[arg(long, env = "OTD_ADVERTISE", value_delimiter = ',')]
+    advertise: Vec<String>,
+    /// Where the TLS certificate and key live. Default: `tls` next to the database.
+    #[arg(long, env = "OTD_TLS_DIR")]
+    tls_dir: Option<PathBuf>,
+    /// How long a pairing code works, in milliseconds.
+    #[arg(long, default_value_t = 5 * 60 * 1_000)]
+    pairing_ttl_ms: u64,
     /// Job lease length, in milliseconds: how soon a run a crash interrupted is resumed.
     #[arg(long, default_value_t = 30_000)]
     lease_ms: u64,
@@ -50,6 +66,13 @@ struct Args {
     /// in milliseconds. It loads again on the next use.
     #[arg(long, default_value_t = 10 * 60 * 1_000)]
     embedder_idle_ms: u64,
+    /// Where the rotating logs go. Default: `logs` next to the database, i.e.
+    /// `~/.openthrottle/apex/logs` (ADR-21). Logs always also go to stderr.
+    #[arg(long, env = "OTD_LOG_DIR")]
+    log_dir: Option<PathBuf>,
+    /// How many daily log files to keep.
+    #[arg(long, default_value_t = 7)]
+    log_files: usize,
     /// Where finished runs open their pull requests: `gh` (GitHub) or `fake` (nowhere; for tests
     /// and local checks).
     #[arg(long, default_value = "gh", value_parser = ["gh", "fake"])]
@@ -73,13 +96,23 @@ fn default_dir() -> anyhow::Result<PathBuf> {
     Ok(PathBuf::from(home).join(".openthrottle/apex"))
 }
 
+/// Make `dir` and its parents, owner-only from the start, if they do not exist.
+fn create_private_dir(dir: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .with_context(|| format!("creating {}", dir.display()))
+}
+
 /// Take an exclusive lock on `otd.lock` beside the database, or fail naming the folder.
 fn lock_data_dir(db: &Path) -> anyhow::Result<File> {
     let dir = db
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    create_private_dir(dir)?;
     let path = dir.join("otd.lock");
     let file = File::options()
         .create(true)
@@ -100,20 +133,112 @@ fn lock_data_dir(db: &Path) -> anyhow::Result<File> {
     }
 }
 
+/// Keep the data folder to its owner: the database, the TLS key and the socket's neighbours are
+/// private to the user (ADR-13). A folder `lock_data_dir` just made is already 0700 (the user's
+/// umask applies, and a stricter one wins); a folder that exists with group or other access is
+/// tightened to 0700 only when it is the default data folder, since a custom `--db` may sit in a
+/// shared place (a home folder, `/tmp`) that is not ours to change. Anywhere else it only warns.
+fn secure_data_dir(db: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = db
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mode = std::fs::metadata(dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .permissions()
+        .mode();
+    if mode & 0o077 == 0 {
+        return Ok(());
+    }
+    let is_default = default_dir().is_ok_and(|default| default == dir);
+    if is_default {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("setting {} to 0700", dir.display()))?;
+        tracing::warn!(dir = %dir.display(), was = format!("{:o}", mode & 0o777), "tightened the data folder to 0700");
+    } else {
+        tracing::warn!(
+            dir = %dir.display(),
+            mode = format!("{:o}", mode & 0o777),
+            "the data folder is accessible to other users; the database holds your plans and device tokens' hashes. chmod 700 it"
+        );
+    }
+    Ok(())
+}
+
+/// Log to stderr (for development and `launchd`'s capture) and to a daily-rotating file in
+/// `dir` that keeps `keep` files. No telemetry is sent anywhere: the OpenTelemetry exporter is off
+/// by default and this build has none (ADR-21). If the file cannot be opened, stderr still works.
+///
+/// Hold the returned guard until exit: dropping it flushes the file.
+fn init_logging(dir: &Path, keep: usize) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+
+    let filter =
+        || tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    let stderr = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stderr)
+        .with_filter(filter());
+    let appender = tracing_appender::rolling::RollingFileAppender::builder()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("otd")
+        .filename_suffix("log")
+        .max_log_files(keep.max(1))
+        .build(dir);
+    match appender {
+        Ok(appender) => {
+            let (writer, guard) = tracing_appender::non_blocking(appender);
+            tracing_subscriber::registry()
+                .with(stderr)
+                .with(
+                    tracing_subscriber::fmt::layer()
+                        .with_writer(writer)
+                        .with_ansi(false)
+                        .with_filter(filter()),
+                )
+                .init();
+            Some(guard)
+        }
+        Err(err) => {
+            tracing_subscriber::registry().with(stderr).init();
+            tracing::warn!(%err, dir = %dir.display(), "cannot write log files; logging to stderr only");
+            None
+        }
+    }
+}
+
+/// Resolves on SIGTERM (what `launchd` and `ot daemon stop` fallbacks send) or Ctrl-C.
+async fn termination() -> anyhow::Result<&'static str> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
+    Ok(tokio::select! {
+        _ = term.recv() => "SIGTERM",
+        result = tokio::signal::ctrl_c() => {
+            result.context("waiting for Ctrl-C")?;
+            "SIGINT"
+        }
+    })
+}
+
+/// Runs in the foreground and never daemonizes itself, so `launchd` (the login item) and `ot daemon
+/// start` own its lifetime. A fatal startup error exits non-zero so `launchd` restarts it; SIGTERM
+/// and `system.shutdown` stop it cleanly with exit 0.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .with_writer(std::io::stderr)
-        .init();
     let args = Args::parse();
 
     let db = match args.db {
         Some(db) => db,
         None => default_dir()?.join("otd.db"),
     };
+    // Before anything else makes it (the log folder is inside it): a new data folder is 0700.
+    if let Some(dir) = db.parent().filter(|p| !p.as_os_str().is_empty()) {
+        create_private_dir(dir)?;
+    }
+    let log_dir = args.log_dir.unwrap_or_else(|| db.with_file_name("logs"));
+    let _log_guard = init_logging(&log_dir, args.log_files);
     let socket = args.socket.unwrap_or_else(|| db.with_file_name("otd.sock"));
     let socket = std::path::absolute(&socket).unwrap_or(socket);
     let config = Config {
@@ -133,6 +258,9 @@ async fn main() -> anyhow::Result<()> {
             _ => ForgeChoice::Gh,
         },
         embedder_idle: Duration::from_millis(args.embedder_idle_ms),
+        log_dir: Some(log_dir),
+        tls_dir: args.tls_dir,
+        pairing_ttl: Duration::from_millis(args.pairing_ttl_ms),
         ..Config::default()
     };
     let config = match args.model_dir {
@@ -146,10 +274,12 @@ async fn main() -> anyhow::Result<()> {
     // Held until the process exits: it proves no other daemon owns this folder, which is what
     // makes reclaiming every leftover `RUNNING` job at startup safe.
     let _lock = lock_data_dir(&db)?;
+    secure_data_dir(&db)?;
 
     let service = Service::open(&db, config)
         .await
         .with_context(|| format!("opening {}", db.display()))?;
+    let shutdown_requested = service.shutdown_requested();
     let (shutdown_tx, shutdown) = watch::channel(false);
     let worker = service
         .spawn_worker(shutdown)
@@ -159,23 +289,36 @@ async fn main() -> anyhow::Result<()> {
         service,
         Listeners {
             unix: Some(socket.clone()),
-            tcp: args.tcp,
+            tcp: args.tcp.map(|bind| TcpListen {
+                bind,
+                advertise: args.advertise,
+            }),
         },
     )
     .await?;
     // One line on stdout once every listener is bound, so a supervisor or test can wait for it.
     println!(
-        "otd ready socket={} tcp={}",
+        "otd ready socket={} tcp={} fp={}",
         socket.display(),
         serving
             .tcp
-            .map_or_else(|| "-".to_owned(), |addr| addr.to_string())
+            .map_or_else(|| "-".to_owned(), |addr| addr.to_string()),
+        serving.fingerprint.as_deref().unwrap_or("-")
     );
 
-    tokio::signal::ctrl_c()
-        .await
-        .context("waiting for Ctrl-C")?;
-    tracing::info!("shutting down");
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        pid = std::process::id(),
+        "otd ready"
+    );
+    tokio::select! {
+        signal = termination() => tracing::info!(signal = signal?, "shutting down"),
+        () = shutdown_requested.notified() => {
+            // Let the `system.shutdown` reply reach its caller before the listeners close.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            tracing::info!("shutting down on request");
+        }
+    }
     let _ = serving.handle.stop();
     let _ = shutdown_tx.send(true);
     worker.await.context("job worker panicked")?;

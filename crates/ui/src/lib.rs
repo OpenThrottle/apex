@@ -8,6 +8,8 @@
 
 mod common;
 mod detail;
+mod pairing;
+mod phone;
 mod plans;
 mod run;
 mod search;
@@ -20,7 +22,7 @@ use dioxus::prelude::*;
 use ot_app_core::AppView;
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
-pub use ot_app_core::{Intent, Tab};
+pub use ot_app_core::{Intent, SourceError, Tab, source_from_env};
 use tokio::sync::mpsc;
 
 // Placeholder edge: tokens reach this crate as generated CSS, not through the Rust API.

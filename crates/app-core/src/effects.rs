@@ -168,6 +168,72 @@ pub(crate) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             };
             out.send(Event::Settings(event));
         }
+        Effect::LoadDevices { delay, generation } => {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let event = match client.device_list().await {
+                Ok(devices) => settings::Event::DevicesLoaded {
+                    generation,
+                    devices,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::DevicesFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::BeginPairing => {
+            let event = match client.pairing_begin().await {
+                Ok(invite) => settings::Event::PairingStarted(invite),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::PairingFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::RevokeDevice { device_id } => {
+            let event = match client.device_revoke(device_id).await {
+                Ok(()) => settings::Event::Revoked { device_id },
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::RevokeFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::LoadPhoneAccess => {
+            let event = match client.phone_access().await {
+                Ok(state) => settings::Event::PhoneAccessLoaded(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::PhoneAccessFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::SetPhoneAccess { update } => {
+            let event = match client.set_phone_access(update).await {
+                Ok(state) => settings::Event::PhoneAccessChanged(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::PhoneAccessChangeFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
         Effect::Persist
         | Effect::Reconnect
         | Effect::Debounce { .. }

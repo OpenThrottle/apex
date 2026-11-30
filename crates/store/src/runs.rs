@@ -155,13 +155,14 @@ impl Store {
             .ok_or(StoreError::NotFound("run"))
     }
 
-    /// Register a run an agent session drives itself: `IN_PROGRESS`, alive now, no job.
+    /// Register a run an agent session drives itself: `IN_PROGRESS`, alive now, no job. A model or
+    /// branch the agent cannot name stays unset.
     pub async fn register_run(
         &self,
         plan_id: PlanId,
         driver: String,
-        model: String,
-        branch: String,
+        model: impl Into<Option<String>>,
+        branch: impl Into<Option<String>>,
     ) -> Result<PlanRun, StoreError> {
         let mut conn = self.pool.acquire().await?;
         self.create_run_in(
@@ -170,8 +171,8 @@ impl Store {
                 id: RunId::new_v7(),
                 plan_id,
                 driver,
-                model: Some(model),
-                branch: Some(branch),
+                model: model.into(),
+                branch: branch.into(),
                 status: RunStatus::InProgress,
                 job_id: None,
             },

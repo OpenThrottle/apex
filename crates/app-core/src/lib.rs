@@ -29,7 +29,8 @@
 //! | plan detail | [`detail::PlanDetailScreen`] | [`PlanDetailView`] |
 //! | live run | [`run_screen::RunScreen`] | [`RunView`] |
 //! | search | [`search::SearchScreen`] | [`SearchView`] |
-//! | settings | [`settings::SettingsScreen`] | [`SettingsView`] |
+//! | settings (phone access, devices, pairing a phone) | [`settings::SettingsScreen`] | [`SettingsView`] |
+//! | pairing this phone (iOS) | [`pairing::PairScreen`] | [`PairView`] |
 //!
 //! Everything about the daemon goes through [`client::AppClient`], which the real client and
 //! [`memory::MemoryDaemon`] (the demo source, and the fake for tests) implement.
@@ -43,11 +44,13 @@ pub mod driver;
 pub mod effect;
 mod effects;
 pub mod memory;
+pub mod pairing;
 pub mod plans;
 mod probe;
 pub mod run_screen;
 pub mod search;
 pub mod settings;
+pub mod source;
 #[cfg(test)]
 mod testing;
 
@@ -59,8 +62,10 @@ pub use common::{OFFLINE_REASON, Tone};
 pub use detail::{PlanDetailView, RunRowView, TaskDetailRowView};
 pub use effect::Effect;
 pub use ot_client::domain;
+pub use pairing::{Credentials, PairScreen, PairView};
 pub use plans::{FilterChipView, PlanFilter, PlanRowView, PlansView};
 pub use probe::mark_first_frame;
 pub use run_screen::{LOG_WINDOW, RunView, TaskRowView, TaskSnapshot};
 pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
-pub use settings::{DeviceRowView, SettingsView};
+pub use settings::{DeviceRowView, PairingView, PhoneAccessView, SettingsView};
+pub use source::{SourceError, source_from_env};

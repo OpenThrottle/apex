@@ -80,10 +80,10 @@ async fn an_interactive_run_whose_heartbeat_stops_goes_stale_and_a_live_one_does
     let (plan, _) = plan_with_tasks(&client, 3).await?;
 
     let silent = client
-        .run_register(plan.id, "m".into(), "b".into(), None)
+        .run_register(plan.id, Some("m".to_owned()), Some("b".to_owned()), None)
         .await?;
     let alive = client
-        .run_register(plan.id, "m".into(), "b".into(), None)
+        .run_register(plan.id, Some("m".to_owned()), Some("b".to_owned()), None)
         .await?;
     // A job-backed run takes longer than the heartbeat timeout, with a live lease throughout.
     let backed = client

@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT w.id AS \"id!\", w.plan_id AS \"plan_id!\", p.title AS \"plan_title!\",\n                      w.task_id AS \"task_id!\", t.title AS \"task_title!\", w.model AS \"model?\",\n                      w.started_at AS \"started_at!\", w.ended_at AS \"ended_at?\"\n               FROM work_sessions w\n               JOIN plans p ON p.id = w.plan_id\n               JOIN tasks t ON t.id = w.task_id\n               WHERE coalesce(w.ended_at, w.started_at) >= ?1\n                 AND coalesce(w.ended_at, w.started_at) < ?2\n               ORDER BY coalesce(w.ended_at, w.started_at) DESC, w.id DESC\n               LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_sessions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "plan_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_sessions",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "plan_title!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "task_id!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_sessions",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "task_title!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "model?",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_sessions",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "started_at!",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "work_sessions",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "ended_at?",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "work_sessions",
+            "name": "ended_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "bcef69ea1adc6f8bef86e89db4a53f4bb1dfa27010a0aa992451be4a1ef8ad32"
+}

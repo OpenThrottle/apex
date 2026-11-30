@@ -5,7 +5,8 @@ mod common;
 
 use common::{Daemon, Timing, is_code, plan_with_tasks};
 use ot_client::domain::{
-    NewPlan, NewTask, Patch, PlanId, PlanPatch, TaskId, TaskPatch, WorkStatus,
+    NewPlan, NewPlanTag, NewTask, Patch, PlanDraft, PlanId, PlanPatch, TaskDraft, TaskId,
+    TaskPatch, WorkStatus,
 };
 use ot_client::{OtApiClient, codes};
 use serde_json::json;
@@ -259,5 +260,210 @@ async fn a_plan_refuses_completed_while_a_task_is_unresolved() -> anyhow::Result
     let done = client.plan_update(plan.id, complete).await?;
     assert_eq!(done.status, WorkStatus::Completed);
     assert!(done.completed_at.is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn author_and_category_patch_on_a_plan_and_category_on_a_task() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let (plan, tasks) = plan_with_tasks(&client, 1).await?;
+
+    let patched = client
+        .plan_update(
+            plan.id,
+            PlanPatch {
+                author: Some("someone".to_owned()),
+                category: Some("epic".to_owned()),
+                ..PlanPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(
+        (patched.author.as_str(), patched.category.as_str()),
+        ("someone", "epic")
+    );
+    // Absent keeps them.
+    let kept = client.plan_update(plan.id, PlanPatch::default()).await?;
+    assert_eq!(
+        (kept.author.as_str(), kept.category.as_str()),
+        ("someone", "epic")
+    );
+    let blank = client
+        .plan_update(
+            plan.id,
+            PlanPatch {
+                author: Some(" ".to_owned()),
+                ..PlanPatch::default()
+            },
+        )
+        .await;
+    assert!(is_code(&blank, codes::INVALID), "{blank:?}");
+
+    let task = client
+        .task_update(
+            tasks[0].id,
+            TaskPatch {
+                category: Patch::Set("infra".to_owned()),
+                ..TaskPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(task.category.as_deref(), Some("infra"));
+    let cleared = client
+        .task_update(
+            task.id,
+            TaskPatch {
+                category: Patch::Clear,
+                ..TaskPatch::default()
+            },
+        )
+        .await?;
+    assert_eq!(cleared.category, None);
+    Ok(())
+}
+
+fn plan_draft(title: &str) -> PlanDraft {
+    PlanDraft {
+        plan: NewPlan {
+            title: title.to_owned(),
+            author: "visormatt".to_owned(),
+            category: "spike".to_owned(),
+            ..NewPlan::default()
+        },
+        status: None,
+        summary: None,
+    }
+}
+
+fn task_draft(plan_id: PlanId, title: &str) -> TaskDraft {
+    TaskDraft {
+        task: NewTask::new(plan_id, title),
+        status: None,
+        summary: None,
+    }
+}
+
+#[tokio::test]
+async fn batch_creates_are_all_or_nothing() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+
+    let plans = client
+        .plan_create_many(vec![
+            plan_draft("a"),
+            PlanDraft {
+                status: Some(WorkStatus::Blocked),
+                summary: Some("why".to_owned()),
+                ..plan_draft("b")
+            },
+        ])
+        .await?;
+    assert_eq!(plans.len(), 2);
+    assert_eq!(plans[1].status, WorkStatus::Blocked);
+    assert_eq!(plans[1].summary.as_deref(), Some("why"));
+
+    // A blank title in the middle is refused and nothing before it is kept.
+    let refused = client
+        .plan_create_many(vec![plan_draft("c"), plan_draft(" "), plan_draft("d")])
+        .await;
+    assert!(is_code(&refused, codes::INVALID), "{refused:?}");
+    assert_eq!(client.plan_list().await?.len(), 2);
+
+    let plan = plans[0].clone();
+    let tasks = client
+        .task_create_many(vec![task_draft(plan.id, "one"), task_draft(plan.id, "two")])
+        .await?;
+    let orders: Vec<_> = tasks.iter().map(|t| t.sort_order).collect();
+    assert_eq!(orders, vec![1000, 2000]);
+
+    // The last task is for a plan that does not exist: the first two are not kept.
+    let missing = client
+        .task_create_many(vec![
+            task_draft(plan.id, "three"),
+            task_draft(plan.id, "four"),
+            task_draft(PlanId::new_v7(), "orphan"),
+        ])
+        .await;
+    assert!(is_code(&missing, codes::NOT_FOUND), "{missing:?}");
+    let bad_wave = client
+        .task_create_many(vec![
+            task_draft(plan.id, "five"),
+            TaskDraft {
+                task: NewTask {
+                    wave: Some(0),
+                    ..NewTask::new(plan.id, "six")
+                },
+                ..task_draft(plan.id, "six")
+            },
+        ])
+        .await;
+    assert!(is_code(&bad_wave, codes::INVALID), "{bad_wave:?}");
+    let titles: Vec<_> = client
+        .task_list_by_plan(plan.id)
+        .await?
+        .into_iter()
+        .map(|t| t.title)
+        .collect();
+    assert_eq!(titles, vec!["one", "two"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_tags_travel_the_wire_with_create_and_create_many() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+
+    let tagged = |title: &str, tags: &[&str]| NewPlan {
+        title: title.to_owned(),
+        author: "tester".to_owned(),
+        category: "feature".to_owned(),
+        tags: tags.iter().copied().map(NewPlanTag::new).collect(),
+        ..NewPlan::default()
+    };
+    let one = client.plan_create(tagged("one", &["follow-up"])).await?;
+    let tags = client.plan_tags(one.id).await?;
+    assert_eq!(
+        serde_json::to_value(&tags)?,
+        json!([{ "tag": "follow-up", "dimension": "domain", "source": "agent" }])
+    );
+
+    let many = client
+        .plan_create_many(vec![
+            PlanDraft {
+                plan: tagged("a", &["x", "y"]),
+                status: None,
+                summary: None,
+            },
+            plan_draft("b"),
+        ])
+        .await?;
+    assert_eq!(client.plan_tags(many[0].id).await?.len(), 2);
+    assert!(client.plan_tags(many[1].id).await?.is_empty());
+    assert!(client.plan_tags(PlanId::new_v7()).await?.is_empty());
+
+    // An invalid tag is INVALID on the wire, and nothing is created.
+    let before = client.plan_list().await?.len();
+    let refused = client.plan_create(tagged("bad", &["Not A Slug"])).await;
+    assert!(is_code(&refused, codes::INVALID), "{refused:?}");
+    let refused = client
+        .plan_create_many(vec![
+            PlanDraft {
+                plan: tagged("c", &["ok"]),
+                status: None,
+                summary: None,
+            },
+            PlanDraft {
+                plan: tagged("d", &["no_good"]),
+                status: None,
+                summary: None,
+            },
+        ])
+        .await;
+    assert!(is_code(&refused, codes::INVALID), "{refused:?}");
+    assert_eq!(client.plan_list().await?.len(), before);
     Ok(())
 }

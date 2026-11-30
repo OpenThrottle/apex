@@ -11,15 +11,20 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
   `cargo xtask sqlx-prepare`. It also owns the in-process event channel (task status changes).
 - `jobs`: the leased `jobs` table that replaces BullMQ; jobs must survive a crash mid-run.
 - `search`: FTS5 + sqlite-vec hybrid search with local embeddings.
+- `import`: the re-runnable v1 Postgres to SQLite importer behind `ot import v1` (ADR-18): upserts by v1
+  id, v1 wins for imported rows, v2-created rows are never touched; copies v1's embeddings into the
+  search index. Retired at cutover.
 - `agents`: typed agent CLI drivers; Claude Code first (ADR-20), specified by `fixtures/replays/`.
 - `loop`: the OT Loop, orchestrating plan runs over `jobs` and `agents`.
 - `service`: implements the `api` traits for `otd`.
 
 **Clients** (`api ← client ← app-core ← ui`):
 
-- `client`: the typed client for the daemon's API.
+- `client`: the typed client for the daemon's API: the Unix socket for local clients, and TCP+TLS pinned
+  to the daemon's certificate fingerprint, authenticated by a device token, for phones (ADR-10, ADR-15;
+  see [docs/remote-access.md](../docs/remote-access.md)).
 - `app-core`: screen models as typed event → state + effects, tested headless. **No UI framework**,
-  even transitively (ADR-08); `check-boundaries` fails if one appears. See *Consuming app-core* below.
+  even transitively (ADR-08, kept by ADR-22); `check-boundaries` fails if one appears. See *Consuming app-core* below.
 - `ui`: views over `app-core`, in whichever framework the UI spike picks.
 - `design-tokens`: tokens as data (TOML), generated into CSS and Swift.
 - `ffi`: UniFFI bindings over `app-core` and `client` for Swift. After changing it, run
@@ -36,13 +41,17 @@ screen models (`plans`, `detail`, `run_screen`, `search`, `settings`). Each is `
 plus `view() -> flat struct`; the `driver` performs the effects against a `Source` (a real `otd` socket, or
 the in-memory demo daemon with data for every screen) and publishes an `AppView` at most once per 16 ms.
 
+`app-core::source` is how a launcher picks the `Source` (demo, local daemon, or a paired daemon over
+TCP+TLS from a 0600 credentials file); the Dioxus `ot-app` uses `source_from_env`.
+
 A UI (Dioxus through `ot-ui`, SwiftUI through `ot-ffi`'s `AppHandle`):
 
 1. starts it once (`driver::spawn(source, options, sink)`; Swift `AppHandle.daemon/demo(listener:…)`);
 2. renders each `AppView` the sink receives: `screen` (a `ScreenView` of five screens), `title`, `tab`,
    `can_go_back`, `connection`. It keeps no state of its own beyond the latest view;
 3. sends `Intent`s (`OpenTab`, `OpenPlan`, `OpenRun`, `Back`, `Refresh`, `SetPlanFilter`, `StartRun`,
-   `CancelRun`, `SetQuery`, `SubmitQuery`) carrying the string ids the views carry.
+   `CancelRun`, `SetQuery`, `SubmitQuery`, `StartPairing`, `DismissPairing`, `RevokeDevice`, `SetPhoneAccess`,
+   `SetPhoneAddresses`) carrying the string ids the views carry.
 
 Buttons follow the view's `can_*` flag and show the sibling `*_disabled_reason`; every view has `stale`
 (cached, or the daemon is unreachable). Do not re-derive any of it in a view. New screen logic goes in

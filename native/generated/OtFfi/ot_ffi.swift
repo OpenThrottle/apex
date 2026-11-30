@@ -725,6 +725,24 @@ public static func demo(listener: AppViewListener, linesPerSecond: UInt32, autos
 })
 }
     
+    /**
+     * The whole app as a paired phone, over TCP+TLS: pinned to the daemon's certificate
+     * (`fingerprint`, 64 hex digits) and authenticated with `token` from the Keychain.
+     * `addresses` (`host:port`) are tried in order.
+     */
+public static func remote(listener: AppViewListener, addresses: [String], fingerprint: String, token: String, cacheDir: String?) -> AppHandle  {
+    return try!  FfiConverterTypeAppHandle_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_constructor_apphandle_remote(
+        FfiConverterTypeAppViewListener_lower(listener),
+        FfiConverterSequenceString.lower(addresses),
+        FfiConverterString.lower(fingerprint),
+        FfiConverterString.lower(token),
+        FfiConverterOptionString.lower(cacheDir),uniffiCallStatus
+    )
+})
+}
+    
 
     
     /**
@@ -993,6 +1011,228 @@ public func FfiConverterTypeAppViewListener_lift(_ handle: UInt64) throws -> App
 
 
 
+
+
+/**
+ * The phone's pairing screen: paste or scan the code, exchange it for credentials. Wraps
+ * `ot_app_core::pairing::PairScreen`; every method returns the view to draw.
+ */
+public protocol PairFlowProtocol: AnyObject, Sendable {
+    
+    /**
+     * The credentials, once pairing has worked. The token is a secret: keep it in the Keychain.
+     */
+    func credentials()  -> Credentials?
+    
+    func setDeviceName(name: String)  -> PairView
+    
+    /**
+     * The code text changed: typed, pasted or scanned.
+     */
+    func setPayload(text: String)  -> PairView
+    
+    /**
+     * Dismiss a failure and edit again.
+     */
+    func startOver()  -> PairView
+    
+    /**
+     * Exchange the code for credentials. **Blocks** until the daemon answers (up to ten seconds
+     * per address), so call it off the main thread. Returns the view after: `paired`, or
+     * `error`.
+     */
+    func submit()  -> PairView
+    
+    func view()  -> PairView
+    
+}
+/**
+ * The phone's pairing screen: paste or scan the code, exchange it for credentials. Wraps
+ * `ot_app_core::pairing::PairScreen`; every method returns the view to draw.
+ */
+open class PairFlow: PairFlowProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_ot_ffi_fn_clone_pairflow(self.handle, $0) }
+    }
+    /**
+     * `device_name` is what the phone is called by default, e.g. the device's name.
+     */
+public convenience init(deviceName: String) {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_constructor_pairflow_new(
+        FfiConverterString.lower(deviceName),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_ot_ffi_fn_free_pairflow(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The credentials, once pairing has worked. The token is a secret: keep it in the Keychain.
+     */
+open func credentials() -> Credentials?  {
+    return try!  FfiConverterOptionTypeCredentials.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_pairflow_credentials(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func setDeviceName(name: String) -> PairView  {
+    return try!  FfiConverterTypePairView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_pairflow_set_device_name(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The code text changed: typed, pasted or scanned.
+     */
+open func setPayload(text: String) -> PairView  {
+    return try!  FfiConverterTypePairView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_pairflow_set_payload(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Dismiss a failure and edit again.
+     */
+open func startOver() -> PairView  {
+    return try!  FfiConverterTypePairView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_pairflow_start_over(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Exchange the code for credentials. **Blocks** until the daemon answers (up to ten seconds
+     * per address), so call it off the main thread. Returns the view after: `paired`, or
+     * `error`.
+     */
+open func submit() -> PairView  {
+    return try!  FfiConverterTypePairView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_pairflow_submit(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func view() -> PairView  {
+    return try!  FfiConverterTypePairView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_pairflow_view(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePairFlow: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = PairFlow
+
+    public static func lift(_ handle: UInt64) throws -> PairFlow {
+        return PairFlow(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: PairFlow) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PairFlow {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: PairFlow, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePairFlow_lift(_ handle: UInt64) throws -> PairFlow {
+    return try FfiConverterTypePairFlow.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePairFlow_lower(_ value: PairFlow) -> UInt64 {
+    return FfiConverterTypePairFlow.lower(value)
+}
+
+
+
+
 public struct AppView: Equatable, Hashable {
     public var screen: ScreenView
     public var title: String
@@ -1125,17 +1365,87 @@ public func FfiConverterTypeConnectionView_lift(_ buf: RustBuffer) throws -> Con
 }
 
 
-public struct DeviceRowView: Equatable, Hashable {
-    public var id: String
-    public var name: String
-    public var lastSeenMs: Int64?
+public struct Credentials: Equatable, Hashable {
+    public var token: String
+    public var deviceId: String
+    public var deviceName: String
+    public var fingerprint: String
+    public var addresses: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, lastSeenMs: Int64?) {
+    public init(token: String, deviceId: String, deviceName: String, fingerprint: String, addresses: [String]) {
+        self.token = token
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.fingerprint = fingerprint
+        self.addresses = addresses
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Credentials: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCredentials: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Credentials {
+        return
+            try Credentials(
+                token: FfiConverterString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf), 
+                deviceName: FfiConverterString.read(from: &buf), 
+                fingerprint: FfiConverterString.read(from: &buf), 
+                addresses: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Credentials, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.token, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterString.write(value.deviceName, into: &buf)
+        FfiConverterString.write(value.fingerprint, into: &buf)
+        FfiConverterSequenceString.write(value.addresses, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCredentials_lift(_ buf: RustBuffer) throws -> Credentials {
+    return try FfiConverterTypeCredentials.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCredentials_lower(_ value: Credentials) -> RustBuffer {
+    return FfiConverterTypeCredentials.lower(value)
+}
+
+
+public struct DeviceRowView: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var createdAtMs: Int64
+    public var lastSeenMs: Int64?
+    public var canRevoke: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, createdAtMs: Int64, lastSeenMs: Int64?, canRevoke: Bool) {
         self.id = id
         self.name = name
+        self.createdAtMs = createdAtMs
         self.lastSeenMs = lastSeenMs
+        self.canRevoke = canRevoke
     }
 
     
@@ -1156,14 +1466,18 @@ public struct FfiConverterTypeDeviceRowView: FfiConverterRustBuffer {
             try DeviceRowView(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                lastSeenMs: FfiConverterOptionInt64.read(from: &buf)
+                createdAtMs: FfiConverterInt64.read(from: &buf), 
+                lastSeenMs: FfiConverterOptionInt64.read(from: &buf), 
+                canRevoke: FfiConverterBool.read(from: &buf)
         )
     }
 
     public static func write(_ value: DeviceRowView, into buf: inout [UInt8]) {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
+        FfiConverterInt64.write(value.createdAtMs, into: &buf)
         FfiConverterOptionInt64.write(value.lastSeenMs, into: &buf)
+        FfiConverterBool.write(value.canRevoke, into: &buf)
     }
 }
 
@@ -1242,6 +1556,248 @@ public func FfiConverterTypeFilterChipView_lift(_ buf: RustBuffer) throws -> Fil
 #endif
 @Sendable public func FfiConverterTypeFilterChipView_lower(_ value: FilterChipView) -> RustBuffer {
     return FfiConverterTypeFilterChipView.lower(value)
+}
+
+
+public struct PairView: Equatable, Hashable {
+    public var payloadText: String
+    public var deviceName: String
+    public var payloadError: String?
+    public var daemonSummary: String?
+    public var canSubmit: Bool
+    public var submitDisabledReason: String?
+    public var busy: Bool
+    public var error: String?
+    public var paired: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(payloadText: String, deviceName: String, payloadError: String?, daemonSummary: String?, canSubmit: Bool, submitDisabledReason: String?, busy: Bool, error: String?, paired: Bool) {
+        self.payloadText = payloadText
+        self.deviceName = deviceName
+        self.payloadError = payloadError
+        self.daemonSummary = daemonSummary
+        self.canSubmit = canSubmit
+        self.submitDisabledReason = submitDisabledReason
+        self.busy = busy
+        self.error = error
+        self.paired = paired
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PairView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePairView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PairView {
+        return
+            try PairView(
+                payloadText: FfiConverterString.read(from: &buf), 
+                deviceName: FfiConverterString.read(from: &buf), 
+                payloadError: FfiConverterOptionString.read(from: &buf), 
+                daemonSummary: FfiConverterOptionString.read(from: &buf), 
+                canSubmit: FfiConverterBool.read(from: &buf), 
+                submitDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                busy: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                paired: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PairView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.payloadText, into: &buf)
+        FfiConverterString.write(value.deviceName, into: &buf)
+        FfiConverterOptionString.write(value.payloadError, into: &buf)
+        FfiConverterOptionString.write(value.daemonSummary, into: &buf)
+        FfiConverterBool.write(value.canSubmit, into: &buf)
+        FfiConverterOptionString.write(value.submitDisabledReason, into: &buf)
+        FfiConverterBool.write(value.busy, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterBool.write(value.paired, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePairView_lift(_ buf: RustBuffer) throws -> PairView {
+    return try FfiConverterTypePairView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePairView_lower(_ value: PairView) -> RustBuffer {
+    return FfiConverterTypePairView.lower(value)
+}
+
+
+public struct PairingView: Equatable, Hashable {
+    public var payload: String
+    public var fingerprint: String
+    public var addresses: [String]
+    public var expiresAtMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(payload: String, fingerprint: String, addresses: [String], expiresAtMs: Int64) {
+        self.payload = payload
+        self.fingerprint = fingerprint
+        self.addresses = addresses
+        self.expiresAtMs = expiresAtMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PairingView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePairingView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PairingView {
+        return
+            try PairingView(
+                payload: FfiConverterString.read(from: &buf), 
+                fingerprint: FfiConverterString.read(from: &buf), 
+                addresses: FfiConverterSequenceString.read(from: &buf), 
+                expiresAtMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PairingView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.payload, into: &buf)
+        FfiConverterString.write(value.fingerprint, into: &buf)
+        FfiConverterSequenceString.write(value.addresses, into: &buf)
+        FfiConverterInt64.write(value.expiresAtMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePairingView_lift(_ buf: RustBuffer) throws -> PairingView {
+    return try FfiConverterTypePairingView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePairingView_lower(_ value: PairingView) -> RustBuffer {
+    return FfiConverterTypePairingView.lower(value)
+}
+
+
+public struct PhoneAccessView: Equatable, Hashable {
+    public var enabled: Bool
+    public var status: String
+    public var tone: Tone
+    public var canChange: Bool
+    public var changeDisabledReason: String?
+    public var busy: Bool
+    public var bind: String
+    public var advertise: String
+    public var addresses: [String]
+    public var fingerprint: String?
+    public var error: String?
+    public var notice: String?
+    public var explanation: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(enabled: Bool, status: String, tone: Tone, canChange: Bool, changeDisabledReason: String?, busy: Bool, bind: String, advertise: String, addresses: [String], fingerprint: String?, error: String?, notice: String?, explanation: String) {
+        self.enabled = enabled
+        self.status = status
+        self.tone = tone
+        self.canChange = canChange
+        self.changeDisabledReason = changeDisabledReason
+        self.busy = busy
+        self.bind = bind
+        self.advertise = advertise
+        self.addresses = addresses
+        self.fingerprint = fingerprint
+        self.error = error
+        self.notice = notice
+        self.explanation = explanation
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PhoneAccessView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePhoneAccessView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PhoneAccessView {
+        return
+            try PhoneAccessView(
+                enabled: FfiConverterBool.read(from: &buf), 
+                status: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                canChange: FfiConverterBool.read(from: &buf), 
+                changeDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                busy: FfiConverterBool.read(from: &buf), 
+                bind: FfiConverterString.read(from: &buf), 
+                advertise: FfiConverterString.read(from: &buf), 
+                addresses: FfiConverterSequenceString.read(from: &buf), 
+                fingerprint: FfiConverterOptionString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                notice: FfiConverterOptionString.read(from: &buf), 
+                explanation: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PhoneAccessView, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.enabled, into: &buf)
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterBool.write(value.canChange, into: &buf)
+        FfiConverterOptionString.write(value.changeDisabledReason, into: &buf)
+        FfiConverterBool.write(value.busy, into: &buf)
+        FfiConverterString.write(value.bind, into: &buf)
+        FfiConverterString.write(value.advertise, into: &buf)
+        FfiConverterSequenceString.write(value.addresses, into: &buf)
+        FfiConverterOptionString.write(value.fingerprint, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterOptionString.write(value.notice, into: &buf)
+        FfiConverterString.write(value.explanation, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePhoneAccessView_lift(_ buf: RustBuffer) throws -> PhoneAccessView {
+    return try FfiConverterTypePhoneAccessView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePhoneAccessView_lower(_ value: PhoneAccessView) -> RustBuffer {
+    return FfiConverterTypePhoneAccessView.lower(value)
 }
 
 
@@ -2026,10 +2582,18 @@ public struct SettingsView: Equatable, Hashable {
     public var cacheSavedAtMs: Int64?
     public var devices: [DeviceRowView]
     public var devicesEmptyMessage: String
+    public var pairing: PairingView?
+    public var phoneAccess: PhoneAccessView?
+    public var canPair: Bool
+    public var pairDisabledReason: String?
+    public var pairNeedsPhoneAccess: Bool
+    public var pairingBusy: Bool
+    public var devicesError: String?
+    public var devicesNotice: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], devicesEmptyMessage: String) {
+    public init(socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], devicesEmptyMessage: String, pairing: PairingView?, phoneAccess: PhoneAccessView?, canPair: Bool, pairDisabledReason: String?, pairNeedsPhoneAccess: Bool, pairingBusy: Bool, devicesError: String?, devicesNotice: String?) {
         self.socketPath = socketPath
         self.connectionLabel = connectionLabel
         self.connectionTone = connectionTone
@@ -2042,6 +2606,14 @@ public struct SettingsView: Equatable, Hashable {
         self.cacheSavedAtMs = cacheSavedAtMs
         self.devices = devices
         self.devicesEmptyMessage = devicesEmptyMessage
+        self.pairing = pairing
+        self.phoneAccess = phoneAccess
+        self.canPair = canPair
+        self.pairDisabledReason = pairDisabledReason
+        self.pairNeedsPhoneAccess = pairNeedsPhoneAccess
+        self.pairingBusy = pairingBusy
+        self.devicesError = devicesError
+        self.devicesNotice = devicesNotice
     }
 
     
@@ -2071,7 +2643,15 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
                 cachePath: FfiConverterOptionString.read(from: &buf), 
                 cacheSavedAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 devices: FfiConverterSequenceTypeDeviceRowView.read(from: &buf), 
-                devicesEmptyMessage: FfiConverterString.read(from: &buf)
+                devicesEmptyMessage: FfiConverterString.read(from: &buf), 
+                pairing: FfiConverterOptionTypePairingView.read(from: &buf), 
+                phoneAccess: FfiConverterOptionTypePhoneAccessView.read(from: &buf), 
+                canPair: FfiConverterBool.read(from: &buf), 
+                pairDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                pairNeedsPhoneAccess: FfiConverterBool.read(from: &buf), 
+                pairingBusy: FfiConverterBool.read(from: &buf), 
+                devicesError: FfiConverterOptionString.read(from: &buf), 
+                devicesNotice: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -2088,6 +2668,14 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
         FfiConverterOptionInt64.write(value.cacheSavedAtMs, into: &buf)
         FfiConverterSequenceTypeDeviceRowView.write(value.devices, into: &buf)
         FfiConverterString.write(value.devicesEmptyMessage, into: &buf)
+        FfiConverterOptionTypePairingView.write(value.pairing, into: &buf)
+        FfiConverterOptionTypePhoneAccessView.write(value.phoneAccess, into: &buf)
+        FfiConverterBool.write(value.canPair, into: &buf)
+        FfiConverterOptionString.write(value.pairDisabledReason, into: &buf)
+        FfiConverterBool.write(value.pairNeedsPhoneAccess, into: &buf)
+        FfiConverterBool.write(value.pairingBusy, into: &buf)
+        FfiConverterOptionString.write(value.devicesError, into: &buf)
+        FfiConverterOptionString.write(value.devicesNotice, into: &buf)
     }
 }
 
@@ -2346,6 +2934,14 @@ public enum Intent: Equatable, Hashable {
     case setQuery(query: String
     )
     case submitQuery
+    case startPairing
+    case dismissPairing
+    case revokeDevice(deviceId: String
+    )
+    case setPhoneAccess(enabled: Bool
+    )
+    case setPhoneAddresses(bind: String, advertise: String
+    )
 
 
 
@@ -2391,6 +2987,19 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         )
         
         case 10: return .submitQuery
+        
+        case 11: return .startPairing
+        
+        case 12: return .dismissPairing
+        
+        case 13: return .revokeDevice(deviceId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 14: return .setPhoneAccess(enabled: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 15: return .setPhoneAddresses(bind: try FfiConverterString.read(from: &buf), advertise: try FfiConverterString.read(from: &buf)
+        )
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -2445,6 +3054,30 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         case .submitQuery:
             writeInt(&buf, Int32(10))
         
+        
+        case .startPairing:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .dismissPairing:
+            writeInt(&buf, Int32(12))
+        
+        
+        case let .revokeDevice(deviceId):
+            writeInt(&buf, Int32(13))
+            FfiConverterString.write(deviceId, into: &buf)
+            
+        
+        case let .setPhoneAccess(enabled):
+            writeInt(&buf, Int32(14))
+            FfiConverterBool.write(enabled, into: &buf)
+            
+        
+        case let .setPhoneAddresses(bind,advertise):
+            writeInt(&buf, Int32(15))
+            FfiConverterString.write(bind, into: &buf)
+            FfiConverterString.write(advertise, into: &buf)
+            
         }
     }
 }
@@ -2969,6 +3602,78 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeCredentials: FfiConverterRustBuffer {
+    typealias SwiftType = Credentials?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCredentials.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCredentials.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypePairingView: FfiConverterRustBuffer {
+    typealias SwiftType = PairingView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePairingView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePairingView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypePhoneAccessView: FfiConverterRustBuffer {
+    typealias SwiftType = PhoneAccessView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePhoneAccessView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePhoneAccessView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
     typealias SwiftType = [String]
 
@@ -3237,10 +3942,34 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ot_ffi_checksum_method_appviewlistener_render() != 41343) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ot_ffi_checksum_method_pairflow_credentials() != 53573) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_pairflow_set_device_name() != 11539) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_pairflow_set_payload() != 18645) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_pairflow_start_over() != 53214) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_pairflow_submit() != 36296) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_pairflow_view() != 44561) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ot_ffi_checksum_constructor_apphandle_daemon() != 55894) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_constructor_apphandle_demo() != 28620) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_constructor_apphandle_remote() != 7556) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_constructor_pairflow_new() != 5269) {
         return InitializationResult.apiChecksumMismatch
     }
 

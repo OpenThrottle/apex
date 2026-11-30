@@ -2,7 +2,7 @@
   "_readme": [
     "Hand-written single source of truth for the MCP servers and permission policy every agent tool in this repo gets.",
     "Edit THIS file, then run `cargo xtask agent-config` to regenerate .claude/settings.json and .mcp.json; `--check` fails on drift (CI runs it).",
-    "No MCP server is listed yet: until apex's own ot-mcp lands (plan 9be2c046, task 9), v1's openthrottle-mcp is registered at user scope."
+    "No MCP server is listed yet: v1's openthrottle-mcp is registered at user scope. apex's own ot-mcp has landed (applications/mcp/README.md); list it here once it is installed at a stable path."
   ],
   "mcpServers": {},
   "permissions": {

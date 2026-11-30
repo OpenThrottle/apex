@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.id AS \"id!\", r.plan_id AS \"plan_id!\", p.title AS \"plan_title!\",\n                      r.driver AS \"driver!\", r.model AS \"model?\", r.branch AS \"branch?\",\n                      r.status AS \"status!\", r.created_at AS \"created_at!\",\n                      r.settled_at AS \"settled_at?\"\n               FROM plan_runs r JOIN plans p ON p.id = r.plan_id\n               WHERE coalesce(r.settled_at, r.created_at) >= ?1\n                 AND coalesce(r.settled_at, r.created_at) < ?2\n               ORDER BY coalesce(r.settled_at, r.created_at) DESC, r.id DESC\n               LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "plan_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "plan_title!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "driver!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "driver"
+          }
+        }
+      },
+      {
+        "name": "model?",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "branch?",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "branch"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "settled_at?",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "settled_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "68cf6c4a7802acc50d9ae57affb8fd0a240a7599348a1bb42613a991bf5bb97f"
+}
