@@ -377,6 +377,23 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Conversation(event));
         }
+        Effect::LoadChatSession {
+            chat_id,
+            generation,
+        } => match client.chat_session(chat_id).await {
+            Ok(session) => out.send(Event::Conversation(conversation::Event::SessionLoaded {
+                generation,
+                session,
+            })),
+            // The drawer waits for the next `sessionChanged`; nothing else depends on it.
+            Err(failure) => out.failed(&failure),
+        },
+        Effect::TickChat { generation, delay } => {
+            tokio::time::sleep(delay).await;
+            out.send(Event::Conversation(conversation::Event::Ticked {
+                generation,
+            }));
+        }
         Effect::CancelChat { chat_id } => match client.chat_cancel(chat_id).await {
             Ok(Some(turn)) => out.send(Event::Conversation(conversation::Event::TurnChanged {
                 turn,

@@ -10,9 +10,10 @@ use ot_client::domain::{
     Chat, ChatAccess, ChatId, Checkout, CheckoutId, CheckoutKind, DriverCapabilities,
 };
 
-use crate::chat_prefs::{ChatPrefs, DriverPrefs};
+use crate::chat_prefs::{ChatPrefs, DriverPrefs, WidthClass};
 use crate::client::ClientFailure;
 use crate::common::OFFLINE_REASON;
+use crate::drawer::{self, DrawerView};
 use crate::effect::Effect;
 
 /// The driver a new chat uses when nothing says otherwise.
@@ -154,11 +155,15 @@ pub struct ComposerScreen {
     online: bool,
 }
 
+/// The one-line warning for full access on a primary checkout.
+pub(crate) const FULL_ACCESS_WARNING: &str =
+    "Full access on a primary checkout can change your working tree with no isolation";
+
 const fn is_elevated(access: ChatAccess) -> bool {
     !matches!(access, ChatAccess::Supervised)
 }
 
-const fn access_text(access: ChatAccess) -> (&'static str, &'static str) {
+pub(crate) const fn access_text(access: ChatAccess) -> (&'static str, &'static str) {
     match access {
         ChatAccess::Supervised => (
             "Supervised",
@@ -519,10 +524,57 @@ impl ComposerScreen {
                     .iter()
                     .any(|c| c.id == *id && c.kind == CheckoutKind::Primary)
             }))
-        .then(|| {
-            "Full access on a primary checkout can change your working tree with no isolation"
-                .to_owned()
+        .then(|| FULL_ACCESS_WARNING.to_owned())
+    }
+
+    /// The drawer for a chat not started yet: where it will run and with what, from the pickers.
+    /// None until the capabilities have loaded.
+    #[must_use]
+    pub(crate) fn drawer(&self, home: Option<&str>) -> Option<DrawerView> {
+        let caps = self.caps()?;
+        let model = self
+            .model
+            .as_ref()
+            .or_else(|| caps.models.iter().find(|m| m.is_default).map(|m| &m.id))
+            .and_then(|id| caps.models.iter().find(|m| m.id == *id))
+            .map(|m| m.name.as_str());
+        let environment =
+            drawer::environment(self.targets.iter().enumerate().filter_map(|(at, id)| {
+                let checkout = self.checkouts.iter().find(|c| c.id == *id)?;
+                Some(drawer::environment_row_of(
+                    &checkout.display_name,
+                    checkout.kind,
+                    &checkout.path,
+                    checkout.branch.as_deref(),
+                    at == 0,
+                    home,
+                ))
+            }));
+        Some(DrawerView {
+            environment,
+            session: Some(drawer::session_view(
+                &caps.name,
+                model,
+                self.effort.as_deref(),
+                self.access,
+                self.warning().is_some(),
+            )),
+            ..DrawerView::default()
         })
+    }
+
+    /// Whether the session drawer is open for `width`.
+    #[must_use]
+    pub(crate) fn drawer_open(&self, width: WidthClass) -> bool {
+        self.prefs.drawer_open(width)
+    }
+
+    /// Open or close the session drawer for `width`, and remember it.
+    pub(crate) fn set_drawer_open(&mut self, width: WidthClass, open: bool) -> Vec<Effect> {
+        self.prefs.set_drawer_open(width, open);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
     }
 
     /// The composer as a UI draws it. `busy` is whether a turn of this chat is running, so a send
@@ -640,11 +692,13 @@ mod tests {
                     id: "sonnet".to_owned(),
                     name: "Sonnet".to_owned(),
                     is_default: false,
+                    context_window: None,
                 },
                 ModelOption {
                     id: "opus".to_owned(),
                     name: "Opus".to_owned(),
                     is_default: true,
+                    context_window: None,
                 },
             ],
             efforts: ["low", "medium", "high"].map(str::to_owned).to_vec(),

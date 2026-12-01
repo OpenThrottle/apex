@@ -1,0 +1,198 @@
+//! The session drawer (OT plan 180bae08): the chat's environment, session, context, cost and
+//! activity as quiet labelled rows. Every string arrives formatted in the `DrawerView`; this file
+//! only draws.
+
+use dioxus::prelude::*;
+use ot_app_core::drawer::{
+    ActivityView, ContextView, CostView, DrawerView, EnvironmentRow, SessionView,
+};
+use ot_app_core::{Intent, Tone};
+
+use crate::common::{Banner, Dot, Icon, send};
+
+const ICON_BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9";
+const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
+
+/// The drawer's sections, in a column. `sheet` adds a title bar with a close button.
+#[component]
+pub fn Drawer(view: DrawerView, sheet: bool) -> Element {
+    rsx! {
+        div { class: "drawer-body",
+            if sheet {
+                div { class: "drawer-head",
+                    h2 { class: "h2", "Session details" }
+                    button {
+                        class: "icon-btn",
+                        aria_label: "Hide session details",
+                        title: "Hide session details",
+                        onclick: move |_| send(Intent::ToggleChatDrawer),
+                        Icon { d: ICON_CLOSE }
+                    }
+                }
+            }
+            if let Some(rows) = &view.environment {
+                Environment { rows: rows.clone() }
+            }
+            if let Some(session) = &view.session {
+                Session { session: session.clone() }
+            }
+            if let Some(context) = &view.context {
+                Context { context: context.clone() }
+            }
+            if let Some(cost) = &view.cost {
+                Cost { cost: cost.clone() }
+            }
+            if let Some(activity) = &view.activity {
+                Activity { activity: activity.clone() }
+            }
+        }
+    }
+}
+
+#[component]
+fn Section(title: &'static str, children: Element) -> Element {
+    rsx! {
+        section { class: "drawer-section",
+            h3 { class: "drawer-heading", "{title}" }
+            {children}
+        }
+    }
+}
+
+#[component]
+fn Row(label: String, value: String) -> Element {
+    rsx! {
+        div { class: "drawer-row",
+            span { class: "drawer-label", "{label}" }
+            span { class: "drawer-value", "{value}" }
+        }
+    }
+}
+
+#[component]
+fn Environment(rows: Vec<EnvironmentRow>) -> Element {
+    rsx! {
+        Section { title: "Environment",
+            for (n, row) in rows.iter().enumerate() {
+                div { key: "{n}", class: "drawer-target",
+                    div { class: "drawer-target-head",
+                        span { class: "drawer-target-name", "{row.name}" }
+                        span { class: "drawer-tag", "{row.kind_label}" }
+                        if row.is_working_directory {
+                            span { class: "drawer-tag active", title: "Working directory", "cwd" }
+                        }
+                    }
+                    div { class: "drawer-path", title: "{row.path}", "{row.path}" }
+                    if let Some(branch) = &row.branch {
+                        div { class: "drawer-branch",
+                            Icon { d: ICON_BRANCH }
+                            span { "{branch}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Session(session: SessionView) -> Element {
+    rsx! {
+        Section { title: "Session",
+            Row { label: "Driver", value: session.driver.clone() }
+            Row { label: "Model", value: session.model.clone() }
+            if let Some(effort) = &session.effort {
+                Row { label: "Effort", value: effort.clone() }
+            }
+            Row { label: "Access", value: session.access.clone() }
+            if let Some(warning) = &session.warning {
+                Banner { text: warning.clone(), tone: Tone::Warning }
+            }
+        }
+    }
+}
+
+#[component]
+fn Context(context: ContextView) -> Element {
+    rsx! {
+        Section { title: "Context",
+            if context.percent_label.is_some() || context.amount_label.is_some() {
+                div { class: "drawer-row",
+                    span { class: "drawer-label strong",
+                        "{context.percent_label.clone().unwrap_or_default()}"
+                    }
+                    span { class: "drawer-value",
+                        "{context.amount_label.clone().unwrap_or_default()}"
+                    }
+                }
+            }
+            if let Some(fraction) = context.fraction {
+                div {
+                    class: "drawer-bar",
+                    role: "progressbar",
+                    aria_valuemin: "0",
+                    aria_valuemax: "100",
+                    aria_valuenow: "{fraction * 100.0}",
+                    div { class: "drawer-bar-fill", width: "{fraction.clamp(0.0, 1.0) * 100.0}%" }
+                }
+            }
+            for row in context.rows.iter() {
+                Row { key: "{row.label}", label: row.label.clone(), value: row.value.clone() }
+            }
+        }
+    }
+}
+
+#[component]
+fn Cost(cost: CostView) -> Element {
+    rsx! {
+        Section { title: "Cost",
+            if let Some(last) = &cost.last_turn {
+                Row { label: "Last turn", value: last.clone() }
+            }
+            if let Some(total) = &cost.total {
+                Row { label: "This chat", value: total.clone() }
+            }
+        }
+    }
+}
+
+#[component]
+fn Activity(activity: ActivityView) -> Element {
+    rsx! {
+        Section { title: "Activity",
+            for (n, call) in activity.in_flight.iter().enumerate() {
+                div { key: "{n}", class: "drawer-row",
+                    span { class: "drawer-label drawer-call",
+                        Dot { tone: Tone::Active, active: true }
+                        span { class: "drawer-call-name", "{call.name}" }
+                    }
+                    span { class: "drawer-value", "{call.elapsed_label}" }
+                }
+            }
+            if activity.running && activity.in_flight.is_empty() {
+                div { class: "drawer-note",
+                    Dot { tone: Tone::Active, active: true }
+                    "Working"
+                }
+            }
+            if let Some(label) = &activity.finished_label {
+                div { class: "drawer-note", "{label}" }
+            }
+            if let Some(label) = &activity.queued_label {
+                div { class: "drawer-note", "{label}" }
+            }
+        }
+    }
+}
+
+/// The drawer as a sheet over a narrow window: a backdrop that closes it, then the panel.
+#[component]
+pub fn DrawerSheet(view: DrawerView) -> Element {
+    rsx! {
+        div { class: "drawer-backdrop", onclick: move |_| send(Intent::ToggleChatDrawer) }
+        aside { class: "drawer sheet", role: "dialog", aria_label: "Session details",
+            Drawer { view, sheet: true }
+        }
+    }
+}

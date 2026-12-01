@@ -385,3 +385,34 @@ details > summary::-webkit-details-marker { display: none; }
 .cmd-sub { font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmd-hint { flex: none; margin-left: auto; font: inherit; font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
 .cmd-footer { padding: var(--ot-space-sm) var(--ot-space-lg); border-top: 1px solid var(--ot-color-border); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
+/* Session drawer (OT plan 180bae08) */
+.chats.wide > .drawer { flex: none; width: 300px; border-left: 1px solid var(--ot-color-border); }
+.drawer { display: flex; flex-direction: column; min-height: 0; background: var(--ot-color-surface); }
+.drawer-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--ot-space-sm) var(--ot-space-lg) var(--ot-space-lg); display: flex; flex-direction: column; }
+.drawer-head { display: flex; align-items: center; justify-content: space-between; padding: var(--ot-space-sm) 0; }
+.drawer-section { display: flex; flex-direction: column; gap: var(--ot-space-xs); padding: var(--ot-space-md) 0; border-bottom: 1px solid var(--ot-color-border); }
+.drawer-section:last-child { border-bottom: 0; }
+.drawer-heading { margin: 0 0 var(--ot-space-xs); font-size: var(--ot-font-size-caption); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ot-color-text-muted); }
+.drawer-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--ot-space-md); font-size: var(--ot-font-size-body); }
+.drawer-label { color: var(--ot-color-text-muted); min-width: 0; }
+.drawer-label.strong { color: var(--ot-color-text); font-weight: 600; }
+.drawer-value { text-align: right; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.drawer-target { display: flex; flex-direction: column; gap: 2px; padding-bottom: var(--ot-space-sm); }
+.drawer-target-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ot-space-xs); }
+.drawer-target-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-tag { border: 1px solid var(--ot-color-border); border-radius: 999px; padding: 0 var(--ot-space-sm); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
+.drawer-tag.active { color: var(--ot-color-tone-active); border-color: var(--ot-color-tone-active); }
+.drawer-path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--ot-font-size-mono); color: var(--ot-color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-branch { display: flex; align-items: center; gap: var(--ot-space-xs); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--ot-font-size-mono); color: var(--ot-color-text-muted); }
+.drawer-branch .icon { width: 12px; height: 12px; flex: none; }
+.drawer-bar { height: 6px; border-radius: 3px; background: var(--ot-color-border); overflow: hidden; margin: var(--ot-space-xs) 0; }
+.drawer-bar-fill { height: 100%; background: var(--ot-color-tone-active); }
+.drawer-call { display: flex; align-items: center; gap: var(--ot-space-sm); color: var(--ot-color-text); }
+.drawer-call-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-note { display: flex; align-items: center; gap: var(--ot-space-sm); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-body); }
+.drawer .banner { font-size: var(--ot-font-size-caption); margin-top: var(--ot-space-xs); }
+.icon-btn.pressed { color: var(--ot-color-text); }
+.icon-btn .icon { width: 18px; height: 18px; }
+.drawer-backdrop { position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.35); }
+.drawer.sheet { position: fixed; z-index: 21; top: 0; right: 0; bottom: 0; width: min(340px, 88vw); border-left: 1px solid var(--ot-color-border); box-shadow: -8px 0 24px rgba(0, 0, 0, 0.2); animation: drawer-in 160ms ease-out; padding-top: env(safe-area-inset-top); }
+@keyframes drawer-in { from { transform: translateX(100%); } }

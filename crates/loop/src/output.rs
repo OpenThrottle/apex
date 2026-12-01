@@ -224,6 +224,9 @@ mod tests {
             result: Some("done".to_owned()),
             cost_usd: Some(0.01),
             turns: Some(3),
+            usage: None,
+            last_call_usage: None,
+            context_window: None,
         }));
         assert_eq!(
             out,

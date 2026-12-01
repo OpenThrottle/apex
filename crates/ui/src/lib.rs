@@ -14,6 +14,7 @@ mod commander;
 mod common;
 mod composer;
 mod detail;
+mod drawer;
 mod markdown;
 mod pairing;
 mod phone;

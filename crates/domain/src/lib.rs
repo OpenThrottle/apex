@@ -30,8 +30,8 @@ pub use activity::{
 };
 pub use chat::{
     Chat, ChatAccess, ChatAgentEvent, ChatEvent, ChatListItem, ChatParseError, ChatRunOutcome,
-    ChatTurn, DERIVED_TITLE_MAX, DriverCapabilities, ModelOption, NewChat, NewChatTurn, TurnEdit,
-    TurnStatus, derive_title,
+    ChatTurn, DERIVED_TITLE_MAX, DriverCapabilities, ModelOption, NewChat, NewChatTurn, TokenUsage,
+    TurnEdit, TurnStatus, derive_title,
 };
 pub use device::Device;
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};

@@ -24,7 +24,7 @@ pub use driver::{
 };
 pub use drivers::Drivers;
 pub use open::Open;
-pub use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption};
+pub use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
 
 // Placeholder edge: the api crate's run types arrive with the real loop.
 use ot_api as _;

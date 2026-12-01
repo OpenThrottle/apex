@@ -14,6 +14,15 @@ pub const FILE: &str = "chat-prefs.json";
 /// Bump when the stored shape changes: an older file is ignored.
 pub const VERSION: u32 = 1;
 
+/// The window's width class, which decides whether the session drawer is open until the user
+/// says (OT plan 180bae08): the drawer is a column on a wide window and a sheet on a narrow one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WidthClass {
+    #[default]
+    Wide,
+    Narrow,
+}
+
 /// The composer's last choices for one driver.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DriverPrefs {
@@ -46,6 +55,12 @@ impl DriverPrefs {
 pub struct ChatPrefs {
     pub version: u32,
     pub drivers: Vec<DriverPrefs>,
+    /// Whether the session drawer was left open on a wide window; none until the user toggles it.
+    #[serde(default)]
+    pub drawer_wide: Option<bool>,
+    /// The same for a narrow window.
+    #[serde(default)]
+    pub drawer_narrow: Option<bool>,
 }
 
 impl ChatPrefs {
@@ -53,6 +68,25 @@ impl ChatPrefs {
     #[must_use]
     pub fn driver(&self, driver: &str) -> Option<&DriverPrefs> {
         self.drivers.iter().find(|d| d.driver == driver)
+    }
+
+    /// Whether the session drawer is open: the user's last choice for this width class, else open
+    /// on a wide window and closed on a narrow one.
+    #[must_use]
+    pub fn drawer_open(&self, width: WidthClass) -> bool {
+        match width {
+            WidthClass::Wide => self.drawer_wide.unwrap_or(true),
+            WidthClass::Narrow => self.drawer_narrow.unwrap_or(false),
+        }
+    }
+
+    /// Remember the drawer open or closed for `width`.
+    pub fn set_drawer_open(&mut self, width: WidthClass, open: bool) {
+        self.version = VERSION;
+        match width {
+            WidthClass::Wide => self.drawer_wide = Some(open),
+            WidthClass::Narrow => self.drawer_narrow = Some(open),
+        }
     }
 
     /// Record `prefs`, replacing that driver's earlier ones.
@@ -133,6 +167,32 @@ mod tests {
         );
         std::fs::write(dir.join(FILE), b"junk")?;
         assert_eq!(load(&dir), ChatPrefs::default());
+        Ok(())
+    }
+
+    #[test]
+    fn the_drawer_defaults_open_when_wide_and_is_remembered_per_width_class() -> anyhow::Result<()>
+    {
+        let mut prefs = ChatPrefs::default();
+        assert!(prefs.drawer_open(WidthClass::Wide));
+        assert!(!prefs.drawer_open(WidthClass::Narrow));
+        prefs.set_drawer_open(WidthClass::Wide, false);
+        assert!(!prefs.drawer_open(WidthClass::Wide));
+        assert!(!prefs.drawer_open(WidthClass::Narrow));
+        prefs.set_drawer_open(WidthClass::Narrow, true);
+        assert!(prefs.drawer_open(WidthClass::Narrow));
+        let dir = std::env::temp_dir().join(format!("ot-prefs-{}", uuid::Uuid::now_v7()));
+        save(&dir, &prefs)?;
+        assert_eq!(load(&dir), prefs);
+        // A file written before the drawer existed still loads.
+        std::fs::write(dir.join(FILE), br#"{"version":1,"drivers":[]}"#)?;
+        assert_eq!(
+            load(&dir),
+            ChatPrefs {
+                version: 1,
+                ..ChatPrefs::default()
+            }
+        );
         Ok(())
     }
 }

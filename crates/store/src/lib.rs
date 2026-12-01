@@ -7,6 +7,7 @@
 
 mod activity;
 mod chat_hub;
+mod chat_session;
 mod chats;
 mod db;
 mod devices;
@@ -37,6 +38,7 @@ pub use chat_hub::{
     BufferedText, ChatJoin, ChatStreamItem, KIND_TEXT, KIND_TURN_ADDED, KIND_TURN_REMOVED,
     KIND_TURN_UPDATED,
 };
+pub use chat_session::{ChatSessionRows, ChatToolCallRow, ChatUsageRow};
 pub use chats::{CHAT_TURN_JOB, ChatPageKey, ChatPageRows, ChatTurnsPageRows};
 pub use db::open_pool;
 pub use error::{Refusal, StoreError};

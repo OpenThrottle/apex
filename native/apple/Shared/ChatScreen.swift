@@ -42,6 +42,30 @@ struct ChatScreen: View {
             }
         }
         .background(Tokens.Colors.surface)
+        #if os(iOS)
+        .toolbar {
+            if view.drawer != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    ChatDrawerToggle(open: view.drawerOpen) { send(.toggleChatDrawer) }
+                }
+            }
+        }
+        .sheet(isPresented: view.drawer == nil ? .constant(false) : view.drawerBinding(send: send)) {
+            if let drawer = view.drawer {
+                NavigationStack {
+                    ChatDrawer(view: drawer)
+                        .navigationTitle("Session details")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { send(.toggleChatDrawer) }
+                            }
+                        }
+                }
+                .presentationDetents([.medium, .large])
+            }
+        }
+        #endif
     }
 }
 

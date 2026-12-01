@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use ot_api::domain::{ChatAccess, DriverCapabilities};
+use ot_api::domain::{ChatAccess, DriverCapabilities, TokenUsage};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -144,6 +144,12 @@ pub enum AgentEvent {
         result: Option<String>,
         cost_usd: Option<f64>,
         turns: Option<u32>,
+        /// Tokens summed over every model call in the run.
+        usage: Option<TokenUsage>,
+        /// The usage of the run's last model call; its prompt size is the context used.
+        last_call_usage: Option<TokenUsage>,
+        /// The context window of the run's model, when the CLI reports it.
+        context_window: Option<u64>,
     },
     /// An event the driver parsed but has no shared meaning for (status pings, token estimates),
     /// or one the model does not know. Kept so nothing is silently dropped; logged, not shown.

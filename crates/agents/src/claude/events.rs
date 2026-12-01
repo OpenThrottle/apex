@@ -4,6 +4,9 @@
 //! replay tests report which fields that is. Every enum is wrapped in [`Open`], so an event type,
 //! content block, delta or status the model does not know is kept as raw JSON.
 
+use std::collections::BTreeMap;
+
+use ot_api::domain::TokenUsage;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -259,6 +262,17 @@ pub struct Usage {
     pub cache_read_input_tokens: Option<u64>,
 }
 
+impl From<&Usage> for TokenUsage {
+    fn from(usage: &Usage) -> Self {
+        Self {
+            input: usage.input_tokens,
+            output: usage.output_tokens,
+            cache_read: usage.cache_read_input_tokens.unwrap_or(0),
+            cache_creation: usage.cache_creation_input_tokens.unwrap_or(0),
+        }
+    }
+}
+
 /// `stream_event`: a raw Messages API streaming event (with `--include-partial-messages`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StreamEventEnvelope {
@@ -330,6 +344,24 @@ pub struct ResultEvent {
     pub stop_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Per model: the run's usage and the model's context window.
+    #[serde(
+        rename = "modelUsage",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub model_usage: BTreeMap<String, ModelUsage>,
+}
+
+/// One entry of a result's `modelUsage`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelUsage {
+    #[serde(
+        rename = "contextWindow",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub context_window: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

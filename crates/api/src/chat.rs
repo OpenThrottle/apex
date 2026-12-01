@@ -1,6 +1,9 @@
 //! Wire types of the `chat.*` methods (ADR-24).
 
-use ot_domain::{Chat, ChatAccess, ChatEvent, ChatId, ChatTurn, ChatTurnId, CheckoutId};
+use ot_domain::{
+    Chat, ChatAccess, ChatEvent, ChatId, ChatTurn, ChatTurnId, CheckoutId, CheckoutKind,
+    TokenUsage, UnixMillis,
+};
 use serde::{Deserialize, Serialize};
 
 /// How many chats `chat.list` returns when the caller names no limit.
@@ -98,4 +101,100 @@ pub enum ChatStreamEvent {
         turn_id: ChatTurnId,
         text: String,
     },
+    /// The chat's session changed (OT plan 180bae08): a turn started or ended, a tool call came or
+    /// went, usage arrived, the queue changed, or the settings or targets did. Derived from the
+    /// store, never stored; it carries the whole new value, and is only sent when it differs from
+    /// the last one this subscriber got.
+    SessionChanged { session: ChatSession },
+}
+
+/// What the session drawer shows for a chat (OT plan 180bae08), computed by the daemon.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSession {
+    pub chat_id: ChatId,
+    /// The chat's targets in order; the first is the working directory. A target whose checkout
+    /// was deregistered is left out.
+    pub targets: Vec<SessionTarget>,
+    /// What the next turn will run with.
+    pub settings: SessionSettings,
+    /// None when neither a context window nor any usage is known.
+    pub context: Option<SessionContext>,
+    pub cost: SessionCost,
+    pub activity: SessionActivity,
+}
+
+/// One checkout a chat works in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionTarget {
+    pub checkout_id: CheckoutId,
+    pub display_name: String,
+    pub kind: CheckoutKind,
+    pub path: String,
+    /// The branch the checkout last reported; none when it has not reported one.
+    pub branch: Option<String>,
+    /// True for the first target only.
+    pub is_working_directory: bool,
+}
+
+/// The settings the chat's next turn runs with, with the driver's defaults filled in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSettings {
+    pub driver_id: String,
+    pub driver_name: String,
+    pub model_id: Option<String>,
+    pub model_name: Option<String>,
+    pub effort: Option<String>,
+    pub access: ChatAccess,
+    /// Full access with at least one target that is a primary checkout.
+    pub full_access_on_primary: bool,
+}
+
+/// How full the model's context is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionContext {
+    /// The model's window in tokens: the CLI's report from the last turn that gave one, else the
+    /// model's capability. None when neither is known.
+    pub window: Option<u64>,
+    /// The prompt size of the last model call (`usage.prompt_tokens()`); none until a turn has
+    /// finished with that call's usage.
+    pub used: Option<u64>,
+    /// The last model call's token counts.
+    pub usage: Option<TokenUsage>,
+}
+
+/// What the chat has cost, in USD.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCost {
+    /// The latest settled turn's cost.
+    pub last_turn_usd: Option<f64>,
+    /// The sum over the chat's turns that reported one.
+    pub total_usd: Option<f64>,
+}
+
+/// A tool call that has started and not yet returned.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionToolCall {
+    pub id: String,
+    pub name: String,
+    pub started_at: UnixMillis,
+}
+
+/// What the chat is doing now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionActivity {
+    /// A turn is running.
+    pub running: bool,
+    /// The running turn's tool calls that have not returned, oldest first.
+    pub in_flight: Vec<SessionToolCall>,
+    /// Tool calls that returned in the running turn, or in the last one when none runs.
+    pub finished_tool_calls: u32,
+    /// Turns waiting behind the running one.
+    pub queued_turns: u32,
 }

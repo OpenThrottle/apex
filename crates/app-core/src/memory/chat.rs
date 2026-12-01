@@ -9,12 +9,13 @@ use std::time::Duration;
 
 use ot_client::domain::{
     Chat, ChatAccess, ChatEvent, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    CheckoutKind, DriverCapabilities, JobId, ModelOption, RepositoryId, TurnEdit, TurnStatus,
-    UnixMillis, derive_title,
+    CheckoutKind, DriverCapabilities, JobId, ModelOption, RepositoryId, TokenUsage, TurnEdit,
+    TurnStatus, UnixMillis, derive_title,
 };
 use ot_client::{
-    ChatSent, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Cursor, Page, TurnSettings,
-    chat_page_limit, chat_turns_limit,
+    ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Cursor, Page,
+    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
+    TurnSettings, chat_page_limit, chat_turns_limit,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -44,6 +45,8 @@ pub(super) struct ChatState {
     list_watchers: Vec<mpsc::UnboundedSender<ChatListItem>>,
     chat_watchers: Vec<(ChatId, mpsc::UnboundedSender<ChatStreamEvent>)>,
     checkouts: Vec<Checkout>,
+    /// The last model call's usage and the model's window, for the chats the demo gives some.
+    usage: HashMap<ChatId, (TokenUsage, u64)>,
 }
 
 fn sort_key(chat: &Chat) -> (Reverse<bool>, Reverse<i64>, Reverse<ChatId>) {
@@ -170,16 +173,19 @@ fn capabilities() -> DriverCapabilities {
                 id: "opus".to_owned(),
                 name: "Opus".to_owned(),
                 is_default: true,
+                context_window: None,
             },
             ModelOption {
                 id: "sonnet".to_owned(),
                 name: "Sonnet".to_owned(),
                 is_default: false,
+                context_window: None,
             },
             ModelOption {
                 id: "haiku".to_owned(),
                 name: "Haiku".to_owned(),
                 is_default: false,
+                context_window: None,
             },
         ],
         efforts: ["low", "medium", "high", "xhigh", "max"]
@@ -267,6 +273,9 @@ impl MemoryDaemon {
             turn
         };
         let finished = |chat: &mut ChatState, turn: &ChatTurn, cost: f64, steps: u32| {
+            if let Some(slot) = chat.turn_mut(turn.id) {
+                slot.cost_usd = Some(cost);
+            }
             chat.agent(
                 turn.chat_id,
                 turn.id,
@@ -283,10 +292,39 @@ impl MemoryDaemon {
             30 * hour,
             vec![apex],
         );
+        // Two earlier turns, so the chat's total cost is more than its last turn's.
+        for (seq, prompt, cost) in [
+            (1, "What does the phone need to show with no network?", 0.12),
+            (2, "Which of that can be cached cheaply?", 0.15),
+        ] {
+            let earlier = new_turn(
+                chat,
+                &plan,
+                seq,
+                prompt,
+                TurnStatus::Completed,
+                31 * hour - seq * min,
+                false,
+            );
+            chat.agent(plan.id, earlier.id, "text", json!({"text": "Noted."}));
+            finished(chat, &earlier, cost, 1);
+        }
+        chat.usage.insert(
+            plan.id,
+            (
+                TokenUsage {
+                    input: 12,
+                    output: 1_800,
+                    cache_read: 300_000,
+                    cache_creation: 65_900,
+                },
+                1_000_000,
+            ),
+        );
         let t = new_turn(
             chat,
             &plan,
-            1,
+            3,
             "Sketch how the phone keeps a read-only cache of chats.",
             TurnStatus::Completed,
             30 * hour,
@@ -360,7 +398,53 @@ impl MemoryDaemon {
             json!({"sessionId": "demo-live", "model": "opus"}),
         );
         chat.agent(running.id, t.id, "thinking", json!({"text": "Two rows can share an updated_at to the millisecond, so the cursor needs a second key."}));
-        chat.agent(running.id, t.id, "toolCall", json!({"id": "live1", "name": "Read", "input": {"file_path": "crates/api/src/page.rs"}}));
+        for (call, name, input) in [
+            (
+                "live-a",
+                "Read",
+                json!({"file_path": "crates/api/src/page.rs"}),
+            ),
+            (
+                "live-b",
+                "Grep",
+                json!({"pattern": "Cursor", "path": "crates"}),
+            ),
+            (
+                "live-c",
+                "Read",
+                json!({"file_path": "crates/store/src/chat.rs"}),
+            ),
+        ] {
+            chat.agent(
+                running.id,
+                t.id,
+                "toolCall",
+                json!({"id": call, "name": name, "input": input}),
+            );
+            chat.agent(
+                running.id,
+                t.id,
+                "toolResult",
+                json!({"id": call, "output": "ok", "isError": false}),
+            );
+        }
+        chat.agent(running.id, t.id, "toolCall", json!({"id": "live1", "name": "Bash", "input": {"command": "cargo nextest run -p ot-api", "description": "Run the API tests"}}));
+        // The call started two minutes ago and is still running.
+        if let Some(call) = chat.events.last_mut() {
+            call.at = UnixMillis(now - 2 * min);
+        }
+        chat.usage.insert(
+            running.id,
+            (
+                TokenUsage {
+                    input: 8,
+                    output: 640,
+                    cache_read: 41_200,
+                    cache_creation: 3_100,
+                },
+                1_000_000,
+            ),
+        );
         chat.live_text
             .insert(t.id, "Paging by `updated_at` alone ".to_owned());
         chat.pending_live.insert(t.id);
@@ -394,6 +478,14 @@ impl MemoryDaemon {
             20 * day,
             vec![apex],
         );
+        // Full access on a primary checkout, so the drawer shows its warning.
+        if let Some(c) = chat.chats.iter_mut().find(|c| c.id == spike.id) {
+            c.access = ChatAccess::FullAccess;
+        }
+        let spike = Chat {
+            access: ChatAccess::FullAccess,
+            ..spike
+        };
         let t = new_turn(
             chat,
             &spike,
@@ -486,6 +578,115 @@ impl MemoryDaemon {
             })
             .collect();
         Ok(Page { items, next })
+    }
+
+    /// The drawer's data for a chat, read from what the demo holds: its targets, the settings of
+    /// its row, the cost of its turns and what is queued or running. It is not pushed to followers.
+    pub(super) fn chat_session_now(&self, chat_id: ChatId) -> Fallible<ChatSession> {
+        let state = self.state();
+        let chat_state = &state.chat;
+        let chat = chat_state
+            .chats
+            .iter()
+            .find(|c| c.id == chat_id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "chat not found"))?;
+        let caps = capabilities();
+        let model = chat
+            .model
+            .as_ref()
+            .and_then(|id| caps.models.iter().find(|m| m.id == *id));
+        let targets: Vec<SessionTarget> = chat
+            .targets
+            .iter()
+            .enumerate()
+            .filter_map(|(at, id)| {
+                let checkout = chat_state.checkouts.iter().find(|c| c.id == *id)?;
+                Some(SessionTarget {
+                    checkout_id: checkout.id,
+                    display_name: checkout.display_name.clone(),
+                    kind: checkout.kind,
+                    path: checkout.path.clone(),
+                    branch: checkout.branch.clone(),
+                    is_working_directory: at == 0,
+                })
+            })
+            .collect();
+        let full_access_on_primary = chat.access == ChatAccess::FullAccess
+            && targets.iter().any(|t| t.kind == CheckoutKind::Primary);
+        let turns: Vec<&ChatTurn> = chat_state
+            .turns
+            .iter()
+            .filter(|t| t.chat_id == chat_id)
+            .collect();
+        let costs: Vec<f64> = turns.iter().filter_map(|t| t.cost_usd).collect();
+        let started = turns.iter().find(|t| ChatState::is_open(t));
+        // The running turn, else the newest one that was started.
+        let shown = started.or_else(|| turns.iter().rev().find(|t| t.job_id.is_some()));
+        let (mut calls, mut returned) = (Vec::new(), HashSet::new());
+        for event in chat_state
+            .events
+            .iter()
+            .filter(|e| shown.is_some_and(|t| e.turn_id == Some(t.id)))
+        {
+            let call_id = event.payload.get("id").and_then(Value::as_str);
+            match (event.kind.as_str(), call_id) {
+                ("toolCall", Some(call_id)) => {
+                    let name = event.payload.get("name").and_then(Value::as_str);
+                    calls.push(SessionToolCall {
+                        id: call_id.to_owned(),
+                        name: name.unwrap_or("tool").to_owned(),
+                        started_at: event.at,
+                    });
+                }
+                ("toolResult", Some(call_id)) => {
+                    returned.insert(call_id.to_owned());
+                }
+                _ => {}
+            }
+        }
+        let in_flight: Vec<SessionToolCall> = if started.is_some() {
+            calls
+                .into_iter()
+                .filter(|c| !returned.contains(&c.id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let usage = chat_state.usage.get(&chat_id);
+        Ok(ChatSession {
+            chat_id,
+            targets,
+            settings: SessionSettings {
+                driver_id: caps.id.clone(),
+                driver_name: caps.name.clone(),
+                model_id: chat.model.clone(),
+                model_name: model.map(|m| m.name.clone()),
+                effort: chat.effort.clone(),
+                access: chat.access,
+                full_access_on_primary,
+            },
+            context: Some(SessionContext {
+                window: Some(usage.map_or(200_000, |(_, window)| *window)),
+                used: usage.map(|(usage, _)| usage.prompt_tokens()),
+                usage: usage.map(|(usage, _)| *usage),
+            }),
+            cost: SessionCost {
+                last_turn_usd: turns.iter().rev().find_map(|t| t.cost_usd),
+                total_usd: (!costs.is_empty()).then(|| costs.iter().sum()),
+            },
+            activity: SessionActivity {
+                running: started.is_some(),
+                in_flight,
+                finished_tool_calls: u32::try_from(returned.len()).unwrap_or(u32::MAX),
+                queued_turns: u32::try_from(
+                    turns
+                        .iter()
+                        .filter(|t| t.status == TurnStatus::Queued && t.job_id.is_none())
+                        .count(),
+                )
+                .unwrap_or(u32::MAX),
+            },
+        })
     }
 
     pub(super) fn chat_row(&self, chat_id: ChatId) -> Option<ChatListItem> {
@@ -1061,5 +1262,73 @@ impl MemoryDaemon {
             chat.publish_chat(chat_id);
         }
         self.start_next(chat_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::Demo;
+
+    fn session(title: &str) -> anyhow::Result<ChatSession> {
+        let daemon = MemoryDaemon::new(Demo::default());
+        let chat_id = daemon
+            .state()
+            .chat
+            .chats
+            .iter()
+            .find(|c| c.title.starts_with(title))
+            .map(|c| c.id)
+            .ok_or_else(|| anyhow::anyhow!("no chat {title}"))?;
+        daemon
+            .chat_session_now(chat_id)
+            .map_err(|e| anyhow::anyhow!("{e:?}"))
+    }
+
+    #[test]
+    fn the_finished_chat_has_usage_a_big_window_and_a_cost_total() -> anyhow::Result<()> {
+        let s = session("Plan the offline cache")?;
+        let context = s.context.ok_or_else(|| anyhow::anyhow!("no context"))?;
+        assert_eq!(context.window, Some(1_000_000));
+        assert_eq!(context.used, Some(365_912));
+        assert_eq!(context.usage.map(|u| u.output), Some(1_800));
+        assert_eq!(s.cost.last_turn_usd, Some(0.04));
+        let total = s
+            .cost
+            .total_usd
+            .ok_or_else(|| anyhow::anyhow!("no total"))?;
+        assert!((total - 0.31).abs() < 1e-9);
+        assert!(!s.activity.running);
+        assert!(s.activity.in_flight.is_empty());
+        assert!(!s.settings.full_access_on_primary);
+        Ok(())
+    }
+
+    #[test]
+    fn the_running_chat_has_one_call_in_flight_since_two_minutes_ago() -> anyhow::Result<()> {
+        let s = session("Why does keyset paging")?;
+        assert!(s.activity.running);
+        assert_eq!(s.activity.finished_tool_calls, 3);
+        assert_eq!(s.activity.queued_turns, 1);
+        let [call] = s.activity.in_flight.as_slice() else {
+            anyhow::bail!("expected one call in flight");
+        };
+        assert_eq!(call.name, "Bash");
+        let age = UnixMillis::now().0 - call.started_at.0;
+        assert!((120_000..130_000).contains(&age), "{age}");
+        assert!(s.context.and_then(|c| c.used).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn one_demo_chat_has_full_access_on_a_primary_checkout() -> anyhow::Result<()> {
+        let s = session("Spike: sqlite-vec")?;
+        assert_eq!(s.settings.access, ChatAccess::FullAccess);
+        assert!(s.settings.full_access_on_primary);
+        // Chats the demo gives no usage keep the plain window.
+        let plain = session("Draft the release notes")?;
+        assert_eq!(plain.context.and_then(|c| c.used), None);
+        assert!(!plain.settings.full_access_on_primary);
+        Ok(())
     }
 }

@@ -92,6 +92,9 @@ pub async fn run(
             result: None,
             cost_usd: None,
             turns: None,
+            usage: None,
+            last_call_usage: None,
+            context_window: None,
         });
     }
     Ok(Exit {

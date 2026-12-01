@@ -1,11 +1,12 @@
 //! The chrome around every screen: tabs (sidebar wide, bottom bar narrow), header, banners.
 
 use dioxus::prelude::*;
-use ot_app_core::{AppView, ConnectionView, Intent, ScreenView, Tab};
+use ot_app_core::{AppView, ConnectionView, Intent, ScreenView, Tab, WidthClass};
 
 use crate::chat::ChatScreen;
 use crate::chat_list::{ChatListScreen, open_chat};
-use crate::common::{Banner, Pill, Wide, send};
+use crate::common::{Banner, Icon, Pill, Wide, send};
+use crate::drawer::{Drawer, DrawerSheet};
 use crate::{commander, detail, plans, projects, run, search, settings, task};
 use ot_app_core::{ChatListView, ChatView};
 
@@ -17,12 +18,15 @@ query.addEventListener('change', (event) => dioxus.send(event.matches));
 await new Promise(() => {});
 ";
 
-/// Cmd/Ctrl+N and Esc, which the page reports and `Hotkeys` acts on.
+/// Cmd/Ctrl+N, Cmd/Ctrl+Shift+D and Esc, which the page reports and `Hotkeys` acts on.
 const KEY_LISTENER: &str = r"
 document.addEventListener('keydown', (event) => {
   if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
     event.preventDefault();
     dioxus.send('new');
+  } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'd') {
+    event.preventDefault();
+    dioxus.send('drawer');
   } else if (event.key === 'Escape' && !(event.target.closest && event.target.closest('.rename-input, .cmd-panel'))) {
     dioxus.send('stop');
   }
@@ -30,20 +34,31 @@ document.addEventListener('keydown', (event) => {
 await new Promise(() => {});
 ";
 
+const ICON_DRAWER: &str = "M3 5h18v14H3zM15 5v14";
+
 #[derive(Clone, Copy, Default)]
 struct HotkeyFlags {
     /// Cmd/Ctrl+N starts a chat.
     can_new: bool,
     /// Esc stops the running turn.
     can_stop: bool,
+    /// Cmd/Ctrl+Shift+D shows or hides the session drawer.
+    can_drawer: bool,
+    /// The drawer is a sheet over the chat, so Esc closes it instead of stopping the turn.
+    sheet_open: bool,
 }
 
 /// Keyboard shortcuts for the Chats tab. Draws nothing; the view says whether each applies.
 #[component]
-fn Hotkeys(can_new: bool, can_stop: bool) -> Element {
+fn Hotkeys(can_new: bool, can_stop: bool, can_drawer: bool, sheet_open: bool) -> Element {
     let wide: Wide = use_context();
     let flags = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(HotkeyFlags::default())));
-    flags.set(HotkeyFlags { can_new, can_stop });
+    flags.set(HotkeyFlags {
+        can_new,
+        can_stop,
+        can_drawer,
+        sheet_open,
+    });
     use_future(move || {
         let flags = flags.clone();
         async move {
@@ -52,6 +67,8 @@ fn Hotkeys(can_new: bool, can_stop: bool) -> Element {
                 let flags = flags.get();
                 match key.as_str() {
                     "new" if flags.can_new => open_chat(*wide.0.peek(), None),
+                    "drawer" if flags.can_drawer => send(Intent::ToggleChatDrawer),
+                    "stop" if flags.sheet_open => send(Intent::ToggleChatDrawer),
                     "stop" if flags.can_stop => send(Intent::StopChat),
                     _ => {}
                 }
@@ -71,9 +88,17 @@ fn ChatsLayout(list: ChatListView, chat: Option<ChatView>, open: bool, online: b
             div { class: "chats wide",
                 ChatListScreen { view: list, wide: true }
                 div { class: "chat-pane",
-                    match chat {
-                        Some(view) => rsx! { ChatScreen { view, online } },
+                    match &chat {
+                        Some(view) => rsx! { ChatScreen { view: view.clone(), online } },
                         None => rsx! { div { class: "empty", "Select a chat, or start a new one." } },
+                    }
+                }
+                if let Some(chat) = &chat
+                    && chat.drawer_open
+                    && let Some(drawer) = &chat.drawer
+                {
+                    aside { class: "drawer", aria_label: "Session details",
+                        Drawer { view: drawer.clone(), sheet: false }
                     }
                 }
             }
@@ -82,7 +107,12 @@ fn ChatsLayout(list: ChatListView, chat: Option<ChatView>, open: bool, online: b
         rsx! {
             div { class: "chats",
                 match chat {
-                    Some(view) if open => rsx! { ChatScreen { view, online } },
+                    Some(view) if open => rsx! {
+                        ChatScreen { view: view.clone(), online }
+                        if view.drawer_open && let Some(drawer) = view.drawer {
+                            DrawerSheet { view: drawer }
+                        }
+                    },
                     _ => rsx! { ChatListScreen { view: list, wide: false } },
                 }
             }
@@ -113,8 +143,21 @@ pub fn Shell(view: AppView) -> Element {
         let mut listener = document::eval(WIDE_LISTENER);
         while let Ok(now) = listener.recv::<bool>().await {
             wide.set(now);
+            send(Intent::SetWidthClass {
+                width: if now {
+                    WidthClass::Wide
+                } else {
+                    WidthClass::Narrow
+                },
+            });
         }
     });
+    // The chat on screen, if any: a narrow window shows it only once opened.
+    let shown = match &view.screen {
+        ScreenView::ChatList { selected, .. } if wide() => selected.as_ref(),
+        ScreenView::Chat { view, .. } => Some(view),
+        _ => None,
+    };
     let (can_new, can_stop) = match &view.screen {
         ScreenView::ChatList { view, selected } => (
             view.can_write,
@@ -123,6 +166,9 @@ pub fn Shell(view: AppView) -> Element {
         ScreenView::Chat { view, list } => (list.can_write, view.can_stop),
         _ => (false, false),
     };
+    let can_drawer = shown.is_some();
+    let drawer_open = shown.is_some_and(|chat| chat.drawer_open);
+    let sheet_open = !wide() && shown.is_some_and(|chat| chat.drawer_open && chat.drawer.is_some());
     let on_chats = matches!(
         view.screen,
         ScreenView::ChatList { .. } | ScreenView::Chat { .. }
@@ -134,11 +180,16 @@ pub fn Shell(view: AppView) -> Element {
         div { class: "app",
             commander::CommanderHotkey {}
             if on_chats {
-                Hotkeys { can_new, can_stop }
+                Hotkeys { can_new, can_stop, can_drawer, sheet_open }
             }
             TabBar { selected: view.tab }
             div { class: "main",
-                Header { title: view.title.clone(), can_go_back: view.can_go_back, connection: view.connection.clone() }
+                Header {
+                    title: view.title.clone(),
+                    can_go_back: view.can_go_back,
+                    connection: view.connection.clone(),
+                    drawer: can_drawer.then_some(drawer_open),
+                }
                 if stale {
                     div { class: "stale",
                         if view.connection.online {
@@ -178,13 +229,28 @@ pub fn Shell(view: AppView) -> Element {
 }
 
 #[component]
-fn Header(title: String, can_go_back: bool, connection: ConnectionView) -> Element {
+fn Header(
+    title: String,
+    can_go_back: bool,
+    connection: ConnectionView,
+    drawer: Option<bool>,
+) -> Element {
     rsx! {
         header { class: "header",
             if can_go_back {
                 button { class: "back", aria_label: "Back", onclick: move |_| send(Intent::Back), "‹" }
             }
             h1 { class: "title", "{title}" }
+            if let Some(open) = drawer {
+                button {
+                    class: if open { "icon-btn pressed" } else { "icon-btn" },
+                    aria_label: if open { "Hide session details" } else { "Show session details" },
+                    aria_pressed: "{open}",
+                    title: if open { "Hide session details (Cmd+Shift+D)" } else { "Show session details (Cmd+Shift+D)" },
+                    onclick: move |_| send(Intent::ToggleChatDrawer),
+                    Icon { d: ICON_DRAWER }
+                }
+            }
             button {
                 class: "icon-btn",
                 aria_label: "Refresh",

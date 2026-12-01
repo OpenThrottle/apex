@@ -6,20 +6,21 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, Device, DeviceId, DriverCapabilities, IdQuery, JobId, LastActivity, MessageKind,
-    MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject,
-    NewRepository, NewTask, Note, NoteId, NotePatch, OutputChunk, Plan, PlanDraft, PlanId,
-    PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, Repository, RepositoryId,
-    RepositoryPatch, ResolvedCheckout, RunId, RunSkill, RunStatus, SearchResults, SearchSource,
-    SessionId, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis, WorkArtifact,
-    WorkSession, WorkStatus, activity_window, derive_title,
+    CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities, IdQuery, JobId, LastActivity,
+    MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewNote, NewPlan,
+    NewProject, NewRepository, NewTask, Note, NoteId, NotePatch, OutputChunk, Plan, PlanDraft,
+    PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, Repository,
+    RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunSkill, RunStatus, SearchResults,
+    SearchSource, SessionId, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
+    WorkArtifact, WorkSession, WorkStatus, activity_window, derive_title,
 };
 use ot_api::{
-    ApiError, Base64Bytes, ChatSent, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Conflict,
-    Cursor, DaemonInfo, IdMatch, ModelCacheInfo, OtApiServer, Page, PairedDevice, PairedDevices,
-    PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    RpcResult, RunTarget, TurnSettings, chat_page_limit, chat_turns_limit, id_resolve_limit,
-    plan_page_limit,
+    ApiError, Base64Bytes, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
+    Conflict, Cursor, DaemonInfo, IdMatch, ModelCacheInfo, OtApiServer, Page, PairedDevice,
+    PairedDevices, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
+    ProjectSummary, RpcResult, RunTarget, SessionActivity, SessionContext, SessionCost,
+    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
+    chat_turns_limit, id_resolve_limit, plan_page_limit,
 };
 use ot_loop::{LoopError, SearchError, StartOptions};
 use ot_store::{ChatStreamItem, Refusal as StoreRefusal, StoreError};
@@ -135,6 +136,17 @@ fn search_error(err: SearchError) -> jsonrpsee::types::ErrorObjectOwned {
     ApiError::Internal(err.to_string()).into()
 }
 
+/// The stored event kinds after which a chat's session may have changed: turn and queue changes,
+/// tool calls and results, and a turn finishing with its usage.
+const SESSION_EVENT_KINDS: [&str; 6] = [
+    "turnAdded",
+    "turnUpdated",
+    "turnRemoved",
+    "toolCall",
+    "toolResult",
+    "finished",
+];
+
 /// The driver a new chat uses when none is named.
 const DEFAULT_CHAT_DRIVER: &str = "claude";
 
@@ -247,6 +259,131 @@ impl Service {
         };
         self.check_chat_settings(caps, &settings).await?;
         Ok(settings)
+    }
+
+    /// The session drawer's value for a chat (OT plan 180bae08), rebuilt from the store each time.
+    /// The branch of a target is the one its checkout last reported; nothing shells out to git.
+    async fn build_chat_session(&self, chat: &Chat) -> RpcResult<ChatSession> {
+        let caps = self
+            .drivers
+            .capabilities()
+            .into_iter()
+            .find(|caps| caps.id == chat.driver);
+        let mut targets = Vec::new();
+        for id in &chat.targets {
+            if let Some(checkout) = self.store.get_checkout(*id).await.map_err(store_error)? {
+                targets.push(SessionTarget {
+                    checkout_id: checkout.id,
+                    display_name: checkout.display_name,
+                    kind: checkout.kind,
+                    path: checkout.path,
+                    branch: checkout.branch,
+                    is_working_directory: targets.is_empty(),
+                });
+            }
+        }
+        let model_id = chat
+            .model
+            .clone()
+            .or_else(|| caps.as_ref().and_then(default_model));
+        let model = caps.as_ref().and_then(|caps| {
+            caps.models
+                .iter()
+                .find(|option| Some(&option.id) == model_id.as_ref())
+        });
+        let settings = SessionSettings {
+            driver_id: chat.driver.clone(),
+            driver_name: caps
+                .as_ref()
+                .map_or_else(|| chat.driver.clone(), |caps| caps.name.clone()),
+            model_name: model.map(|option| option.name.clone()),
+            model_id,
+            effort: chat
+                .effort
+                .clone()
+                .or_else(|| caps.as_ref().map(|caps| caps.default_effort.clone())),
+            access: chat.access,
+            full_access_on_primary: chat.access == ChatAccess::FullAccess
+                && targets
+                    .iter()
+                    .any(|target| target.kind == CheckoutKind::Primary),
+        };
+        let rows = self
+            .store
+            .chat_session_rows(chat.id)
+            .await
+            .map_err(store_error)?;
+        let window = rows
+            .usage
+            .and_then(|row| row.context_window)
+            .or_else(|| model.and_then(|option| option.context_window));
+        let context = (window.is_some() || rows.usage.is_some()).then(|| SessionContext {
+            window,
+            used: rows.usage.map(|row| row.usage.prompt_tokens()),
+            usage: rows.usage.map(|row| row.usage),
+        });
+        Ok(ChatSession {
+            chat_id: chat.id,
+            targets,
+            settings,
+            context,
+            cost: SessionCost {
+                last_turn_usd: rows.last_turn_cost,
+                total_usd: rows.total_cost,
+            },
+            activity: SessionActivity {
+                running: rows.running,
+                in_flight: rows
+                    .in_flight
+                    .into_iter()
+                    .map(|call| SessionToolCall {
+                        id: call.id,
+                        name: call.name,
+                        started_at: call.started_at,
+                    })
+                    .collect(),
+                finished_tool_calls: rows.finished_tool_calls,
+                queued_turns: rows.queued_turns,
+            },
+        })
+    }
+
+    /// The chat's session, or none when it cannot be built (logged).
+    async fn session_for(&self, chat_id: ChatId) -> Option<ChatSession> {
+        let chat = match self.require_chat(chat_id).await {
+            Ok(chat) => chat,
+            Err(err) => {
+                tracing::warn!(?err, chat = %chat_id, "could not read a chat for its session");
+                return None;
+            }
+        };
+        match self.build_chat_session(&chat).await {
+            Ok(session) => Some(session),
+            Err(err) => {
+                tracing::warn!(?err, chat = %chat_id, "could not build a chat session");
+                None
+            }
+        }
+    }
+
+    /// Rebuild the chat's session and send it when it differs from `last`.
+    async fn send_session(
+        &self,
+        sink: &jsonrpsee::SubscriptionSink,
+        chat_id: ChatId,
+        last: &mut Option<ChatSession>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let Some(session) = self.session_for(chat_id).await else {
+            return Ok(());
+        };
+        if last.as_ref() != Some(&session) {
+            let event = ChatStreamEvent::SessionChanged {
+                session: session.clone(),
+            };
+            sink.send(serde_json::value::to_raw_value(&event)?).await?;
+            *last = Some(session);
+        }
+        Ok(())
     }
 
     async fn require_chat(&self, id: ChatId) -> RpcResult<Chat> {
@@ -1309,6 +1446,11 @@ impl OtApiServer for Service {
         })
     }
 
+    async fn chat_session(&self, chat_id: ChatId) -> RpcResult<ChatSession> {
+        let chat = self.require_chat(chat_id).await?;
+        self.build_chat_session(&chat).await
+    }
+
     async fn chat_cancel(&self, chat_id: ChatId) -> RpcResult<Option<ChatTurn>> {
         self.require_chat(chat_id).await?;
         let Some(turn) = self
@@ -1386,6 +1528,8 @@ impl OtApiServer for Service {
         let mut join = self.store.join_chat(chat_id).await;
         let sink = pending.accept().await?;
         let mut cursor = since.unwrap_or(join.published_up_to);
+        // The session as this subscriber last knew it; a change is sent only when it differs.
+        let mut session = self.session_for(chat_id).await;
         loop {
             // Replay what the table holds up to the published mark (the buffered text is
             // consistent with exactly those events), then the text so far. Events committed
@@ -1426,11 +1570,19 @@ impl OtApiServer for Service {
                         Ok(ChatStreamItem::Event(event)) if event.chat_id == chat_id => {
                             if event.id > cursor {
                                 cursor = event.id;
+                                let changes_session = SESSION_EVENT_KINDS.contains(&event.kind.as_str());
                                 sink.send(serde_json::value::to_raw_value(
                                     &ChatStreamEvent::Event { event },
                                 )?)
                                 .await?;
+                                if changes_session {
+                                    self.send_session(&sink, chat_id, &mut session).await?;
+                                }
                             }
+                        }
+                        // The sidebar row moves with the chat's settings and targets.
+                        Ok(ChatStreamItem::ListChanged(item)) if item.chat.id == chat_id => {
+                            self.send_session(&sink, chat_id, &mut session).await?;
                         }
                         Ok(ChatStreamItem::TextDelta { chat_id: id, turn_id, text })
                             if id == chat_id =>
@@ -1443,6 +1595,7 @@ impl OtApiServer for Service {
                             // Recover from the table and the buffer rather than end the stream.
                             tracing::debug!(missed, "chat subscriber lagged; re-reading events");
                             join = self.store.join_chat(chat_id).await;
+                            self.send_session(&sink, chat_id, &mut session).await?;
                             break;
                         }
                         Err(RecvError::Closed) => return Ok(()),

@@ -15,9 +15,9 @@ use ot_client::domain::{
     WorkStatus, project_color_for,
 };
 use ot_client::{
-    Base64Bytes, Change, ChatSent, ChatTurnsPage, Conflict, Cursor, EntityChanged, IdMatch, Page,
-    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, TaskStatusChanged,
-    TurnSettings, id_resolve_limit, plan_page_limit,
+    Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict, Cursor, EntityChanged,
+    IdMatch, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
+    TaskStatusChanged, TurnSettings, id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -1691,6 +1691,11 @@ impl AppClient for MemoryDaemon {
     async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> Fallible<ChatTurn> {
         self.reach()?;
         self.chat_queue_send_now_now(turn_id)
+    }
+
+    async fn chat_session(&self, chat_id: ChatId) -> Fallible<ChatSession> {
+        self.reach()?;
+        self.chat_session_now(chat_id)
     }
 
     async fn subscribe_chat(&self, chat_id: ChatId, since: Option<i64>) -> Fallible<ChatStream> {

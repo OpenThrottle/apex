@@ -297,6 +297,9 @@ impl ChatRunner {
                 result,
                 cost_usd,
                 turns,
+                usage,
+                last_call_usage,
+                context_window,
             } => {
                 let shown = match &outcome {
                     Outcome::Success => ChatRunOutcome::Success,
@@ -314,6 +317,9 @@ impl ChatRunner {
                     result,
                     cost_usd,
                     turns,
+                    usage,
+                    last_call_usage,
+                    context_window,
                 }
             }
         };

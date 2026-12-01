@@ -2,14 +2,15 @@
 
 pub mod events;
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption};
+use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
 use serde_json::Value;
 
 use self::events::{
-    ApiStreamEvent, Content, ContentBlock, Delta, LimitStatus, Line, StreamJson, System, Tagged,
-    parse_line, shape_error,
+    ApiStreamEvent, Content, ContentBlock, Delta, LimitStatus, Line, ModelUsage, StreamJson,
+    System, Tagged, parse_line, shape_error,
 };
 use crate::{
     AgentDriver, AgentEvent, CommandSpec, Decoder, HostEnv, Open, Outcome, PermissionMode,
@@ -81,6 +82,8 @@ const DEFAULT_EFFORT: &str = "medium";
 const DEFAULT_MODEL: &str = "opus";
 /// The working directory plus three `--add-dir`s.
 const MAX_TARGETS: u32 = 4;
+/// What the CLI reports as `contextWindow` for these models (the replay fixtures).
+const CONTEXT_WINDOW: u64 = 1_000_000;
 
 impl AgentDriver for ClaudeDriver {
     fn id(&self) -> &'static str {
@@ -92,6 +95,7 @@ impl AgentDriver for ClaudeDriver {
             id: id.to_owned(),
             name: name.to_owned(),
             is_default: id == DEFAULT_MODEL,
+            context_window: Some(CONTEXT_WINDOW),
         };
         DriverCapabilities {
             id: self.id().to_owned(),
@@ -147,6 +151,10 @@ impl AgentDriver for ClaudeDriver {
 pub struct ClaudeDecoder {
     /// The last `rejected` rate-limit event: the reset time a 429 result does not carry.
     rejected: Option<UsageLimit>,
+    /// The run's model, from the init event.
+    model: Option<String>,
+    /// The usage of the latest top-level assistant message: the last model call so far.
+    last_call: Option<TokenUsage>,
 }
 
 fn other(kind: &str, raw: impl serde::Serialize) -> AgentEvent {
@@ -182,6 +190,18 @@ fn text_of(content: &Value) -> String {
 }
 
 impl ClaudeDecoder {
+    /// The window of the run's model, else the largest the result reports.
+    fn context_window(&self, usage: &BTreeMap<String, ModelUsage>) -> Option<u64> {
+        // The init model can carry a suffix the report's key lacks (`[1m]`), so match by prefix.
+        let of_run = self.model.as_deref().and_then(|model| {
+            usage
+                .iter()
+                .find(|(key, _)| model.starts_with(key.as_str()))
+                .and_then(|(_, entry)| entry.context_window)
+        });
+        of_run.or_else(|| usage.values().filter_map(|m| m.context_window).max())
+    }
+
     fn blocks(content: &Content) -> Vec<AgentEvent> {
         let Content::Blocks(blocks) = content else {
             return Vec::new();
@@ -216,6 +236,7 @@ impl ClaudeDecoder {
     fn event(&mut self, event: StreamJson) -> Vec<AgentEvent> {
         match event {
             StreamJson::System(Open::Known(System::Init(init))) => {
+                self.model = Some(init.model.clone());
                 vec![AgentEvent::SessionStarted {
                     session_id: init.session_id,
                     model: Some(init.model),
@@ -239,6 +260,13 @@ impl ClaudeDecoder {
                 vec![unknown_or_malformed::<System>("unknown/system", &raw)]
             }
             StreamJson::Assistant(event) | StreamJson::User(event) => {
+                // A subagent's calls have their own context; only the main thread counts.
+                if event.parent_tool_use_id.is_none()
+                    && let Some(usage) = &event.message.usage
+                    && event.message.role == "assistant"
+                {
+                    self.last_call = Some(usage.into());
+                }
                 Self::blocks(&event.message.content)
             }
             StreamJson::StreamEvent(envelope) => match envelope.event {
@@ -301,6 +329,9 @@ impl ClaudeDecoder {
                     result: result.result.map(|r| r.trim().to_owned()),
                     cost_usd: result.total_cost_usd,
                     turns: result.num_turns,
+                    usage: result.usage.as_ref().map(TokenUsage::from),
+                    last_call_usage: self.last_call.take(),
+                    context_window: self.context_window(&result.model_usage),
                 }]
             }
         }
