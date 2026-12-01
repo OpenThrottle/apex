@@ -11,11 +11,8 @@ struct TaskDetailScreen: View {
             VStack(alignment: .leading, spacing: Tokens.Space.lg) {
                 header
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
-                if let description = view.description {
-                    Text(description)
-                        .font(.otBody)
-                        .foregroundStyle(Tokens.Colors.text)
-                        .textSelection(.enabled)
+                if let doc = view.descriptionDoc {
+                    MarkdownView(doc: doc)
                 }
                 fields
                 if let summary = view.summary {

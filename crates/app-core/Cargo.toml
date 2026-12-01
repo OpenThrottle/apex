@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 ot-client.workspace = true
+ot-markdown.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

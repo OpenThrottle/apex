@@ -1,0 +1,38 @@
+{
+  "blocks": [
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "A footnote reference[^1] and $math$ stay text."
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "[^1]: The footnote body."
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "Term"
+        },
+        {
+          "type": "soft_break"
+        },
+        {
+          "type": "text",
+          "text": ": Definition lists are off."
+        }
+      ]
+    }
+  ]
+}

@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 use ot_app_core::{Intent, PlanDetailView};
 
 use crate::common::{ActionButton, Dot, Empty, Field, Pill, Progress, date_time, send};
+use crate::markdown::Markdown;
 use crate::shell::ScreenBanner;
 
 #[component]
@@ -21,8 +22,8 @@ pub fn DetailScreen(view: PlanDetailView) -> Element {
                 if let Some(summary) = &view.summary {
                     p { class: "para", "{summary}" }
                 }
-                if let Some(description) = &view.description {
-                    p { class: "para muted", "{description}" }
+                if let Some(doc) = &view.description_doc {
+                    Markdown { doc: doc.clone() }
                 }
                 Progress { value: view.progress, tone: view.tone }
                 div { class: "fields",
@@ -77,8 +78,8 @@ pub fn DetailScreen(view: PlanDetailView) -> Element {
                                         Dot { tone: task.tone, active: task.is_active }
                                         div { class: "row-main",
                                             div { class: "row-title", "{task.title}" }
-                                            if let Some(description) = &task.description {
-                                                div { class: "row-sub clamp", "{description}" }
+                                            if let Some(excerpt) = &task.description_excerpt {
+                                                div { class: "row-sub clamp", "{excerpt}" }
                                             }
                                         }
                                         span { class: "row-status {crate::common::tone(task.tone)}", "{task.status_label}" }

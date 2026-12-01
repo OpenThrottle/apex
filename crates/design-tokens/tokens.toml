@@ -27,6 +27,15 @@ dark = "#3A3A3C"
 light = "#F7F7F9"
 dark = "#141416"
 
+# Markdown: the background of code spans and blocks, and the rule beside a quote.
+[color.code-background]
+light = "#EEEEF1"
+dark = "#232326"
+
+[color.quote-rule]
+light = "#C7C7CC"
+dark = "#48484A"
+
 [color.tone-neutral]
 light = "#8E8E93"
 dark = "#8E8E93"

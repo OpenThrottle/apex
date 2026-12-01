@@ -64,6 +64,8 @@ pub use common::{OFFLINE_REASON, Tone};
 pub use detail::{PlanDetailView, RunRowView, TaskDetailRowView};
 pub use effect::Effect;
 pub use ot_client::domain;
+/// The Markdown tree the views carry (`description_doc`), and `is_safe_link` for opening links.
+pub use ot_markdown as markdown;
 pub use pairing::{Credentials, PairScreen, PairView};
 pub use plans::{FilterChipView, PlanFilter, PlanRowView, PlansView};
 pub use probe::mark_first_frame;

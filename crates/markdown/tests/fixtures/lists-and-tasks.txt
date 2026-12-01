@@ -1,0 +1,10 @@
+tight one
+tight two
+nested bold
+open task
+done task
+three
+four
+loose one
+loose two
+with a second paragraph

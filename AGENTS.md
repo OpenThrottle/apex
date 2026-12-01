@@ -23,7 +23,7 @@ or update them and `ot-loop` to execute one. The rebuild itself is plan
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`) |
-| `crates/` | Libraries: `domain`, `api`, `store`, `jobs`, `search`, `import`, `agents`, `loop`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `api`, `store`, `jobs`, `search`, `import`, `agents`, `loop`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
 | `tests/` | Cross-crate integration tests |
@@ -42,6 +42,7 @@ domain ← api ← {store, jobs, search, agents} ← loop ← service ← daemon
               api ← client ← app-core ← ui ← app
                      ffi ← {app-core, client}          mcp, cli ← client
       {store, search} ← import ← cli      (the v1 importer, retired at cutover: ADR-18)
+markdown ← app-core                (a leaf with no internal dependencies, ADR-23)
 ```
 
 A crate may use anything below it, transitively. `app-core` must never reach a UI framework (ADR-08, kept by ADR-22).

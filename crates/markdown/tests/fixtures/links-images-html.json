@@ -1,0 +1,218 @@
+{
+  "blocks": [
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "An "
+        },
+        {
+          "type": "link",
+          "url": "https://github.com/OpenThrottle/apex",
+          "title": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "inline link"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": ", an autolink "
+        },
+        {
+          "type": "link",
+          "url": "https://docs.rs",
+          "title": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "https://docs.rs"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": ", a bare"
+        },
+        {
+          "type": "soft_break"
+        },
+        {
+          "type": "text",
+          "text": "URL "
+        },
+        {
+          "type": "link",
+          "url": "https://github.com/OpenThrottle/apex/pull/5",
+          "title": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "https://github.com/OpenThrottle/apex/pull/5"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": ". and one in parens ("
+        },
+        {
+          "type": "link",
+          "url": "https://a.example/x_(y)",
+          "title": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "https://a.example/x_(y)"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": ")."
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "link",
+          "url": "https://example.com/pic.png",
+          "title": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "An image"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": " and "
+        },
+        {
+          "type": "link",
+          "url": "https://example.com/empty.png",
+          "title": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "https://example.com/empty.png"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": "."
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "Generic "
+        },
+        {
+          "type": "code",
+          "text": "Vec<T>"
+        },
+        {
+          "type": "text",
+          "text": " in code, but Vec<T> and <b>bold</b> in text stay literal."
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "<div class=\"note\">"
+        },
+        {
+          "type": "hard_break"
+        },
+        {
+          "type": "text",
+          "text": "  A raw HTML block."
+        },
+        {
+          "type": "hard_break"
+        },
+        {
+          "type": "text",
+          "text": "</div>"
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "link",
+          "url": "javascript:alert(1)",
+          "title": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "unsafe"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": " and "
+        },
+        {
+          "type": "link",
+          "url": "docs/README.md",
+          "title": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "relative"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": " keep their URLs."
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "code",
+          "text": "https://in.code/not-linked"
+        },
+        {
+          "type": "text",
+          "text": " and "
+        },
+        {
+          "type": "link",
+          "url": "https://already.linked",
+          "title": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "https://already.linked"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": "."
+        }
+      ]
+    }
+  ]
+}

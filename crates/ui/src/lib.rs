@@ -8,6 +8,7 @@
 
 mod common;
 mod detail;
+mod markdown;
 mod pairing;
 mod phone;
 mod plans;
