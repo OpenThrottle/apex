@@ -213,22 +213,47 @@ impl Jobs {
     }
 
     /// [`Jobs::claim`], limited to the kinds `kinds` admits.
+    ///
+    /// Workers poll this, so it first checks for a due job with a read and returns without
+    /// writing when there is none: an idle poll never waits on, or holds, SQLite's write lock.
     pub async fn claim_kinds(
         &self,
         owner: &str,
         kinds: &KindFilter,
     ) -> Result<Option<Lease>, JobsError> {
-        self.fail_exhausted().await?;
         let (only, except) = kinds.as_json();
         let now = UnixMillis::now();
         let (now, expires) = (now.0, now.plus_millis(self.lease_millis).0);
+        // The claim's own predicate. Only a fast path: a job another worker takes in between just
+        // leaves the claim finding nothing. Both statements spell out `status IN (…)`, which the
+        // arms imply, because only then does the planner use the partial index `jobs_claimable`.
+        let due = sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM jobs
+                   WHERE status IN ('QUEUED', 'RUNNING')
+                     AND run_after <= ?1
+                     AND attempts < max_attempts
+                     AND (status = 'QUEUED' OR (status = 'RUNNING' AND lease_expires_at < ?1))
+                     AND (?2 IS NULL OR kind IN (SELECT value FROM json_each(?2)))
+                     AND (?3 IS NULL OR kind NOT IN (SELECT value FROM json_each(?3)))
+               ) AS "due!: bool""#,
+            now,
+            only,
+            except,
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if !due {
+            return Ok(None);
+        }
         let row = sqlx::query_as!(
             JobRow,
             r#"UPDATE jobs SET status = 'RUNNING', lease_owner = ?1, lease_expires_at = ?2,
                                attempts = attempts + 1, updated_at = ?3
                WHERE id = (
                    SELECT id FROM jobs
-                   WHERE run_after <= ?3
+                   WHERE status IN ('QUEUED', 'RUNNING')
+                     AND run_after <= ?3
                      AND attempts < max_attempts
                      AND (status = 'QUEUED' OR (status = 'RUNNING' AND lease_expires_at < ?3))
                      AND (?4 IS NULL OR kind IN (SELECT value FROM json_each(?4)))
@@ -343,16 +368,36 @@ impl Jobs {
     }
 
     /// Fail running jobs whose lease expired with no attempts left: they crashed every time.
-    async fn fail_exhausted(&self) -> Result<(), JobsError> {
+    /// Returns how many were failed.
+    ///
+    /// Bookkeeping only: the claim already skips such a job, so this just settles it where
+    /// readers can see it. `otd` runs it at startup and then about once a lease. It writes only
+    /// when a read finds something to fail, so a run with nothing to do never takes the writer.
+    pub async fn fail_exhausted_leases(&self) -> Result<u64, JobsError> {
         let now = UnixMillis::now().0;
-        sqlx::query!(
+        // `status IN (…)` repeats `status = 'RUNNING'` so the planner uses `jobs_claimable`.
+        let any = sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM jobs
+                   WHERE status IN ('QUEUED', 'RUNNING') AND status = 'RUNNING'
+                     AND lease_expires_at < ?1 AND attempts >= max_attempts
+               ) AS "any!: bool""#,
+            now,
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if !any {
+            return Ok(0);
+        }
+        let done = sqlx::query!(
             "UPDATE jobs SET status = 'FAILED', lease_owner = NULL, lease_expires_at = NULL,
                              last_error = 'lease expired on the last attempt', updated_at = ?1
-             WHERE status = 'RUNNING' AND lease_expires_at < ?1 AND attempts >= max_attempts",
+             WHERE status IN ('QUEUED', 'RUNNING') AND status = 'RUNNING'
+               AND lease_expires_at < ?1 AND attempts >= max_attempts",
             now,
         )
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(done.rows_affected())
     }
 }
