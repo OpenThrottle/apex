@@ -19,18 +19,22 @@ final class AppModel: ObservableObject {
         if let script { self.script = script }
         let listener = Listener(model: self)
         let cacheDir = Self.cacheDirectory()
+        // On-device dictation for the composer; nil below macOS 26 / iOS 26, which hides the mic.
+        let dictation = makeDictationEngine()
         switch source {
         case let .demo(linesPerSecond, autostart):
             handle = AppHandle.demo(
                 listener: listener, linesPerSecond: linesPerSecond, autostart: autostart,
-                startOnRun: false, cacheDir: cacheDir
+                startOnRun: false, cacheDir: cacheDir, dictation: dictation
             )
         case let .daemon(socket):
-            handle = AppHandle.daemon(listener: listener, socket: socket, cacheDir: cacheDir)
+            handle = AppHandle.daemon(
+                listener: listener, socket: socket, cacheDir: cacheDir, dictation: dictation
+            )
         case let .remote(addresses, fingerprint, token):
             handle = AppHandle.remote(
                 listener: listener, addresses: addresses, fingerprint: fingerprint, token: token,
-                cacheDir: cacheDir
+                cacheDir: cacheDir, dictation: dictation
             )
         }
         // Chat day sections follow the local clock: tell app-core the offset now and when it moves.

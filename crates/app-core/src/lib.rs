@@ -45,6 +45,7 @@
 //! | chat sidebar | [`chat_list::ChatListScreen`] | [`ChatListView`] |
 //! | one conversation | [`conversation::ConversationScreen`] | [`ChatView`] |
 //! | its composer | [`composer::ComposerScreen`] | [`ComposerView`] (inside [`ChatView`]) |
+//! | dictation into the composer | [`dictation::DictationScreen`], inside the composer, run by a [`DictationEngine`] | [`DictationView`] (`ComposerView::dictation`) |
 //! | the ⌘K palette, over any screen | [`commander::CommanderScreen`] | [`CommanderView`] (`AppView::commander`) |
 //!
 //! Chat (ADR-24) has one tab: [`ScreenView::ChatList`] carries the sidebar and, for a wide layout,
@@ -77,6 +78,8 @@ pub mod common;
 pub mod composer;
 pub mod conversation;
 pub mod detail;
+pub mod dictation;
+pub mod dictation_usage;
 pub mod drawer;
 pub mod driver;
 pub mod effect;
@@ -128,6 +131,8 @@ pub use detail::{
     PlanDetailView, PlanProjectEditView, ProjectChoiceView, RunConfigView, RunRowView,
     TaskDetailRowView,
 };
+pub use dictation::{DictationEngine, DictationPhase, DictationSink, DictationView};
+pub use dictation_usage::{DictationOutcome, DictationRecord, DictationUsage};
 pub use drawer::{
     ActivityView, ContextView, CostView, DrawerView, EnvironmentRow, InFlightView, SessionView,
     TokenRow,

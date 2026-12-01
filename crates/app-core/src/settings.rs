@@ -203,6 +203,10 @@ pub struct SettingsView {
     pub devices_notice: Option<String>,
     /// Where worktrees go, how their branches are named and when they are cleaned up.
     pub worktrees: WorktreeSettingsView,
+    /// How dictation has been used, one line, for debugging: sessions, outcomes, words and how
+    /// often dictated text was edited before sending. None when dictation is not available and
+    /// nothing was recorded.
+    pub dictation_usage: Option<String>,
 }
 
 /// `a, b` or one per line, as a list; empty entries and repeats dropped.
@@ -246,6 +250,7 @@ pub struct SettingsScreen {
     agents: Option<Vec<AgentStatus>>,
     agents_refreshing: bool,
     agents_error: Option<String>,
+    dictation_usage: Option<String>,
 }
 
 impl SettingsScreen {
@@ -275,7 +280,12 @@ impl SettingsScreen {
             agents: None,
             agents_refreshing: false,
             agents_error: None,
+            dictation_usage: None,
         }
+    }
+
+    pub(crate) fn set_dictation_usage(&mut self, line: Option<String>) {
+        self.dictation_usage = line;
     }
 
     /// This app cannot pair phones, for `reason`.
@@ -678,6 +688,7 @@ impl SettingsScreen {
             devices_error: self.error.clone(),
             devices_notice: self.notice.clone(),
             worktrees: self.worktrees.view(),
+            dictation_usage: self.dictation_usage.clone(),
         }
     }
 }

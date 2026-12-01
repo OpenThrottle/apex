@@ -250,6 +250,27 @@ typedef void (*UniffiCallbackInterfaceAppViewListenerMethod0)(uint64_t, RustBuff
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_DICTATION_ENGINE_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_DICTATION_ENGINE_METHOD0
+typedef void (*UniffiCallbackInterfaceDictationEngineMethod0)(uint64_t, uint64_t, uint64_t, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_DICTATION_ENGINE_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_DICTATION_ENGINE_METHOD1
+typedef void (*UniffiCallbackInterfaceDictationEngineMethod1)(uint64_t, uint64_t, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_DICTATION_ENGINE_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_DICTATION_ENGINE_METHOD2
+typedef void (*UniffiCallbackInterfaceDictationEngineMethod2)(uint64_t, uint64_t, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_VIEW_LISTENER
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_VIEW_LISTENER
 typedef struct UniffiVTableCallbackInterfaceAppViewListener {
@@ -257,6 +278,17 @@ typedef struct UniffiVTableCallbackInterfaceAppViewListener {
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceAppViewListenerMethod0 _Nonnull render;
 } UniffiVTableCallbackInterfaceAppViewListener;
+
+#endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_DICTATION_ENGINE
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_DICTATION_ENGINE
+typedef struct UniffiVTableCallbackInterfaceDictationEngine {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceDictationEngineMethod0 _Nonnull start;
+    UniffiCallbackInterfaceDictationEngineMethod1 _Nonnull stop;
+    UniffiCallbackInterfaceDictationEngineMethod2 _Nonnull cancel;
+} UniffiVTableCallbackInterfaceDictationEngine;
 
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_APPHANDLE
@@ -271,17 +303,17 @@ void uniffi_ot_ffi_fn_free_apphandle(uint64_t handle, RustCallStatus *_Nonnull o
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DAEMON
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DAEMON
-uint64_t uniffi_ot_ffi_fn_constructor_apphandle_daemon(uint64_t listener, RustBuffer socket, RustBuffer cache_dir, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_ot_ffi_fn_constructor_apphandle_daemon(uint64_t listener, RustBuffer socket, RustBuffer cache_dir, RustBuffer dictation, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DEMO
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DEMO
-uint64_t uniffi_ot_ffi_fn_constructor_apphandle_demo(uint64_t listener, uint32_t lines_per_second, int8_t autostart, int8_t start_on_run, RustBuffer cache_dir, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_ot_ffi_fn_constructor_apphandle_demo(uint64_t listener, uint32_t lines_per_second, int8_t autostart, int8_t start_on_run, RustBuffer cache_dir, RustBuffer dictation, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_REMOTE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_REMOTE
-uint64_t uniffi_ot_ffi_fn_constructor_apphandle_remote(uint64_t listener, RustBuffer addresses, RustBuffer fingerprint, RustBuffer token, RustBuffer cache_dir, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_ot_ffi_fn_constructor_apphandle_remote(uint64_t listener, RustBuffer addresses, RustBuffer fingerprint, RustBuffer token, RustBuffer cache_dir, RustBuffer dictation, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_AVATAR
@@ -312,6 +344,61 @@ void uniffi_ot_ffi_fn_init_callback_vtable_appviewlistener(const UniffiVTableCal
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPVIEWLISTENER_RENDER
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPVIEWLISTENER_RENDER
 void uniffi_ot_ffi_fn_method_appviewlistener_render(uint64_t ptr, RustBuffer view, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_DICTATIONENGINE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_DICTATIONENGINE
+uint64_t uniffi_ot_ffi_fn_clone_dictationengine(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_DICTATIONENGINE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_DICTATIONENGINE
+void uniffi_ot_ffi_fn_free_dictationengine(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_INIT_CALLBACK_VTABLE_DICTATIONENGINE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_INIT_CALLBACK_VTABLE_DICTATIONENGINE
+void uniffi_ot_ffi_fn_init_callback_vtable_dictationengine(const UniffiVTableCallbackInterfaceDictationEngine* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONENGINE_START
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONENGINE_START
+void uniffi_ot_ffi_fn_method_dictationengine_start(uint64_t ptr, uint64_t session, uint64_t sink, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONENGINE_STOP
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONENGINE_STOP
+void uniffi_ot_ffi_fn_method_dictationengine_stop(uint64_t ptr, uint64_t session, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONENGINE_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONENGINE_CANCEL
+void uniffi_ot_ffi_fn_method_dictationengine_cancel(uint64_t ptr, uint64_t session, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_DICTATIONSINK
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_DICTATIONSINK
+uint64_t uniffi_ot_ffi_fn_clone_dictationsink(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_DICTATIONSINK
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_DICTATIONSINK
+void uniffi_ot_ffi_fn_free_dictationsink(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONSINK_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONSINK_FAILED
+void uniffi_ot_ffi_fn_method_dictationsink_failed(uint64_t ptr, RustBuffer message, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONSINK_FINISHED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONSINK_FINISHED
+void uniffi_ot_ffi_fn_method_dictationsink_finished(uint64_t ptr, RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONSINK_PARTIAL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONSINK_PARTIAL
+void uniffi_ot_ffi_fn_method_dictationsink_partial(uint64_t ptr, RustBuffer text, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_PAIRFLOW
@@ -758,6 +845,42 @@ uint16_t uniffi_ot_ffi_checksum_method_apphandle_send(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPVIEWLISTENER_RENDER
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPVIEWLISTENER_RENDER
 uint16_t uniffi_ot_ffi_checksum_method_appviewlistener_render(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONENGINE_START
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONENGINE_START
+uint16_t uniffi_ot_ffi_checksum_method_dictationengine_start(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONENGINE_STOP
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONENGINE_STOP
+uint16_t uniffi_ot_ffi_checksum_method_dictationengine_stop(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONENGINE_CANCEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONENGINE_CANCEL
+uint16_t uniffi_ot_ffi_checksum_method_dictationengine_cancel(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONSINK_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONSINK_FAILED
+uint16_t uniffi_ot_ffi_checksum_method_dictationsink_failed(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONSINK_FINISHED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONSINK_FINISHED
+uint16_t uniffi_ot_ffi_checksum_method_dictationsink_finished(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONSINK_PARTIAL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONSINK_PARTIAL
+uint16_t uniffi_ot_ffi_checksum_method_dictationsink_partial(void
     
 );
 #endif

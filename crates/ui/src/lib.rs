@@ -40,7 +40,7 @@ pub use history::{HistoryState, history_back, history_forward, use_history_state
 use ot_app_core::AppView;
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
-pub use ot_app_core::{Intent, SourceError, Tab, source_from_env};
+pub use ot_app_core::{DictationEngine, DictationSink, Intent, SourceError, Tab, source_from_env};
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};
 use tokio::sync::mpsc;
 
@@ -84,6 +84,26 @@ pub struct Launch {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OptionsSpec {
     pub cache_dir: Option<std::path::PathBuf>,
+    /// The platform's dictation engine; none hides the composer's mic.
+    pub dictation: Option<Dictation>,
+}
+
+/// A dictation engine, compared by identity so [`OptionsSpec`] stays comparable.
+#[derive(Clone)]
+pub struct Dictation(pub Arc<dyn DictationEngine>);
+
+impl PartialEq for Dictation {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Dictation {}
+
+impl std::fmt::Debug for Dictation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Dictation")
+    }
 }
 
 /// The root component.
@@ -99,6 +119,7 @@ pub fn App(launch: Launch) -> Element {
             launch.source.clone(),
             Options {
                 cache_dir: launch.options.cache_dir.clone(),
+                dictation: launch.options.dictation.as_ref().map(|d| Arc::clone(&d.0)),
                 ..Options::default()
             },
             Arc::new(ChannelSink(tx)),

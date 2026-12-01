@@ -30,6 +30,8 @@ use crate::common::{Clock, Tone};
 use crate::composer::{self, ComposerScreen};
 use crate::conversation::{self, ChatView, ConversationScreen, RETRY_TOKEN};
 use crate::detail::{self, PlanDetailScreen, PlanDetailView};
+use crate::dictation;
+use crate::dictation_usage::{DictationRecord, DictationUsage};
 use crate::effect::Effect;
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
 use crate::project_editor::{self, ProjectEditorScreen, ProjectEditorView};
@@ -325,6 +327,14 @@ pub enum Intent {
     },
     /// Send the draft (the return key): it queues while a turn runs.
     SendChat,
+    /// Start dictating into the composer's draft (the microphone button).
+    StartDictation,
+    /// Stop dictating: the final transcript is added to the draft.
+    StopDictation,
+    /// Stop dictating and add nothing.
+    CancelDictation,
+    /// The dictation shortcut: start, or stop when listening.
+    ToggleDictation,
     /// Open or close the session drawer (OT plan 180bae08), and remember it for the current width
     /// class.
     ToggleChatDrawer,
@@ -491,6 +501,10 @@ pub enum Event {
     Composer(composer::Event),
     /// The agent CLIs and the drivers' capabilities (`agents.list`).
     Agents(agents::Event),
+    /// What the dictation engine reported (see [`crate::dictation`]).
+    Dictation(dictation::Event),
+    /// The driver logged a dictation session: fold it into settings' summary.
+    DictationRecorded(DictationRecord),
     /// The ⌘K palette's timers and lookups.
     Commander(commander::Event),
     /// A `chat.send` finished: the composer's (`token` from 1) or a Retry's ([`RETRY_TOKEN`]).
@@ -588,6 +602,11 @@ pub struct AppConfig {
     /// The device's IANA time zone, the default of a new schedule (`TZ`, else `/etc/localtime`,
     /// else UTC). `Intent::SetDeviceTimezone` replaces it.
     pub timezone: String,
+    /// A dictation engine is configured, so the composer offers the microphone. The driver sets it
+    /// from `Options::dictation`.
+    pub dictation_available: bool,
+    /// The dictation sessions logged so far, read by the driver at startup.
+    pub dictation_usage: DictationUsage,
 }
 
 impl Default for AppConfig {
@@ -604,6 +623,8 @@ impl Default for AppConfig {
             commander_prefs: CommanderPrefs::default(),
             home: std::env::var("HOME").ok().filter(|h| !h.is_empty()),
             timezone: schedule_editor::device_timezone(),
+            dictation_available: false,
+            dictation_usage: DictationUsage::default(),
         }
     }
 }
@@ -782,6 +803,8 @@ pub struct App {
     run: Option<RunScreen>,
     search: SearchScreen,
     settings: SettingsScreen,
+    /// Totals over the dictation log, for the settings debug line.
+    dictation_usage: DictationUsage,
     /// Projects and repositories: names, badges and pickers read them from here.
     catalog: Catalog,
     repositories: RepositoriesScreen,
@@ -816,7 +839,19 @@ pub struct App {
     cache: CacheData,
 }
 
+/// The settings line for dictation usage: the summary, or "No sessions yet" when dictation is
+/// available but unused; none when it is neither.
+fn dictation_usage_text(available: bool, usage: &DictationUsage) -> Option<String> {
+    usage
+        .line()
+        .or_else(|| available.then(|| "No sessions yet".to_owned()))
+}
+
 impl App {
+    fn dictation_usage_line(&self) -> Option<String> {
+        dictation_usage_text(self.config.dictation_available, &self.dictation_usage)
+    }
+
     /// A new app, optionally restoring the offline `cache`. It starts connecting: the driver
     /// reports the connection.
     #[must_use]
@@ -838,12 +873,20 @@ impl App {
         settings.set_catalog(&catalog);
         let mut chat_list = ChatListScreen::new(config.clock.clone());
         chat_list.restore(cache.chats.clone());
+        let mut composer = ComposerScreen::new(config.chat_prefs.clone());
+        composer.set_dictation_available(config.dictation_available);
+        composer.set_clock(config.clock.clone());
+        let dictation_usage = config.dictation_usage.clone();
+        settings.set_dictation_usage(dictation_usage_text(
+            config.dictation_available,
+            &config.dictation_usage,
+        ));
         Self {
             search: SearchScreen::new(config.debounce),
             cursor: cache.usable_cursor(now_ms),
             chat_list,
             conversation: None,
-            composer: ComposerScreen::new(config.chat_prefs.clone()),
+            composer,
             agent_setup: None,
             commander: CommanderScreen::new(
                 config.commander_debounce,
@@ -864,6 +907,7 @@ impl App {
             detail: None,
             run: None,
             settings,
+            dictation_usage,
             catalog,
             repositories: RepositoriesScreen::new(),
             repository: None,
@@ -1020,6 +1064,13 @@ impl App {
                 effects
             }
             Event::Agents(event) => self.agents_event(event),
+            Event::Dictation(event) => self.composer.update(composer::Event::Dictation(event)),
+            Event::DictationRecorded(record) => {
+                self.dictation_usage.add(&record);
+                self.settings
+                    .set_dictation_usage(self.dictation_usage_line());
+                Vec::new()
+            }
             Event::Commander(event) => self.commander_event(event),
             Event::ChatSendFinished { token, result } => self.chat_send_finished(token, result),
             Event::Catalog(event) => {
@@ -2130,6 +2181,10 @@ impl App {
                 .composer
                 .update(composer::Event::RememberChanged(remember)),
             Intent::SendChat => self.composer.update(composer::Event::SendTapped),
+            Intent::StartDictation => self.composer.update(composer::Event::DictationStart),
+            Intent::StopDictation => self.composer.update(composer::Event::DictationStop),
+            Intent::CancelDictation => self.composer.update(composer::Event::DictationCancel),
+            Intent::ToggleDictation => self.composer.update(composer::Event::DictationToggle),
             Intent::OpenCommander => self.commander_event(commander::Event::Opened),
             Intent::CloseCommander => self.commander_event(commander::Event::Closed),
             Intent::ToggleCommander => self.commander_event(if self.commander.is_open() {

@@ -30,6 +30,7 @@ fn options(cache_dir: Option<std::path::PathBuf>) -> Options {
         cache_dir,
         reconnect_delay: Duration::from_millis(10),
         persist_interval: Duration::from_millis(20),
+        ..Options::default()
     }
 }
 

@@ -59,6 +59,11 @@ struct SettingsScreen: View {
                     "Saved", value: view.cacheSavedAtMs.map(formatDate(ms:)) ?? "Never"
                 )
             }
+            if let usage = view.dictationUsage {
+                Section("Dictation") {
+                    Text(usage).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+            }
             if let phone = view.phoneAccess {
                 // A phone cannot change phone access, so only the desktop shows the section.
                 PhoneAccessSection(phone: phone, send: send)

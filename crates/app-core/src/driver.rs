@@ -25,6 +25,8 @@ use crate::client::{AppClient, Connector, RemoteConnector, UnixConnector};
 use crate::commander;
 use crate::commander_prefs;
 use crate::conversation;
+use crate::dictation::{DictationEngine, DictationSink};
+use crate::dictation_usage::{self, DictationRecord};
 use crate::effect::Effect;
 use crate::effects::{self, Out};
 use crate::memory::MemoryDaemon;
@@ -78,7 +80,7 @@ impl std::fmt::Debug for Source {
 }
 
 /// How the driver behaves around the app.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Options {
     /// Where the offline cache is read at startup and written while running; none for no cache.
     pub cache_dir: Option<PathBuf>,
@@ -86,6 +88,21 @@ pub struct Options {
     pub reconnect_delay: Duration,
     /// The shortest time between cache writes.
     pub persist_interval: Duration,
+    /// The dictation engine, when the platform has one. With none, the composer offers no
+    /// dictation and the driver ignores dictation effects.
+    pub dictation: Option<Arc<dyn DictationEngine>>,
+}
+
+// Not derived: an engine is not `Debug`.
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Options")
+            .field("cache_dir", &self.cache_dir)
+            .field("reconnect_delay", &self.reconnect_delay)
+            .field("persist_interval", &self.persist_interval)
+            .field("dictation", &self.dictation.is_some())
+            .finish()
+    }
 }
 
 impl Default for Options {
@@ -94,6 +111,7 @@ impl Default for Options {
             cache_dir: None,
             reconnect_delay: Duration::from_secs(1),
             persist_interval: Duration::from_secs(1),
+            dictation: None,
         }
     }
 }
@@ -237,6 +255,8 @@ struct Shared<K: Connector> {
     /// The newest palette recents not yet written, and the lock that keeps writes in order.
     commander_prefs: Mutex<Option<commander_prefs::CommanderPrefs>>,
     commander_prefs_write: Mutex<()>,
+    /// Serialises appends to the dictation usage file, so lines land in session order.
+    dictation_usage_write: Mutex<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -301,6 +321,35 @@ impl<K: Connector> Shared<K> {
         });
     }
 
+    /// Log a dictation session, append it to the usage file and tell the app. The record holds
+    /// no transcript text, so nothing here can leak it.
+    fn record_dictation(self: &Arc<Self>, record: DictationRecord) {
+        tracing::info!(
+            target: "ot::dictation",
+            field = %record.field,
+            duration_ms = record.duration_ms,
+            words = record.words,
+            outcome = ?record.outcome,
+            sent = ?record.sent,
+            edited_before_send = ?record.edited_before_send,
+            "dictation session"
+        );
+        let out = self.out.clone();
+        if let Some(dir) = self.options.cache_dir.clone() {
+            let shared = Arc::clone(self);
+            tokio::task::spawn_blocking(move || {
+                {
+                    let _writing = lock(&shared.dictation_usage_write);
+                    // A line that cannot be written only costs the evidence, not the app.
+                    let _ = dictation_usage::append(&dir, &record);
+                }
+                out.send(Event::DictationRecorded(record));
+            });
+        } else {
+            out.send(Event::DictationRecorded(record));
+        }
+    }
+
     fn perform(self: &Arc<Self>, effect: Effect) {
         match effect {
             Effect::Persist => {}
@@ -340,6 +389,22 @@ impl<K: Connector> Shared<K> {
                     });
                 }
             }
+            Effect::StartDictation { session } => {
+                if let Some(engine) = &self.options.dictation {
+                    engine.start(session, DictationSink::new(session, self.out.0.clone()));
+                }
+            }
+            Effect::StopDictation { session } => {
+                if let Some(engine) = &self.options.dictation {
+                    engine.stop(session);
+                }
+            }
+            Effect::CancelDictation { session } => {
+                if let Some(engine) = &self.options.dictation {
+                    engine.cancel(session);
+                }
+            }
+            Effect::RecordDictation { record } => self.record_dictation(record),
             Effect::Subscribe { since } => {
                 let Some(client) = self.client() else { return };
                 if let Some(old) = lock(&self.subscription).take() {
@@ -550,6 +615,7 @@ async fn run<K: Connector>(
     avatars: Arc<AvatarCache>,
 ) {
     let mut config = config;
+    config.dictation_available = options.dictation.is_some();
     let cache_dir = options.cache_dir.clone();
     let persist_interval = options.persist_interval;
     let cached = cache_dir.as_deref().and_then(cache::load);
@@ -557,6 +623,7 @@ async fn run<K: Connector>(
         // Elevated chat access does not outlive the app session unless remembered.
         config.chat_prefs = chat_prefs::load(dir).for_new_session();
         config.commander_prefs = commander_prefs::load(dir);
+        config.dictation_usage = dictation_usage::summarise(&dictation_usage::load(dir));
     }
     let mut app = App::new(config, cached, now_ms());
     // The avatar images the cache directory already holds: badges show them at once, stale.
@@ -574,6 +641,7 @@ async fn run<K: Connector>(
         reconnecting: AtomicBool::new(false),
         commander_prefs: Mutex::new(None),
         commander_prefs_write: Mutex::new(()),
+        dictation_usage_write: Mutex::new(()),
     });
     if let Some(plan_id) = open_run {
         // Offline at this point: it only builds the screen.

@@ -343,6 +343,16 @@ details > summary::-webkit-details-marker { display: none; }
 .send { padding: var(--ot-space-xs) var(--ot-space-md); }
 .composer-warning { display: flex; align-items: center; gap: var(--ot-space-xs); color: var(--ot-color-tone-warning); font-size: var(--ot-font-size-caption); }
 .composer-error { color: var(--ot-color-tone-danger); font-size: var(--ot-font-size-caption); }
+.dictate { border: 0; background: none; color: inherit; padding: var(--ot-space-xs); border-radius: var(--ot-radius-sm); display: inline-flex; cursor: pointer; }
+.dictate:disabled { opacity: 0.4; cursor: not-allowed; }
+.dictate.listening { color: var(--ot-color-tone-danger); animation: dictate-pulse 1.2s ease-in-out infinite; }
+@keyframes dictate-pulse { 50% { opacity: 0.45; } }
+.dictation-strip { display: flex; align-items: baseline; gap: var(--ot-space-sm); padding: var(--ot-space-sm) var(--ot-space-md); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); }
+.dictation-wave { color: var(--ot-color-tone-danger); align-self: center; display: inline-flex; }
+.dictation-text { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.dictation-text.muted { color: var(--ot-color-text-muted); }
+.dictation-discard { border: 0; background: none; color: var(--ot-color-text-muted); padding: 0; display: inline-flex; cursor: pointer; align-self: center; }
+@media (prefers-reduced-motion: reduce) { .dictate.listening { animation: none; } }
 /* Project badges: the colours come inline from the project's data; sizes follow the text size. */
 .badge { display: inline-flex; align-items: center; justify-content: center; flex: none; overflow: hidden; border-radius: var(--ot-radius-sm); font-weight: 700; letter-spacing: 0.02em; line-height: var(--ot-line-height-none); white-space: nowrap; user-select: none; }
 .badge.s { width: calc(20px * var(--ot-text-scale)); height: calc(20px * var(--ot-text-scale)); font-size: calc(9px * var(--ot-text-scale)); border-radius: 4px; }

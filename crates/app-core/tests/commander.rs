@@ -47,6 +47,7 @@ fn start_with(
         cache_dir,
         reconnect_delay: Duration::from_millis(10),
         persist_interval: Duration::from_millis(20),
+        ..Options::default()
     };
     let sink: Arc<dyn ViewSink> = frames.clone();
     let controller = driver::spawn_with(daemon.clone(), config, options, sink, None);

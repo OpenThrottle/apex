@@ -275,6 +275,12 @@ pub(crate) fn compile(
     Ok(bundle)
 }
 
+/// Every platform: on-device dictation in the chat composer (OT plan 01a22f57) asks for the mic.
+const DICTATION_KEYS: &str = concat!(
+    "    <key>NSMicrophoneUsageDescription</key><string>OpenThrottle listens while you dictate into the chat composer. Speech is turned into text on this device.</string>\n",
+    "    <key>NSSpeechRecognitionUsageDescription</key><string>OpenThrottle turns your dictation into text on this device.</string>\n",
+);
+
 fn info_plist(platform: Platform, packaged: Option<&Packaged>, asset_keys: &str) -> String {
     let (version, build) = packaged.map_or(("0.0.0", "1"), |p| (&p.version, &p.build));
     let platform_keys = match platform {
@@ -324,7 +330,7 @@ fn info_plist(platform: Platform, packaged: Option<&Packaged>, asset_keys: &str)
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>{version}</string>
     <key>CFBundleVersion</key><string>{build}</string>
-{platform_keys}{asset_keys}
+{platform_keys}{DICTATION_KEYS}{asset_keys}
 </dict>
 </plist>
 "#

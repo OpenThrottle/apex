@@ -783,15 +783,17 @@ open class AppHandle: AppHandleProtocol, @unchecked Sendable {
     
     /**
      * The whole app over a real daemon's Unix socket. `cache_dir` is where the offline cache
-     * lives (created if missing); pass nil to run without one.
+     * lives (created if missing); pass nil to run without one. `dictation` is the engine behind
+     * the composer's microphone; nil hides it.
      */
-public static func daemon(listener: AppViewListener, socket: String, cacheDir: String?) -> AppHandle  {
+public static func daemon(listener: AppViewListener, socket: String, cacheDir: String?, dictation: DictationEngine? = nil) -> AppHandle  {
     return try!  FfiConverterTypeAppHandle_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_ot_ffi_fn_constructor_apphandle_daemon(
         FfiConverterTypeAppViewListener_lower(listener),
         FfiConverterString.lower(socket),
-        FfiConverterOptionString.lower(cacheDir),uniffiCallStatus
+        FfiConverterOptionString.lower(cacheDir),
+        FfiConverterOptionTypeDictationEngine.lower(dictation),uniffiCallStatus
     )
 })
 }
@@ -800,8 +802,9 @@ public static func daemon(listener: AppViewListener, socket: String, cacheDir: S
      * The whole app over realistic fake data and a simulated run: no daemon needed. With
      * `start_on_run` it opens the simulated plan's live run screen at startup, and with
      * `autostart` that run is already underway. `lines_per_second` is the simulated output rate.
+     * `dictation` as for `daemon`.
      */
-public static func demo(listener: AppViewListener, linesPerSecond: UInt32, autostart: Bool, startOnRun: Bool, cacheDir: String?) -> AppHandle  {
+public static func demo(listener: AppViewListener, linesPerSecond: UInt32, autostart: Bool, startOnRun: Bool, cacheDir: String?, dictation: DictationEngine? = nil) -> AppHandle  {
     return try!  FfiConverterTypeAppHandle_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_ot_ffi_fn_constructor_apphandle_demo(
@@ -809,7 +812,8 @@ public static func demo(listener: AppViewListener, linesPerSecond: UInt32, autos
         FfiConverterUInt32.lower(linesPerSecond),
         FfiConverterBool.lower(autostart),
         FfiConverterBool.lower(startOnRun),
-        FfiConverterOptionString.lower(cacheDir),uniffiCallStatus
+        FfiConverterOptionString.lower(cacheDir),
+        FfiConverterOptionTypeDictationEngine.lower(dictation),uniffiCallStatus
     )
 })
 }
@@ -817,9 +821,9 @@ public static func demo(listener: AppViewListener, linesPerSecond: UInt32, autos
     /**
      * The whole app as a paired phone, over TCP+TLS: pinned to the daemon's certificate
      * (`fingerprint`, 64 hex digits) and authenticated with `token` from the Keychain.
-     * `addresses` (`host:port`) are tried in order.
+     * `addresses` (`host:port`) are tried in order. `dictation` as for `daemon`.
      */
-public static func remote(listener: AppViewListener, addresses: [String], fingerprint: String, token: String, cacheDir: String?) -> AppHandle  {
+public static func remote(listener: AppViewListener, addresses: [String], fingerprint: String, token: String, cacheDir: String?, dictation: DictationEngine? = nil) -> AppHandle  {
     return try!  FfiConverterTypeAppHandle_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_ot_ffi_fn_constructor_apphandle_remote(
@@ -827,7 +831,8 @@ public static func remote(listener: AppViewListener, addresses: [String], finger
         FfiConverterSequenceString.lower(addresses),
         FfiConverterString.lower(fingerprint),
         FfiConverterString.lower(token),
-        FfiConverterOptionString.lower(cacheDir),uniffiCallStatus
+        FfiConverterOptionString.lower(cacheDir),
+        FfiConverterOptionTypeDictationEngine.lower(dictation),uniffiCallStatus
     )
 })
 }
@@ -1111,6 +1116,481 @@ public func FfiConverterTypeAppViewListener_lift(_ handle: UInt64) throws -> App
 #endif
 @Sendable public func FfiConverterTypeAppViewListener_lower(_ value: AppViewListener) -> UInt64 {
     return FfiConverterTypeAppViewListener.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Implemented in Swift: turns speech into text for the chat composer. The same interface fits any
+ * engine (SpeechAnalyzer on Apple platforms, later one backed by the daemon).
+ *
+ * Sessions are numbered from 1 and only one is live at a time. Every call must return quickly:
+ * do the work on your own threads and report through the `sink` given to `start`.
+ */
+public protocol DictationEngine: AnyObject, Sendable {
+    
+    /**
+     * Begin listening for `session`, reporting to `sink`. Keep the sink until the session ends.
+     */
+    func start(session: UInt64, sink: DictationSink) 
+    
+    /**
+     * Stop listening and finish: you must still deliver the final transcript with
+     * `DictationSink.finished` (or `failed`).
+     */
+    func stop(session: UInt64) 
+    
+    /**
+     * Discard the session: deliver nothing more for it.
+     */
+    func cancel(session: UInt64) 
+    
+}
+/**
+ * Implemented in Swift: turns speech into text for the chat composer. The same interface fits any
+ * engine (SpeechAnalyzer on Apple platforms, later one backed by the daemon).
+ *
+ * Sessions are numbered from 1 and only one is live at a time. Every call must return quickly:
+ * do the work on your own threads and report through the `sink` given to `start`.
+ */
+open class DictationEngineImpl: DictationEngine, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_ot_ffi_fn_clone_dictationengine(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_ot_ffi_fn_free_dictationengine(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Begin listening for `session`, reporting to `sink`. Keep the sink until the session ends.
+     */
+open func start(session: UInt64, sink: DictationSink)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_dictationengine_start(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(session),
+        FfiConverterTypeDictationSink_lower(sink),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Stop listening and finish: you must still deliver the final transcript with
+     * `DictationSink.finished` (or `failed`).
+     */
+open func stop(session: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_dictationengine_stop(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(session),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Discard the session: deliver nothing more for it.
+     */
+open func cancel(session: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_dictationengine_cancel(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(session),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceDictationEngine {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceDictationEngine = UniffiVTableCallbackInterfaceDictationEngine(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterTypeDictationEngine.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface DictationEngine: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterTypeDictationEngine.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface DictationEngine: handle missing in uniffiClone")
+            }
+        },
+        start: { (
+            uniffiHandle: UInt64,
+            session: UInt64,
+            sink: UInt64,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeDictationEngine.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.start(
+                     session: try FfiConverterUInt64.lift(session),
+                     sink: try FfiConverterTypeDictationSink_lift(sink)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        stop: { (
+            uniffiHandle: UInt64,
+            session: UInt64,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeDictationEngine.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.stop(
+                     session: try FfiConverterUInt64.lift(session)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        cancel: { (
+            uniffiHandle: UInt64,
+            session: UInt64,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeDictationEngine.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.cancel(
+                     session: try FfiConverterUInt64.lift(session)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceDictationEngine> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceDictationEngine>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitDictationEngine() {
+    uniffi_ot_ffi_fn_init_callback_vtable_dictationengine(UniffiCallbackInterfaceDictationEngine.vtablePtr)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDictationEngine: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<DictationEngine>()
+
+    typealias FfiType = UInt64
+    typealias SwiftType = DictationEngine
+
+    public static func lift(_ handle: UInt64) throws -> DictationEngine {
+        if ((handle & 1) == 0) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return DictationEngineImpl(unsafeFromHandle: handle)
+        } else {
+            // Swift-generated handle, get the object from the handle map
+            return try handleMap.remove(handle: handle)
+        }
+    }
+
+    public static func lower(_ value: DictationEngine) -> UInt64 {
+         if let rustImpl = value as? DictationEngineImpl {
+             // Rust-implemented object.  Clone the handle and return it
+            return rustImpl.uniffiCloneHandle()
+         } else {
+            // Swift object, generate a new vtable handle and return that.
+            return handleMap.insert(obj: value)
+         }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DictationEngine {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: DictationEngine, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDictationEngine_lift(_ handle: UInt64) throws -> DictationEngine {
+    return try FfiConverterTypeDictationEngine.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDictationEngine_lower(_ value: DictationEngine) -> UInt64 {
+    return FfiConverterTypeDictationEngine.lower(value)
+}
+
+
+
+
+
+
+/**
+ * How a `DictationEngine` reports back for one session. Safe to call from any thread.
+ */
+public protocol DictationSinkProtocol: AnyObject, Sendable {
+    
+    /**
+     * The session is over with an error (permission denied, a model failed to download, no
+     * audio). `message` is shown to the user.
+     */
+    func failed(message: String) 
+    
+    /**
+     * The final transcript: the session is over. An empty transcript inserts nothing.
+     */
+    func finished(text: String) 
+    
+    /**
+     * The whole session's transcript so far, including the not-yet-final tail. Each call
+     * replaces the previous one.
+     */
+    func partial(text: String) 
+    
+}
+/**
+ * How a `DictationEngine` reports back for one session. Safe to call from any thread.
+ */
+open class DictationSink: DictationSinkProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_ot_ffi_fn_clone_dictationsink(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_ot_ffi_fn_free_dictationsink(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The session is over with an error (permission denied, a model failed to download, no
+     * audio). `message` is shown to the user.
+     */
+open func failed(message: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_dictationsink_failed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(message),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The final transcript: the session is over. An empty transcript inserts nothing.
+     */
+open func finished(text: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_dictationsink_finished(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The whole session's transcript so far, including the not-yet-final tail. Each call
+     * replaces the previous one.
+     */
+open func partial(text: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_dictationsink_partial(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDictationSink: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = DictationSink
+
+    public static func lift(_ handle: UInt64) throws -> DictationSink {
+        return DictationSink(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: DictationSink) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DictationSink {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: DictationSink, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDictationSink_lift(_ handle: UInt64) throws -> DictationSink {
+    return try FfiConverterTypeDictationSink.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDictationSink_lower(_ value: DictationSink) -> UInt64 {
+    return FfiConverterTypeDictationSink.lower(value)
 }
 
 
@@ -2528,10 +3008,11 @@ public struct ComposerView: Equatable, Hashable {
     public var willQueue: Bool
     public var sending: Bool
     public var error: String?
+    public var dictation: DictationView
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(driverName: String, driverId: String, drivers: [DriverChoiceView], canPickDriver: Bool, driverDisabledReason: String?, driverWarning: String?, draft: String, models: [ChoiceView], efforts: [ChoiceView], accessModes: [AccessChoiceView], targetGroups: [TargetGroupView], targetFilter: String, targetSummary: String, maxTargets: UInt32, targetRequired: Bool, rememberAccess: Bool, canRememberAccess: Bool, warning: String?, ready: Bool, setupError: String?, canEdit: Bool, canSend: Bool, sendDisabledReason: String?, sendLabel: String, willQueue: Bool, sending: Bool, error: String?) {
+    public init(driverName: String, driverId: String, drivers: [DriverChoiceView], canPickDriver: Bool, driverDisabledReason: String?, driverWarning: String?, draft: String, models: [ChoiceView], efforts: [ChoiceView], accessModes: [AccessChoiceView], targetGroups: [TargetGroupView], targetFilter: String, targetSummary: String, maxTargets: UInt32, targetRequired: Bool, rememberAccess: Bool, canRememberAccess: Bool, warning: String?, ready: Bool, setupError: String?, canEdit: Bool, canSend: Bool, sendDisabledReason: String?, sendLabel: String, willQueue: Bool, sending: Bool, error: String?, dictation: DictationView) {
         self.driverName = driverName
         self.driverId = driverId
         self.drivers = drivers
@@ -2559,6 +3040,7 @@ public struct ComposerView: Equatable, Hashable {
         self.willQueue = willQueue
         self.sending = sending
         self.error = error
+        self.dictation = dictation
     }
 
     
@@ -2603,7 +3085,8 @@ public struct FfiConverterTypeComposerView: FfiConverterRustBuffer {
                 sendLabel: FfiConverterString.read(from: &buf), 
                 willQueue: FfiConverterBool.read(from: &buf), 
                 sending: FfiConverterBool.read(from: &buf), 
-                error: FfiConverterOptionString.read(from: &buf)
+                error: FfiConverterOptionString.read(from: &buf), 
+                dictation: FfiConverterTypeDictationView.read(from: &buf)
         )
     }
 
@@ -2635,6 +3118,7 @@ public struct FfiConverterTypeComposerView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.willQueue, into: &buf)
         FfiConverterBool.write(value.sending, into: &buf)
         FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterTypeDictationView.write(value.dictation, into: &buf)
     }
 }
 
@@ -2965,6 +3449,87 @@ public func FfiConverterTypeDeviceRowView_lift(_ buf: RustBuffer) throws -> Devi
 #endif
 @Sendable public func FfiConverterTypeDeviceRowView_lower(_ value: DeviceRowView) -> RustBuffer {
     return FfiConverterTypeDeviceRowView.lower(value)
+}
+
+
+/**
+ * The composer's dictation control: see `ot_app_core::DictationView`.
+ */
+public struct DictationView: Equatable, Hashable {
+    public var available: Bool
+    public var phase: DictationPhase
+    public var partial: String
+    public var canStart: Bool
+    public var startDisabledReason: String?
+    public var canStop: Bool
+    public var canCancel: Bool
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(available: Bool, phase: DictationPhase, partial: String, canStart: Bool, startDisabledReason: String?, canStop: Bool, canCancel: Bool, error: String?) {
+        self.available = available
+        self.phase = phase
+        self.partial = partial
+        self.canStart = canStart
+        self.startDisabledReason = startDisabledReason
+        self.canStop = canStop
+        self.canCancel = canCancel
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DictationView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDictationView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DictationView {
+        return
+            try DictationView(
+                available: FfiConverterBool.read(from: &buf), 
+                phase: FfiConverterTypeDictationPhase.read(from: &buf), 
+                partial: FfiConverterString.read(from: &buf), 
+                canStart: FfiConverterBool.read(from: &buf), 
+                startDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                canStop: FfiConverterBool.read(from: &buf), 
+                canCancel: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DictationView, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.available, into: &buf)
+        FfiConverterTypeDictationPhase.write(value.phase, into: &buf)
+        FfiConverterString.write(value.partial, into: &buf)
+        FfiConverterBool.write(value.canStart, into: &buf)
+        FfiConverterOptionString.write(value.startDisabledReason, into: &buf)
+        FfiConverterBool.write(value.canStop, into: &buf)
+        FfiConverterBool.write(value.canCancel, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDictationView_lift(_ buf: RustBuffer) throws -> DictationView {
+    return try FfiConverterTypeDictationView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDictationView_lower(_ value: DictationView) -> RustBuffer {
+    return FfiConverterTypeDictationView.lower(value)
 }
 
 
@@ -7138,10 +7703,11 @@ public struct SettingsView: Equatable, Hashable {
     public var devicesError: String?
     public var devicesNotice: String?
     public var worktrees: WorktreeSettingsView
+    public var dictationUsage: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], devicesEmptyMessage: String, pairing: PairingView?, phoneAccess: PhoneAccessView?, agents: [AgentRowView], agentsLoaded: Bool, agentsRefreshing: Bool, canRefreshAgents: Bool, refreshAgentsDisabledReason: String?, agentsError: String?, canPair: Bool, pairDisabledReason: String?, pairNeedsPhoneAccess: Bool, pairingBusy: Bool, devicesError: String?, devicesNotice: String?, worktrees: WorktreeSettingsView) {
+    public init(socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], devicesEmptyMessage: String, pairing: PairingView?, phoneAccess: PhoneAccessView?, agents: [AgentRowView], agentsLoaded: Bool, agentsRefreshing: Bool, canRefreshAgents: Bool, refreshAgentsDisabledReason: String?, agentsError: String?, canPair: Bool, pairDisabledReason: String?, pairNeedsPhoneAccess: Bool, pairingBusy: Bool, devicesError: String?, devicesNotice: String?, worktrees: WorktreeSettingsView, dictationUsage: String?) {
         self.socketPath = socketPath
         self.connectionLabel = connectionLabel
         self.connectionTone = connectionTone
@@ -7169,6 +7735,7 @@ public struct SettingsView: Equatable, Hashable {
         self.devicesError = devicesError
         self.devicesNotice = devicesNotice
         self.worktrees = worktrees
+        self.dictationUsage = dictationUsage
     }
 
     
@@ -7213,7 +7780,8 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
                 pairingBusy: FfiConverterBool.read(from: &buf), 
                 devicesError: FfiConverterOptionString.read(from: &buf), 
                 devicesNotice: FfiConverterOptionString.read(from: &buf), 
-                worktrees: FfiConverterTypeWorktreeSettingsView.read(from: &buf)
+                worktrees: FfiConverterTypeWorktreeSettingsView.read(from: &buf), 
+                dictationUsage: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -7245,6 +7813,7 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.devicesError, into: &buf)
         FfiConverterOptionString.write(value.devicesNotice, into: &buf)
         FfiConverterTypeWorktreeSettingsView.write(value.worktrees, into: &buf)
+        FfiConverterOptionString.write(value.dictationUsage, into: &buf)
     }
 }
 
@@ -9987,6 +10556,82 @@ public func FfiConverterTypeDestination_lift(_ buf: RustBuffer) throws -> Destin
 
 
 
+/**
+ * Where a dictation is: see `ot_app_core::DictationPhase`.
+ */
+
+public enum DictationPhase: Equatable, Hashable {
+    
+    case idle
+    case listening
+    case stopping
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DictationPhase: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDictationPhase: FfiConverterRustBuffer {
+    typealias SwiftType = DictationPhase
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DictationPhase {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .idle
+        
+        case 2: return .listening
+        
+        case 3: return .stopping
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DictationPhase, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .idle:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .listening:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .stopping:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDictationPhase_lift(_ buf: RustBuffer) throws -> DictationPhase {
+    return try FfiConverterTypeDictationPhase.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDictationPhase_lower(_ value: DictationPhase) -> RustBuffer {
+    return FfiConverterTypeDictationPhase.lower(value)
+}
+
+
+
 
 public indirect enum Inline: Equatable, Hashable {
     
@@ -10245,6 +10890,10 @@ public enum Intent: Equatable, Hashable {
     case setChatRemember(remember: Bool
     )
     case sendChat
+    case startDictation
+    case stopDictation
+    case cancelDictation
+    case toggleDictation
     case toggleChatDrawer
     case setWidthClass(width: WidthClass
     )
@@ -10544,122 +11193,130 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         
         case 77: return .sendChat
         
-        case 78: return .toggleChatDrawer
+        case 78: return .startDictation
         
-        case 79: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
+        case 79: return .stopDictation
+        
+        case 80: return .cancelDictation
+        
+        case 81: return .toggleDictation
+        
+        case 82: return .toggleChatDrawer
+        
+        case 83: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
         )
         
-        case 80: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
+        case 84: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 81: return .openCommander
+        case 85: return .openCommander
         
-        case 82: return .closeCommander
+        case 86: return .closeCommander
         
-        case 83: return .toggleCommander
+        case 87: return .toggleCommander
         
-        case 84: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
+        case 88: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 85: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
+        case 89: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 86: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
+        case 90: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
         )
         
-        case 87: return .activateCommanderSelection
+        case 91: return .activateCommanderSelection
         
-        case 88: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
+        case 92: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
         )
         
-        case 89: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
+        case 93: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 90: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
+        case 94: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 91: return .runScheduleNow
+        case 95: return .runScheduleNow
         
-        case 92: return .duplicateSchedule
+        case 96: return .duplicateSchedule
         
-        case 93: return .deleteSchedule
+        case 97: return .deleteSchedule
         
-        case 94: return .confirmDeleteSchedule
+        case 98: return .confirmDeleteSchedule
         
-        case 95: return .cancelDeleteSchedule
+        case 99: return .cancelDeleteSchedule
         
-        case 96: return .loadMoreScheduleRuns
+        case 100: return .loadMoreScheduleRuns
         
-        case 97: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 101: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 98: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
+        case 102: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 99: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
+        case 103: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
         )
         
-        case 100: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
+        case 104: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
         )
         
-        case 101: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
+        case 105: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 102: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 106: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 103: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
+        case 107: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 104: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
+        case 108: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
         )
         
-        case 105: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
+        case 109: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 106: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
+        case 110: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 107: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
+        case 111: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 108: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 112: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 109: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
+        case 113: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
         )
         
-        case 110: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
+        case 114: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 111: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
+        case 115: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
         )
         
-        case 112: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
+        case 116: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
         )
         
-        case 113: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
+        case 117: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 114: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
+        case 118: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
         )
         
-        case 115: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
+        case 119: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
         )
         
-        case 116: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 120: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 117: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
+        case 121: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
         )
         
-        case 118: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
+        case 122: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
         )
         
-        case 119: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        case 123: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 120: return .saveSchedule
+        case 124: return .saveSchedule
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -11036,208 +11693,224 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             writeInt(&buf, Int32(77))
         
         
-        case .toggleChatDrawer:
+        case .startDictation:
             writeInt(&buf, Int32(78))
         
         
-        case let .setWidthClass(width):
+        case .stopDictation:
             writeInt(&buf, Int32(79))
+        
+        
+        case .cancelDictation:
+            writeInt(&buf, Int32(80))
+        
+        
+        case .toggleDictation:
+            writeInt(&buf, Int32(81))
+        
+        
+        case .toggleChatDrawer:
+            writeInt(&buf, Int32(82))
+        
+        
+        case let .setWidthClass(width):
+            writeInt(&buf, Int32(83))
             FfiConverterTypeWidthClass.write(width, into: &buf)
             
         
         case let .setUtcOffset(seconds):
-            writeInt(&buf, Int32(80))
+            writeInt(&buf, Int32(84))
             FfiConverterInt32.write(seconds, into: &buf)
             
         
         case .openCommander:
-            writeInt(&buf, Int32(81))
+            writeInt(&buf, Int32(85))
         
         
         case .closeCommander:
-            writeInt(&buf, Int32(82))
+            writeInt(&buf, Int32(86))
         
         
         case .toggleCommander:
-            writeInt(&buf, Int32(83))
+            writeInt(&buf, Int32(87))
         
         
         case let .setCommanderQuery(query):
-            writeInt(&buf, Int32(84))
+            writeInt(&buf, Int32(88))
             FfiConverterString.write(query, into: &buf)
             
         
         case let .moveCommanderSelection(delta):
-            writeInt(&buf, Int32(85))
+            writeInt(&buf, Int32(89))
             FfiConverterInt32.write(delta, into: &buf)
             
         
         case let .activateCommanderRow(rowId):
-            writeInt(&buf, Int32(86))
+            writeInt(&buf, Int32(90))
             FfiConverterString.write(rowId, into: &buf)
             
         
         case .activateCommanderSelection:
-            writeInt(&buf, Int32(87))
+            writeInt(&buf, Int32(91))
         
         
         case let .openSchedule(scheduleId):
-            writeInt(&buf, Int32(88))
+            writeInt(&buf, Int32(92))
             FfiConverterString.write(scheduleId, into: &buf)
             
         
         case let .openScheduleEditor(scheduleId):
-            writeInt(&buf, Int32(89))
+            writeInt(&buf, Int32(93))
             FfiConverterOptionString.write(scheduleId, into: &buf)
             
         
         case let .setScheduleEnabled(scheduleId,enabled):
-            writeInt(&buf, Int32(90))
+            writeInt(&buf, Int32(94))
             FfiConverterString.write(scheduleId, into: &buf)
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .runScheduleNow:
-            writeInt(&buf, Int32(91))
-        
-        
-        case .duplicateSchedule:
-            writeInt(&buf, Int32(92))
-        
-        
-        case .deleteSchedule:
-            writeInt(&buf, Int32(93))
-        
-        
-        case .confirmDeleteSchedule:
-            writeInt(&buf, Int32(94))
-        
-        
-        case .cancelDeleteSchedule:
             writeInt(&buf, Int32(95))
         
         
-        case .loadMoreScheduleRuns:
+        case .duplicateSchedule:
             writeInt(&buf, Int32(96))
         
         
-        case let .setDeviceTimezone(timezone):
+        case .deleteSchedule:
             writeInt(&buf, Int32(97))
+        
+        
+        case .confirmDeleteSchedule:
+            writeInt(&buf, Int32(98))
+        
+        
+        case .cancelDeleteSchedule:
+            writeInt(&buf, Int32(99))
+        
+        
+        case .loadMoreScheduleRuns:
+            writeInt(&buf, Int32(100))
+        
+        
+        case let .setDeviceTimezone(timezone):
+            writeInt(&buf, Int32(101))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleName(name):
-            writeInt(&buf, Int32(98))
+            writeInt(&buf, Int32(102))
             FfiConverterString.write(name, into: &buf)
             
         
         case let .setSchedulePrompt(prompt):
-            writeInt(&buf, Int32(99))
+            writeInt(&buf, Int32(103))
             FfiConverterString.write(prompt, into: &buf)
             
         
         case let .setScheduleDestination(destination):
-            writeInt(&buf, Int32(100))
+            writeInt(&buf, Int32(104))
             FfiConverterTypeDestination.write(destination, into: &buf)
             
         
         case let .setScheduleProject(projectId):
-            writeInt(&buf, Int32(101))
+            writeInt(&buf, Int32(105))
             FfiConverterOptionString.write(projectId, into: &buf)
             
         
         case let .setScheduleRepository(repositoryId):
-            writeInt(&buf, Int32(102))
+            writeInt(&buf, Int32(106))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case let .setScheduleWorkspace(checkoutId):
-            writeInt(&buf, Int32(103))
+            writeInt(&buf, Int32(107))
             FfiConverterOptionString.write(checkoutId, into: &buf)
             
         
         case let .setScheduleBaseBranch(branch):
-            writeInt(&buf, Int32(104))
+            writeInt(&buf, Int32(108))
             FfiConverterString.write(branch, into: &buf)
             
         
         case let .setScheduleDriver(driver):
-            writeInt(&buf, Int32(105))
+            writeInt(&buf, Int32(109))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setScheduleModel(model):
-            writeInt(&buf, Int32(106))
+            writeInt(&buf, Int32(110))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setScheduleEffort(effort):
-            writeInt(&buf, Int32(107))
+            writeInt(&buf, Int32(111))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setScheduleAccess(access):
-            writeInt(&buf, Int32(108))
+            writeInt(&buf, Int32(112))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .setScheduleKind(kind):
-            writeInt(&buf, Int32(109))
+            writeInt(&buf, Int32(113))
             FfiConverterTypeScheduleKind.write(kind, into: &buf)
             
         
         case let .setScheduleTime(time):
-            writeInt(&buf, Int32(110))
+            writeInt(&buf, Int32(114))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .toggleScheduleWeekday(weekday):
-            writeInt(&buf, Int32(111))
+            writeInt(&buf, Int32(115))
             FfiConverterTypeWeekday.write(weekday, into: &buf)
             
         
         case let .setScheduleOnceDate(date):
-            writeInt(&buf, Int32(112))
+            writeInt(&buf, Int32(116))
             FfiConverterString.write(date, into: &buf)
             
         
         case let .setScheduleOnceTime(time):
-            writeInt(&buf, Int32(113))
+            writeInt(&buf, Int32(117))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .setScheduleInterval(every):
-            writeInt(&buf, Int32(114))
+            writeInt(&buf, Int32(118))
             FfiConverterString.write(every, into: &buf)
             
         
         case let .setScheduleIntervalUnit(unit):
-            writeInt(&buf, Int32(115))
+            writeInt(&buf, Int32(119))
             FfiConverterTypeIntervalUnit.write(unit, into: &buf)
             
         
         case let .setScheduleTimezone(timezone):
-            writeInt(&buf, Int32(116))
+            writeInt(&buf, Int32(120))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleMisfire(policy):
-            writeInt(&buf, Int32(117))
+            writeInt(&buf, Int32(121))
             FfiConverterTypeMisfirePolicy.write(policy, into: &buf)
             
         
         case let .setScheduleTimeout(minutes):
-            writeInt(&buf, Int32(118))
+            writeInt(&buf, Int32(122))
             FfiConverterString.write(minutes, into: &buf)
             
         
         case let .setScheduleDraftEnabled(enabled):
-            writeInt(&buf, Int32(119))
+            writeInt(&buf, Int32(123))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .saveSchedule:
-            writeInt(&buf, Int32(120))
+            writeInt(&buf, Int32(124))
         
         }
     }
@@ -13128,6 +13801,30 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterString.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeDictationEngine: FfiConverterRustBuffer {
+    typealias SwiftType = DictationEngine?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDictationEngine.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDictationEngine.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -15238,6 +15935,24 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ot_ffi_checksum_method_appviewlistener_render() != 41343) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ot_ffi_checksum_method_dictationengine_start() != 17626) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_dictationengine_stop() != 12247) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_dictationengine_cancel() != 11986) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_dictationsink_failed() != 11995) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_dictationsink_finished() != 17165) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_dictationsink_partial() != 52633) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ot_ffi_checksum_method_pairflow_credentials() != 53573) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -15256,13 +15971,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ot_ffi_checksum_method_pairflow_view() != 44561) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_ot_ffi_checksum_constructor_apphandle_daemon() != 55894) {
+    if (uniffi_ot_ffi_checksum_constructor_apphandle_daemon() != 26675) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_ot_ffi_checksum_constructor_apphandle_demo() != 28620) {
+    if (uniffi_ot_ffi_checksum_constructor_apphandle_demo() != 1559) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_ot_ffi_checksum_constructor_apphandle_remote() != 7556) {
+    if (uniffi_ot_ffi_checksum_constructor_apphandle_remote() != 53705) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_constructor_pairflow_new() != 5269) {
@@ -15270,6 +15985,7 @@ private let initializationResult: InitializationResult = {
     }
 
     uniffiCallbackInitAppViewListener()
+    uniffiCallbackInitDictationEngine()
     return InitializationResult.ok
 }()
 

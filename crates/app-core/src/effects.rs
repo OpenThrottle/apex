@@ -970,7 +970,11 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::UnsubscribeChat
         | Effect::SaveChatPrefs { .. }
         | Effect::CommanderDebounce { .. }
-        | Effect::SaveCommanderPrefs { .. } => {}
+        | Effect::SaveCommanderPrefs { .. }
+        | Effect::StartDictation { .. }
+        | Effect::StopDictation { .. }
+        | Effect::CancelDictation { .. }
+        | Effect::RecordDictation { .. } => {}
     }
 }
 

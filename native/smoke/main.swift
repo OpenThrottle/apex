@@ -55,3 +55,50 @@ if let planId {
     }
 }
 print("ot-ffi commander \(palette)")
+
+// Dictation crosses the FFI both ways: a Swift engine is started by an intent, reports through the
+// Rust sink, and the final transcript lands in the composer's draft. The real SpeechAnalyzer engine
+// is compiled into this program too (it needs a microphone, so it is only built, not run).
+final class ScriptedEngine: DictationEngine, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sink: DictationSink?
+    func start(session: UInt64, sink: DictationSink) {
+        lock.lock(); self.sink = sink; lock.unlock()
+        sink.partial(text: "add a te")
+    }
+    func stop(session: UInt64) {
+        lock.lock(); let sink = self.sink; lock.unlock()
+        sink?.finished(text: "add a test")
+    }
+    func cancel(session: UInt64) {}
+}
+
+func composer(_ view: AppView) -> ComposerView? {
+    switch view.screen {
+    case let .chatList(_, selected): selected?.composer
+    case let .chat(chat, _): chat.composer
+    default: nil
+    }
+}
+
+let spoken = Latest()
+let dictating = AppHandle.demo(
+    listener: spoken, linesPerSecond: 100, autostart: false, startOnRun: false, cacheDir: nil,
+    dictation: ScriptedEngine()
+)
+dictating.send(intent: .openTab(tab: .chats))
+dictating.send(intent: .selectChat(chatId: nil))
+dictating.send(intent: .setChatDraft(text: "please"))
+var dictation = "unavailable"
+if waitFor(spoken, { composer($0).flatMap { $0.dictation.canStart ? true : nil } }) != nil {
+    dictating.send(intent: .toggleDictation)
+    if waitFor(spoken, { composer($0).flatMap { $0.dictation.partial == "add a te" ? true : nil } }) != nil {
+        dictating.send(intent: .toggleDictation)
+        dictation = waitFor(spoken) { view in
+            composer(view).flatMap { $0.dictation.phase == .idle && $0.draft != "please" ? $0.draft : nil }
+        } ?? "no transcript"
+    } else {
+        dictation = "no partial"
+    }
+}
+print("ot-ffi dictation \(dictation)")

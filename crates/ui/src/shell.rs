@@ -19,13 +19,13 @@ query.addEventListener('change', (event) => dioxus.send(event.matches));
 await new Promise(() => {});
 ";
 
-/// Cmd/Ctrl+N, Cmd/Ctrl+Shift+D, Esc, the history keys (Cmd+Left/Right on macOS, Alt+Left/Right
-/// elsewhere) and, on the task screen, the plain left and right arrows, which the page reports and
-/// `Hotkeys` acts on. The history keys are left alone in text fields and the palette, where they
-/// move the caret, and when the history has nowhere to go (`window.otHistory`, which `Hotkeys`
-/// keeps current). The task screen's keys are plain presses outside any text field, with the
-/// commander closed; the screen's `data-step-*` attributes say whether an arrow has somewhere to
-/// go, so a key that does nothing keeps its default (scrolling).
+/// Cmd/Ctrl+N, Cmd/Ctrl+Shift+D, Cmd/Ctrl+Shift+M, Esc, the history keys (Cmd+Left/Right on macOS,
+/// Alt+Left/Right elsewhere) and, on the task screen, the plain left and right arrows, which the
+/// page reports and `Hotkeys` acts on. The history keys are left alone in text fields and the
+/// palette, where they move the caret, and when the history has nowhere to go (`window.otHistory`,
+/// which `Hotkeys` keeps current). The task screen's keys are plain presses outside any text field,
+/// with the commander closed; the screen's `data-step-*` attributes say whether an arrow has
+/// somewhere to go, so a key that does nothing keeps its default (scrolling).
 const KEY_LISTENER: &str = r"
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const editing = (target) => target && (target.isContentEditable ||
@@ -64,6 +64,9 @@ document.addEventListener('keydown', (event) => {
   } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'd') {
     event.preventDefault();
     dioxus.send('drawer');
+  } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'm') {
+    event.preventDefault();
+    dioxus.send('dictate');
   } else if (event.key === 'Escape' && !(event.target.closest && event.target.closest('.rename-input, .cmd-panel'))) {
     dioxus.send('stop');
   }
@@ -96,6 +99,8 @@ struct HotkeyFlags {
     sheet_open: bool,
     /// The task screen is showing: ← / → step along its plan and Esc goes back to the plan.
     task: Option<TaskKeys>,
+    /// Cmd/Ctrl+Shift+M starts or finishes dictation into the composer.
+    can_dictate: bool,
 }
 
 /// Keyboard shortcuts, app-wide: the history keys everywhere, the chat keys on the Chats tab and
@@ -109,6 +114,7 @@ fn Hotkeys(
     can_drawer: bool,
     sheet_open: bool,
     task: Option<TaskKeys>,
+    can_dictate: bool,
 ) -> Element {
     let wide: Wide = use_context();
     let flags = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(HotkeyFlags::default())));
@@ -120,6 +126,7 @@ fn Hotkeys(
         can_drawer,
         sheet_open,
         task,
+        can_dictate,
     });
     // The page only takes the history keys from the caret when they would do something.
     use_effect(use_reactive!(|(can_history_back, can_history_forward)| {
@@ -155,6 +162,7 @@ fn Hotkeys(
                     }
                     "next" => step(flags.task.as_ref().and_then(|t| t.next_task_id.clone())),
                     "back" if flags.task.is_some() => send(Intent::Back),
+                    "dictate" if flags.can_dictate => send(Intent::ToggleDictation),
                     _ => {}
                 }
             }
@@ -280,6 +288,10 @@ pub fn Shell(view: AppView) -> Element {
         _ => (false, false),
     };
     let can_drawer = shown.is_some();
+    let can_dictate = shown.is_some_and(|chat| {
+        let dictation = &chat.composer.dictation;
+        dictation.can_start || dictation.can_stop
+    });
     let drawer_open = shown.is_some_and(|chat| chat.drawer_open);
     let sheet_open = !wide() && shown.is_some_and(|chat| chat.drawer_open && chat.drawer.is_some());
     let on_chats = matches!(
@@ -312,6 +324,7 @@ pub fn Shell(view: AppView) -> Element {
                 can_drawer,
                 sheet_open,
                 task: task_keys,
+                can_dictate,
             }
             TabBar { selected: view.tab }
             div { class: "main",

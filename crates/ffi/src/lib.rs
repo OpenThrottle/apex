@@ -24,24 +24,26 @@ use ot_app_core::{
     ChatListView, ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView,
     CheckoutRowView, ChoiceView, CommanderGroupView, CommanderRowKind, CommanderRowView,
     CommanderView, ComposerView, ConnectionStatus, ConnectionView, ContextView, CostView,
-    Credentials, DeviceRowView, DrawerView, DriverChoiceView, EnvironmentRow, FilterChipView,
-    HighlightRange, InFlightView, Intent, IntervalUnitChoiceView, LastRunView, MisfireChoiceView,
-    PairView, PairingView, PhoneAccessView, PlanDetailView, PlanFilter, PlanProjectEditView,
-    PlanRowView, PlansView, PreviewFireView, ProjectBadge, ProjectChoiceView, ProjectDetailView,
-    ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectsView,
-    QueuedTurnView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
-    RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView, RunView,
-    ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
-    ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView,
-    ScheduleWorkspaceChoiceView, ScheduledView, ScreenView, SearchGroupView, SearchHitView,
-    SearchView, SessionView, SettingsView, SourceKind, SwatchView, Tab, TargetChoiceView,
-    TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale, TokenRow, Tone,
-    ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageView, WeekdayChipView,
-    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
-    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
-    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
-    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    Credentials, DeviceRowView, DictationPhase, DictationView, DrawerView, DriverChoiceView,
+    EnvironmentRow, FilterChipView, HighlightRange, InFlightView, Intent, IntervalUnitChoiceView,
+    LastRunView, MisfireChoiceView, PairView, PairingView, PhoneAccessView, PlanDetailView,
+    PlanFilter, PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge,
+    ProjectChoiceView, ProjectDetailView, ProjectEditorView, ProjectRefView,
+    ProjectRepositoryRowView, ProjectRowView, ProjectsView, QueuedTurnView, RepositoriesView,
+    RepositoryChoiceView, RepositoryDetailView, RepositoryRowView, RowAction, RowActionView,
+    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
+    ScheduleDetailView, ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView,
+    ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScreenView, SearchGroupView,
+    SearchHitView, SearchView, SessionView, SettingsView, SourceKind, SwatchView, Tab,
+    TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale,
+    TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageView,
+    WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
+    WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
+    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
+    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
+    WorktreeToggleView,
 };
+use ot_app_core::{DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink};
 
 uniffi::setup_scaffolding!();
 
@@ -401,6 +403,10 @@ pub enum Intent {
         remember: bool,
     },
     SendChat,
+    StartDictation,
+    StopDictation,
+    CancelDictation,
+    ToggleDictation,
     ToggleChatDrawer,
     SetWidthClass {
         width: WidthClass,
@@ -1051,6 +1057,7 @@ pub struct ComposerView {
     pub will_queue: bool,
     pub sending: bool,
     pub error: Option<String>,
+    pub dictation: DictationView,
 }
 
 #[uniffi::remote(Record)]
@@ -1621,6 +1628,7 @@ pub struct SettingsView {
     pub devices_error: Option<String>,
     pub devices_notice: Option<String>,
     pub worktrees: WorktreeSettingsView,
+    pub dictation_usage: Option<String>,
 }
 
 #[uniffi::remote(Enum)]
@@ -1944,6 +1952,87 @@ pub struct AppView {
     pub commander: Option<CommanderView>,
 }
 
+/// Where a dictation is: see `ot_app_core::DictationPhase`.
+#[uniffi::remote(Enum)]
+pub enum DictationPhase {
+    Idle,
+    Listening,
+    Stopping,
+}
+
+/// The composer's dictation control: see `ot_app_core::DictationView`.
+#[uniffi::remote(Record)]
+pub struct DictationView {
+    pub available: bool,
+    pub phase: DictationPhase,
+    pub partial: String,
+    pub can_start: bool,
+    pub start_disabled_reason: Option<String>,
+    pub can_stop: bool,
+    pub can_cancel: bool,
+    pub error: Option<String>,
+}
+
+/// Implemented in Swift: turns speech into text for the chat composer. The same interface fits any
+/// engine (SpeechAnalyzer on Apple platforms, later one backed by the daemon).
+///
+/// Sessions are numbered from 1 and only one is live at a time. Every call must return quickly:
+/// do the work on your own threads and report through the `sink` given to `start`.
+#[uniffi::export(with_foreign)]
+pub trait DictationEngine: Send + Sync {
+    /// Begin listening for `session`, reporting to `sink`. Keep the sink until the session ends.
+    fn start(&self, session: u64, sink: Arc<DictationSink>);
+    /// Stop listening and finish: you must still deliver the final transcript with
+    /// `DictationSink.finished` (or `failed`).
+    fn stop(&self, session: u64);
+    /// Discard the session: deliver nothing more for it.
+    fn cancel(&self, session: u64);
+}
+
+/// How a `DictationEngine` reports back for one session. Safe to call from any thread.
+#[derive(Debug, uniffi::Object)]
+pub struct DictationSink {
+    inner: CoreDictationSink,
+}
+
+#[uniffi::export]
+impl DictationSink {
+    /// The whole session's transcript so far, including the not-yet-final tail. Each call
+    /// replaces the previous one.
+    pub fn partial(&self, text: String) {
+        self.inner.partial(text);
+    }
+
+    /// The final transcript: the session is over. An empty transcript inserts nothing.
+    pub fn finished(&self, text: String) {
+        self.inner.finished(text);
+    }
+
+    /// The session is over with an error (permission denied, a model failed to download, no
+    /// audio). `message` is shown to the user.
+    pub fn failed(&self, message: String) {
+        self.inner.failed(message);
+    }
+}
+
+/// Adapts the Swift engine to app-core's.
+struct EngineAdapter(Arc<dyn DictationEngine>);
+
+impl CoreDictationEngine for EngineAdapter {
+    fn start(&self, session: u64, sink: CoreDictationSink) {
+        self.0
+            .start(session, Arc::new(DictationSink { inner: sink }));
+    }
+
+    fn stop(&self, session: u64) {
+        self.0.stop(session);
+    }
+
+    fn cancel(&self, session: u64) {
+        self.0.cancel(session);
+    }
+}
+
 /// Implemented in Swift: receives each new view, on a Rust thread.
 #[uniffi::export(with_foreign)]
 pub trait AppViewListener: Send + Sync {
@@ -1980,10 +2069,13 @@ impl AppHandle {
         source: Source,
         cache_dir: Option<String>,
         listener: Arc<dyn AppViewListener>,
+        dictation: Option<Arc<dyn DictationEngine>>,
     ) -> Arc<Self> {
         let _guard = runtime().enter();
         let options = Options {
             cache_dir: cache_dir.map(PathBuf::from),
+            dictation: dictation
+                .map(|engine| Arc::new(EngineAdapter(engine)) as Arc<dyn CoreDictationEngine>),
             ..Options::default()
         };
         let controller = driver::spawn(source, options, Arc::new(ListenerSink(listener)));
@@ -1994,12 +2086,14 @@ impl AppHandle {
 #[uniffi::export]
 impl AppHandle {
     /// The whole app over a real daemon's Unix socket. `cache_dir` is where the offline cache
-    /// lives (created if missing); pass nil to run without one.
-    #[uniffi::constructor]
+    /// lives (created if missing); pass nil to run without one. `dictation` is the engine behind
+    /// the composer's microphone; nil hides it.
+    #[uniffi::constructor(default(dictation = None))]
     pub fn daemon(
         listener: Arc<dyn AppViewListener>,
         socket: String,
         cache_dir: Option<String>,
+        dictation: Option<Arc<dyn DictationEngine>>,
     ) -> Arc<Self> {
         Self::spawn(
             Source::Daemon {
@@ -2007,19 +2101,21 @@ impl AppHandle {
             },
             cache_dir,
             listener,
+            dictation,
         )
     }
 
     /// The whole app as a paired phone, over TCP+TLS: pinned to the daemon's certificate
     /// (`fingerprint`, 64 hex digits) and authenticated with `token` from the Keychain.
-    /// `addresses` (`host:port`) are tried in order.
-    #[uniffi::constructor]
+    /// `addresses` (`host:port`) are tried in order. `dictation` as for `daemon`.
+    #[uniffi::constructor(default(dictation = None))]
     pub fn remote(
         listener: Arc<dyn AppViewListener>,
         addresses: Vec<String>,
         fingerprint: String,
         token: String,
         cache_dir: Option<String>,
+        dictation: Option<Arc<dyn DictationEngine>>,
     ) -> Arc<Self> {
         Self::spawn(
             Source::Remote {
@@ -2029,19 +2125,22 @@ impl AppHandle {
             },
             cache_dir,
             listener,
+            dictation,
         )
     }
 
     /// The whole app over realistic fake data and a simulated run: no daemon needed. With
     /// `start_on_run` it opens the simulated plan's live run screen at startup, and with
     /// `autostart` that run is already underway. `lines_per_second` is the simulated output rate.
-    #[uniffi::constructor]
+    /// `dictation` as for `daemon`.
+    #[uniffi::constructor(default(dictation = None))]
     pub fn demo(
         listener: Arc<dyn AppViewListener>,
         lines_per_second: u32,
         autostart: bool,
         start_on_run: bool,
         cache_dir: Option<String>,
+        dictation: Option<Arc<dyn DictationEngine>>,
     ) -> Arc<Self> {
         Self::spawn(
             Source::Demo(Demo {
@@ -2053,6 +2152,7 @@ impl AppHandle {
             }),
             cache_dir,
             listener,
+            dictation,
         )
     }
 

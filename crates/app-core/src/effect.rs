@@ -11,6 +11,7 @@ use ot_client::{Cursor, PhoneAccessUpdate, TurnSettings};
 
 use crate::chat_prefs::ChatPrefs;
 use crate::commander_prefs::CommanderPrefs;
+use crate::dictation_usage::DictationRecord;
 use crate::plans::PlanFilter;
 use crate::project_editor::{AvatarChange, ProjectSave};
 use crate::projects::ProjectWrite;
@@ -335,5 +336,24 @@ pub enum Effect {
     /// Create or update a schedule (and, for an update, switch it on or off).
     SaveSchedule {
         save: ScheduleSave,
+    },
+    // ----- dictation -----
+    /// Tell the dictation engine to start listening for `session`. The driver's own: the engine
+    /// reports back with `dictation::Event`s.
+    StartDictation {
+        session: u64,
+    },
+    /// Tell the engine to stop and deliver the final transcript.
+    StopDictation {
+        session: u64,
+    },
+    /// Tell the engine to discard `session`.
+    CancelDictation {
+        session: u64,
+    },
+    /// A dictation session is settled: log it and append it to the local usage file. The driver's
+    /// own; the record holds no transcript text.
+    RecordDictation {
+        record: DictationRecord,
     },
 }

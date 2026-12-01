@@ -14,7 +14,9 @@ use ot_client::domain::{
 use crate::agents::{self, DriverChoiceView};
 use crate::chat_prefs::{ChatPrefs, DriverPrefs, WidthClass};
 use crate::client::ClientFailure;
-use crate::common::OFFLINE_REASON;
+use crate::common::{Clock, OFFLINE_REASON};
+use crate::dictation::{self, DictationScreen, DictationView};
+use crate::dictation_usage::{DictationOutcome, DictationRecord, FIELD_CHAT_COMPOSER, count_words};
 use crate::drawer::{self, DrawerView};
 use crate::effect::Effect;
 
@@ -70,6 +72,16 @@ pub enum Event {
         token: u64,
         failure: ClientFailure,
     },
+    /// Start dictating into the draft.
+    DictationStart,
+    /// Stop dictating and insert the final transcript.
+    DictationStop,
+    /// Stop dictating and insert nothing.
+    DictationCancel,
+    /// The dictation shortcut: start, or stop.
+    DictationToggle,
+    /// What the dictation engine reported.
+    Dictation(dictation::Event),
 }
 
 /// One option of a picker.
@@ -175,6 +187,8 @@ pub struct ComposerView {
     pub will_queue: bool,
     pub sending: bool,
     pub error: Option<String>,
+    /// The dictation control: speak into the draft.
+    pub dictation: DictationView,
 }
 
 /// How many characters of a folder the picker shows before cutting the middle out.
@@ -215,7 +229,25 @@ enum Blocker {
     Reason(String),
 }
 
+/// A dictated transcript in the draft whose record waits for what happens to the draft.
+#[derive(Debug)]
+struct PendingInsert {
+    /// The record, with `sent` and `edited_before_send` still unknown.
+    record: DictationRecord,
+    /// The draft right after the transcript went in.
+    draft_after: String,
+}
+
 /// The composer's model.
+///
+/// Dictation usage (see [`crate::dictation_usage`]): one [`Effect::RecordDictation`] per session.
+/// A session that ends cancelled, failed or empty is recorded at once. An inserted one is held in
+/// `pending_insert` with the draft as the insert left it, and recorded when the draft's fate is
+/// known: sent (`sent: true`, `edited_before_send` is whether the trimmed prompt differs from the
+/// trimmed post-insert draft); the user opens a different conversation (`sent: false`, with the
+/// same edit comparison against the draft being left); or another dictation is inserted first
+/// (`sent: None`, with the edit comparison against the draft as it stood before that insert).
+/// A send that later fails is still recorded as sent. Only counts and flags are kept, never text.
 #[derive(Debug)]
 pub struct ComposerScreen {
     capabilities: Vec<DriverCapabilities>,
@@ -245,6 +277,12 @@ pub struct ComposerScreen {
     token: u64,
     error: Option<String>,
     online: bool,
+    /// Dictation lives here because its transcript lands in the draft.
+    dictation: DictationScreen,
+    clock: Clock,
+    /// When the live dictation session started, in Unix milliseconds.
+    dictation_started_ms: Option<i64>,
+    pending_insert: Option<PendingInsert>,
 }
 
 /// The one-line warning for full access on a primary checkout.
@@ -303,6 +341,10 @@ impl ComposerScreen {
             token: 0,
             error: None,
             online: false,
+            dictation: DictationScreen::new(),
+            clock: Clock::system(),
+            dictation_started_ms: None,
+            pending_insert: None,
         };
         screen.apply_prefs();
         screen
@@ -313,6 +355,62 @@ impl ComposerScreen {
         if !online {
             self.setup_loading = false;
         }
+    }
+
+    /// Whether a dictation engine is configured: the control is hidden when not.
+    pub(crate) fn set_dictation_available(&mut self, available: bool) {
+        self.dictation.set_available(available);
+    }
+
+    /// Where dictation sessions read the time from.
+    pub(crate) fn set_clock(&mut self, clock: Clock) {
+        self.clock = clock;
+    }
+
+    /// Remember when a session started, if `effects` started one.
+    fn note_dictation_started(&mut self, effects: &[Effect]) {
+        if effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartDictation { .. }))
+        {
+            self.dictation_started_ms = Some(self.clock.now_ms());
+        }
+    }
+
+    /// The record of the session that just ended with `outcome`.
+    fn session_record(&mut self, outcome: DictationOutcome, words: u32) -> DictationRecord {
+        let now = self.clock.now_ms();
+        let at_ms = self.dictation_started_ms.take().unwrap_or(now);
+        DictationRecord {
+            at_ms,
+            field: FIELD_CHAT_COMPOSER.to_owned(),
+            duration_ms: u64::try_from(now.saturating_sub(at_ms)).unwrap_or(0),
+            words,
+            outcome,
+            sent: None,
+            edited_before_send: None,
+        }
+    }
+
+    /// `effects` cancelled a session: record it as cancelled.
+    fn note_dictation_cancelled(&mut self, effects: &mut Vec<Effect>) {
+        if !effects.is_empty() {
+            let record = self.session_record(DictationOutcome::Cancelled, 0);
+            effects.push(Effect::RecordDictation { record });
+        }
+    }
+
+    /// Settle the held insert, if any, with what is known now (see [`ComposerScreen`]).
+    fn settle_pending(&mut self, sent: Option<bool>) -> Option<Effect> {
+        let pending = self.pending_insert.take()?;
+        let edited = self.draft.trim() != pending.draft_after.trim();
+        Some(Effect::RecordDictation {
+            record: DictationRecord {
+                sent,
+                edited_before_send: Some(edited),
+                ..pending.record
+            },
+        })
     }
 
     /// Whether `token` is the send this composer is waiting on.
@@ -519,6 +617,12 @@ impl ComposerScreen {
                 Vec::new()
             }
             Event::Opened { chat_id, chat } => {
+                // A transcript belongs to the chat it was spoken in.
+                let mut effects = self.dictation.cancel();
+                self.note_dictation_cancelled(&mut effects);
+                if self.chat_id != chat_id {
+                    effects.extend(self.settle_pending(Some(false)));
+                }
                 self.store_draft();
                 self.chat_id = chat_id;
                 self.error = None;
@@ -538,7 +642,7 @@ impl ComposerScreen {
                         self.synced = chat_id.is_none();
                     }
                 }
-                Vec::new()
+                effects
             }
             Event::ChatLoaded(chat) => {
                 if Some(chat.id) == self.chat_id && !self.synced {
@@ -624,7 +728,9 @@ impl ComposerScreen {
                 self.token += 1;
                 self.sending = Some(self.token);
                 self.error = None;
-                vec![Effect::SendChat {
+                let mut effects: Vec<Effect> =
+                    self.settle_pending(Some(true)).into_iter().collect();
+                effects.push(Effect::SendChat {
                     token: self.token,
                     chat_id: self.chat_id,
                     prompt: self.draft.trim().to_owned(),
@@ -635,7 +741,8 @@ impl ComposerScreen {
                         access: Some(self.access),
                         targets: (!self.targets.is_empty()).then(|| self.targets.clone()),
                     },
-                }]
+                });
+                effects
             }
             Event::Sent { token, chat } => {
                 if self.sending == Some(token) {
@@ -654,6 +761,51 @@ impl ComposerScreen {
                     self.error = Some(failure.message);
                 }
                 Vec::new()
+            }
+            Event::DictationStart => {
+                let effects = self.dictation.start(self.online);
+                self.note_dictation_started(&effects);
+                effects
+            }
+            Event::DictationStop => self.dictation.stop(),
+            Event::DictationCancel => {
+                let mut effects = self.dictation.cancel();
+                self.note_dictation_cancelled(&mut effects);
+                effects
+            }
+            Event::DictationToggle => {
+                let effects = self.dictation.toggle(self.online);
+                self.note_dictation_started(&effects);
+                effects
+            }
+            Event::Dictation(event) => {
+                let session = event.session();
+                let live = self.dictation.current_session() == Some(session);
+                let failed = matches!(event, dictation::Event::Failed { .. });
+                let transcript = self.dictation.update(event);
+                // Still listening (a partial) or a stale report: nothing ended.
+                if !live || self.dictation.current_session().is_some() {
+                    return Vec::new();
+                }
+                let Some(transcript) = transcript else {
+                    let outcome = if failed {
+                        DictationOutcome::Failed
+                    } else {
+                        DictationOutcome::Empty
+                    };
+                    let record = self.session_record(outcome, 0);
+                    return vec![Effect::RecordDictation { record }];
+                };
+                let mut effects: Vec<Effect> = self.settle_pending(None).into_iter().collect();
+                let record =
+                    self.session_record(DictationOutcome::Inserted, count_words(&transcript));
+                let draft = dictation::insert_into(&self.draft, &transcript);
+                effects.extend(self.update(Event::DraftChanged(draft)));
+                self.pending_insert = Some(PendingInsert {
+                    record,
+                    draft_after: self.draft.clone(),
+                });
+                effects
             }
         }
     }
@@ -1007,6 +1159,9 @@ impl ComposerScreen {
             will_queue: busy,
             sending: self.sending.is_some(),
             error: self.error.clone(),
+            dictation: self
+                .dictation
+                .view(self.online, (!self.online).then_some(OFFLINE_REASON)),
         }
     }
 }
@@ -1014,6 +1169,9 @@ impl ComposerScreen {
 #[cfg(test)]
 mod tests {
     use ot_client::domain::{LoginStatus, ModelOption, RepositoryId, UnixMillis};
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
 
     use super::*;
     use crate::chat_list::tests::chat;
@@ -1144,6 +1302,369 @@ mod tests {
             .find(|c| c.display_name == name)
             .map(|c| c.id)
             .expect("checkout")
+    }
+
+    fn dictating(prefs: ChatPrefs) -> ComposerScreen {
+        let (mut screen, _) = ready(prefs);
+        screen.set_dictation_available(true);
+        screen
+    }
+
+    fn say(screen: &mut ComposerScreen, session: u64, text: &str) {
+        screen.update(Event::Dictation(dictation::Event::Finished {
+            session,
+            text: text.to_owned(),
+        }));
+    }
+
+    #[test]
+    fn dictation_inserts_the_final_transcript_into_the_draft() {
+        use crate::dictation::DictationPhase;
+        let mut screen = dictating(ChatPrefs::default());
+        assert_eq!(
+            screen.update(Event::DictationStart),
+            [Effect::StartDictation { session: 1 }]
+        );
+        screen.update(Event::Dictation(dictation::Event::Partial {
+            session: 1,
+            text: "hello wor".to_owned(),
+        }));
+        let v = screen.view(false).dictation;
+        assert_eq!(
+            (v.phase, v.partial.as_str()),
+            (DictationPhase::Listening, "hello wor")
+        );
+        assert_eq!(
+            screen.view(false).draft,
+            "",
+            "nothing lands until the final transcript"
+        );
+        assert_eq!(
+            screen.update(Event::DictationStop),
+            [Effect::StopDictation { session: 1 }]
+        );
+        say(&mut screen, 1, " hello world ");
+        let v = screen.view(false);
+        assert_eq!(v.draft, "hello world");
+        assert_eq!(v.dictation.phase, DictationPhase::Idle);
+
+        // Appended to a draft with one space; none after trailing whitespace.
+        screen.update(Event::DictationStart);
+        say(&mut screen, 2, "again");
+        assert_eq!(screen.view(false).draft, "hello world again");
+        screen.update(Event::DraftChanged("a\n".to_owned()));
+        screen.update(Event::DictationStart);
+        say(&mut screen, 3, "b");
+        assert_eq!(screen.view(false).draft, "a\nb");
+    }
+
+    #[test]
+    fn a_dictated_draft_updates_the_send_state() {
+        let mut screen = dictating(ChatPrefs::default());
+        assert!(!screen.view(false).can_send);
+        screen.update(Event::DictationStart);
+        say(&mut screen, 1, "hello");
+        // Still needs a folder, which is the draft-driven reason now rather than empty.
+        assert_eq!(
+            screen.view(false).send_disabled_reason.as_deref(),
+            Some("Choose a folder for the agent to work in")
+        );
+    }
+
+    #[test]
+    fn cancel_inserts_nothing_and_a_late_result_is_stale() {
+        let mut screen = dictating(ChatPrefs::default());
+        screen.update(Event::DictationStart);
+        let effects = screen.update(Event::DictationCancel);
+        assert_eq!(effects[0], Effect::CancelDictation { session: 1 });
+        assert_eq!(effects.len(), 2, "plus the usage record");
+        say(&mut screen, 1, "late");
+        assert_eq!(screen.view(false).draft, "");
+        screen.update(Event::DictationStart);
+        say(&mut screen, 1, "stale");
+        assert_eq!(screen.view(false).draft, "");
+        assert!(screen.view(false).dictation.can_stop);
+    }
+
+    #[test]
+    fn a_failure_shows_until_the_next_start() {
+        let mut screen = dictating(ChatPrefs::default());
+        screen.update(Event::DictationStart);
+        screen.update(Event::Dictation(dictation::Event::Failed {
+            session: 1,
+            message: "Microphone access is off".to_owned(),
+        }));
+        let v = screen.view(false).dictation;
+        assert_eq!(v.error.as_deref(), Some("Microphone access is off"));
+        assert!(v.can_start);
+        screen.update(Event::DictationStart);
+        assert_eq!(screen.view(false).dictation.error, None);
+    }
+
+    #[test]
+    fn dictation_is_refused_without_an_engine_or_while_offline() {
+        let mut screen = dictating(ChatPrefs::default());
+        screen.set_online(false);
+        assert_eq!(screen.update(Event::DictationStart), []);
+        let v = screen.view(false).dictation;
+        assert!(v.available && !v.can_start);
+        assert_eq!(v.start_disabled_reason.as_deref(), Some(OFFLINE_REASON));
+        screen.set_online(true);
+
+        let (mut plain, _) = ready(ChatPrefs::default());
+        assert_eq!(plain.update(Event::DictationStart), []);
+        assert!(!plain.view(false).dictation.available);
+    }
+
+    #[test]
+    fn toggle_starts_then_stops() {
+        let mut screen = dictating(ChatPrefs::default());
+        assert_eq!(
+            screen.update(Event::DictationToggle),
+            [Effect::StartDictation { session: 1 }]
+        );
+        assert_eq!(
+            screen.update(Event::DictationToggle),
+            [Effect::StopDictation { session: 1 }]
+        );
+        assert_eq!(screen.update(Event::DictationToggle), []);
+    }
+
+    #[test]
+    fn opening_another_chat_cancels_the_session() {
+        let mut screen = dictating(ChatPrefs::default());
+        screen.update(Event::DictationStart);
+        let effects = screen.update(Event::Opened {
+            chat_id: Some(ChatId::new_v7()),
+            chat: None,
+        });
+        assert_eq!(effects[0], Effect::CancelDictation { session: 1 });
+        assert!(matches!(
+            &effects[1],
+            Effect::RecordDictation { record } if record.outcome == DictationOutcome::Cancelled
+        ));
+        say(&mut screen, 1, "wrong chat");
+        assert_eq!(screen.view(false).draft, "");
+        assert_eq!(
+            screen.update(Event::Opened {
+                chat_id: None,
+                chat: None
+            }),
+            []
+        );
+    }
+
+    /// A dictating composer on a fake clock the test moves, ready to send.
+    fn timed() -> (ComposerScreen, Arc<AtomicI64>, CheckoutId) {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        screen.set_dictation_available(true);
+        let now = Arc::new(AtomicI64::new(10_000));
+        let clock = Arc::clone(&now);
+        screen.set_clock(Clock::from_fn(move || clock.load(Ordering::SeqCst)));
+        let main = id_of(&checkouts, "main");
+        screen.update(Event::TargetToggled(main));
+        (screen, now, main)
+    }
+
+    /// The usage records among `effects`.
+    fn records(effects: &[Effect]) -> Vec<DictationRecord> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::RecordDictation { record } => Some(record.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// One whole session that ends with `text`: starts at the clock's time, ends 3 s later.
+    fn dictate(
+        screen: &mut ComposerScreen,
+        now: &AtomicI64,
+        session: u64,
+        text: &str,
+    ) -> Vec<Effect> {
+        screen.update(Event::DictationStart);
+        now.fetch_add(3_000, Ordering::SeqCst);
+        screen.update(Event::Dictation(dictation::Event::Finished {
+            session,
+            text: text.to_owned(),
+        }))
+    }
+
+    #[test]
+    fn a_cancelled_session_is_recorded_with_its_duration() {
+        let (mut screen, now, _) = timed();
+        screen.update(Event::DictationStart);
+        now.fetch_add(1_500, Ordering::SeqCst);
+        let [record] = records(&screen.update(Event::DictationCancel))
+            .try_into()
+            .expect("one record");
+        assert_eq!(
+            record,
+            DictationRecord {
+                at_ms: 10_000,
+                field: "chat_composer".to_owned(),
+                duration_ms: 1_500,
+                words: 0,
+                outcome: DictationOutcome::Cancelled,
+                sent: None,
+                edited_before_send: None,
+            }
+        );
+        assert_eq!(
+            screen.update(Event::DictationCancel),
+            [],
+            "nothing to cancel"
+        );
+    }
+
+    #[test]
+    fn a_failed_or_empty_session_is_recorded_and_partials_are_not() {
+        let (mut screen, now, _) = timed();
+        screen.update(Event::DictationStart);
+        let partial = screen.update(Event::Dictation(dictation::Event::Partial {
+            session: 1,
+            text: "hi".to_owned(),
+        }));
+        assert_eq!(partial, []);
+        now.fetch_add(2_000, Ordering::SeqCst);
+        let effects = screen.update(Event::Dictation(dictation::Event::Failed {
+            session: 1,
+            message: "no mic".to_owned(),
+        }));
+        let [failed] = records(&effects).try_into().expect("one record");
+        assert_eq!(
+            (failed.outcome, failed.duration_ms, failed.words),
+            (DictationOutcome::Failed, 2_000, 0)
+        );
+        let effects = dictate(&mut screen, &now, 2, "  ");
+        let [empty] = records(&effects).try_into().expect("one record");
+        assert_eq!(
+            (empty.outcome, empty.at_ms, empty.duration_ms),
+            (DictationOutcome::Empty, 12_000, 3_000)
+        );
+        // A report for a session that is over records nothing.
+        assert_eq!(
+            screen.update(Event::Dictation(dictation::Event::Failed {
+                session: 2,
+                message: "late".to_owned()
+            })),
+            []
+        );
+    }
+
+    #[test]
+    fn an_inserted_session_waits_for_the_send_and_reports_an_unedited_draft() {
+        let (mut screen, now, _) = timed();
+        let effects = dictate(&mut screen, &now, 1, "add a  test now");
+        assert_eq!(
+            records(&effects),
+            [],
+            "held until the draft's fate is known"
+        );
+        let effects = screen.update(Event::SendTapped);
+        let [record] = records(&effects).try_into().expect("one record");
+        assert_eq!(
+            record,
+            DictationRecord {
+                at_ms: 10_000,
+                field: "chat_composer".to_owned(),
+                duration_ms: 3_000,
+                words: 4,
+                outcome: DictationOutcome::Inserted,
+                sent: Some(true),
+                edited_before_send: Some(false),
+            }
+        );
+        assert!(matches!(effects.last(), Some(Effect::SendChat { .. })));
+        // Recorded once.
+        screen.update(Event::DraftChanged("again".to_owned()));
+        assert_eq!(records(&screen.update(Event::SendTapped)), []);
+    }
+
+    #[test]
+    fn an_edited_draft_is_reported_edited_and_whitespace_alone_is_not_an_edit() {
+        let (mut screen, now, _) = timed();
+        dictate(&mut screen, &now, 1, "fix the bug");
+        screen.update(Event::DraftChanged("please fix the bug".to_owned()));
+        let [record] = records(&screen.update(Event::SendTapped))
+            .try_into()
+            .expect("one record");
+        assert_eq!(
+            (record.sent, record.edited_before_send),
+            (Some(true), Some(true))
+        );
+
+        let (mut screen, now, _) = timed();
+        dictate(&mut screen, &now, 1, "fix the bug");
+        screen.update(Event::DraftChanged("fix the bug \n".to_owned()));
+        let [record] = records(&screen.update(Event::SendTapped))
+            .try_into()
+            .expect("one record");
+        assert_eq!(record.edited_before_send, Some(false));
+    }
+
+    #[test]
+    fn leaving_the_conversation_records_the_insert_as_not_sent() {
+        let (mut screen, now, _) = timed();
+        dictate(&mut screen, &now, 1, "one two");
+        screen.update(Event::DraftChanged("one two three".to_owned()));
+        let effects = screen.update(Event::Opened {
+            chat_id: Some(ChatId::new_v7()),
+            chat: None,
+        });
+        let [record] = records(&effects).try_into().expect("one record");
+        assert_eq!(
+            (record.outcome, record.sent, record.edited_before_send),
+            (DictationOutcome::Inserted, Some(false), Some(true))
+        );
+        assert_eq!(
+            records(&screen.update(Event::SendTapped)),
+            [],
+            "already settled"
+        );
+    }
+
+    #[test]
+    fn a_second_insert_settles_the_first_without_a_send() {
+        let (mut screen, now, _) = timed();
+        dictate(&mut screen, &now, 1, "first part");
+        screen.update(Event::DraftChanged("first part, edited".to_owned()));
+        let effects = dictate(&mut screen, &now, 2, "second");
+        let [first] = records(&effects).try_into().expect("one record");
+        assert_eq!(
+            (first.words, first.sent, first.edited_before_send),
+            (2, None, Some(true))
+        );
+        assert_eq!(screen.view(false).draft, "first part, edited second");
+        let [second] = records(&screen.update(Event::SendTapped))
+            .try_into()
+            .expect("one record");
+        assert_eq!(
+            (second.words, second.sent, second.edited_before_send),
+            (1, Some(true), Some(false))
+        );
+    }
+
+    #[test]
+    fn a_record_never_carries_the_transcript_or_the_draft() -> anyhow::Result<()> {
+        let (mut screen, now, _) = timed();
+        screen.update(Event::DraftChanged("topsecretdraft".to_owned()));
+        let mut all = dictate(&mut screen, &now, 1, "hushhush words");
+        all.extend(screen.update(Event::DraftChanged(
+            "topsecretdraft hushhush words more".to_owned(),
+        )));
+        all.extend(screen.update(Event::SendTapped));
+        screen.update(Event::DictationStart);
+        all.extend(screen.update(Event::DictationCancel));
+        let json = serde_json::to_string(&records(&all))?;
+        assert!(json.contains("inserted") && json.contains("cancelled"));
+        assert!(
+            !json.contains("hushhush") && !json.contains("topsecret"),
+            "{json}"
+        );
+        Ok(())
     }
 
     #[test]
