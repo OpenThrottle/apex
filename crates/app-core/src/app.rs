@@ -3154,6 +3154,7 @@ mod tests {
         let tasks = [
             task(p.id, 1, WorkStatus::Completed),
             task(p.id, 2, WorkStatus::Pending),
+            task(p.id, 3, WorkStatus::Pending),
         ];
         let open_task = |t: &ot_client::domain::Task| Intent::OpenTask {
             plan_id: p.id.to_string(),
@@ -3195,8 +3196,14 @@ mod tests {
             intent(&mut app, Intent::Refresh),
             [Effect::LoadPlan { plan_id: p.id }, Effect::LoadAgents]
         );
+        assert_eq!(intent(&mut app, open_task(&tasks[2])), []);
+        assert_eq!(app.view().title, "task 3");
         intent(&mut app, Intent::Back);
-        assert_eq!(screen_name(&app), "detail", "stepping replaced, not pushed");
+        assert_eq!(
+            screen_name(&app),
+            "detail",
+            "stepping replaced, not pushed: one Back from any stepped-to task lands on the plan"
+        );
 
         assert!(
             intent(

@@ -5,6 +5,7 @@ import SwiftUI
 struct TaskDetailScreen: View {
     let view: TaskDetailView
     let send: (Intent) -> Void
+    @Environment(\.otCommanderOpen) private var commanderOpen
 
     var body: some View {
         ScrollView {
@@ -31,6 +32,31 @@ struct TaskDetailScreen: View {
             .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .background { shortcuts }
+    }
+
+    /// ← / → step to the previous / next task and Esc goes back to the plan. Hidden buttons rather
+    /// than `.onKeyPress`, so the keys work without focusing the screen first, on macOS and with an
+    /// iPad or iPhone hardware keyboard. Each matches the bare key only, so a held modifier passes
+    /// through; an edge has no button, so its arrow does nothing; and they stand down while the
+    /// commander's search field is over the screen.
+    private var shortcuts: some View {
+        ZStack {
+            if let previous = view.previousTaskId {
+                Button("Previous task") { open(previous) }
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+            }
+            if let next = view.nextTaskId {
+                Button("Next task") { open(next) }
+                    .keyboardShortcut(.rightArrow, modifiers: [])
+            }
+            Button("Back to the plan") { send(.back) }
+                .keyboardShortcut(.escape, modifiers: [])
+        }
+        .disabled(commanderOpen)
+        .opacity(0)
+        .frame(width: 0, height: 0)
+        .accessibilityHidden(true)
     }
 
     private func open(_ taskId: String) {

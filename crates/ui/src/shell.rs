@@ -19,15 +19,35 @@ query.addEventListener('change', (event) => dioxus.send(event.matches));
 await new Promise(() => {});
 ";
 
-/// Cmd/Ctrl+N, Cmd/Ctrl+Shift+D, Esc, and the history keys (Cmd+Left/Right on macOS, Alt+Left/
-/// Right elsewhere), which the page reports and `Hotkeys` acts on. The history keys are left alone
-/// in text fields and the palette, where they move the caret, and when the history has nowhere to
-/// go (`window.otHistory`, which `Hotkeys` keeps current).
+/// Cmd/Ctrl+N, Cmd/Ctrl+Shift+D, Esc, the history keys (Cmd+Left/Right on macOS, Alt+Left/Right
+/// elsewhere) and, on the task screen, the plain left and right arrows, which the page reports and
+/// `Hotkeys` acts on. The history keys are left alone in text fields and the palette, where they
+/// move the caret, and when the history has nowhere to go (`window.otHistory`, which `Hotkeys`
+/// keeps current). The task screen's keys are plain presses outside any text field, with the
+/// commander closed; the screen's `data-step-*` attributes say whether an arrow has somewhere to
+/// go, so a key that does nothing keeps its default (scrolling).
 const KEY_LISTENER: &str = r"
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const editing = (target) => target && (target.isContentEditable ||
   (target.closest && target.closest('input, textarea, select, [contenteditable]:not([contenteditable=false]), .cmd-panel')));
+const typing = (target) => target && target.closest
+  && target.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])');
 document.addEventListener('keydown', (event) => {
+  const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+  const task = document.querySelector('[data-task-keys]');
+  if (task && plain && !typing(event.target) && !document.querySelector('.cmd-panel')) {
+    const step = { ArrowLeft: 'previous', ArrowRight: 'next' }[event.key];
+    if (step && task.dataset['step' + step[0].toUpperCase() + step.slice(1)] === 'true') {
+      event.preventDefault();
+      dioxus.send(step);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      dioxus.send('back');
+      return;
+    }
+  }
   const arrow = event.key === 'ArrowLeft' ? 'back' : event.key === 'ArrowRight' ? 'forward' : null;
   const history = mac
     ? event.metaKey && !event.ctrlKey && !event.altKey
@@ -53,7 +73,15 @@ await new Promise(() => {});
 
 const ICON_DRAWER: &str = "M3 5h18v14H3zM15 5v14";
 
-#[derive(Clone, Copy, Default)]
+/// Where the task screen's arrows lead: its plan and the tasks either side in run order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct TaskKeys {
+    pub plan_id: String,
+    pub previous_task_id: Option<String>,
+    pub next_task_id: Option<String>,
+}
+
+#[derive(Clone, Default)]
 struct HotkeyFlags {
     /// The history keys go back and forward.
     can_history_back: bool,
@@ -66,10 +94,12 @@ struct HotkeyFlags {
     can_drawer: bool,
     /// The drawer is a sheet over the chat, so Esc closes it instead of stopping the turn.
     sheet_open: bool,
+    /// The task screen is showing: ← / → step along its plan and Esc goes back to the plan.
+    task: Option<TaskKeys>,
 }
 
-/// Keyboard shortcuts, app-wide: the history keys everywhere, the chat keys on the Chats tab.
-/// Draws nothing; the view says whether each applies.
+/// Keyboard shortcuts, app-wide: the history keys everywhere, the chat keys on the Chats tab and
+/// the arrows and Esc on the task screen. Draws nothing; the view says whether each applies.
 #[component]
 fn Hotkeys(
     can_history_back: bool,
@@ -78,16 +108,18 @@ fn Hotkeys(
     can_stop: bool,
     can_drawer: bool,
     sheet_open: bool,
+    task: Option<TaskKeys>,
 ) -> Element {
     let wide: Wide = use_context();
-    let flags = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(HotkeyFlags::default())));
-    flags.set(HotkeyFlags {
+    let flags = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(HotkeyFlags::default())));
+    flags.replace(HotkeyFlags {
         can_history_back,
         can_history_forward,
         can_new,
         can_stop,
         can_drawer,
         sheet_open,
+        task,
     });
     // The page only takes the history keys from the caret when they would do something.
     use_effect(use_reactive!(|(can_history_back, can_history_forward)| {
@@ -100,7 +132,15 @@ fn Hotkeys(
         async move {
             let mut listener = document::eval(KEY_LISTENER);
             while let Ok(key) = listener.recv::<String>().await {
-                let flags = flags.get();
+                let flags = flags.borrow().clone();
+                let step = |task_id: Option<String>| {
+                    if let (Some(task), Some(task_id)) = (&flags.task, task_id) {
+                        send(Intent::OpenTask {
+                            plan_id: task.plan_id.clone(),
+                            task_id,
+                        });
+                    }
+                };
                 match key.as_str() {
                     "history-back" if flags.can_history_back => send(Intent::HistoryBack),
                     "history-forward" if flags.can_history_forward => {
@@ -110,6 +150,11 @@ fn Hotkeys(
                     "drawer" if flags.can_drawer => send(Intent::ToggleChatDrawer),
                     "stop" if flags.sheet_open => send(Intent::ToggleChatDrawer),
                     "stop" if flags.can_stop => send(Intent::StopChat),
+                    "previous" => {
+                        step(flags.task.as_ref().and_then(|t| t.previous_task_id.clone()))
+                    }
+                    "next" => step(flags.task.as_ref().and_then(|t| t.next_task_id.clone())),
+                    "back" if flags.task.is_some() => send(Intent::Back),
                     _ => {}
                 }
             }
@@ -241,6 +286,14 @@ pub fn Shell(view: AppView) -> Element {
         view.screen,
         ScreenView::ChatList { .. } | ScreenView::Chat { .. }
     );
+    let task_keys = match &view.screen {
+        ScreenView::TaskDetail { view } => Some(TaskKeys {
+            plan_id: view.plan_id.clone(),
+            previous_task_id: view.previous_task_id.clone(),
+            next_task_id: view.next_task_id.clone(),
+        }),
+        _ => None,
+    };
     let content_class = if on_chats || on_schedules {
         "content fill"
     } else {
@@ -258,6 +311,7 @@ pub fn Shell(view: AppView) -> Element {
                 can_stop,
                 can_drawer,
                 sheet_open,
+                task: task_keys,
             }
             TabBar { selected: view.tab }
             div { class: "main",

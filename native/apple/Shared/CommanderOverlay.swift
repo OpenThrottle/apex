@@ -5,6 +5,12 @@
 import SwiftUI
 
 /// The overlay, shown over `content` while the commander is open.
+extension EnvironmentValues {
+    /// The commander is over the screen: a screen's own plain-key shortcuts stand down so its
+    /// search field keeps the arrows and Esc.
+    @Entry var otCommanderOpen = false
+}
+
 struct CommanderHost<Content: View>: View {
     let commander: CommanderView?
     let send: (Intent) -> Void
@@ -22,12 +28,14 @@ struct CommanderHost<Content: View>: View {
     }
 
     var body: some View {
-        content.overlay {
-            if let commander {
-                CommanderOverlay(view: commander, send: send, compact: compact)
-                    .transition(.opacity)
+        content
+            .environment(\.otCommanderOpen, commander != nil)
+            .overlay {
+                if let commander {
+                    CommanderOverlay(view: commander, send: send, compact: compact)
+                        .transition(.opacity)
+                }
             }
-        }
     }
 }
 
