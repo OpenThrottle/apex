@@ -19,10 +19,26 @@ query.addEventListener('change', (event) => dioxus.send(event.matches));
 await new Promise(() => {});
 ";
 
-/// Cmd/Ctrl+N, Cmd/Ctrl+Shift+D and Esc, which the page reports and `Hotkeys` acts on.
+/// Cmd/Ctrl+N, Cmd/Ctrl+Shift+D, Esc, and the history keys (Cmd+Left/Right on macOS, Alt+Left/
+/// Right elsewhere), which the page reports and `Hotkeys` acts on. The history keys are left alone
+/// in text fields and the palette, where they move the caret, and when the history has nowhere to
+/// go (`window.otHistory`, which `Hotkeys` keeps current).
 const KEY_LISTENER: &str = r"
+const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+const editing = (target) => target && (target.isContentEditable ||
+  (target.closest && target.closest('input, textarea, select, [contenteditable]:not([contenteditable=false]), .cmd-panel')));
 document.addEventListener('keydown', (event) => {
-  if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
+  const arrow = event.key === 'ArrowLeft' ? 'back' : event.key === 'ArrowRight' ? 'forward' : null;
+  const history = mac
+    ? event.metaKey && !event.ctrlKey && !event.altKey
+    : event.altKey && !event.ctrlKey && !event.metaKey;
+  if (arrow && history && !event.shiftKey) {
+    const can = window.otHistory || {};
+    if (can[arrow] && !editing(event.target)) {
+      event.preventDefault();
+      dioxus.send('history-' + arrow);
+    }
+  } else if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
     event.preventDefault();
     dioxus.send('new');
   } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'd') {
@@ -39,6 +55,9 @@ const ICON_DRAWER: &str = "M3 5h18v14H3zM15 5v14";
 
 #[derive(Clone, Copy, Default)]
 struct HotkeyFlags {
+    /// The history keys go back and forward.
+    can_history_back: bool,
+    can_history_forward: bool,
     /// Cmd/Ctrl+N starts a chat.
     can_new: bool,
     /// Esc stops the running turn.
@@ -49,17 +68,33 @@ struct HotkeyFlags {
     sheet_open: bool,
 }
 
-/// Keyboard shortcuts for the Chats tab. Draws nothing; the view says whether each applies.
+/// Keyboard shortcuts, app-wide: the history keys everywhere, the chat keys on the Chats tab.
+/// Draws nothing; the view says whether each applies.
 #[component]
-fn Hotkeys(can_new: bool, can_stop: bool, can_drawer: bool, sheet_open: bool) -> Element {
+fn Hotkeys(
+    can_history_back: bool,
+    can_history_forward: bool,
+    can_new: bool,
+    can_stop: bool,
+    can_drawer: bool,
+    sheet_open: bool,
+) -> Element {
     let wide: Wide = use_context();
     let flags = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(HotkeyFlags::default())));
     flags.set(HotkeyFlags {
+        can_history_back,
+        can_history_forward,
         can_new,
         can_stop,
         can_drawer,
         sheet_open,
     });
+    // The page only takes the history keys from the caret when they would do something.
+    use_effect(use_reactive!(|(can_history_back, can_history_forward)| {
+        document::eval(&format!(
+            "window.otHistory = {{ back: {can_history_back}, forward: {can_history_forward} }};"
+        ));
+    }));
     use_future(move || {
         let flags = flags.clone();
         async move {
@@ -67,6 +102,10 @@ fn Hotkeys(can_new: bool, can_stop: bool, can_drawer: bool, sheet_open: bool) ->
             while let Ok(key) = listener.recv::<String>().await {
                 let flags = flags.get();
                 match key.as_str() {
+                    "history-back" if flags.can_history_back => send(Intent::HistoryBack),
+                    "history-forward" if flags.can_history_forward => {
+                        send(Intent::HistoryForward);
+                    }
                     "new" if flags.can_new => open_chat(*wide.0.peek(), None),
                     "drawer" if flags.can_drawer => send(Intent::ToggleChatDrawer),
                     "stop" if flags.sheet_open => send(Intent::ToggleChatDrawer),
@@ -212,8 +251,13 @@ pub fn Shell(view: AppView) -> Element {
     rsx! {
         div { class: "app",
             commander::CommanderHotkey {}
-            if on_chats {
-                Hotkeys { can_new, can_stop, can_drawer, sheet_open }
+            Hotkeys {
+                can_history_back: view.can_go_history_back,
+                can_history_forward: view.can_go_forward,
+                can_new,
+                can_stop,
+                can_drawer,
+                sheet_open,
             }
             TabBar { selected: view.tab }
             div { class: "main",

@@ -12,7 +12,7 @@ use ot_client::IdMatch;
 use ot_client::domain::{IdQuery, SearchHit, SearchMode, SearchResults, SearchSource};
 use ot_commander::{
     Command, CommandId, EntityKind, Group, IdHit, Input, Recent, RecentKind, Row, RowTarget,
-    Section, Span, first_selectable, rank,
+    Section, Shortcut, Span, first_selectable, rank,
 };
 
 use crate::app::{Intent, ScreenView, Tab};
@@ -638,7 +638,9 @@ fn search_hit(hit: &SearchHit) -> ot_commander::SearchHit {
 pub(crate) enum Action {
     Go(Tab),
     Filter(PlanFilter),
+    /// Back through the navigation history (⌘←), not up the stack: it crosses tabs.
     Back,
+    Forward,
     Refresh,
     StartRun,
     CancelRun,
@@ -723,6 +725,7 @@ impl Action {
         all.extend(PlanFilter::ALL.into_iter().map(Self::Filter));
         all.extend([
             Self::Back,
+            Self::Forward,
             Self::Refresh,
             Self::StartRun,
             Self::CancelRun,
@@ -741,6 +744,7 @@ impl Action {
             Self::Go(tab) => format!("go-{}", tab_slug(tab)),
             Self::Filter(filter) => format!("filter-{}", filter_slug(filter)),
             Self::Back => "back".to_owned(),
+            Self::Forward => "forward".to_owned(),
             Self::Refresh => "refresh".to_owned(),
             Self::StartRun => "start-run".to_owned(),
             Self::CancelRun => "cancel-run".to_owned(),
@@ -761,7 +765,9 @@ impl Action {
 pub(crate) struct Context<'a> {
     /// The screen under the palette.
     pub screen: &'a ScreenView,
+    /// The navigation history has somewhere to go back to, and forward to.
     pub can_go_back: bool,
+    pub can_go_forward: bool,
     pub online: bool,
     /// Whether "Pair a phone" works, from the settings model.
     pub pair: Result<(), String>,
@@ -775,7 +781,8 @@ fn allowed(can: bool, reason: Option<&String>) -> Result<(), String> {
     }
 }
 
-/// The commands for the screen in `ctx`. A command that cannot run now is listed with its reason.
+/// The commands for the screen in `ctx`. A command that cannot run now is listed with its reason,
+/// except Go back and Go forward, which are listed only when the history has somewhere to go.
 pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
     let mut out = Vec::new();
     let mut add = |action: Action,
@@ -801,17 +808,25 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             Ok(()),
         );
     }
-    add(
-        Action::Back,
-        "Go back".to_owned(),
-        &["back", "previous screen", "return"],
-        Section::Navigate,
-        if ctx.can_go_back {
-            Ok(())
-        } else {
-            Err("Nothing to go back to".to_owned())
-        },
-    );
+    // Listed only when the history has somewhere to go; the in-page shortcut is the hint.
+    if ctx.can_go_back {
+        add(
+            Action::Back,
+            "Go back".to_owned(),
+            &["back", "previous screen", "return", "history"],
+            Section::Navigate,
+            Ok(()),
+        );
+    }
+    if ctx.can_go_forward {
+        add(
+            Action::Forward,
+            "Go forward".to_owned(),
+            &["forward", "next screen", "history"],
+            Section::Navigate,
+            Ok(()),
+        );
+    }
     for filter in PlanFilter::ALL {
         let title = match filter {
             PlanFilter::All => "Show all plans".to_owned(),
@@ -920,6 +935,14 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             Err(OFFLINE_REASON.to_owned())
         },
     );
+    for command in &mut out {
+        let hint = match Action::parse(&command.id.0) {
+            Some(Action::Back) => "⌘←",
+            Some(Action::Forward) => "⌘→",
+            _ => continue,
+        };
+        command.shortcut = Some(Shortcut(hint.to_owned()));
+    }
     out
 }
 
@@ -936,7 +959,8 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
             intents.push(Intent::SetPlanFilter { filter });
             intents
         }
-        Action::Back => vec![Intent::Back],
+        Action::Back => vec![Intent::HistoryBack],
+        Action::Forward => vec![Intent::HistoryForward],
         Action::Refresh => vec![Intent::Refresh],
         Action::StartRun => vec![Intent::StartRun],
         Action::CancelRun => vec![Intent::CancelRun],
@@ -997,9 +1021,51 @@ mod tests {
         catalogue(&Context {
             screen: &plans_screen(),
             can_go_back: false,
+            can_go_forward: false,
             online,
             pair: Ok(()),
         })
+    }
+
+    /// The navigation rows with their shortcut hints, given what the history allows.
+    fn history_rows(can_go_back: bool, can_go_forward: bool) -> Vec<(String, Option<String>)> {
+        catalogue(&Context {
+            screen: &plans_screen(),
+            can_go_back,
+            can_go_forward,
+            online: true,
+            pair: Ok(()),
+        })
+        .into_iter()
+        .filter(|c| matches!(c.id.0.as_str(), "back" | "forward"))
+        .map(|c| (c.title, c.shortcut.map(|s| s.0)))
+        .collect()
+    }
+
+    #[test]
+    fn go_back_and_forward_are_listed_only_when_the_history_allows_and_use_it() {
+        assert_eq!(history_rows(false, false), []);
+        assert_eq!(
+            history_rows(true, false),
+            [("Go back".to_owned(), Some("⌘←".to_owned()))]
+        );
+        assert_eq!(
+            history_rows(true, true),
+            [
+                ("Go back".to_owned(), Some("⌘←".to_owned())),
+                ("Go forward".to_owned(), Some("⌘→".to_owned()))
+            ]
+        );
+        assert_eq!(
+            history_rows(false, true),
+            [("Go forward".to_owned(), Some("⌘→".to_owned()))]
+        );
+        let screen = plans_screen();
+        assert_eq!(intents(Action::Back, &screen, true), [Intent::HistoryBack]);
+        assert_eq!(
+            intents(Action::Forward, &screen, true),
+            [Intent::HistoryForward]
+        );
     }
 
     fn open(online: bool) -> CommanderScreen {
@@ -1171,21 +1237,32 @@ mod tests {
 
     #[test]
     fn a_disabled_row_is_selectable_but_does_not_activate() {
-        let mut screen = open(true);
-        let cmds = commands(true);
+        let cmds = catalogue(&Context {
+            screen: &plans_screen(),
+            can_go_back: false,
+            can_go_forward: false,
+            online: true,
+            pair: Err("Pair from the Mac".to_owned()),
+        });
+        let mut screen = CommanderScreen::new(DEBOUNCE, CommanderPrefs::default());
+        screen.set_online(true);
+        screen.update(Event::Opened, &cmds);
         let view = screen.view(&cmds);
-        let back = view
+        let pair = view
             .groups
             .iter()
             .flat_map(|g| g.rows.iter())
-            .find(|r| r.id == "cmd:back");
+            .find(|r| r.id == "cmd:pair-phone");
         assert_eq!(
-            back.map(|r| (r.enabled, r.disabled_reason.as_deref())),
-            Some((false, Some("Nothing to go back to")))
+            pair.map(|r| (r.enabled, r.disabled_reason.as_deref())),
+            Some((false, Some("Pair from the Mac")))
         );
-        assert_eq!(screen.activate("cmd:back", &cmds), None);
+        assert_eq!(screen.activate("cmd:pair-phone", &cmds), None);
         assert!(screen.is_open());
-        assert_eq!(screen.view(&cmds).selected.as_deref(), Some("cmd:back"));
+        assert_eq!(
+            screen.view(&cmds).selected.as_deref(),
+            Some("cmd:pair-phone")
+        );
     }
 
     #[test]

@@ -62,9 +62,14 @@ pub fn toggle_commander() {
         }
         *last = Some(now);
     }
+    send_outside(Intent::ToggleCommander);
+}
+
+/// Send `intent` from outside the component tree (a menu handler).
+pub(crate) fn send_outside(intent: Intent) {
     let controller = CONTROLLER.lock().ok().and_then(|slot| slot.clone());
     if let Some(controller) = controller {
-        controller.intent(Intent::ToggleCommander);
+        controller.intent(intent);
     }
 }
 

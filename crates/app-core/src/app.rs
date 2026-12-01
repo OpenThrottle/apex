@@ -85,8 +85,16 @@ pub enum Intent {
         plan_id: String,
         run_id: Option<String>,
     },
-    /// Pop to the previous screen.
+    /// Pop to the previous screen (the navigation bar's back button). It is itself a step in the
+    /// history, so [`Intent::HistoryBack`] after it returns to the screen it left.
     Back,
+    /// Go back through the navigation history, like a browser (⌘← / ⌘[): restore the screens as
+    /// they were before the last navigation, across tabs. The view's `can_go_history_back` says
+    /// whether it would do anything; it is ignored otherwise.
+    HistoryBack,
+    /// Undo a [`Intent::HistoryBack`] (⌘→ / ⌘]). Any other navigation clears what it could
+    /// return to; the view's `can_go_forward` says whether it would do anything.
+    HistoryForward,
     /// Reload what is on screen.
     Refresh,
     SetPlanFilter {
@@ -739,7 +747,8 @@ pub enum ScreenView {
 
 /// The whole app, ready to draw: render [`AppView::screen`] under a navigation bar showing
 /// `title` (and a back button when `can_go_back`), a tab bar with `tab` selected, and a
-/// connection indicator from `connection`.
+/// connection indicator from `connection`. Back and Forward in the Go menu (and ⌘← / ⌘→) follow
+/// `can_go_history_back` and `can_go_forward`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppView {
     pub screen: ScreenView,
@@ -747,8 +756,14 @@ pub struct AppView {
     pub title: String,
     /// The selected tab.
     pub tab: Tab,
-    /// `Intent::Back` does something.
+    /// `Intent::Back` does something: a screen is stacked on the tab's root. It drives the
+    /// navigation bar's back button, which goes up the stack, never across tabs.
     pub can_go_back: bool,
+    /// `Intent::HistoryBack` does something. It differs from `can_go_back`: after switching tabs
+    /// there is nothing to pop, but history returns to the previous tab.
+    pub can_go_history_back: bool,
+    /// `Intent::HistoryForward` does something.
+    pub can_go_forward: bool,
     pub connection: ConnectionView,
     /// The ⌘K palette, drawn over `screen` while it is open; `None` while it is closed.
     pub commander: Option<CommanderView>,
@@ -760,6 +775,8 @@ pub struct App {
     config: AppConfig,
     link: Link,
     stack: Vec<Route>,
+    /// Earlier stacks, newest last, for `Intent::HistoryBack`; see [`History`].
+    history: History,
     plans: PlansScreen,
     detail: Option<PlanDetailScreen>,
     run: Option<RunScreen>,
@@ -840,6 +857,7 @@ impl App {
             config,
             link: Link::Connecting,
             stack: vec![Route::Plans],
+            history: History::default(),
             plans,
             detail: None,
             run: None,
@@ -927,6 +945,22 @@ impl App {
 
     /// Apply an event and return the effects it calls for.
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
+        // Every stack change, wherever it comes from (an intent, a palette row, a started run, a
+        // saved project, a delete), is one step in the history, except a history move itself.
+        let before = self.stack.clone();
+        let deleted = deleted_route(&event);
+        self.history.moved = false;
+        let effects = self.apply(event);
+        if !self.history.moved && self.stack != before {
+            self.history.record(before);
+        }
+        if let Some(route) = deleted {
+            self.history.forget(&route);
+        }
+        effects
+    }
+
+    fn apply(&mut self, event: Event) -> Vec<Effect> {
         let mut effects = match event {
             Event::Intent(intent) => self.intent(intent),
             Event::Plans(event) => self.plans.update(event),
@@ -1775,6 +1809,20 @@ impl App {
                     Vec::new()
                 }
             }
+            Intent::HistoryBack => match self.history.back(&self.stack) {
+                Some(stack) => {
+                    self.stack = stack;
+                    self.enter()
+                }
+                None => Vec::new(),
+            },
+            Intent::HistoryForward => match self.history.forward(&self.stack) {
+                Some(stack) => {
+                    self.stack = stack;
+                    self.enter()
+                }
+                None => Vec::new(),
+            },
             Intent::Refresh => match self.stack.last().cloned() {
                 Some(Route::Plans) => self.plans.update(plans::Event::Refresh),
                 Some(Route::Detail(_) | Route::Task { .. }) => self
@@ -2113,7 +2161,8 @@ impl App {
         };
         commander::catalogue(&commander::Context {
             screen,
-            can_go_back: self.stack.len() > 1,
+            can_go_back: self.history.can_go_back(),
+            can_go_forward: self.history.can_go_forward(),
             online: self.online(),
             pair,
         })
@@ -2533,6 +2582,8 @@ impl App {
             title,
             tab: self.stack.first().map_or(Tab::Plans, Route::tab),
             can_go_back: self.stack.len() > 1,
+            can_go_history_back: self.history.can_go_back(),
+            can_go_forward: self.history.can_go_forward(),
             connection,
             commander,
         }
@@ -2692,6 +2743,106 @@ impl App {
 
 fn in_stack(stack: &[Route], pred: impl Fn(&Route) -> bool) -> bool {
     stack.iter().any(pred)
+}
+
+/// The route of the repository or project `event` says is gone, if it says so.
+fn deleted_route(event: &Event) -> Option<Route> {
+    match event {
+        Event::RepositoryWritten {
+            repository_id,
+            outcome: Ok(None),
+        } => Some(Route::Repository(*repository_id)),
+        Event::ProjectWritten {
+            project_id,
+            outcome: Ok(None),
+        } => Some(Route::Project(*project_id)),
+        Event::EntityChanged(changed) => match changed.change {
+            Change::RepositoryDeleted(id) => Some(Route::Repository(id)),
+            Change::ProjectDeleted(id) => Some(Route::Project(id)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// How many earlier stacks the history keeps.
+const HISTORY_CAP: usize = 100;
+
+/// Browser-style navigation history: whole stacks, so going back crosses tabs and lands on the
+/// screen that was open there. In memory only; a new launch starts with none.
+///
+/// A stack that ends in the project editor is never kept (the editor's state is gone once it is
+/// left), consecutive equal stacks collapse, and a deleted repository or project takes every
+/// stack showing it with it.
+#[derive(Debug, Default)]
+struct History {
+    back: Vec<Vec<Route>>,
+    forward: Vec<Vec<Route>>,
+    /// The event being applied moved through the history, so its stack change is not recorded.
+    moved: bool,
+}
+
+impl History {
+    fn revisitable(stack: &[Route]) -> bool {
+        !stack.is_empty() && stack.last() != Some(&Route::ProjectEditor)
+    }
+
+    fn push(list: &mut Vec<Vec<Route>>, stack: Vec<Route>) {
+        if Self::revisitable(&stack) && list.last() != Some(&stack) {
+            list.push(stack);
+            if list.len() > HISTORY_CAP {
+                list.remove(0);
+            }
+        }
+    }
+
+    /// The stack was `previous` before a navigation: remember it and forget anything forward.
+    fn record(&mut self, previous: Vec<Route>) {
+        Self::push(&mut self.back, previous);
+        self.forward.clear();
+    }
+
+    /// The stack to go back to from `current`, which becomes the way forward.
+    fn back(&mut self, current: &[Route]) -> Option<Vec<Route>> {
+        let stack = Self::pop(&mut self.back, current)?;
+        Self::push(&mut self.forward, current.to_vec());
+        self.moved = true;
+        Some(stack)
+    }
+
+    /// The stack to go forward to from `current`, which becomes the way back.
+    fn forward(&mut self, current: &[Route]) -> Option<Vec<Route>> {
+        let stack = Self::pop(&mut self.forward, current)?;
+        Self::push(&mut self.back, current.to_vec());
+        self.moved = true;
+        Some(stack)
+    }
+
+    /// The newest stack of `list` that differs from `current`.
+    fn pop(list: &mut Vec<Vec<Route>>, current: &[Route]) -> Option<Vec<Route>> {
+        while let Some(stack) = list.pop() {
+            if stack != current {
+                return Some(stack);
+            }
+        }
+        None
+    }
+
+    fn can_go_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    fn can_go_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+
+    /// `route` is gone: drop every stack showing it.
+    fn forget(&mut self, route: &Route) {
+        for list in [&mut self.back, &mut self.forward] {
+            list.retain(|stack| !stack.contains(route));
+            list.dedup();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3746,5 +3897,227 @@ mod tests {
             view.stale,
             "restored data is stale until the daemon answers"
         );
+    }
+
+    // ----- navigation history -----
+
+    fn open_plan(app: &mut App, plan_id: PlanId) {
+        intent(
+            app,
+            Intent::OpenPlan {
+                plan_id: plan_id.to_string(),
+            },
+        );
+    }
+
+    fn open_task(app: &mut App, plan_id: PlanId, task_id: TaskId) {
+        intent(
+            app,
+            Intent::OpenTask {
+                plan_id: plan_id.to_string(),
+                task_id: task_id.to_string(),
+            },
+        );
+    }
+
+    fn open_tab(app: &mut App, tab: Tab) {
+        intent(app, Intent::OpenTab { tab });
+    }
+
+    fn history_flags(app: &App) -> (bool, bool, bool) {
+        let view = app.view();
+        (
+            view.can_go_back,
+            view.can_go_history_back,
+            view.can_go_forward,
+        )
+    }
+
+    #[test]
+    fn history_back_crosses_tabs_to_the_screen_that_was_open_and_forward_returns() {
+        let mut app = app();
+        assert_eq!(history_flags(&app), (false, false, false));
+        let (plan_id, task_id) = (PlanId::new_v7(), TaskId::new_v7());
+        open_plan(&mut app, plan_id);
+        open_task(&mut app, plan_id, task_id);
+        open_tab(&mut app, Tab::Repositories);
+        assert_eq!(
+            history_flags(&app),
+            (false, true, false),
+            "nothing to pop on a tab root, but history goes back"
+        );
+
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!((screen_name(&app), app.view().tab), ("task", Tab::Plans));
+        assert_eq!(
+            app.stack,
+            [
+                Route::Plans,
+                Route::Detail(plan_id),
+                Route::Task { plan_id, task_id }
+            ]
+        );
+        assert_eq!(history_flags(&app), (true, true, true));
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(screen_name(&app), "detail");
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(screen_name(&app), "plans");
+        assert_eq!(history_flags(&app), (false, false, true));
+        assert!(
+            intent(&mut app, Intent::HistoryBack).is_empty(),
+            "nothing further back"
+        );
+
+        intent(&mut app, Intent::HistoryForward);
+        intent(&mut app, Intent::HistoryForward);
+        assert_eq!(screen_name(&app), "task");
+        intent(&mut app, Intent::HistoryForward);
+        assert_eq!(
+            (screen_name(&app), app.view().tab),
+            ("repositories", Tab::Repositories)
+        );
+        assert_eq!(history_flags(&app), (false, true, false));
+        assert!(intent(&mut app, Intent::HistoryForward).is_empty());
+    }
+
+    #[test]
+    fn history_counts_back_as_a_step_and_a_new_navigation_clears_forward() {
+        let mut app = app();
+        let plan_id = PlanId::new_v7();
+        open_plan(&mut app, plan_id);
+        intent(&mut app, Intent::Back);
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(screen_name(&app), "detail", "back undoes the pop");
+        assert!(app.view().can_go_forward);
+
+        open_tab(&mut app, Tab::Search);
+        assert!(!app.view().can_go_forward, "a new navigation drops forward");
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(screen_name(&app), "detail");
+    }
+
+    #[test]
+    fn history_collapses_repeats_and_ignores_reselecting_the_same_tab() {
+        let mut app = app();
+        open_tab(&mut app, Tab::Plans);
+        assert!(!app.view().can_go_history_back, "nothing changed");
+        open_tab(&mut app, Tab::Search);
+        open_tab(&mut app, Tab::Plans);
+        open_tab(&mut app, Tab::Search);
+        assert_eq!(app.history.back.len(), 3);
+        intent(&mut app, Intent::HistoryBack);
+        intent(&mut app, Intent::HistoryBack);
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(screen_name(&app), "plans");
+        assert!(!app.view().can_go_history_back);
+    }
+
+    #[test]
+    fn history_never_returns_to_the_project_editor() {
+        let mut app = app();
+        open_tab(&mut app, Tab::Projects);
+        intent(
+            &mut app,
+            Intent::OpenProjectEditor {
+                project_id: None,
+                seed: 1,
+            },
+        );
+        open_tab(&mut app, Tab::Search);
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(screen_name(&app), "projects", "the editor is skipped");
+
+        intent(
+            &mut app,
+            Intent::OpenProjectEditor {
+                project_id: None,
+                seed: 1,
+            },
+        );
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(screen_name(&app), "projects");
+        assert!(
+            !app.view().can_go_forward,
+            "the editor left is not kept as a way forward"
+        );
+    }
+
+    #[test]
+    fn history_drops_a_deleted_repository_or_project() {
+        let mut app = app();
+        let (gone, kept) = (RepositoryId::new_v7(), RepositoryId::new_v7());
+        open_tab(&mut app, Tab::Repositories);
+        intent(
+            &mut app,
+            Intent::OpenRepository {
+                repository_id: kept.to_string(),
+            },
+        );
+        intent(&mut app, Intent::Back);
+        intent(
+            &mut app,
+            Intent::OpenRepository {
+                repository_id: gone.to_string(),
+            },
+        );
+        app.update(Event::RepositoryWritten {
+            repository_id: gone,
+            outcome: Ok(None),
+        });
+        assert_eq!(screen_name(&app), "repositories");
+        assert!(
+            app.history
+                .back
+                .iter()
+                .all(|stack| !stack.contains(&Route::Repository(gone)))
+        );
+        // The list it fell back to is where it already is: back goes to the kept repository.
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(app.stack, [Route::Repositories, Route::Repository(kept)]);
+
+        // Deleted elsewhere: the event stream says so.
+        let project = ProjectId::new_v7();
+        open_tab(&mut app, Tab::Projects);
+        intent(
+            &mut app,
+            Intent::OpenProject {
+                project_id: project.to_string(),
+            },
+        );
+        open_tab(&mut app, Tab::Search);
+        app.update(Event::EntityChanged(EntityChanged {
+            event_id: 1,
+            change: Change::ProjectDeleted(project),
+            at: ot_client::domain::UnixMillis(0),
+        }));
+        assert!(
+            app.history
+                .back
+                .iter()
+                .all(|stack| !stack.contains(&Route::Project(project)))
+        );
+    }
+
+    #[test]
+    fn history_is_capped() {
+        let mut app = app();
+        for n in 0..(HISTORY_CAP + 20) {
+            open_tab(&mut app, if n % 2 == 0 { Tab::Search } else { Tab::Plans });
+        }
+        assert_eq!(app.history.back.len(), HISTORY_CAP);
+    }
+
+    #[test]
+    fn history_follows_stack_changes_that_are_not_intents() {
+        let mut app = app();
+        let p = plan("Spikes", WorkStatus::InProgress, 1);
+        open_plan(&mut app, p.id);
+        app.update(Event::RunStarted {
+            plan_id: p.id,
+            run: run(p.id, RunStatus::InProgress),
+        });
+        assert_eq!(screen_name(&app), "run");
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(screen_name(&app), "detail");
     }
 }

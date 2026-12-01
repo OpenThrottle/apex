@@ -1,5 +1,9 @@
 //! The desktop menu bar: the menus Dioxus gives by default plus a View menu for the text size and
-//! a Go menu for the commander.
+//! a Go menu for history and the commander.
+//!
+//! Back and Forward carry Cmd+[ and Cmd+] (Ctrl elsewhere), never Cmd+Left / Cmd+Right: a menu key
+//! equivalent would take those from text fields, where they move the caret. The page handles
+//! them (`ot_ui`'s history module).
 //!
 //! Dioxus replaces its default menu bar when one is given and does not export the default, so
 //! [`menu_bar`] rebuilds the same Window and Edit menus (Edit carries the macOS copy and paste
@@ -9,12 +13,14 @@ use std::cell::RefCell;
 
 use dioxus::desktop::muda::accelerator::Accelerator;
 use dioxus::desktop::muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use ot_ui::{TextScale, TextZoom};
+use ot_ui::{HistoryState, TextScale, TextZoom};
 
 const INCREASE: &str = "ot-text-increase";
 const DECREASE: &str = "ot-text-decrease";
 const RESET: &str = "ot-text-reset";
 const COMMANDER: &str = "ot-open-commander";
+const BACK: &str = "ot-history-back";
+const FORWARD: &str = "ot-history-forward";
 
 /// The View menu's items, kept so their enabled state can follow the text size. Menus live on
 /// the main thread, as does every Dioxus desktop component, so a thread-local is enough.
@@ -24,8 +30,15 @@ struct ZoomItems {
     reset: MenuItem,
 }
 
+/// The Go menu's history items, kept so they grey out when the history has nowhere to go.
+struct HistoryItems {
+    back: MenuItem,
+    forward: MenuItem,
+}
+
 thread_local! {
     static ZOOM_ITEMS: RefCell<Option<ZoomItems>> = const { RefCell::new(None) };
+    static HISTORY_ITEMS: RefCell<Option<HistoryItems>> = const { RefCell::new(None) };
 }
 
 fn item(id: &str, label: &str, accelerator: &str) -> MenuItem {
@@ -87,7 +100,8 @@ fn debug_help_menu() -> Result<Submenu, dioxus::desktop::muda::Error> {
     Ok(help)
 }
 
-/// The menu bar: Window, Edit, View (Increase / Decrease / Actual Size), and Help in debug builds.
+/// The menu bar: Window, Edit, View (Increase / Decrease / Actual Size), Go (Back / Forward / Open
+/// Commander…), and Help in debug builds.
 pub(crate) fn menu_bar() -> Menu {
     let menu = default_menus().unwrap_or_else(|err| {
         eprintln!("ot-app: cannot build the default menus: {err}");
@@ -102,9 +116,19 @@ pub(crate) fn menu_bar() -> Menu {
     } else if let Err(err) = menu.append(&view) {
         eprintln!("ot-app: cannot add the View menu: {err}");
     }
+    let back = item(BACK, "Back", "CmdOrCtrl+BracketLeft");
+    let forward = item(FORWARD, "Forward", "CmdOrCtrl+BracketRight");
+    // Nothing to go back or forward to until the first navigation.
+    back.set_enabled(false);
+    forward.set_enabled(false);
     let commander = item(COMMANDER, "Open Commander…", "CmdOrCtrl+K");
     let go = Submenu::new("Go", true);
-    if let Err(err) = go.append_items(&[&commander]) {
+    if let Err(err) = go.append_items(&[
+        &back,
+        &forward,
+        &PredefinedMenuItem::separator(),
+        &commander,
+    ]) {
         eprintln!("ot-app: cannot build the Go menu: {err}");
     } else if let Err(err) = menu.append(&go) {
         eprintln!("ot-app: cannot add the Go menu: {err}");
@@ -126,6 +150,7 @@ pub(crate) fn menu_bar() -> Menu {
             reset,
         });
     });
+    HISTORY_ITEMS.with(|items| *items.borrow_mut() = Some(HistoryItems { back, forward }));
     menu
 }
 
@@ -144,6 +169,25 @@ pub(crate) fn is_commander(event: &MenuEvent) -> bool {
     event.id().as_ref() == COMMANDER
 }
 
+/// Which way a Go menu event moves through the history, if it is Back (`false` for Forward).
+pub(crate) fn history_for(event: &MenuEvent) -> Option<bool> {
+    match event.id().as_ref() {
+        BACK => Some(true),
+        FORWARD => Some(false),
+        _ => None,
+    }
+}
+
+/// Enable Back and Forward only when the history has somewhere to go.
+pub(crate) fn sync_history(state: HistoryState) {
+    HISTORY_ITEMS.with(|items| {
+        if let Some(items) = items.borrow().as_ref() {
+            items.back.set_enabled(state.can_go_back);
+            items.forward.set_enabled(state.can_go_forward);
+        }
+    });
+}
+
 /// Enable each View item only when it would change something.
 pub(crate) fn sync_items(scale: TextScale) {
     ZOOM_ITEMS.with(|items| {
@@ -153,4 +197,26 @@ pub(crate) fn sync_items(scale: TextScale) {
             items.reset.set_enabled(!scale.is_default());
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_accelerator_parses() {
+        for accelerator in [
+            "CmdOrCtrl+Equal",
+            "CmdOrCtrl+Minus",
+            "CmdOrCtrl+Digit0",
+            "CmdOrCtrl+BracketLeft",
+            "CmdOrCtrl+BracketRight",
+            "CmdOrCtrl+K",
+        ] {
+            assert!(
+                accelerator.parse::<Accelerator>().is_ok(),
+                "{accelerator} does not parse"
+            );
+        }
+    }
 }

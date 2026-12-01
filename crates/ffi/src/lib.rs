@@ -230,6 +230,8 @@ pub enum Intent {
         run_id: Option<String>,
     },
     Back,
+    HistoryBack,
+    HistoryForward,
     Refresh,
     SetPlanFilter {
         filter: PlanFilter,
@@ -1936,6 +1938,8 @@ pub struct AppView {
     pub title: String,
     pub tab: Tab,
     pub can_go_back: bool,
+    pub can_go_history_back: bool,
+    pub can_go_forward: bool,
     pub connection: ConnectionView,
     pub commander: Option<CommanderView>,
 }

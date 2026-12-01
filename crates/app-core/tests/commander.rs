@@ -26,12 +26,21 @@ fn quick_demo() -> Demo {
 }
 
 fn start(daemon: &MemoryDaemon, cache_dir: Option<PathBuf>) -> (Controller, Arc<Frames>) {
+    start_with(daemon, cache_dir, None)
+}
+
+fn start_with(
+    daemon: &MemoryDaemon,
+    cache_dir: Option<PathBuf>,
+    pairing_unavailable: Option<String>,
+) -> (Controller, Arc<Frames>) {
     let frames = Frames::new();
     let config = AppConfig {
         socket_label: "memory".to_owned(),
         poll_interval: Duration::from_millis(20),
         debounce: Duration::from_millis(10),
         commander_debounce: Duration::from_millis(10),
+        pairing_unavailable,
         ..AppConfig::default()
     };
     let options = Options {
@@ -241,8 +250,62 @@ async fn return_on_a_query_with_no_match_searches_for_it() -> anyhow::Result<()>
 #[tokio::test]
 async fn a_disabled_command_shows_its_reason_and_does_nothing() -> anyhow::Result<()> {
     let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start_with(&daemon, None, Some("Pair from the Mac".to_owned()));
+    online(&frames).await?;
+    controller.intent(Intent::OpenCommander);
+    controller.intent(Intent::SetCommanderQuery {
+        query: "pair".to_owned(),
+    });
+    let view = frames
+        .until("pair a phone listed", |v| {
+            palette(v).is_some_and(|p| p.query == "pair" && row(p, "cmd:pair-phone").is_some())
+        })
+        .await?;
+    let pair = palette(&view)
+        .and_then(|p| row(p, "cmd:pair-phone"))
+        .ok_or_else(|| anyhow::anyhow!("no pair"))?;
+    assert!(!pair.enabled);
+    assert_eq!(pair.disabled_reason.as_deref(), Some("Pair from the Mac"));
+
+    controller.intent(Intent::ActivateCommanderRow {
+        row_id: "cmd:pair-phone".to_owned(),
+    });
+    controller.intent(Intent::SetCommanderQuery {
+        query: "pair ".to_owned(),
+    });
+    let view = frames
+        .until("still open", |v| {
+            palette(v).is_some_and(|p| p.query == "pair ")
+        })
+        .await?;
+    assert_eq!(
+        palette(&view).and_then(|p| p.selected.as_deref()),
+        Some("cmd:pair-phone"),
+        "the disabled row is selected"
+    );
+    assert_eq!(view.title, "Plans");
+    Ok(())
+}
+
+#[tokio::test]
+async fn go_back_and_forward_walk_the_history_and_show_only_when_they_can() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
     let (controller, frames) = start(&daemon, None);
     online(&frames).await?;
+    controller.intent(Intent::OpenCommander);
+    controller.intent(Intent::SetCommanderQuery {
+        query: "go".to_owned(),
+    });
+    let view = frames
+        .until("the palette", |v| {
+            palette(v).is_some_and(|p| p.query == "go")
+        })
+        .await?;
+    let open = palette(&view).ok_or_else(|| anyhow::anyhow!("palette"))?;
+    assert!(row(open, "cmd:back").is_none() && row(open, "cmd:forward").is_none());
+    controller.intent(Intent::CloseCommander);
+
+    controller.intent(Intent::OpenTab { tab: Tab::Search });
     controller.intent(Intent::OpenCommander);
     controller.intent(Intent::SetCommanderQuery {
         query: "back".to_owned(),
@@ -255,29 +318,40 @@ async fn a_disabled_command_shows_its_reason_and_does_nothing() -> anyhow::Resul
     let back = palette(&view)
         .and_then(|p| row(p, "cmd:back"))
         .ok_or_else(|| anyhow::anyhow!("no back"))?;
-    assert!(!back.enabled);
-    assert_eq!(
-        back.disabled_reason.as_deref(),
-        Some("Nothing to go back to")
-    );
-
+    assert!(back.enabled);
+    assert_eq!(back.shortcut_hint.as_deref(), Some("⌘←"));
     controller.intent(Intent::ActivateCommanderRow {
         row_id: "cmd:back".to_owned(),
     });
-    controller.intent(Intent::SetCommanderQuery {
-        query: "back ".to_owned(),
-    });
     let view = frames
-        .until("still open", |v| {
-            palette(v).is_some_and(|p| p.query == "back ")
+        .until("back on plans", |v| {
+            v.commander.is_none() && v.tab == Tab::Plans
         })
         .await?;
-    assert_eq!(
-        palette(&view).and_then(|p| p.selected.as_deref()),
-        Some("cmd:back"),
-        "the disabled row is selected"
-    );
-    assert_eq!(view.title, "Plans");
+    assert!(view.can_go_forward && !view.can_go_history_back);
+
+    controller.intent(Intent::OpenCommander);
+    controller.intent(Intent::SetCommanderQuery {
+        query: "forward".to_owned(),
+    });
+    frames
+        .until("go forward listed", |v| {
+            palette(v).is_some_and(|p| {
+                p.query == "forward"
+                    && row(p, "cmd:forward")
+                        .is_some_and(|r| r.shortcut_hint.as_deref() == Some("⌘→"))
+            })
+        })
+        .await?;
+    controller.intent(Intent::ActivateCommanderRow {
+        row_id: "cmd:forward".to_owned(),
+    });
+    let view = frames
+        .until("forward on search", |v| {
+            v.commander.is_none() && v.tab == Tab::Search
+        })
+        .await?;
+    assert!(view.can_go_history_back && !view.can_go_forward);
     Ok(())
 }
 
