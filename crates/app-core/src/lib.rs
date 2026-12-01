@@ -55,6 +55,7 @@ pub mod source;
 pub mod task;
 #[cfg(test)]
 mod testing;
+pub mod text_scale;
 
 pub use app::{
     App, AppConfig, AppView, ConnectionEvent, ConnectionStatus, ConnectionView, Event, Intent,
@@ -74,3 +75,4 @@ pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
 pub use settings::{DeviceRowView, PairingView, PhoneAccessView, SettingsView};
 pub use source::{SourceError, source_from_env};
 pub use task::TaskDetailView;
+pub use text_scale::{TEXT_SCALE_STEPS, TextScale};

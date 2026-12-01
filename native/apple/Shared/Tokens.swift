@@ -35,6 +35,7 @@ public enum Tokens {
     public enum FontSize {
         public static let body: CGFloat = 13
         public static let caption: CGFloat = 11
+        public static let headline: CGFloat = 15
         public static let mono: CGFloat = 12
         public static let title: CGFloat = 20
     }

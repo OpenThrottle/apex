@@ -27,15 +27,15 @@ struct RunScreen: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sm) {
-            Text(view.title).font(.otTitle).foregroundStyle(Tokens.Colors.text)
+            Text(view.title).otFont(.title).foregroundStyle(Tokens.Colors.text)
             HStack(spacing: Tokens.Space.sm) {
                 Pill(text: view.runStatusLabel, tone: view.runTone)
                 Pill(text: view.isLive ? "Live" : "Offline", tone: view.isLive ? .success : .warning)
-                Text(view.subtitle).font(.otBody).foregroundStyle(Tokens.Colors.textMuted)
+                Text(view.subtitle).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
                     .lineLimit(1)
             }
             if let detail = view.runDetail {
-                Text(detail).font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+                Text(detail).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
             HStack(alignment: .top, spacing: Tokens.Space.md) {
                 VStack(alignment: .leading, spacing: Tokens.Space.xs) {
@@ -63,13 +63,13 @@ private struct TaskRow: View {
         HStack(spacing: Tokens.Space.sm) {
             StatusDot(tone: task.tone, active: task.isActive)
             Text(task.title)
-                .font(.otBody)
+                .otFont(.body)
                 .foregroundStyle(Tokens.Colors.text)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer()
             Text(task.statusLabel)
-                .font(.ot(Tokens.FontSize.caption, weight: .semibold))
+                .otFont(.caption, weight: .semibold)
                 .foregroundStyle(task.tone.color)
         }
         .padding(.vertical, Tokens.Space.sm)
@@ -93,7 +93,7 @@ private struct LogView: View {
                     Text(line).foregroundStyle(Tokens.Colors.text)
                 }
             }
-            .font(.system(size: Tokens.FontSize.mono, design: .monospaced))
+            .otFont(.mono)
             .padding(.vertical, Tokens.Space.sm)
             .padding(.horizontal, Tokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)

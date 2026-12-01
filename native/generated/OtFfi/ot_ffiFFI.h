@@ -376,6 +376,42 @@ int8_t uniffi_ot_ffi_fn_func_markdown_is_safe_link(RustBuffer url, RustCallStatu
 RustBuffer uniffi_ot_ffi_fn_func_markdown_parse(RustBuffer markdown, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_CAN_DECREASE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_CAN_DECREASE
+int8_t uniffi_ot_ffi_fn_func_text_scale_can_decrease(RustBuffer scale, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_CAN_INCREASE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_CAN_INCREASE
+int8_t uniffi_ot_ffi_fn_func_text_scale_can_increase(RustBuffer scale, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_DECREASED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_DECREASED
+RustBuffer uniffi_ot_ffi_fn_func_text_scale_decreased(RustBuffer scale, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_DEFAULT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_DEFAULT
+RustBuffer uniffi_ot_ffi_fn_func_text_scale_default(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_FACTOR
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_FACTOR
+float uniffi_ot_ffi_fn_func_text_scale_factor(RustBuffer scale, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_FROM_PERCENT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_FROM_PERCENT
+RustBuffer uniffi_ot_ffi_fn_func_text_scale_from_percent(int64_t percent, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_INCREASED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_INCREASED
+RustBuffer uniffi_ot_ffi_fn_func_text_scale_increased(RustBuffer scale, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_FFI_OT_FFI_RUSTBUFFER_ALLOC
 #define UNIFFI_FFIDEF_FFI_OT_FFI_RUSTBUFFER_ALLOC
 RustBuffer ffi_ot_ffi_rustbuffer_alloc(uint64_t size, RustCallStatus *_Nonnull out_status
@@ -657,6 +693,48 @@ uint16_t uniffi_ot_ffi_checksum_func_markdown_is_safe_link(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MARKDOWN_PARSE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MARKDOWN_PARSE
 uint16_t uniffi_ot_ffi_checksum_func_markdown_parse(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_CAN_DECREASE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_CAN_DECREASE
+uint16_t uniffi_ot_ffi_checksum_func_text_scale_can_decrease(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_CAN_INCREASE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_CAN_INCREASE
+uint16_t uniffi_ot_ffi_checksum_func_text_scale_can_increase(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_DECREASED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_DECREASED
+uint16_t uniffi_ot_ffi_checksum_func_text_scale_decreased(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_DEFAULT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_DEFAULT
+uint16_t uniffi_ot_ffi_checksum_func_text_scale_default(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_FACTOR
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_FACTOR
+uint16_t uniffi_ot_ffi_checksum_func_text_scale_factor(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_FROM_PERCENT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_FROM_PERCENT
+uint16_t uniffi_ot_ffi_checksum_func_text_scale_from_percent(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_INCREASED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_INCREASED
+uint16_t uniffi_ot_ffi_checksum_func_text_scale_increased(void
     
 );
 #endif

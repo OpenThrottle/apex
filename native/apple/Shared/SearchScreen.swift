@@ -19,11 +19,11 @@ struct SearchScreen: View {
             VStack(alignment: .leading, spacing: Tokens.Space.lg) {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 if !view.canSearch, let reason = view.offlineReason {
-                    Text(reason).font(.otBody).foregroundStyle(Tokens.Colors.textMuted)
+                    Text(reason).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
                 }
                 if let notice = view.lexicalNotice {
                     Label(notice, systemImage: "info.circle")
-                        .font(.otCaption)
+                        .otFont(.caption)
                         .foregroundStyle(Tokens.Colors.textMuted)
                 }
                 if view.searching {
@@ -76,18 +76,18 @@ private struct HitRow: View {
                 HStack(spacing: Tokens.Space.sm) {
                     SoftPill(text: hit.sourceLabel, tone: tone)
                     Text(hit.title)
-                        .font(.otHeadline)
+                        .otFont(.headline)
                         .foregroundStyle(Tokens.Colors.text)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     if hit.canOpen {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
+                            .otFont(.caption, weight: .semibold)
                             .foregroundStyle(Tokens.Colors.textMuted)
                     }
                 }
                 Text(hit.snippet)
-                    .font(.otCaption)
+                    .otFont(.caption)
                     .foregroundStyle(Tokens.Colors.textMuted)
                     .lineLimit(3)
                     .multilineTextAlignment(.leading)

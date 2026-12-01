@@ -15,4 +15,5 @@ dioxus.workspace = true
 ot-app-core.workspace = true
 ot-design-tokens.workspace = true
 qrcode.workspace = true
+serde_json.workspace = true
 tokio.workspace = true

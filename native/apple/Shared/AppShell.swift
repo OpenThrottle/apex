@@ -46,7 +46,14 @@ private struct MacShell: View {
                 get: { model.view?.tab ?? .plans },
                 set: { if let tab = $0 { model.send(.openTab(tab: tab)) } }
             )) { tab in
-                Label(tab.label, systemImage: tab.icon)
+                // The sidebar's system font ignores the user's text size; the token font follows it,
+                // and the symbol follows the font. The system label spacing does not grow with it.
+                HStack(spacing: Tokens.Space.sm) {
+                    Image(systemName: tab.icon)
+                    Text(tab.label)
+                }
+                .otFont(.body)
+                .accessibilityElement(children: .combine)
             }
             .navigationSplitViewColumnWidth(min: 160, ideal: 190, max: 260)
         } detail: {
@@ -116,7 +123,7 @@ struct ScreenContainer: View {
                     }
                 } else {
                     Text("Connecting…")
-                        .font(.otBody)
+                        .otFont(.body)
                         .foregroundStyle(Tokens.Colors.textMuted)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -133,7 +140,7 @@ struct ConnectionPill: View {
         HStack(spacing: Tokens.Space.xs + 2) {
             Circle().fill(connection.tone.color).frame(width: 7, height: 7)
             Text(connection.label)
-                .font(.ot(Tokens.FontSize.caption, weight: .medium))
+                .otFont(.caption, weight: .medium)
                 .foregroundStyle(Tokens.Colors.text)
         }
         .padding(.vertical, 3)

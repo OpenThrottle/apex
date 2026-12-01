@@ -31,7 +31,7 @@ struct QRCodeView: View {
                     .resizable()
                     .scaledToFit()
             } else {
-                Text("This code is too long for a QR code.").font(.otCaption)
+                Text("This code is too long for a QR code.").otFont(.caption)
             }
         }
         .padding(Tokens.Space.md)

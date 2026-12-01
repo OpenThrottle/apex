@@ -90,9 +90,19 @@ impl Tokens {
         for (name, color) in &self.color {
             let _ = writeln!(css, "  --ot-color-{name}: {};", color.light);
         }
+        // The user's text size (Cmd+ / Cmd−, `ot_app_core::TextScale`): the app sets it on the
+        // root element, and only font sizes follow it.
+        css.push_str("  --ot-text-scale: 1;\n");
         for (group, values) in self.sizes() {
             for (name, value) in values {
-                let _ = writeln!(css, "  --ot-{group}-{name}: {value}px;");
+                if group == "font-size" {
+                    let _ = writeln!(
+                        css,
+                        "  --ot-{group}-{name}: calc({value}px * var(--ot-text-scale));"
+                    );
+                } else {
+                    let _ = writeln!(css, "  --ot-{group}-{name}: {value}px;");
+                }
             }
         }
         css.push_str("}\n\n@media (prefers-color-scheme: dark) {\n  :root {\n");
@@ -192,6 +202,15 @@ mod tests {
         assert!(css.contains("--ot-color-tone-active: #0A66D8;"));
         assert!(css.contains("--ot-color-tone-active: #4C9AFF;"));
         assert!(css.contains("--ot-space-md: 12px;"));
+        Ok(())
+    }
+
+    #[test]
+    fn css_font_sizes_follow_the_text_scale() -> Result<(), TokenError> {
+        let css = Tokens::load()?.to_css();
+        assert!(css.contains("--ot-text-scale: 1;"));
+        assert!(css.contains("--ot-font-size-body: calc(13px * var(--ot-text-scale));"));
+        assert!(!css.contains("--ot-space-md: calc("));
         Ok(())
     }
 

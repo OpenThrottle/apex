@@ -11,7 +11,14 @@
 //!   data, and always does on iOS for now. See `docs/remote-access.md`.
 //! - `OT_APP_START_TAB=plans|search|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
 //!   for its live run) and `OT_APP_QUERY=<text>` open that first (screenshots, demos).
+//! - The text size (View menu, Cmd/Ctrl +, −, 0) is kept in `~/.openthrottle/apex/app-prefs.json`.
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
+
+#[cfg(all(
+    feature = "desktop",
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
+mod menu;
 
 use std::path::PathBuf;
 
@@ -43,6 +50,16 @@ fn cache_dir() -> PathBuf {
         home().join("Library/Caches/app-cache")
     } else {
         home().join(".openthrottle/apex/app-cache")
+    }
+}
+
+/// The per-device prefs file (the text size): in the app sandbox on iOS, next to the cache
+/// elsewhere.
+fn prefs_path() -> PathBuf {
+    if cfg!(target_os = "ios") {
+        home().join("Library/Application Support/app-prefs.json")
+    } else {
+        home().join(".openthrottle/apex/app-prefs.json")
     }
 }
 
@@ -85,18 +102,41 @@ fn main() {
     };
     let builder = dioxus::LaunchBuilder::new().with_context(launch);
     #[cfg(feature = "desktop")]
-    let builder = builder.with_cfg(
-        dioxus::desktop::Config::new().with_window(
-            dioxus::desktop::WindowBuilder::new()
-                .with_title("OpenThrottle")
-                .with_inner_size(dioxus::desktop::LogicalSize::new(980.0, 700.0)),
-        ),
+    let config = dioxus::desktop::Config::new().with_window(
+        dioxus::desktop::WindowBuilder::new()
+            .with_title("OpenThrottle")
+            .with_inner_size(dioxus::desktop::LogicalSize::new(980.0, 700.0)),
     );
+    #[cfg(all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    ))]
+    let config = config.with_menu(menu::menu_bar());
+    #[cfg(feature = "desktop")]
+    let builder = builder.with_cfg(config);
     builder.launch(Root);
 }
 
 #[component]
 fn Root() -> Element {
     let launch: Launch = use_context();
+    let scale = ot_ui::use_text_scale(Some(prefs_path()));
+    #[cfg(all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    ))]
+    {
+        dioxus::desktop::use_muda_event_handler(move |event| {
+            if let Some(step) = menu::zoom_for(event) {
+                ot_ui::zoom(scale, step);
+            }
+        });
+        use_effect(move || menu::sync_items(scale()));
+    }
+    #[cfg(not(all(
+        feature = "desktop",
+        any(target_os = "macos", target_os = "windows", target_os = "linux")
+    )))]
+    let _ = scale;
     rsx! { App { launch } }
 }

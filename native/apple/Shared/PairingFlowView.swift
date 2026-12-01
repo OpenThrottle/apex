@@ -71,7 +71,7 @@ struct PairingFlowView: View {
             Form {
                 Section {
                     Text("On your Mac, open OpenThrottle, go to Settings and choose Pair a phone. Then scan the QR code, or paste the code it shows.")
-                        .font(.otBody)
+                        .otFont(.body)
                         .foregroundStyle(Tokens.Colors.textMuted)
                 }
                 Section("Pairing code") {
@@ -93,17 +93,17 @@ struct PairingFlowView: View {
                         axis: .vertical
                     )
                     .lineLimit(1...4)
-                    .font(.system(.footnote, design: .monospaced))
+                    .otFont(.mono)
                     .autocorrectionDisabled()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
                     if let problem = view.payloadError {
-                        Text(problem).font(.otCaption).foregroundStyle(Tokens.Colors.toneDanger)
+                        Text(problem).otFont(.caption).foregroundStyle(Tokens.Colors.toneDanger)
                     }
                     if let summary = view.daemonSummary {
                         Label(summary, systemImage: "checkmark.shield")
-                            .font(.otCaption)
+                            .otFont(.caption)
                             .foregroundStyle(Tokens.Colors.textMuted)
                     }
                 }
@@ -124,10 +124,10 @@ struct PairingFlowView: View {
                     }
                     .disabled(!view.canSubmit)
                     if let reason = view.submitDisabledReason, !view.busy {
-                        Text(reason).font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+                        Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                     }
                     if let error = view.error ?? model.storeError {
-                        Text(error).font(.otBody).foregroundStyle(Tokens.Colors.toneDanger)
+                        Text(error).otFont(.body).foregroundStyle(Tokens.Colors.toneDanger)
                     }
                 }
                 if let onDemo {

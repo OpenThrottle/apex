@@ -17,6 +17,7 @@ mod search;
 mod settings;
 mod shell;
 mod task;
+mod text_scale;
 
 use std::sync::{Arc, OnceLock};
 
@@ -25,6 +26,7 @@ use ot_app_core::AppView;
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 pub use ot_app_core::{Intent, SourceError, Tab, source_from_env};
+pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};
 use tokio::sync::mpsc;
 
 // Placeholder edge: tokens reach this crate as generated CSS, not through the Rust API.
