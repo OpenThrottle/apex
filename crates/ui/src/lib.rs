@@ -6,6 +6,8 @@
 //! flags, show the `*_disabled_reason`, and send `Intent`s. Colours and sizes come from the
 //! generated `tokens.css`.
 
+mod avatar;
+mod badge;
 mod chat;
 mod chat_list;
 mod common;
@@ -15,6 +17,7 @@ mod markdown;
 mod pairing;
 mod phone;
 mod plans;
+mod projects;
 mod run;
 mod search;
 mod settings;

@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64.workspace = true
 jsonrpsee = { workspace = true, features = ["macros", "server-core", "client-core"] }
 ot-domain.workspace = true
 serde.workspace = true

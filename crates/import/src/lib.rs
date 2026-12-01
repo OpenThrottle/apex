@@ -8,10 +8,14 @@
 //!    keeps v1's UUIDs, so `Plan-Id:` and `Task-Id:` footers still resolve), and the upsert
 //!    overwrites every imported column. An edit made in v2 to a row that came from v1 is lost on
 //!    the next run.
-//! 2. **Rows created in v2 are never touched** (but see the chat exception below). v2 gives its own rows new ids, so no upsert
-//!    addresses them, and the importer issues no `DELETE` but one: a plan it imports gets exactly
-//!    v1's tags (its existing `plan_tags` rows are cleared and v1's written), because tags have no
-//!    id of their own to upsert by and a tag removed in v1 must go. A v2-created plan's tags, and
+//! 2. **Rows created in v2 are never touched** (but see the chat exception below). v2 gives its
+//!    own rows new ids, so no upsert addresses them, and the importer issues `DELETE` for two
+//!    things only (plus chats, below): a plan it imports gets exactly v1's tags (its existing
+//!    `plan_tags` rows are cleared and v1's written), because tags have no id of their own to
+//!    upsert by and a tag removed in v1 must go; and a project it imports gets exactly v1's
+//!    repository links, for the same reason. The links of a project created in v2 are never
+//!    addressed. A colour or abbreviation is v2's (v1 has none), so it is set when a project is
+//!    first imported and left alone on a re-run. A v2-created plan's tags, and
 //!    those of a plan v1 has deleted (rule 4), are not addressed. Where v1 and v2 can both hold the same
 //!    thing under different ids (a repository by its remote, a checkout by its path, a commit or
 //!    pull request in the ledger), the v2 row is kept as it is and the v1 row is skipped, with
@@ -32,12 +36,14 @@
 //!
 //! # What is imported
 //!
-//! Repositories and checkouts (ledger artifacts and runs need them), plans, plan tags (`plan_tags`:
+//! Repositories and checkouts (ledger artifacts and runs need them), projects (live ones, with their
+//! repository links and each plan's project), plans, plan tags (`plan_tags`:
 //! tag, dimension and source; v1's confidence is dropped), tasks, plan runs, work
 //! sessions, plan output, shipped ledger artifacts (landed commits and merged pull requests),
 //! plan messages, notes, chat conversations (with their turns and events), and the plan and task
-//! embeddings. Per-user, project, task-tag, tag-vocabulary and tag-rule, hook and scheduling data,
-//! chat groups and attachments are out of scope for v2. Each table's mapping is documented on its
+//! embeddings. Per-user, project-ordering (`project_sort_order`), task-tag, tag-vocabulary and
+//! tag-rule, hook and scheduling data, chat groups and attachments are out of scope for v2. Each
+//! table's mapping is documented on its
 //! function in `write.rs`; the pure rules are in `rows.rs`.
 
 mod chat;

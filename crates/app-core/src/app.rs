@@ -4,14 +4,18 @@
 //! Both UIs hold exactly one [`App`] (through the driver): they send [`Intent`]s, and render the
 //! [`AppView`] it publishes. See the crate docs for the flow.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use ot_client::domain::{
-    ChatAccess, ChatId, ChatTurnId, CheckoutId, PlanId, PlanRun, RunId, TaskId,
+    ChatAccess, ChatId, ChatTurnId, CheckoutId, PlanId, PlanRun, ProjectId, Repository,
+    RepositoryId, RunId, TaskId,
 };
-use ot_client::{ChatSent, TaskStatusChanged};
+use ot_client::{Change, ChatSent, EntityChanged, ProjectSummary, TaskStatusChanged};
 
+use crate::avatars::{self, AvatarKey};
 use crate::cache::{self, CacheData};
+use crate::catalog::{self, Catalog};
 use crate::chat_list::{self, ChatListScreen, ChatListView};
 use crate::chat_prefs::ChatPrefs;
 use crate::client::{ClientFailure, FailureKind};
@@ -21,6 +25,12 @@ use crate::conversation::{self, ChatView, ConversationScreen, RETRY_TOKEN};
 use crate::detail::{self, PlanDetailScreen, PlanDetailView};
 use crate::effect::Effect;
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
+use crate::project_editor::{self, ProjectEditorScreen, ProjectEditorView};
+use crate::projects::{self, ProjectDetailScreen, ProjectDetailView, ProjectsView};
+use crate::repositories::{
+    self, ListEvent, RepositoriesScreen, RepositoriesView, RepositoryDetailScreen,
+    RepositoryDetailView,
+};
 use crate::run_screen::{self, POLL_INTERVAL, RunScreen, RunView};
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::settings::{self, SettingsScreen, SettingsView};
@@ -31,9 +41,11 @@ use crate::task::{self, TaskDetailView};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
     Plans,
+    Chats,
+    Projects,
+    Repositories,
     Search,
     Settings,
-    Chats,
 }
 
 /// What the user can do. Ids are the strings the views carry; one that does not parse is ignored.
@@ -65,6 +77,83 @@ pub enum Intent {
     SetPlanFilter {
         filter: PlanFilter,
     },
+    /// On the plans list: show only one project's plans (`None`: every project's).
+    SetPlanProjectFilter {
+        project_id: Option<String>,
+    },
+    /// Push a project's detail.
+    OpenProject {
+        project_id: String,
+    },
+    /// Push the project editor: `project_id` edits that project, `None` creates one. `seed` is a
+    /// random number from the view, which picks a new project's starting color.
+    OpenProjectEditor {
+        project_id: Option<String>,
+        seed: u64,
+    },
+    /// Push a repository's detail.
+    OpenRepository {
+        repository_id: String,
+    },
+    /// On the repositories list: show or hide archived repositories.
+    SetShowArchivedRepositories {
+        show: bool,
+    },
+    /// On a repository's detail.
+    RenameRepository {
+        name: String,
+    },
+    ArchiveRepository,
+    UnarchiveRepository,
+    /// Only a repository without history can be deleted; the view's `can_delete` says.
+    DeleteRepository,
+    /// On a project's detail.
+    LinkRepository {
+        repository_id: String,
+    },
+    UnlinkRepository {
+        repository_id: String,
+    },
+    DeleteProject,
+    /// In the project editor: every keystroke and choice, and the save.
+    SetProjectName {
+        name: String,
+    },
+    SetProjectDescription {
+        description: String,
+    },
+    SetProjectAbbreviation {
+        abbreviation: String,
+    },
+    /// A swatch's hex, or a custom one as typed.
+    SetProjectColor {
+        hex: String,
+    },
+    /// A new random palette color; `seed` is the view's random number.
+    ShuffleProjectColor {
+        seed: u64,
+    },
+    /// An avatar the view has decoded and downscaled to about 256 px (PNG, JPEG or WebP, at most
+    /// 512 KB); the model checks both and shows an error otherwise.
+    SetProjectAvatar {
+        mime: String,
+        bytes: Vec<u8>,
+    },
+    RemoveProjectAvatar,
+    SaveProject,
+    /// On the plan detail: open the project picker.
+    ChangePlanProject,
+    /// In the picker: choose a project (`None`: no project). The repository follows it.
+    PickPlanProject {
+        project_id: Option<String>,
+    },
+    /// In the picker: choose one of the shown repositories (`None`: none).
+    PickPlanRepository {
+        repository_id: Option<String>,
+    },
+    /// In the picker: save the project and repository together.
+    SavePlanProject,
+    CancelPlanProject,
     /// On the plans list: load the next page (the view's `can_load_more` says whether it would
     /// do anything; it is ignored otherwise).
     LoadMorePlans,
@@ -197,6 +286,22 @@ pub enum Event {
         token: u64,
         result: Result<ChatSent, ClientFailure>,
     },
+    Catalog(catalog::Event),
+    /// A repository's checkouts loaded.
+    Repository(repositories::Event),
+    RepositoryWritten {
+        repository_id: RepositoryId,
+        /// The repository after the write; `None` once it is deleted.
+        outcome: Result<Option<Repository>, ClientFailure>,
+    },
+    ProjectDetail(projects::Event),
+    ProjectWritten {
+        project_id: ProjectId,
+        /// The project after the write; `None` once it is deleted.
+        outcome: Result<Option<ProjectSummary>, ClientFailure>,
+    },
+    Editor(project_editor::Event),
+    Avatar(avatars::Event),
     /// A run was started (by either screen's intent).
     RunStarted {
         plan_id: PlanId,
@@ -218,6 +323,8 @@ pub enum Event {
     StatusSubscribed,
     StatusSubscribeFailed(ClientFailure),
     StatusChanged(TaskStatusChanged),
+    /// A project or repository changed (the same event stream as the status changes).
+    EntityChanged(EntityChanged),
     /// The stream closed: the daemon went away.
     StatusStreamEnded,
 }
@@ -268,6 +375,11 @@ enum Route {
         plan_id: PlanId,
         run_id: Option<RunId>,
     },
+    Projects,
+    Project(ProjectId),
+    ProjectEditor,
+    Repositories,
+    Repository(RepositoryId),
     Search,
     Settings,
     /// The chat list; on a wide layout it also shows the selected conversation.
@@ -288,6 +400,8 @@ impl Route {
     const fn tab(&self) -> Tab {
         match self {
             Self::Plans | Self::Detail(_) | Self::Task { .. } | Self::Run { .. } => Tab::Plans,
+            Self::Projects | Self::Project(_) | Self::ProjectEditor => Tab::Projects,
+            Self::Repositories | Self::Repository(_) => Tab::Repositories,
             Self::Search => Tab::Search,
             Self::Settings => Tab::Settings,
             Self::Chats | Self::Chat => Tab::Chats,
@@ -336,6 +450,21 @@ pub enum ScreenView {
     Run {
         view: RunView,
     },
+    Projects {
+        view: ProjectsView,
+    },
+    ProjectDetail {
+        view: ProjectDetailView,
+    },
+    ProjectEditor {
+        view: ProjectEditorView,
+    },
+    Repositories {
+        view: RepositoriesView,
+    },
+    RepositoryDetail {
+        view: RepositoryDetailView,
+    },
     Search {
         view: SearchView,
     },
@@ -381,12 +510,22 @@ pub struct App {
     run: Option<RunScreen>,
     search: SearchScreen,
     settings: SettingsScreen,
+    /// Projects and repositories: names, badges and pickers read them from here.
+    catalog: Catalog,
+    repositories: RepositoriesScreen,
+    repository: Option<RepositoryDetailScreen>,
+    project: Option<ProjectDetailScreen>,
+    editor: Option<ProjectEditorScreen>,
+    /// The avatars in the avatar cache, and the ones already asked for (a failed ask is not
+    /// repeated until the next connection).
+    avatars: HashSet<AvatarKey>,
+    avatars_asked: HashSet<AvatarKey>,
     chat_list: ChatListScreen,
     conversation: Option<ConversationScreen>,
     composer: ComposerScreen,
     /// Counts the conversations opened, so a late answer for an earlier one is never applied.
     conversation_epoch: u64,
-    /// The newest status event seen: where the stream resumes.
+    /// The newest event id seen, status or entity (one log): where the streams resume.
     cursor: Option<i64>,
     cache: CacheData,
 }
@@ -402,6 +541,8 @@ impl App {
         });
         let mut plans = PlansScreen::new();
         plans.restore(cache.plans.clone());
+        let mut catalog = Catalog::default();
+        catalog.restore(cache.catalog.clone());
         let mut settings =
             SettingsScreen::new(config.socket_label.clone(), config.cache_label.clone());
         settings.set_cache_saved_at((cache.saved_at > 0).then_some(cache.saved_at));
@@ -421,6 +562,13 @@ impl App {
             detail: None,
             run: None,
             settings,
+            catalog,
+            repositories: RepositoriesScreen::new(),
+            repository: None,
+            project: None,
+            editor: None,
+            avatars: HashSet::new(),
+            avatars_asked: HashSet::new(),
             cache,
         }
     }
@@ -432,6 +580,7 @@ impl App {
         self.cache.saved_at = now_ms;
         self.cache.cursor = self.cursor;
         self.cache.plans = self.plans.snapshot();
+        self.cache.catalog = self.catalog.snapshot();
         self.settings.set_cache_saved_at(Some(now_ms));
         self.cache.clone()
     }
@@ -471,6 +620,18 @@ impl App {
         if let Some(conversation) = &mut self.conversation {
             conversation.set_online(online);
         }
+        if let Some(repository) = &mut self.repository {
+            repository.set_online(online);
+        }
+        if let Some(project) = &mut self.project {
+            project.set_online(online);
+        }
+        if let Some(editor) = &mut self.editor {
+            editor.set_online(online);
+        }
+        if !online {
+            self.catalog.mark_stale();
+        }
     }
 
     /// Apply an event and return the effects it calls for.
@@ -493,6 +654,45 @@ impl App {
             Event::Conversation(event) => self.conversation_event(event),
             Event::Composer(event) => self.composer.update(event),
             Event::ChatSendFinished { token, result } => self.chat_send_finished(token, result),
+            Event::Catalog(event) => {
+                self.catalog.update(event);
+                self.catalog_changed()
+            }
+            Event::Repository(event) => match self.repository.as_mut() {
+                Some(screen) => {
+                    let known = self.catalog.repository(screen.repository_id());
+                    screen.update(event, known)
+                }
+                None => Vec::new(),
+            },
+            Event::RepositoryWritten {
+                repository_id,
+                outcome,
+            } => self.repository_written(repository_id, outcome),
+            Event::ProjectDetail(event) => match self.project.as_mut() {
+                Some(screen) => {
+                    let exists = self.catalog.project(screen.project_id()).is_some();
+                    screen.update(event, exists)
+                }
+                None => Vec::new(),
+            },
+            Event::ProjectWritten {
+                project_id,
+                outcome,
+            } => self.project_written(project_id, outcome),
+            Event::Editor(event) => self.editor_event(event),
+            Event::Avatar(event) => {
+                match event {
+                    avatars::Event::Known(keys) => self.avatars.extend(keys),
+                    avatars::Event::Loaded(key) => {
+                        self.avatars.retain(|(id, _)| *id != key.0);
+                        self.avatars.insert(key);
+                    }
+                    // Already in `avatars_asked`: not repeated until the next connection.
+                    avatars::Event::Failed(_) => {}
+                }
+                Vec::new()
+            }
             Event::RunStarted { plan_id, run } => self.run_started(plan_id, run),
             Event::StartFailed { plan_id, failure } => self.for_plan(
                 plan_id,
@@ -531,6 +731,7 @@ impl App {
             ),
             Event::Connection(ConnectionEvent::Connected) => {
                 self.link = Link::Online;
+                self.avatars_asked.clear();
                 self.set_online(true);
                 vec![Effect::Subscribe { since: self.cursor }]
             }
@@ -548,6 +749,7 @@ impl App {
                 _ => self.lost(format!("Could not follow task updates: {failure}")),
             },
             Event::StatusChanged(change) => self.status_changed(&change),
+            Event::EntityChanged(change) => self.entity_changed(&change),
             Event::StatusStreamEnded => {
                 if self.online() {
                     self.lost("The daemon closed the connection".to_owned())
@@ -617,6 +819,25 @@ impl App {
             )
         }) {
             effects.extend(run.update(run_screen::Event::Refresh));
+        }
+        effects.push(Effect::LoadCatalog);
+        if let Some(repository) = self.repository.as_mut().filter(|r| {
+            in_stack(
+                &self.stack,
+                |route| matches!(route, Route::Repository(id) if *id == r.repository_id()),
+            )
+        }) {
+            let known = self.catalog.repository(repository.repository_id());
+            effects.extend(repository.update(repositories::Event::Refresh, known));
+        }
+        if let Some(project) = self.project.as_mut().filter(|p| {
+            in_stack(
+                &self.stack,
+                |route| matches!(route, Route::Project(id) if *id == p.project_id()),
+            )
+        }) {
+            let exists = self.catalog.project(project.project_id()).is_some();
+            effects.extend(project.update(projects::Event::Refresh, exists));
         }
         effects.extend(self.search.update(search::Event::Refresh));
         if self.stack.last() == Some(&Route::Settings) {
@@ -770,6 +991,239 @@ impl App {
         vec![Effect::Persist]
     }
 
+    /// The catalog changed (loaded, or a write's answer put in it): tell the screens that read
+    /// it, and fetch the avatars that are not cached.
+    fn catalog_changed(&mut self) -> Vec<Effect> {
+        if let Some(detail) = &mut self.detail {
+            detail.set_catalog(&self.catalog);
+        }
+        if let Some(editor) = &mut self.editor
+            && let Some(id) = editor.project_id()
+            && let Some(summary) = self.catalog.project(id)
+        {
+            editor.project_loaded(&summary.project);
+        }
+        let mut effects = vec![Effect::Persist];
+        effects.extend(self.avatar_requests());
+        effects
+    }
+
+    /// One `LoadAvatar` for each project avatar (id, version) that is neither cached nor already
+    /// asked for.
+    fn avatar_requests(&mut self) -> Vec<Effect> {
+        if !self.online() {
+            return Vec::new();
+        }
+        let mut effects = Vec::new();
+        for summary in self.catalog.projects() {
+            let project = &summary.project;
+            if let Some(version) = project.avatar_version {
+                let key = (project.id, version);
+                if !self.avatars.contains(&key) && self.avatars_asked.insert(key) {
+                    effects.push(Effect::LoadAvatar {
+                        project_id: project.id,
+                        version,
+                    });
+                }
+            }
+        }
+        effects
+    }
+
+    fn load_catalog(&self) -> Vec<Effect> {
+        if self.online() {
+            vec![Effect::LoadCatalog]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn entity_changed(&mut self, event: &EntityChanged) -> Vec<Effect> {
+        self.cursor = Some(
+            self.cursor
+                .map_or(event.event_id, |c| c.max(event.event_id)),
+        );
+        let mut effects = vec![Effect::LoadCatalog, Effect::Persist];
+        let (project_id, repository_id) = match event.change {
+            Change::ProjectChanged(id) | Change::ProjectDeleted(id) => {
+                // A project's plans (and their badges) may have moved.
+                effects.push(Effect::ReloadPlans);
+                (Some(id), None)
+            }
+            Change::ProjectAvatarChanged(id) => (Some(id), None),
+            Change::RepositoryChanged(id) | Change::RepositoryDeleted(id) => (None, Some(id)),
+        };
+        if let Some(id) = project_id
+            && let Some(screen) = self.project.as_mut().filter(|p| {
+                p.project_id() == id && in_stack(&self.stack, |r| *r == Route::Project(id))
+            })
+        {
+            let exists = self.catalog.project(id).is_some();
+            effects.extend(screen.update(projects::Event::Refresh, exists));
+        }
+        if let Some(id) = repository_id
+            && let Some(screen) = self.repository.as_mut().filter(|r| {
+                r.repository_id() == id && in_stack(&self.stack, |r| *r == Route::Repository(id))
+            })
+        {
+            let known = self.catalog.repository(id);
+            effects.extend(screen.update(repositories::Event::Refresh, known));
+        }
+        // The open plan may have moved to another project, or lost its repository.
+        let repository_text = repository_id.map(|id| id.to_string());
+        if let Some(detail) = self.detail.as_mut().filter(|d| {
+            in_stack(&self.stack, |r| r.detail_plan() == Some(d.plan_id()))
+                && d.plan().is_some_and(|plan| {
+                    project_id.is_some_and(|id| plan.project_id == Some(id))
+                        || repository_text
+                            .as_ref()
+                            .is_some_and(|text| plan.repository_id.as_ref() == Some(text))
+                })
+        }) {
+            effects.extend(detail.update(detail::Event::Refresh));
+        }
+        effects
+    }
+
+    fn repository_written(
+        &mut self,
+        id: RepositoryId,
+        outcome: Result<Option<Repository>, ClientFailure>,
+    ) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let event = match outcome {
+            Ok(Some(repository)) => {
+                self.catalog.put_repository(repository);
+                effects.extend(self.catalog_changed());
+                repositories::Event::Written
+            }
+            Ok(None) => {
+                self.catalog.remove_repository(id);
+                effects.extend(self.catalog_changed());
+                if self.stack.last() == Some(&Route::Repository(id)) {
+                    self.stack.pop();
+                    effects.extend(self.enter());
+                }
+                self.repository = None;
+                return effects;
+            }
+            Err(failure) => repositories::Event::WriteFailed { failure },
+        };
+        if let Some(screen) = self.repository.as_mut().filter(|r| r.repository_id() == id) {
+            let known = self.catalog.repository(id);
+            effects.extend(screen.update(event, known));
+        }
+        effects
+    }
+
+    fn project_written(
+        &mut self,
+        id: ProjectId,
+        outcome: Result<Option<ProjectSummary>, ClientFailure>,
+    ) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let event = match outcome {
+            Ok(Some(summary)) => {
+                self.catalog.put_project(summary);
+                effects.extend(self.catalog_changed());
+                projects::Event::Written
+            }
+            Ok(None) => {
+                self.catalog.remove_project(id);
+                effects.extend(self.catalog_changed());
+                // Its plans stay, unlinked from it.
+                effects.push(Effect::ReloadPlans);
+                if self.stack.last() == Some(&Route::Project(id)) {
+                    self.stack.pop();
+                    effects.extend(self.enter());
+                }
+                self.project = None;
+                return effects;
+            }
+            Err(failure) => projects::Event::WriteFailed { failure },
+        };
+        if let Some(screen) = self.project.as_mut().filter(|p| p.project_id() == id) {
+            let exists = self.catalog.project(id).is_some();
+            effects.extend(screen.update(event, exists));
+        }
+        effects
+    }
+
+    fn editor_event(&mut self, event: project_editor::Event) -> Vec<Effect> {
+        let saved = match &event {
+            project_editor::Event::Saved {
+                summary,
+                avatar_failure,
+            } => Some((summary.clone(), avatar_failure.is_none())),
+            _ => None,
+        };
+        let created = self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.project_id().is_none());
+        let mut effects = self
+            .editor
+            .as_mut()
+            .map_or_else(Vec::new, |e| e.update(event));
+        if let Some((summary, clean)) = saved {
+            let id = summary.project.id;
+            self.catalog.put_project(summary);
+            effects.extend(self.catalog_changed());
+            if clean && self.stack.last() == Some(&Route::ProjectEditor) {
+                if created {
+                    // A new project opens on its own detail, with Back to the list.
+                    if let Some(top) = self.stack.last_mut() {
+                        *top = Route::Project(id);
+                    }
+                } else {
+                    self.stack.pop();
+                }
+                effects.extend(self.enter());
+            }
+        }
+        effects
+    }
+
+    /// An intent for the project editor, when it is on top.
+    fn editor_intent(&mut self, event: project_editor::Event) -> Vec<Effect> {
+        match (self.stack.last(), self.editor.as_mut()) {
+            (Some(Route::ProjectEditor), Some(editor)) => editor.update(event),
+            _ => Vec::new(),
+        }
+    }
+
+    /// An intent for a repository's detail, when it is on top.
+    fn repository_intent(&mut self, event: repositories::Event) -> Vec<Effect> {
+        match (self.stack.last(), self.repository.as_mut()) {
+            (Some(Route::Repository(id)), Some(screen)) if screen.repository_id() == *id => {
+                let known = self.catalog.repository(*id);
+                screen.update(event, known)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// An intent for a project's detail, when it is on top.
+    fn project_intent(&mut self, event: projects::Event) -> Vec<Effect> {
+        match (self.stack.last(), self.project.as_mut()) {
+            (Some(Route::Project(id)), Some(screen)) if screen.project_id() == *id => {
+                let exists = self.catalog.project(*id).is_some();
+                screen.update(event, exists)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// An intent for the plan's detail (its project picker), when it is on top.
+    fn detail_intent(&mut self, event: detail::Event) -> Vec<Effect> {
+        match (self.stack.last(), self.detail.as_mut()) {
+            (Some(Route::Detail(id)), Some(screen)) if screen.plan_id() == *id => {
+                screen.update(event)
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn run_started(&mut self, plan_id: PlanId, run: PlanRun) -> Vec<Effect> {
         let from_detail = matches!(self.stack.last(), Some(Route::Detail(id)) if *id == plan_id);
         let mut effects = self.for_plan(
@@ -796,6 +1250,8 @@ impl App {
             Intent::OpenTab { tab } => {
                 self.stack = vec![match tab {
                     Tab::Plans => Route::Plans,
+                    Tab::Projects => Route::Projects,
+                    Tab::Repositories => Route::Repositories,
                     Tab::Search => Route::Search,
                     Tab::Settings => Route::Settings,
                     Tab::Chats => Route::Chats,
@@ -836,6 +1292,37 @@ impl App {
                 self.stack.push(Route::Run { plan_id, run_id });
                 self.enter()
             }
+            Intent::OpenProject { project_id } => match project_id.parse() {
+                Ok(id) => {
+                    self.stack.push(Route::Project(id));
+                    self.enter()
+                }
+                Err(_) => Vec::new(),
+            },
+            Intent::OpenRepository { repository_id } => match repository_id.parse() {
+                Ok(id) => {
+                    self.stack.push(Route::Repository(id));
+                    self.enter()
+                }
+                Err(_) => Vec::new(),
+            },
+            Intent::OpenProjectEditor { project_id, seed } => {
+                let id = match project_id.map(|text| text.parse::<ProjectId>()) {
+                    Some(Ok(id)) => Some(id),
+                    Some(Err(_)) => return Vec::new(),
+                    None => None,
+                };
+                let mut editor = match id {
+                    Some(id) => {
+                        ProjectEditorScreen::edit(id, self.catalog.project(id).map(|p| &p.project))
+                    }
+                    None => ProjectEditorScreen::create(seed),
+                };
+                editor.set_online(self.online());
+                self.editor = Some(editor);
+                self.stack.push(Route::ProjectEditor);
+                self.enter()
+            }
             Intent::Back => {
                 if self.stack.len() > 1 {
                     self.stack.pop();
@@ -854,6 +1341,19 @@ impl App {
                     .run
                     .as_mut()
                     .map_or_else(Vec::new, |r| r.update(run_screen::Event::Refresh)),
+                Some(Route::Projects | Route::Repositories | Route::ProjectEditor) => {
+                    self.load_catalog()
+                }
+                Some(Route::Project(_)) => {
+                    let mut effects = self.load_catalog();
+                    effects.extend(self.project_intent(projects::Event::Refresh));
+                    effects
+                }
+                Some(Route::Repository(_)) => {
+                    let mut effects = self.load_catalog();
+                    effects.extend(self.repository_intent(repositories::Event::Refresh));
+                    effects
+                }
                 Some(Route::Search) => self.search.update(search::Event::Refresh),
                 Some(Route::Settings) => self.settings.update(settings::Event::Refresh),
                 Some(Route::Chats) => self.chat_list.update(chat_list::Event::Refresh),
@@ -864,7 +1364,76 @@ impl App {
                 None => Vec::new(),
             },
             Intent::SetPlanFilter { filter } => self.plans.update(plans::Event::SetFilter(filter)),
+            Intent::SetPlanProjectFilter { project_id } => {
+                let project = match project_id.map(|text| text.parse::<ProjectId>()) {
+                    Some(Ok(id)) => Some(id),
+                    Some(Err(_)) => return Vec::new(),
+                    None => None,
+                };
+                self.plans.update(plans::Event::SetProject(project))
+            }
             Intent::LoadMorePlans => self.plans.update(plans::Event::LoadMore),
+            Intent::SetShowArchivedRepositories { show } => {
+                self.repositories.update(ListEvent::SetShowArchived(show))
+            }
+            Intent::RenameRepository { name } => {
+                self.repository_intent(repositories::Event::RenameTapped { name })
+            }
+            Intent::ArchiveRepository => self.repository_intent(repositories::Event::ArchiveTapped),
+            Intent::UnarchiveRepository => {
+                self.repository_intent(repositories::Event::UnarchiveTapped)
+            }
+            Intent::DeleteRepository => self.repository_intent(repositories::Event::DeleteTapped),
+            Intent::LinkRepository { repository_id } => match repository_id.parse() {
+                Ok(repository_id) => {
+                    self.project_intent(projects::Event::LinkTapped { repository_id })
+                }
+                Err(_) => Vec::new(),
+            },
+            Intent::UnlinkRepository { repository_id } => match repository_id.parse() {
+                Ok(repository_id) => {
+                    self.project_intent(projects::Event::UnlinkTapped { repository_id })
+                }
+                Err(_) => Vec::new(),
+            },
+            Intent::DeleteProject => self.project_intent(projects::Event::DeleteTapped),
+            Intent::SetProjectName { name } => {
+                self.editor_intent(project_editor::Event::NameChanged(name))
+            }
+            Intent::SetProjectDescription { description } => {
+                self.editor_intent(project_editor::Event::DescriptionChanged(description))
+            }
+            Intent::SetProjectAbbreviation { abbreviation } => {
+                self.editor_intent(project_editor::Event::AbbreviationChanged(abbreviation))
+            }
+            Intent::SetProjectColor { hex } => {
+                self.editor_intent(project_editor::Event::ColorChanged(hex))
+            }
+            Intent::ShuffleProjectColor { seed } => {
+                self.editor_intent(project_editor::Event::Shuffle { seed })
+            }
+            Intent::SetProjectAvatar { mime, bytes } => {
+                self.editor_intent(project_editor::Event::SetAvatar { mime, bytes })
+            }
+            Intent::RemoveProjectAvatar => self.editor_intent(project_editor::Event::RemoveAvatar),
+            Intent::SaveProject => self.editor_intent(project_editor::Event::SaveTapped),
+            Intent::ChangePlanProject => self.detail_intent(detail::Event::ChangeProjectTapped),
+            Intent::PickPlanProject { project_id } => {
+                match project_id.map(|text| text.parse::<ProjectId>()) {
+                    Some(Ok(id)) => self.detail_intent(detail::Event::ProjectPicked(Some(id))),
+                    Some(Err(_)) => Vec::new(),
+                    None => self.detail_intent(detail::Event::ProjectPicked(None)),
+                }
+            }
+            Intent::PickPlanRepository { repository_id } => {
+                match repository_id.map(|text| text.parse::<RepositoryId>()) {
+                    Some(Ok(id)) => self.detail_intent(detail::Event::RepositoryPicked(Some(id))),
+                    Some(Err(_)) => Vec::new(),
+                    None => self.detail_intent(detail::Event::RepositoryPicked(None)),
+                }
+            }
+            Intent::SavePlanProject => self.detail_intent(detail::Event::SaveProjectTapped),
+            Intent::CancelPlanProject => self.detail_intent(detail::Event::CancelProjectEdit),
             Intent::StartRun => match self.stack.last() {
                 Some(Route::Detail(_)) => self
                     .detail
@@ -1003,6 +1572,7 @@ impl App {
                         screen.restore(snapshot.clone());
                     }
                     screen.set_online(self.online());
+                    screen.set_catalog(&self.catalog);
                     self.detail = Some(screen);
                 }
                 self.detail
@@ -1029,6 +1599,54 @@ impl App {
                 self.run
                     .as_mut()
                     .map_or_else(Vec::new, |r| r.update(run_screen::Event::Refresh))
+            }
+            Some(Route::Projects | Route::Repositories) => self.load_catalog(),
+            Some(Route::Project(id)) => {
+                if self.project.as_ref().map(ProjectDetailScreen::project_id) != Some(id) {
+                    let mut screen = ProjectDetailScreen::new(id);
+                    screen.set_online(self.online());
+                    self.project = Some(screen);
+                }
+                let exists = self.catalog.project(id).is_some();
+                let mut effects = self.load_catalog();
+                effects.extend(
+                    self.project
+                        .as_mut()
+                        .map_or_else(Vec::new, |p| p.update(projects::Event::Opened, exists)),
+                );
+                effects
+            }
+            Some(Route::Repository(id)) => {
+                if self
+                    .repository
+                    .as_ref()
+                    .map(RepositoryDetailScreen::repository_id)
+                    != Some(id)
+                {
+                    let mut screen = RepositoryDetailScreen::new(id);
+                    screen.set_online(self.online());
+                    self.repository = Some(screen);
+                }
+                let mut effects = self.load_catalog();
+                if let Some(screen) = self.repository.as_mut() {
+                    effects.extend(
+                        screen.update(repositories::Event::Opened, self.catalog.repository(id)),
+                    );
+                }
+                effects
+            }
+            Some(Route::ProjectEditor) => {
+                // An editor opened before its project was known fills in once it loads.
+                let unknown = self
+                    .editor
+                    .as_ref()
+                    .and_then(ProjectEditorScreen::project_id)
+                    .is_some_and(|id| self.catalog.project(id).is_none());
+                if unknown {
+                    self.load_catalog()
+                } else {
+                    Vec::new()
+                }
             }
             Some(Route::Search) => Vec::new(),
             Some(Route::Settings) => self.settings.update(settings::Event::Opened),
@@ -1097,7 +1715,7 @@ impl App {
         let (screen, title) = match &route {
             Route::Plans => (
                 ScreenView::Plans {
-                    view: self.plans.view(),
+                    view: self.plans.view_in(&self.catalog),
                 },
                 "Plans".to_owned(),
             ),
@@ -1124,6 +1742,48 @@ impl App {
                     RunScreen::view,
                 );
                 (ScreenView::Run { view }, "Run".to_owned())
+            }
+            Route::Projects => (
+                ScreenView::Projects {
+                    view: projects::list_view(&self.catalog, self.online()),
+                },
+                "Projects".to_owned(),
+            ),
+            Route::Project(id) => {
+                let view = match self.project.as_ref().filter(|p| p.project_id() == *id) {
+                    Some(screen) => screen.view(&self.catalog),
+                    None => ProjectDetailScreen::new(*id).view(&self.catalog),
+                };
+                let title = view.name.clone();
+                (ScreenView::ProjectDetail { view }, title)
+            }
+            Route::ProjectEditor => {
+                let (view, title) = match &self.editor {
+                    Some(editor) => (editor.view(false), editor.title()),
+                    None => (
+                        ProjectEditorScreen::create(0).view(false),
+                        "New project".to_owned(),
+                    ),
+                };
+                (ScreenView::ProjectEditor { view }, title)
+            }
+            Route::Repositories => (
+                ScreenView::Repositories {
+                    view: self.repositories.view(&self.catalog),
+                },
+                "Repositories".to_owned(),
+            ),
+            Route::Repository(id) => {
+                let view = match self
+                    .repository
+                    .as_ref()
+                    .filter(|r| r.repository_id() == *id)
+                {
+                    Some(screen) => screen.view(&self.catalog),
+                    None => RepositoryDetailScreen::new(*id).view(&self.catalog),
+                };
+                let title = view.name.clone();
+                (ScreenView::RepositoryDetail { view }, title)
             }
             Route::Search => (
                 ScreenView::Search {
@@ -1195,6 +1855,11 @@ mod tests {
             ScreenView::PlanDetail { .. } => "detail",
             ScreenView::TaskDetail { .. } => "task",
             ScreenView::Run { .. } => "run",
+            ScreenView::Projects { .. } => "projects",
+            ScreenView::ProjectDetail { .. } => "project",
+            ScreenView::ProjectEditor { .. } => "project editor",
+            ScreenView::Repositories { .. } => "repositories",
+            ScreenView::RepositoryDetail { .. } => "repository",
             ScreenView::Search { .. } => "search",
             ScreenView::Settings { .. } => "settings",
             ScreenView::ChatList { .. } => "chats",
@@ -1244,6 +1909,7 @@ mod tests {
             intent(&mut app, Intent::LoadMorePlans),
             [Effect::LoadPlans {
                 filter: PlanFilter::All,
+                project_id: None,
                 after: Some(next),
                 generation: 0,
             }]
@@ -1269,6 +1935,7 @@ mod tests {
                 Effect::Ping,
                 Effect::LoadPlans {
                     filter: PlanFilter::Blocked,
+                    project_id: None,
                     after: None,
                     generation: 2,
                 }
@@ -1286,11 +1953,15 @@ mod tests {
         );
         assert_eq!(
             app.update(Event::StatusSubscribed),
-            [Effect::LoadPlans {
-                filter: PlanFilter::All,
-                after: None,
-                generation: 1,
-            }]
+            [
+                Effect::LoadPlans {
+                    filter: PlanFilter::All,
+                    project_id: None,
+                    after: None,
+                    generation: 1,
+                },
+                Effect::LoadCatalog
+            ]
         );
     }
 
@@ -1741,5 +2412,203 @@ mod tests {
                 .any(|e| matches!(e, Effect::LoadConversation { before: None, .. }))
         );
         assert!(effects.contains(&Effect::LoadChatSetup));
+    }
+
+    fn summary_with_avatar(version: Option<u32>) -> ProjectSummary {
+        ProjectSummary {
+            project: ot_client::domain::Project {
+                id: ProjectId::new_v7(),
+                name: "Apex".to_owned(),
+                description: None,
+                abbreviation: None,
+                color: ot_client::domain::project_color_for("x"),
+                avatar_version: version,
+                created_at: ot_client::domain::UnixMillis(0),
+                updated_at: ot_client::domain::UnixMillis(0),
+            },
+            repository_ids: Vec::new(),
+            plan_count: 0,
+        }
+    }
+
+    #[test]
+    fn the_new_tabs_open_their_lists_and_details_and_load_the_catalog() {
+        let mut app = app();
+        assert_eq!(
+            intent(&mut app, Intent::OpenTab { tab: Tab::Projects }),
+            [Effect::LoadCatalog]
+        );
+        assert_eq!(
+            (screen_name(&app), app.view().title.as_str()),
+            ("projects", "Projects")
+        );
+        let id = ProjectId::new_v7();
+        let effects = intent(
+            &mut app,
+            Intent::OpenProject {
+                project_id: id.to_string(),
+            },
+        );
+        assert_eq!(
+            effects,
+            [
+                Effect::LoadCatalog,
+                Effect::LoadProjectPlans { project_id: id }
+            ]
+        );
+        assert_eq!(
+            (screen_name(&app), app.view().tab),
+            ("project", Tab::Projects)
+        );
+        intent(
+            &mut app,
+            Intent::OpenProjectEditor {
+                project_id: None,
+                seed: 1,
+            },
+        );
+        assert_eq!(
+            (screen_name(&app), app.view().title.as_str()),
+            ("project editor", "New project")
+        );
+        intent(&mut app, Intent::Back);
+        intent(&mut app, Intent::Back);
+        let repository = RepositoryId::new_v7();
+        assert_eq!(
+            intent(
+                &mut app,
+                Intent::OpenTab {
+                    tab: Tab::Repositories
+                }
+            ),
+            [Effect::LoadCatalog]
+        );
+        assert_eq!(
+            intent(
+                &mut app,
+                Intent::OpenRepository {
+                    repository_id: repository.to_string()
+                }
+            ),
+            [
+                Effect::LoadCatalog,
+                Effect::LoadCheckouts {
+                    repository_id: repository
+                }
+            ]
+        );
+        assert_eq!(
+            (screen_name(&app), app.view().tab),
+            ("repository", Tab::Repositories)
+        );
+        assert!(
+            intent(
+                &mut app,
+                Intent::OpenProject {
+                    project_id: "junk".to_owned()
+                }
+            )
+            .is_empty(),
+            "an id that does not parse is ignored"
+        );
+        assert_eq!(screen_name(&app), "repository");
+    }
+
+    #[test]
+    fn entity_changes_advance_the_shared_cursor_and_reload_what_they_touch() {
+        let mut app = app();
+        let id = ProjectId::new_v7();
+        let effects = app.update(Event::EntityChanged(EntityChanged {
+            event_id: 9,
+            change: Change::ProjectChanged(id),
+            at: ot_client::domain::UnixMillis(0),
+        }));
+        assert!(effects.contains(&Effect::LoadCatalog));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadPlans { .. })),
+            "a project change reloads the plans list: {effects:?}"
+        );
+        // Status events share the log: the cursor only moves forward across both kinds.
+        app.update(Event::StatusChanged(TaskStatusChanged {
+            event_id: 4,
+            task_id: ot_client::domain::TaskId::new_v7(),
+            plan_id: PlanId::new_v7(),
+            status: WorkStatus::Completed,
+            at: ot_client::domain::UnixMillis(0),
+        }));
+        assert_eq!(app.snapshot(1).cursor, Some(9));
+    }
+
+    #[test]
+    fn an_avatar_is_fetched_once_per_version_and_again_after_reconnecting() {
+        let mut app = app();
+        let with = summary_with_avatar(Some(2));
+        let (id, other) = (with.project.id, summary_with_avatar(None));
+        let loaded = |app: &mut App, projects: Vec<ProjectSummary>| {
+            app.update(Event::Catalog(catalog::Event::Loaded {
+                projects,
+                repositories: Vec::new(),
+            }))
+        };
+        let ask = Effect::LoadAvatar {
+            project_id: id,
+            version: 2,
+        };
+        assert!(loaded(&mut app, vec![with.clone(), other.clone()]).contains(&ask));
+        assert!(
+            !loaded(&mut app, vec![with.clone()]).contains(&ask),
+            "already asked: a second catalog load does not ask again"
+        );
+        app.update(Event::Avatar(avatars::Event::Failed((id, 2))));
+        assert!(!loaded(&mut app, vec![with.clone()]).contains(&ask));
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        assert!(
+            loaded(&mut app, vec![with.clone()]).contains(&ask),
+            "a new connection retries"
+        );
+
+        app.update(Event::Avatar(avatars::Event::Loaded((id, 2))));
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        assert!(
+            !loaded(&mut app, vec![with]).contains(&ask),
+            "a cached (id, version) is never fetched"
+        );
+        let mut moved = summary_with_avatar(Some(3));
+        moved.project.id = id;
+        assert!(loaded(&mut app, vec![moved]).contains(&Effect::LoadAvatar {
+            project_id: id,
+            version: 3
+        }));
+    }
+
+    #[test]
+    fn the_catalog_is_part_of_the_offline_cache() {
+        let mut first = app();
+        let repo = ot_client::domain::Repository {
+            id: RepositoryId::new_v7(),
+            name: "apex".to_owned(),
+            remote_url: None,
+            default_branch: None,
+            created_at: ot_client::domain::UnixMillis(0),
+            updated_at: ot_client::domain::UnixMillis(0),
+            archived_at: None,
+        };
+        first.update(Event::Catalog(catalog::Event::Loaded {
+            projects: vec![summary_with_avatar(None)],
+            repositories: vec![repo],
+        }));
+        let saved = first.snapshot(1);
+        let mut second = App::new(AppConfig::default(), Some(saved), 2);
+        intent(&mut second, Intent::OpenTab { tab: Tab::Projects });
+        let ScreenView::Projects { view } = second.view().screen else {
+            panic!("expected the projects list");
+        };
+        assert_eq!(view.rows.len(), 1);
+        assert!(
+            view.stale,
+            "restored data is stale until the daemon answers"
+        );
     }
 }

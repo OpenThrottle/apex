@@ -1,7 +1,9 @@
 //! The durable `events` table: replay for subscribers that were away, and pruning.
 
 use ot_api::TaskStatusChanged;
-use ot_api::domain::{PlanId, UnixMillis};
+use ot_api::domain::{PlanId, ProjectId, RepositoryId, UnixMillis};
+pub(crate) use ot_api::{Change, EntityChanged};
+use sqlx::SqliteConnection;
 
 use crate::tasks::STATUS_CHANGED;
 use crate::{Store, StoreError};
@@ -11,10 +13,65 @@ pub const EVENT_RETENTION_DAYS: u32 = 30;
 
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
 
+const PROJECT_CHANGED: &str = "project.changed";
+const PROJECT_DELETED: &str = "project.deleted";
+const PROJECT_AVATAR_CHANGED: &str = "project.avatarChanged";
+const REPOSITORY_CHANGED: &str = "repository.changed";
+const REPOSITORY_DELETED: &str = "repository.deleted";
+
+fn change_parts(change: Change) -> (&'static str, String) {
+    match change {
+        Change::ProjectChanged(id) => (PROJECT_CHANGED, id.to_string()),
+        Change::ProjectDeleted(id) => (PROJECT_DELETED, id.to_string()),
+        Change::ProjectAvatarChanged(id) => (PROJECT_AVATAR_CHANGED, id.to_string()),
+        Change::RepositoryChanged(id) => (REPOSITORY_CHANGED, id.to_string()),
+        Change::RepositoryDeleted(id) => (REPOSITORY_DELETED, id.to_string()),
+    }
+}
+
+fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
+    let project = || id.parse::<ProjectId>().map_err(StoreError::corrupt);
+    let repository = || id.parse::<RepositoryId>().map_err(StoreError::corrupt);
+    Ok(match kind {
+        PROJECT_CHANGED => Change::ProjectChanged(project()?),
+        PROJECT_DELETED => Change::ProjectDeleted(project()?),
+        PROJECT_AVATAR_CHANGED => Change::ProjectAvatarChanged(project()?),
+        REPOSITORY_CHANGED => Change::RepositoryChanged(repository()?),
+        REPOSITORY_DELETED => Change::RepositoryDeleted(repository()?),
+        other => return Err(StoreError::corrupt(format!("unknown event kind {other}"))),
+    })
+}
+
+/// Record `change` on `conn`, inside the caller's transaction. The row carries the entity's id in
+/// `entity_id` and no `plan_id`, so a replay by plan never sees it.
+pub(crate) async fn record_change(
+    conn: &mut SqliteConnection,
+    change: Change,
+    at: UnixMillis,
+) -> Result<EntityChanged, StoreError> {
+    let (kind, id) = change_parts(change);
+    let at_millis = at.0;
+    let event_id = sqlx::query_scalar!(
+        r#"INSERT INTO events (kind, entity_id, payload, at)
+           VALUES (?1, ?2, '{}', ?3)
+           RETURNING id AS "id!""#,
+        kind,
+        id,
+        at_millis,
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(EntityChanged {
+        event_id,
+        change,
+        at,
+    })
+}
+
 /// An `events` row as SQLite returns it.
 struct EventRow {
     id: i64,
-    plan_id: String,
+    plan_id: Option<String>,
     task_id: Option<String>,
     payload: String,
     at: i64,
@@ -37,7 +94,11 @@ impl TryFrom<EventRow> for TaskStatusChanged {
                 .ok_or_else(|| StoreError::corrupt("status event has no task"))?
                 .parse()
                 .map_err(StoreError::corrupt)?,
-            plan_id: row.plan_id.parse().map_err(StoreError::corrupt)?,
+            plan_id: row
+                .plan_id
+                .ok_or_else(|| StoreError::corrupt("status event has no plan"))?
+                .parse()
+                .map_err(StoreError::corrupt)?,
             status: status.parse().map_err(StoreError::corrupt)?,
             at: UnixMillis(row.at),
         })
@@ -56,7 +117,7 @@ impl Store {
         let kind = STATUS_CHANGED;
         sqlx::query_as!(
             EventRow,
-            r#"SELECT id AS "id!", plan_id AS "plan_id!", task_id, payload AS "payload!",
+            r#"SELECT id AS "id!", plan_id, task_id, payload AS "payload!",
                       at AS "at!"
                FROM events
                WHERE id > ?1 AND kind = ?2 AND (?3 IS NULL OR plan_id = ?3)
@@ -71,6 +132,39 @@ impl Store {
         .await?
         .into_iter()
         .map(TaskStatusChanged::try_from)
+        .collect()
+    }
+
+    /// Up to `limit` project and repository change events with an id above `after`, oldest first.
+    pub async fn changes_after(
+        &self,
+        after: i64,
+        limit: i64,
+    ) -> Result<Vec<EntityChanged>, StoreError> {
+        sqlx::query!(
+            r#"SELECT id AS "id!", kind AS "kind!", entity_id, at AS "at!"
+               FROM events
+               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%')
+               ORDER BY id
+               LIMIT ?2"#,
+            after,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(EntityChanged {
+                event_id: row.id,
+                change: parse_change(
+                    &row.kind,
+                    row.entity_id
+                        .as_deref()
+                        .ok_or_else(|| StoreError::corrupt("change event has no entity"))?,
+                )?,
+                at: UnixMillis(row.at),
+            })
+        })
         .collect()
     }
 

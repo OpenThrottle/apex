@@ -9,7 +9,7 @@
 //!   on the daemon's machine (phone access must be on there): the credentials are saved and the
 //!   code is not needed again. `OT_DEVICE_NAME` names this machine. Anything else shows demo
 //!   data, and always does on iOS for now. See `docs/remote-access.md`.
-//! - `OT_APP_START_TAB=plans|chats|search|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
+//! - `OT_APP_START_TAB=plans|chats|projects|repositories|search|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
 //!   for its live run) and `OT_APP_QUERY=<text>` open that first (screenshots, demos).
 //! - `OT_APP_OPEN_CHAT=<chat id>` (or `new`) also opens a chat beside the chat list (screenshots,
 //!   demos; the demo's seeded ids run `00000000-0000-7000-8000-0000000103e9` upward).
@@ -70,6 +70,8 @@ fn start_intents() -> Vec<Intent> {
     let mut intents = Vec::new();
     if let Some(tab) = var("OT_APP_START_TAB") {
         let tab = match tab.as_str() {
+            "projects" => Tab::Projects,
+            "repositories" => Tab::Repositories,
             "search" => Tab::Search,
             "settings" => Tab::Settings,
             "chats" => Tab::Chats,

@@ -18,6 +18,8 @@ pub struct TableSummary {
     pub skipped: BTreeMap<String, usize>,
     /// What the v2 side wrote, when it is not one row per imported row.
     pub detail: Option<String>,
+    /// Things the importer did that v1 did not have, or could not carry as it was.
+    pub warnings: Vec<String>,
 }
 
 impl TableSummary {
@@ -75,6 +77,9 @@ impl fmt::Display for Summary {
             }
             for (reason, count) in &table.skipped {
                 writeln!(f, "    skipped {count:>6}  {reason}")?;
+            }
+            for warning in &table.warnings {
+                writeln!(f, "    warning: {warning}")?;
             }
         }
         Ok(())

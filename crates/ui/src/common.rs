@@ -86,6 +86,67 @@ pub fn ActionButton(
     }
 }
 
+/// A button for something that cannot be undone: the first click asks "are you sure?" in place,
+/// the second does it. It follows the view's `can_*` flag and explains itself when disabled.
+#[component]
+pub fn ConfirmButton(
+    label: String,
+    prompt: String,
+    confirm_label: String,
+    enabled: bool,
+    reason: Option<String>,
+    onconfirm: EventHandler<()>,
+) -> Element {
+    let mut asking = use_signal(|| false);
+    if asking() && enabled {
+        return rsx! {
+            div { class: "action confirm",
+                div { class: "caption", "{prompt}" }
+                div { class: "actions",
+                    button {
+                        class: "btn danger",
+                        onclick: move |_| {
+                            asking.set(false);
+                            onconfirm.call(());
+                        },
+                        "{confirm_label}"
+                    }
+                    button { class: "btn", onclick: move |_| asking.set(false), "Cancel" }
+                }
+            }
+        };
+    }
+    let tip = if enabled {
+        String::new()
+    } else {
+        reason.clone().unwrap_or_default()
+    };
+    rsx! {
+        div { class: "action",
+            button {
+                class: "btn danger",
+                disabled: !enabled,
+                title: "{tip}",
+                onclick: move |_| asking.set(true),
+                "{label}"
+            }
+            if !enabled && let Some(reason) = reason {
+                div { class: "caption", "{reason}" }
+            }
+        }
+    }
+}
+
+/// A random number for the model's `seed` fields (a new project's colour, a shuffle).
+pub(crate) fn seed() -> u64 {
+    getrandom::u64().unwrap_or_else(|_| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        u64::try_from(nanos & u128::from(u64::MAX)).unwrap_or(0)
+    })
+}
+
 /// A labelled value in a details grid.
 #[component]
 pub fn Field(label: String, value: String) -> Element {

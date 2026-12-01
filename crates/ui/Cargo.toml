@@ -11,7 +11,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64.workspace = true
 dioxus.workspace = true
+getrandom.workspace = true
+image.workspace = true
 ot-app-core.workspace = true
 ot-design-tokens.workspace = true
 qrcode.workspace = true

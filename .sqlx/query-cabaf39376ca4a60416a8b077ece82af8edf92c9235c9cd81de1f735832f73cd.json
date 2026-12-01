@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, name, remote_url, default_branch, created_at, updated_at\n             FROM repositories ORDER BY name, id",
+  "query": "SELECT id, name, remote_url, default_branch, created_at, updated_at, archived_at\n         FROM repositories WHERE id = ?1",
   "describe": {
     "columns": [
       {
@@ -68,10 +68,21 @@
             "name": "updated_at"
           }
         }
+      },
+      {
+        "name": "archived_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "repositories",
+            "name": "archived_at"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 0
+      "Right": 1
     },
     "nullable": [
       false,
@@ -79,8 +90,9 @@
       true,
       true,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "ddea07b8d9a06ee37396513b30b1cc3230921560a7e4508232244c077d19f70e"
+  "hash": "cabaf39376ca4a60416a8b077ece82af8edf92c9235c9cd81de1f735832f73cd"
 }

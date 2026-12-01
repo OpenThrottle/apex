@@ -1,10 +1,12 @@
 //! The plans list: plans newest first, each with its status and task progress, a page at a time,
 //! and a status filter the daemon applies.
 
-use ot_client::domain::{PlanId, PlanListItem, TaskId, WorkStatus};
+use ot_client::domain::{PlanId, PlanListItem, ProjectId, TaskId, WorkStatus};
 use ot_client::{Cursor, PlanPage};
 use serde::{Deserialize, Serialize};
 
+use crate::badge::ProjectRefView;
+use crate::catalog::Catalog;
 use crate::client::ClientFailure;
 use crate::common::{Tone, progress, work_label};
 use crate::effect::Effect;
@@ -102,6 +104,8 @@ pub enum Event {
     Refresh,
     /// Show another filter: its first page is loaded from the daemon.
     SetFilter(PlanFilter),
+    /// Show only one project's plans (`None`: every project's): its first page is loaded.
+    SetProject(Option<ProjectId>),
     /// Load the page after the last one loaded.
     LoadMore,
     /// A page arrived. `generation` and `more` echo the [`Effect::LoadPlans`] that asked for it:
@@ -143,6 +147,8 @@ pub struct PlanRowView {
     pub is_active: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    /// The plan's project, for the badge on the row; `None` for a plan without one.
+    pub project: Option<ProjectRefView>,
 }
 
 /// A filter chip with its count.
@@ -162,6 +168,10 @@ pub struct PlansView {
     pub rows: Vec<PlanRowView>,
     pub filters: Vec<FilterChipView>,
     pub filter: PlanFilter,
+    /// Every project, by name: the project filter's choices. Empty until some are loaded.
+    pub projects: Vec<ProjectRefView>,
+    /// The project the list is limited to, when it is.
+    pub project_filter: Option<ProjectRefView>,
     /// Every plan the daemon holds, whatever the filter.
     pub total: u32,
     pub loading: bool,
@@ -184,8 +194,35 @@ pub struct PlansView {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlansSnapshot {
     pub filter: PlanFilter,
+    #[serde(default)]
+    pub project: Option<ProjectId>,
     pub rows: Vec<PlanSnapshot>,
     pub counts: Vec<(WorkStatus, u32)>,
+}
+
+/// One plan row, ready to draw.
+pub(crate) fn plan_row(r: &PlanSnapshot, catalog: &Catalog) -> PlanRowView {
+    let (done, total) = (done(r), r.tasks.len());
+    let (progress_label, progress) = progress(done, total);
+    PlanRowView {
+        id: r.plan.id.to_string(),
+        title: r.plan.title.clone(),
+        status_label: work_label(r.plan.status).to_owned(),
+        tone: Tone::of_work(r.plan.status),
+        category: r.plan.category.clone(),
+        done: done as u32,
+        total: total as u32,
+        progress_label,
+        progress,
+        is_active: r.plan.status == WorkStatus::InProgress,
+        created_at_ms: r.plan.created_at.0,
+        updated_at_ms: r.plan.updated_at.0,
+        project: r
+            .plan
+            .project_id
+            .and_then(|id| catalog.project(id))
+            .map(|p| ProjectRefView::of(&p.project)),
+    }
 }
 
 #[derive(Debug)]
@@ -199,6 +236,7 @@ pub struct PlansScreen {
     /// Plans per status across every plan, from the last page loaded.
     counts: Vec<(WorkStatus, u32)>,
     filter: PlanFilter,
+    project: Option<ProjectId>,
     /// Bumped by every first-page load, so a page asked for before it is dropped.
     generation: u64,
     loading: bool,
@@ -224,6 +262,7 @@ impl PlansScreen {
             next: None,
             counts: Vec::new(),
             filter: PlanFilter::All,
+            project: None,
             generation: 0,
             loading: false,
             loading_more: false,
@@ -239,12 +278,14 @@ impl PlansScreen {
         self.rows = snapshot.rows;
         self.counts = snapshot.counts;
         self.filter = snapshot.filter;
+        self.project = snapshot.project;
         self.next = None;
     }
 
     pub(crate) fn snapshot(&self) -> PlansSnapshot {
         PlansSnapshot {
             filter: self.filter,
+            project: self.project,
             rows: self.rows.iter().take(self.first_page).cloned().collect(),
             counts: self.counts.clone(),
         }
@@ -268,6 +309,7 @@ impl PlansScreen {
         self.loading_more = false;
         vec![Effect::LoadPlans {
             filter: self.filter,
+            project_id: self.project,
             after: None,
             generation: self.generation,
         }]
@@ -286,11 +328,20 @@ impl PlansScreen {
                 self.next = None;
                 self.load_first_page()
             }
+            Event::SetProject(project) => {
+                if project == self.project {
+                    return Vec::new();
+                }
+                self.project = project;
+                self.next = None;
+                self.load_first_page()
+            }
             Event::LoadMore => match &self.next {
                 Some(after) if self.online && !self.loading && !self.loading_more => {
                     self.loading_more = true;
                     vec![Effect::LoadPlans {
                         filter: self.filter,
+                        project_id: self.project,
                         after: Some(after.clone()),
                         generation: self.generation,
                     }]
@@ -358,32 +409,22 @@ impl PlansScreen {
         }
     }
 
+    /// The list without a catalog: no project badges.
     #[must_use]
     pub fn view(&self) -> PlansView {
+        self.view_in(&Catalog::default())
+    }
+
+    #[must_use]
+    pub fn view_in(&self, catalog: &Catalog) -> PlansView {
         // The daemon filters; filtering here too covers rows kept across a filter change until
         // its first page arrives, and a filter changed offline.
         let rows: Vec<PlanRowView> = self
             .rows
             .iter()
             .filter(|r| self.filter.matches(r.plan.status))
-            .map(|r| {
-                let (done, total) = (done(r), r.tasks.len());
-                let (progress_label, progress) = progress(done, total);
-                PlanRowView {
-                    id: r.plan.id.to_string(),
-                    title: r.plan.title.clone(),
-                    status_label: work_label(r.plan.status).to_owned(),
-                    tone: Tone::of_work(r.plan.status),
-                    category: r.plan.category.clone(),
-                    done: done as u32,
-                    total: total as u32,
-                    progress_label,
-                    progress,
-                    is_active: r.plan.status == WorkStatus::InProgress,
-                    created_at_ms: r.plan.created_at.0,
-                    updated_at_ms: r.plan.updated_at.0,
-                }
-            })
+            .filter(|r| self.project.is_none_or(|p| r.plan.project_id == Some(p)))
+            .map(|r| plan_row(r, catalog))
             .collect();
         let total = PlanFilter::All.count(&self.counts);
         let empty_message = rows.is_empty().then(|| {
@@ -408,6 +449,15 @@ impl PlansScreen {
                 .collect(),
             rows,
             filter: self.filter,
+            projects: catalog
+                .projects()
+                .iter()
+                .map(|p| ProjectRefView::of(&p.project))
+                .collect(),
+            project_filter: self
+                .project
+                .and_then(|id| catalog.project(id))
+                .map(|p| ProjectRefView::of(&p.project)),
             total,
             loading: self.loading,
             has_more,
@@ -476,6 +526,7 @@ mod tests {
                     filter,
                     after,
                     generation,
+                    ..
                 },
             ] => (*filter, after.clone(), *generation),
             other => panic!("expected one LoadPlans, got {other:?}"),
@@ -749,6 +800,7 @@ mod tests {
         let cached = vec![snap("cached", WorkStatus::Pending, 1, &[])];
         screen.restore(PlansSnapshot {
             filter: PlanFilter::Pending,
+            project: None,
             counts: counts_of(&cached),
             rows: cached,
         });

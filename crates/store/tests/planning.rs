@@ -1,8 +1,8 @@
 //! The rest of the planning model against a real SQLite file: the logic that lives in SQL.
 
 use ot_api::domain::{
-    MessageKind, MessageStatus, NewPlan, NewTask, Patch, Plan, PlanId, PlanPatch, RunId, RunStatus,
-    Task, TaskId, TaskPatch, WorkStatus,
+    MessageKind, MessageStatus, NewPlan, NewRepository, NewTask, Patch, Plan, PlanId, PlanPatch,
+    RunId, RunStatus, Task, TaskId, TaskPatch, WorkStatus,
 };
 use ot_store::{Store, StoreError};
 
@@ -42,6 +42,14 @@ fn completed() -> PlanPatch {
 #[tokio::test]
 async fn the_v1_fields_round_trip_and_patch() -> anyhow::Result<()> {
     let (_dir, store) = store().await?;
+    let repo = store
+        .register_repository(NewRepository {
+            name: "repo-1".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?
+        .id
+        .to_string();
     let plan = store
         .create_plan(NewPlan {
             title: "p".to_owned(),
@@ -50,7 +58,7 @@ async fn the_v1_fields_round_trip_and_patch() -> anyhow::Result<()> {
             assignee: Some("visormatt".to_owned()),
             run_config: Some(serde_json::json!({ "version": 1 })),
             job_run_hooks: Some(serde_json::json!({ "hooks": [] })),
-            repository_id: Some("repo-1".to_owned()),
+            repository_id: Some(repo.clone()),
             ..NewPlan::default()
         })
         .await?;
@@ -69,7 +77,7 @@ async fn the_v1_fields_round_trip_and_patch() -> anyhow::Result<()> {
         .await?;
     assert_eq!(plan.assignee, None);
     assert_eq!(plan.run_config, Some(serde_json::json!({ "version": 2 })));
-    assert_eq!(plan.repository_id.as_deref(), Some("repo-1"), "kept");
+    assert_eq!(plan.repository_id.as_deref(), Some(repo.as_str()), "kept");
 
     let parent = store.create_task(NewTask::new(plan.id, "parent")).await?;
     let child = store

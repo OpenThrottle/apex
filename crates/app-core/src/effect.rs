@@ -3,11 +3,14 @@
 
 use std::time::Duration;
 
-use ot_client::domain::{ChatId, ChatTurnId, DeviceId, PlanId, RunId};
+use ot_client::domain::{ChatId, ChatTurnId, DeviceId, PlanId, ProjectId, RepositoryId, RunId};
 use ot_client::{Cursor, PhoneAccessUpdate, TurnSettings};
 
 use crate::chat_prefs::ChatPrefs;
 use crate::plans::PlanFilter;
+use crate::project_editor::{AvatarChange, ProjectSave};
+use crate::projects::ProjectWrite;
+use crate::repositories::RepositoryWrite;
 
 /// Every effect any screen can ask for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,8 +20,45 @@ pub enum Effect {
     /// change is dropped.
     LoadPlans {
         filter: PlanFilter,
+        /// Only this project's plans.
+        project_id: Option<ProjectId>,
         after: Option<Cursor>,
         generation: u64,
+    },
+    /// Every project and every repository, archived ones included: the catalog the badges, names
+    /// and pickers read.
+    LoadCatalog,
+    /// A repository's checkouts, with their busy state.
+    LoadCheckouts {
+        repository_id: RepositoryId,
+    },
+    WriteRepository {
+        repository_id: RepositoryId,
+        write: RepositoryWrite,
+    },
+    /// The first page of one project's plans.
+    LoadProjectPlans {
+        project_id: ProjectId,
+    },
+    WriteProject {
+        project_id: ProjectId,
+        write: ProjectWrite,
+    },
+    /// Create or update a project, then set or clear its avatar.
+    SaveProject {
+        save: ProjectSave,
+        avatar: AvatarChange,
+    },
+    /// Move a plan to a project and repository (either may be none) in one `plan.update`.
+    UpdatePlanProject {
+        plan_id: PlanId,
+        project_id: Option<ProjectId>,
+        repository_id: Option<RepositoryId>,
+    },
+    /// Fetch a project's avatar into the avatar cache; reports `avatars::Event::Loaded`.
+    LoadAvatar {
+        project_id: ProjectId,
+        version: u32,
     },
     /// Some screen saw the plans change (a run ended): the app reloads the list's first page.
     ReloadPlans,

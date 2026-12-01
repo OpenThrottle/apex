@@ -116,6 +116,25 @@ pub struct Repository {
     pub deleted: bool,
 }
 
+/// A project. v1 has no colour or abbreviation, and its `nx_project_name` is deprecated there.
+#[derive(Clone, Debug)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted: bool,
+}
+
+/// One `project_repositories` link (v1 keeps a surrogate id too; v2 has no use for it).
+#[derive(Clone, Debug)]
+pub struct ProjectRepository {
+    pub project_id: String,
+    pub repository_id: String,
+    pub created_at: i64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Checkout {
     pub id: String,
@@ -140,6 +159,7 @@ pub struct Plan {
     pub summary: Option<String>,
     pub assignee: Option<String>,
     pub repository_id: Option<String>,
+    pub project_id: Option<String>,
     pub run_config: Option<String>,
     pub job_run_hooks: Option<String>,
     pub created_at: i64,
@@ -308,6 +328,8 @@ pub struct Embedding {
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub repositories: Vec<Repository>,
+    pub projects: Vec<Project>,
+    pub project_repositories: Vec<ProjectRepository>,
     pub checkouts: Vec<Checkout>,
     pub plans: Vec<Plan>,
     pub plan_tags: Vec<PlanTag>,
@@ -354,6 +376,44 @@ pub async fn read(pool: &PgPool) -> anyhow::Result<Snapshot> {
     }
 
     for row in sqlx::query(concat!(
+        "SELECT id::text AS id, name, description, ",
+        ms!("created_at"),
+        " AS created_at, ",
+        ms!("updated_at"),
+        " AS updated_at, ",
+        "deleted_at IS NOT NULL AS deleted FROM projects ORDER BY created_at, id"
+    ))
+    .fetch_all(pool)
+    .await
+    .context("reading projects")?
+    {
+        snapshot.projects.push(Project {
+            id: row.try_get("id")?,
+            name: row.try_get("name")?,
+            description: row.try_get("description")?,
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+            deleted: row.try_get("deleted")?,
+        });
+    }
+
+    for row in sqlx::query(concat!(
+        "SELECT project_id::text AS project_id, repository_id::text AS repository_id, ",
+        ms!("created_at"),
+        " AS created_at FROM project_repositories ORDER BY created_at, id"
+    ))
+    .fetch_all(pool)
+    .await
+    .context("reading project_repositories")?
+    {
+        snapshot.project_repositories.push(ProjectRepository {
+            project_id: row.try_get("project_id")?,
+            repository_id: row.try_get("repository_id")?,
+            created_at: row.try_get("created_at")?,
+        });
+    }
+
+    for row in sqlx::query(concat!(
         "SELECT id::text AS id, repository_id::text AS repository_id, kind, filesystem_path, ",
         "display_name, foreign_skill_injection_enabled, ",
         ms!("created_at"),
@@ -381,7 +441,8 @@ pub async fn read(pool: &PgPool) -> anyhow::Result<Snapshot> {
 
     for row in sqlx::query(concat!(
         "SELECT id::text AS id, title, description, status::text AS status, author, category, ",
-        "summary, assignee, repository_id::text AS repository_id, run_config::text AS run_config, ",
+        "summary, assignee, repository_id::text AS repository_id, project_id::text AS project_id, ",
+        "run_config::text AS run_config, ",
         "job_run_hooks::text AS job_run_hooks, ",
         ms!("created_at"),
         " AS created_at, ",
@@ -405,6 +466,7 @@ pub async fn read(pool: &PgPool) -> anyhow::Result<Snapshot> {
             summary: row.try_get("summary")?,
             assignee: row.try_get("assignee")?,
             repository_id: row.try_get("repository_id")?,
+            project_id: row.try_get("project_id")?,
             run_config: row.try_get("run_config")?,
             job_run_hooks: row.try_get("job_run_hooks")?,
             created_at: row.try_get("created_at")?,

@@ -6,7 +6,7 @@ use ot_import::v1::{self, Snapshot};
 use ot_import::{Summary, import};
 use ot_search::{DIMS, Index};
 use ot_store::Store;
-use ot_store::domain::SearchSource;
+use ot_store::domain::{SearchSource, project_color_for};
 use sqlx::Row;
 
 type Result = anyhow::Result<()>;
@@ -32,6 +32,7 @@ fn plan(n: u32, title: &str) -> v1::Plan {
         summary: None,
         assignee: None,
         repository_id: Some(id(900)),
+        project_id: None,
         run_config: Some(r#"{"a":1}"#.to_owned()),
         job_run_hooks: Some("{}".to_owned()),
         created_at: 1_000,
@@ -106,6 +107,8 @@ fn snapshot() -> Snapshot {
     let mut deleted = plan(2, "gone");
     deleted.deleted = true;
     Snapshot {
+        projects: vec![],
+        project_repositories: vec![],
         repositories: vec![v1::Repository {
             id: id(900),
             name: "Acme/Widgets".to_owned(),
@@ -931,5 +934,272 @@ async fn a_live_import_matches_v1() -> Result {
     .await?;
     assert_eq!(count(&store, "plan_tags").await?, live_tags);
     assert_accounted(&first);
+    Ok(())
+}
+
+fn repository(n: u32, name: &str, deleted: bool) -> v1::Repository {
+    v1::Repository {
+        id: id(n),
+        name: name.to_owned(),
+        remote_url: None,
+        default_branch: None,
+        created_at: 1,
+        updated_at: 2,
+        deleted,
+    }
+}
+
+fn project(n: u32, name: &str, deleted: bool) -> v1::Project {
+    v1::Project {
+        id: id(n),
+        name: name.to_owned(),
+        description: Some(format!("about {name}")),
+        created_at: 10,
+        updated_at: 20,
+        deleted,
+    }
+}
+
+fn link(project: u32, repository: u32) -> v1::ProjectRepository {
+    v1::ProjectRepository {
+        project_id: id(project),
+        repository_id: id(repository),
+        created_at: 30,
+    }
+}
+
+/// `snapshot()` plus projects: 800 and 801 are live, 802 deleted; repository 901 is live and 902
+/// deleted. Plan 1 is in project 800 on repository 900 (linked); plan 3 is in 800 but on 901,
+/// which v1 never linked to it; plan 4 has no project; plan 5's project was deleted.
+fn project_snapshot() -> Snapshot {
+    let mut snapshot = snapshot();
+    snapshot
+        .repositories
+        .push(repository(901, "Acme/Gadgets", false));
+    snapshot
+        .repositories
+        .push(repository(902, "Acme/Gone", true));
+    snapshot.projects = vec![
+        project(800, "OpenThrottle Apex", false),
+        project(801, "Gadgets", false),
+        project(802, "Retired", true),
+    ];
+    snapshot.project_repositories = vec![
+        link(800, 900),
+        link(800, 902), // a deleted repository
+        link(801, 901),
+        link(802, 900), // a deleted project
+    ];
+    snapshot.plans[0].project_id = Some(id(800));
+    let mut off_project = plan(3, "On a repository outside its project");
+    off_project.repository_id = Some(id(901));
+    off_project.project_id = Some(id(800));
+    let mut loose = plan(4, "No project");
+    loose.repository_id = None;
+    let mut orphan = plan(5, "Its project was deleted");
+    orphan.project_id = Some(id(802));
+    snapshot.plans.extend([off_project, loose, orphan]);
+    snapshot
+}
+
+async fn links(store: &Store, project: &str) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT repository_id FROM project_repositories WHERE project_id = ?1 ORDER BY repository_id",
+    )
+    .bind(project)
+    .fetch_all(store.pool())
+    .await?)
+}
+
+async fn plan_project(store: &Store, plan: u32) -> anyhow::Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT project_id FROM plans WHERE id = ?1")
+            .bind(id(plan))
+            .fetch_one(store.pool())
+            .await?,
+    )
+}
+
+#[tokio::test]
+async fn projects_links_and_plan_projects_land_with_v1_ids() -> Result {
+    let (_dir, store) = open().await?;
+    let summary = import(&store, &project_snapshot()).await?;
+    assert_accounted(&summary);
+
+    let projects = summary
+        .table("projects")
+        .ok_or_else(|| anyhow::anyhow!("no projects table"))?;
+    assert_eq!((projects.v1, projects.imported), (3, 2), "{projects:?}");
+    assert_eq!(projects.skipped_total(), 1);
+
+    // Live projects only, under v1's ids, with the seeded colour and no pinned abbreviation.
+    let rows = sqlx::query("SELECT id, name, description, abbreviation, color, avatar_version, created_at, updated_at FROM projects ORDER BY id")
+        .fetch_all(store.pool())
+        .await?;
+    assert_eq!(rows.len(), 2);
+    let first = &rows[0];
+    assert_eq!(first.try_get::<String, _>("id")?, id(800));
+    assert_eq!(first.try_get::<String, _>("name")?, "OpenThrottle Apex");
+    assert_eq!(
+        first
+            .try_get::<Option<String>, _>("description")?
+            .as_deref(),
+        Some("about OpenThrottle Apex")
+    );
+    assert_eq!(first.try_get::<Option<String>, _>("abbreviation")?, None);
+    assert_eq!(
+        first.try_get::<String, _>("color")?,
+        project_color_for(&id(800)).as_str()
+    );
+    assert_eq!(first.try_get::<i64, _>("avatar_version")?, 0);
+    assert_eq!(first.try_get::<i64, _>("created_at")?, 10);
+    assert_eq!(first.try_get::<i64, _>("updated_at")?, 20);
+
+    // Links to a deleted repository or from a deleted project are skipped and counted; the
+    // off-project plan's repository was linked, with a warning.
+    assert_eq!(links(&store, &id(800)).await?, [id(900), id(901)]);
+    assert_eq!(links(&store, &id(801)).await?, [id(901)]);
+    assert!(links(&store, &id(802)).await?.is_empty());
+    let table = summary
+        .table("project_repositories")
+        .ok_or_else(|| anyhow::anyhow!("no links table"))?;
+    assert_eq!((table.v1, table.imported), (4, 2), "{table:?}");
+    assert_eq!(
+        table.skipped.get("its repository was not imported"),
+        Some(&1)
+    );
+    assert_eq!(table.skipped.get("its project was not imported"), Some(&1));
+    assert_eq!(
+        table.warnings,
+        [format!(
+            "linked repository {} to project {} for plan {}",
+            id(901),
+            id(800),
+            id(3)
+        )]
+    );
+    assert!(summary.to_string().contains("warning: linked repository"));
+
+    // Plans: in a project, with the repository kept, without one, and one whose project is gone.
+    assert_eq!(plan_project(&store, 1).await?, Some(id(800)));
+    assert_eq!(plan_project(&store, 3).await?, Some(id(800)));
+    assert_eq!(plan_project(&store, 4).await?, None);
+    assert_eq!(plan_project(&store, 5).await?, None);
+    let kept: Option<String> = sqlx::query_scalar("SELECT repository_id FROM plans WHERE id = ?1")
+        .bind(id(3))
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(kept, Some(id(901)), "the plan keeps its repository too");
+    Ok(())
+}
+
+#[tokio::test]
+async fn importing_projects_twice_is_stable() -> Result {
+    let (_dir, store) = open().await?;
+    let first = import(&store, &project_snapshot()).await?;
+    let snapshot_rows = |store: &Store| {
+        let pool = store.pool().clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT id || color || ifnull(abbreviation, '-') FROM projects ORDER BY id",
+            )
+            .fetch_all(&pool)
+            .await
+        }
+    };
+    let rows = snapshot_rows(&store).await?;
+    let all_links = sqlx::query_scalar::<_, String>(
+        "SELECT project_id || repository_id FROM project_repositories ORDER BY 1",
+    );
+    let before: Vec<String> = all_links.fetch_all(store.pool()).await?;
+    let second = import(&store, &project_snapshot()).await?;
+    assert_eq!(first, second, "same summary, warnings included");
+    assert_eq!(snapshot_rows(&store).await?, rows);
+    let after: Vec<String> = sqlx::query_scalar(
+        "SELECT project_id || repository_id FROM project_repositories ORDER BY 1",
+    )
+    .fetch_all(store.pool())
+    .await?;
+    assert_eq!(before, after);
+    assert_eq!(before.len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn v1_wins_for_imported_projects_but_apex_owns_colour_and_abbreviation() -> Result {
+    let (_dir, store) = open().await?;
+    import(&store, &project_snapshot()).await?;
+
+    // In apex: a project of its own with a link, and edits to an imported one.
+    let mine = "01900000-0000-7000-8000-0000000000aa";
+    let extra = "01900000-0000-7000-8000-0000000000bb";
+    for statement in [
+        format!(
+            "INSERT INTO projects (id, name, color, abbreviation, created_at, updated_at) VALUES ('{mine}', 'mine', '#123456', 'MY', 1, 1)"
+        ),
+        format!(
+            "INSERT INTO repositories (id, name, created_at, updated_at) VALUES ('{extra}', 'mine/extra', 1, 1)"
+        ),
+        format!(
+            "INSERT INTO project_repositories (project_id, repository_id, created_at) VALUES ('{mine}', '{}', 1)",
+            id(900)
+        ),
+        format!(
+            "INSERT INTO project_repositories (project_id, repository_id, created_at) VALUES ('{mine}', '{extra}', 1)"
+        ),
+        // Apex edits to an imported project: a v1-owned field, and the apex-owned ones.
+        format!(
+            "UPDATE projects SET name = 'edited in apex', color = '#ABCDEF', abbreviation = 'ZZ' WHERE id = '{}'",
+            id(800)
+        ),
+        // And a link v1 does not have.
+        format!(
+            "INSERT INTO project_repositories (project_id, repository_id, created_at) VALUES ('{}', '{extra}', 1)",
+            id(801)
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(store.pool())
+            .await?;
+    }
+
+    let mut changed = project_snapshot();
+    changed.projects[0].name = "OpenThrottle Apex, renamed in v1".to_owned();
+    // v1 unlinks repository 901 from project 801 and 900 from 800.
+    changed.project_repositories = vec![link(800, 902), link(802, 900)];
+    changed.plans[0].project_id = None;
+    changed.plans[2].project_id = None;
+    let summary = import(&store, &changed).await?;
+    assert_accounted(&summary);
+
+    let (name, color, abbreviation): (String, String, Option<String>) =
+        sqlx::query_as("SELECT name, color, abbreviation FROM projects WHERE id = ?1")
+            .bind(id(800))
+            .fetch_one(store.pool())
+            .await?;
+    assert_eq!(name, "OpenThrottle Apex, renamed in v1", "v1 wins");
+    assert_eq!(color, "#ABCDEF", "the colour the user chose is kept");
+    assert_eq!(abbreviation.as_deref(), Some("ZZ"), "and the abbreviation");
+
+    // Imported projects' links now match v1's (none), including the one added in apex ...
+    assert!(links(&store, &id(800)).await?.is_empty());
+    assert!(links(&store, &id(801)).await?.is_empty());
+    // ... and the project made in apex, with its links, is exactly as it was.
+    assert_eq!(links(&store, mine).await?, [id(900), extra.to_owned()]);
+    let (name, color, abbreviation): (String, String, Option<String>) =
+        sqlx::query_as("SELECT name, color, abbreviation FROM projects WHERE id = ?1")
+            .bind(mine)
+            .fetch_one(store.pool())
+            .await?;
+    assert_eq!(
+        (name.as_str(), color.as_str(), abbreviation.as_deref()),
+        ("mine", "#123456", Some("MY"))
+    );
+    assert_eq!(count(&store, "plans").await?, 4);
+    assert_eq!(
+        plan_project(&store, 1).await?,
+        None,
+        "v1 moved the plan out"
+    );
     Ok(())
 }

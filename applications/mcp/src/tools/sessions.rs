@@ -292,7 +292,7 @@ async fn resolve_repository(
     if let Some(explicit) = payload.get("repositoryId").and_then(Value::as_str) {
         return id("repositoryId", explicit);
     }
-    let repositories = client.repository_list().await?;
+    let repositories = client.repository_list(None).await?;
     if let Some(repo) = payload.get("repo").and_then(Value::as_str) {
         let wanted = repo.trim().to_ascii_lowercase();
         return repositories

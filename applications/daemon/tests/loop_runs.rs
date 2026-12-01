@@ -15,8 +15,9 @@ use anyhow::{Context, ensure};
 use common::{Daemon, Timing};
 use ot_agents::replay::Recording;
 use ot_client::domain::{
-    ArtifactKind, CheckoutKind, NewCheckout, NewPlan, NewRepository, NewTask, OutputChunk, Plan,
-    PlanRun, Repository, RunId, RunStatus, Task, WorkStatus, parse_commit_footers,
+    ArtifactKind, CheckoutKind, NewCheckout, NewPlan, NewProject, NewRepository, NewTask,
+    OutputChunk, Plan, PlanRun, Repository, RunId, RunStatus, Task, WorkStatus,
+    parse_commit_footers,
 };
 use ot_client::{Client, OtApiClient};
 use serde_json::{Value, json};
@@ -1059,5 +1060,115 @@ async fn a_real_claude_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> {
     );
     assert_eq!(hello.lines().collect::<Vec<_>>(), ["hi", "there"]);
     assert_eq!(run.pr_number, Some(1));
+    Ok(())
+}
+
+/// A plan in a project, with no repository of its own, for the run-target tests (ADR-25).
+async fn project_plan(
+    client: &Client,
+    repositories: &[&Repository],
+) -> anyhow::Result<(Plan, Task)> {
+    let project = client
+        .project_create(NewProject {
+            name: "Greetings".to_owned(),
+            ..NewProject::default()
+        })
+        .await?;
+    for repository in repositories {
+        client
+            .project_link_repository(project.project.id, repository.id)
+            .await?;
+    }
+    let plan = client
+        .plan_create(NewPlan {
+            title: "Greet the world".to_owned(),
+            author: "visormatt".to_owned(),
+            category: "implementation".to_owned(),
+            project_id: Some(project.project.id),
+            ..NewPlan::default()
+        })
+        .await?;
+    let task = add_task(client, &plan, "Create alpha.txt", "implementation").await?;
+    Ok((plan, task))
+}
+
+#[tokio::test]
+async fn a_plan_without_a_repository_runs_in_its_projects_only_repository() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(r#"printf 'alpha\n' > alpha.txt; cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let (plan, task) = project_plan(&client, &[&repository]).await?;
+    assert_eq!(plan.repository_id, None);
+
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    assert_eq!(scratch.calls()?, vec![task.id.to_string()]);
+    let worktree = run.checkout.context("no checkout")?;
+    assert!(
+        worktree.starts_with(&*scratch.worktrees.to_string_lossy()),
+        "{worktree}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_project_with_several_repositories_refuses_the_run_and_names_them() -> anyhow::Result<()>
+{
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(r#"cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let app = register(&client, &scratch.repo).await?;
+    let lib = client
+        .repository_register(NewRepository {
+            name: "lib".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let (plan, _) = project_plan(&client, &[&app, &lib]).await?;
+
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains("2 repositories (app, lib)") && reason.contains("pick one"),
+        "{reason}"
+    );
+    assert_eq!(run.checkout, None, "no worktree is made");
+    assert!(scratch.calls()?.is_empty(), "the agent never ran");
+    assert!(!scratch.worktrees.exists() || std::fs::read_dir(&scratch.worktrees)?.next().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plan_with_no_repository_and_no_project_refuses_the_run() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(r#"cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let plan = client
+        .plan_create(NewPlan {
+            title: "Nowhere to run".to_owned(),
+            author: "visormatt".to_owned(),
+            category: "implementation".to_owned(),
+            ..NewPlan::default()
+        })
+        .await?;
+    add_task(&client, &plan, "Create alpha.txt", "implementation").await?;
+
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains("names no repository and has no project"),
+        "{reason}"
+    );
+    assert_eq!(run.checkout, None);
+    assert!(scratch.calls()?.is_empty());
     Ok(())
 }

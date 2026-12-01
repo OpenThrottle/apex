@@ -13,6 +13,7 @@ mod note;
 mod output;
 mod patch;
 mod plan;
+mod project;
 mod repository;
 mod run;
 mod search;
@@ -34,7 +35,7 @@ pub use chat::{
 pub use device::Device;
 pub use ids::{
     ArtifactId, ChatId, ChatTurnId, CheckoutId, DeviceId, IdParseError, JobId, MessageId, NoteId,
-    PlanId, RepositoryId, RunId, SessionId, TaskId,
+    PlanId, ProjectId, RepositoryId, RunId, SessionId, TaskId,
 };
 pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,
@@ -48,9 +49,13 @@ pub use plan::{
     NewPlan, NewPlanTag, Plan, PlanDraft, PlanListItem, PlanPatch, PlanTag, TagDimension, TagError,
     TagSource, check_tag,
 };
+pub use project::{
+    Abbreviation, AvatarMime, MAX_AVATAR_BYTES, NewProject, Project, ProjectColor, ProjectPatch,
+    ProjectValueError, derive_abbreviation, project_color_for, project_palette,
+};
 pub use repository::{
-    Checkout, CheckoutKind, NewCheckout, NewRepository, PathError, Repository, ResolvedCheckout,
-    normalize_path, normalize_remote_url,
+    Checkout, CheckoutKind, NewCheckout, NewRepository, PathError, Repository, RepositoryPatch,
+    ResolvedCheckout, normalize_path, normalize_remote_url,
 };
 pub use run::{PlanRun, RunSkill, RunStatus};
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};

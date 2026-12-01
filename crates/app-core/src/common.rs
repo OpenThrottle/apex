@@ -138,3 +138,89 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
     let kept: String = text.chars().take(max).collect();
     format!("{kept}… ({} more characters)", count - max)
 }
+
+/// "1 plan", "3 plans".
+pub(crate) fn count_of(n: u32, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// A conflict (ADR-25) as a short, plain sentence for a screen's banner.
+#[must_use]
+pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
+    use ot_client::Conflict;
+    match conflict {
+        Conflict::RepositoryInUse { plans: 1, .. } => {
+            "A plan in this project runs in this repository. Change its repository first."
+                .to_owned()
+        }
+        Conflict::RepositoryInUse { plans, .. } => format!(
+            "{plans} plans in this project run in this repository. Change their repository first."
+        ),
+        Conflict::RepositoryHasHistory {
+            checkouts,
+            artifacts,
+            ..
+        } => format!(
+            "This repository has history ({}, {}). Archive it instead.",
+            count_of(*checkouts, "checkout", "checkouts"),
+            count_of(*artifacts, "commit", "commits")
+        ),
+        Conflict::RepositoryNotInProject { .. } => {
+            "That repository is not one of the project's repositories.".to_owned()
+        }
+        Conflict::AvatarTooLarge { len, max } => format!(
+            "That image is {} KB; the most allowed is {} KB.",
+            len.div_ceil(1024),
+            max / 1024
+        ),
+        Conflict::AvatarType { .. } => "Use a PNG, JPEG or WebP image.".to_owned(),
+        Conflict::RunTargetAmbiguous { candidates, .. } => {
+            let names: Vec<&str> = candidates.iter().map(|r| r.name.as_str()).collect();
+            format!(
+                "This plan could run in {} repositories ({}). Pick one on the plan.",
+                candidates.len(),
+                names.join(", ")
+            )
+        }
+        Conflict::RunTargetNone { .. } => {
+            "This plan has no repository to run in. Set one on the plan or its project.".to_owned()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_client::Conflict;
+    use ot_client::domain::{ProjectId, RepositoryId};
+
+    use super::*;
+
+    #[test]
+    fn conflicts_read_as_plain_sentences() {
+        let history = Conflict::RepositoryHasHistory {
+            repository_id: RepositoryId::new_v7(),
+            checkouts: 3,
+            artifacts: 12,
+        };
+        assert_eq!(
+            conflict_message(&history),
+            "This repository has history (3 checkouts, 12 commits). Archive it instead."
+        );
+        let in_use = Conflict::RepositoryInUse {
+            project_id: ProjectId::new_v7(),
+            repository_id: RepositoryId::new_v7(),
+            plans: 1,
+        };
+        assert_eq!(
+            conflict_message(&in_use),
+            "A plan in this project runs in this repository. Change its repository first."
+        );
+        assert_eq!(
+            conflict_message(&Conflict::AvatarTooLarge {
+                len: 600 * 1024,
+                max: 512 * 1024
+            }),
+            "That image is 600 KB; the most allowed is 512 KB."
+        );
+    }
+}

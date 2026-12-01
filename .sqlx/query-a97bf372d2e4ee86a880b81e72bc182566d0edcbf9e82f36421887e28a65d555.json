@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO project_repositories (project_id, repository_id, created_at)\n             VALUES (?1, ?2, ?3) ON CONFLICT (project_id, repository_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "a97bf372d2e4ee86a880b81e72bc182566d0edcbf9e82f36421887e28a65d555"
+}

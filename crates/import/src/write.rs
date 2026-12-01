@@ -14,7 +14,7 @@ use ot_search::{Chunk, DIMS, Entity, Index};
 use ot_store::Store;
 use ot_store::domain::{
     ChatAccess, ChatId, ChatTurn, ChatTurnId, SearchSource, TagDimension, TagSource, TurnStatus,
-    UnixMillis, check_tag,
+    UnixMillis, check_tag, project_color_for,
 };
 use sqlx::SqliteConnection;
 
@@ -35,6 +35,8 @@ struct Known {
     repository_keys: HashMap<String, String>,
     /// v1 checkout id to the v2 checkout id, for checkouts that are in v2.
     checkouts: HashMap<String, String>,
+    /// v1 ids of the projects this run wrote (v2 keeps v1's id for them).
+    projects: HashSet<String>,
     plans: HashSet<String>,
     /// Task id to its plan id.
     tasks: HashMap<String, String>,
@@ -63,7 +65,13 @@ pub async fn import(store: &Store, snapshot: &Snapshot) -> anyhow::Result<Summar
         .push(checkouts(&mut tx, snapshot, &mut known).await?);
     summary
         .tables
+        .push(projects(&mut tx, snapshot, &mut known).await?);
+    summary
+        .tables
         .push(plans(&mut tx, snapshot, &mut known).await?);
+    summary
+        .tables
+        .push(project_repositories(&mut tx, snapshot, &known).await?);
     summary
         .tables
         .push(plan_tags(&mut tx, snapshot, &known).await?);
@@ -217,6 +225,146 @@ async fn checkouts(
     Ok(table)
 }
 
+/// `projects`: live v1 projects, upserted by v1 id. v1 owns the name, description and timestamps.
+/// v1 has no colour or abbreviation, so those are apex's: a new row gets the seeded palette colour
+/// ([`project_color_for`] of its id, so a re-run picks the same one) and a null abbreviation (derived
+/// from the name), and a conflict leaves the colour, abbreviation and avatar alone, so a choice made
+/// in apex survives the next run. v1's `nx_project_name` is deprecated there and not carried.
+async fn projects(
+    conn: &mut SqliteConnection,
+    snapshot: &Snapshot,
+    known: &mut Known,
+) -> anyhow::Result<TableSummary> {
+    let mut table = TableSummary::new("projects", snapshot.projects.len());
+    for project in &snapshot.projects {
+        if project.deleted {
+            table.skip("deleted in v1 (an earlier import of it is left as is)");
+            continue;
+        }
+        if project.name.trim().is_empty() {
+            table.skip("its name is blank");
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO projects (id, name, description, color, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name,
+                 description = excluded.description, created_at = excluded.created_at,
+                 updated_at = excluded.updated_at",
+        )
+        .bind(&project.id)
+        .bind(&project.name)
+        .bind(&project.description)
+        .bind(project_color_for(&project.id).as_str())
+        .bind(project.created_at)
+        .bind(project.updated_at)
+        .execute(&mut *conn)
+        .await
+        .with_context(|| format!("project {}", project.id))?;
+        known.projects.insert(project.id.clone());
+        table.imported += 1;
+    }
+    Ok(table)
+}
+
+/// `project_repositories`: for each project this run imported, the links become exactly v1's (an
+/// extra link is deleted, a missing one inserted), so v1 wins; links of a project created in apex
+/// are never addressed. A link whose project or repository was not imported is skipped.
+///
+/// A plan's repository has to be one of its project's (ADR-25, kept by the store on every write),
+/// but v1 does not enforce that. Where an imported plan breaks it, the link is added and a warning
+/// says so, rather than leave a plan apex would refuse to save again. The added links are part of
+/// the project's wanted set, so a re-run keeps them and warns the same way.
+async fn project_repositories(
+    conn: &mut SqliteConnection,
+    snapshot: &Snapshot,
+    known: &Known,
+) -> anyhow::Result<TableSummary> {
+    let mut table = TableSummary::new("project_repositories", snapshot.project_repositories.len());
+    // project id -> repository id -> created_at, in v1's order.
+    let mut wanted: HashMap<&str, HashMap<String, i64>> = HashMap::new();
+    for link in &snapshot.project_repositories {
+        if !known.projects.contains(&link.project_id) {
+            table.skip("its project was not imported");
+            continue;
+        }
+        let Some(repository) = known.repositories.get(&link.repository_id) else {
+            table.skip("its repository was not imported");
+            continue;
+        };
+        let links = wanted.entry(&link.project_id).or_default();
+        if links.contains_key(repository) {
+            table.merged += 1;
+            continue;
+        }
+        links.insert(repository.clone(), link.created_at);
+        table.imported += 1;
+    }
+    for plan in snapshot
+        .plans
+        .iter()
+        .filter(|plan| known.plans.contains(&plan.id))
+    {
+        let (Some(project), Some(repository)) = (
+            plan.project_id
+                .as_deref()
+                .filter(|id| known.projects.contains(*id)),
+            plan.repository_id
+                .as_ref()
+                .and_then(|id| known.repositories.get(id)),
+        ) else {
+            continue;
+        };
+        let links = wanted.entry(project).or_default();
+        if !links.contains_key(repository) {
+            links.insert(repository.clone(), plan.updated_at);
+            let message = format!(
+                "linked repository {repository} to project {project} for plan {}",
+                plan.id
+            );
+            tracing::warn!("{message}");
+            table.warnings.push(message);
+        }
+    }
+    for project in &known.projects {
+        let links = wanted.get(project.as_str());
+        let existing: Vec<String> = sqlx::query_scalar(
+            "SELECT repository_id FROM project_repositories WHERE project_id = ?1",
+        )
+        .bind(project)
+        .fetch_all(&mut *conn)
+        .await?;
+        for repository in existing {
+            if !links.is_some_and(|links| links.contains_key(&repository)) {
+                sqlx::query(
+                    "DELETE FROM project_repositories WHERE project_id = ?1 AND repository_id = ?2",
+                )
+                .bind(project)
+                .bind(&repository)
+                .execute(&mut *conn)
+                .await?;
+            }
+        }
+    }
+    for (project, links) in &wanted {
+        for (repository, created_at) in links {
+            sqlx::query(
+                "INSERT INTO project_repositories (project_id, repository_id, created_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT (project_id, repository_id) DO UPDATE SET created_at = excluded.created_at",
+            )
+            .bind(project)
+            .bind(repository)
+            .bind(created_at)
+            .execute(&mut *conn)
+            .await
+            .with_context(|| format!("link of project {project} and repository {repository}"))?;
+        }
+    }
+    table.warnings.sort();
+    Ok(table)
+}
+
 async fn plans(
     conn: &mut SqliteConnection,
     snapshot: &Snapshot,
@@ -232,16 +380,22 @@ async fn plans(
             table.skip(format!("unknown status {}", plan.status));
             continue;
         };
-        // Plain text in v2, but follow a repository that was remapped.
+        // A foreign key since migration 0019: follow a repository that was remapped, and drop the
+        // link to one this import did not write (deleted in v1), rather than fail the plan.
         let repository_id = plan
             .repository_id
             .as_ref()
-            .map(|id| known.repositories.get(id).unwrap_or(id).clone());
+            .and_then(|id| known.repositories.get(id).cloned());
+        // The same for the project: one v1 deleted (or this run skipped) leaves the plan with none.
+        let project_id = plan
+            .project_id
+            .as_ref()
+            .filter(|id| known.projects.contains(*id));
         sqlx::query(
             "INSERT INTO plans (id, title, description, status, author, category, summary,
                  assignee, run_config_json, job_run_hooks_json, repository_id,
-                 created_at, updated_at, completed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 created_at, updated_at, completed_at, project_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT (id) DO UPDATE SET title = excluded.title,
                  description = excluded.description, status = excluded.status,
                  author = excluded.author, category = excluded.category,
@@ -249,7 +403,8 @@ async fn plans(
                  run_config_json = excluded.run_config_json,
                  job_run_hooks_json = excluded.job_run_hooks_json,
                  repository_id = excluded.repository_id, created_at = excluded.created_at,
-                 updated_at = excluded.updated_at, completed_at = excluded.completed_at",
+                 updated_at = excluded.updated_at, completed_at = excluded.completed_at,
+                 project_id = excluded.project_id",
         )
         .bind(&plan.id)
         .bind(&plan.title)
@@ -265,6 +420,7 @@ async fn plans(
         .bind(plan.created_at)
         .bind(plan.updated_at)
         .bind(plan.completed_at)
+        .bind(project_id)
         .execute(&mut *conn)
         .await
         .with_context(|| format!("plan {}", plan.id))?;

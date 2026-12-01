@@ -2,11 +2,12 @@
 
 use ot_api::domain::{
     Checkout, CheckoutId, CheckoutKind, NewCheckout, NewRepository, Repository, RepositoryId,
-    ResolvedCheckout, UnixMillis, normalize_path, normalize_remote_url,
+    RepositoryPatch, ResolvedCheckout, UnixMillis, normalize_path, normalize_remote_url,
 };
 use sqlx::SqliteConnection;
 
-use crate::{Store, StoreError};
+use crate::events::{Change, EntityChanged, record_change};
+use crate::{Refusal, Store, StoreError};
 
 /// A `repositories` row as SQLite returns it, before the domain types check it.
 struct RepositoryRow {
@@ -16,6 +17,7 @@ struct RepositoryRow {
     default_branch: Option<String>,
     created_at: i64,
     updated_at: i64,
+    archived_at: Option<i64>,
 }
 
 impl TryFrom<RepositoryRow> for Repository {
@@ -29,6 +31,7 @@ impl TryFrom<RepositoryRow> for Repository {
             default_branch: row.default_branch,
             created_at: UnixMillis(row.created_at),
             updated_at: UnixMillis(row.updated_at),
+            archived_at: row.archived_at.map(UnixMillis),
         })
     }
 }
@@ -84,7 +87,7 @@ async fn get_repository_in(
 ) -> Result<Option<Repository>, StoreError> {
     sqlx::query_as!(
         RepositoryRow,
-        "SELECT id, name, remote_url, default_branch, created_at, updated_at
+        "SELECT id, name, remote_url, default_branch, created_at, updated_at, archived_at
          FROM repositories WHERE id = ?1",
         id,
     )
@@ -164,7 +167,8 @@ impl Store {
                 None => None,
             };
         let id = new.id.unwrap_or_else(RepositoryId::new_v7).to_string();
-        let now = UnixMillis::now().0;
+        let now_at = UnixMillis::now();
+        let now = now_at.0;
         let mut tx = self.begin().await?;
         sqlx::query!(
             "INSERT INTO repositories (id, name, remote_url, default_branch, created_at, updated_at)
@@ -182,15 +186,19 @@ impl Store {
         .await?;
         let row = sqlx::query_as!(
             RepositoryRow,
-            "SELECT id, name, remote_url, default_branch, created_at, updated_at
+            "SELECT id, name, remote_url, default_branch, created_at, updated_at, archived_at
              FROM repositories WHERE id = ?1 OR (?2 IS NOT NULL AND remote_url = ?2)",
             id,
             remote,
         )
         .fetch_one(&mut *tx)
         .await?;
+        let repository: Repository = row.try_into()?;
+        let event =
+            record_change(&mut tx, Change::RepositoryChanged(repository.id), now_at).await?;
         tx.commit().await?;
-        row.try_into()
+        self.publish_changes([event]);
+        Ok(repository)
     }
 
     pub async fn get_repository(&self, id: RepositoryId) -> Result<Option<Repository>, StoreError> {
@@ -198,18 +206,159 @@ impl Store {
         get_repository_in(&mut conn, &id.to_string()).await
     }
 
-    /// Every repository by name.
-    pub async fn list_repositories(&self) -> Result<Vec<Repository>, StoreError> {
+    /// Every repository by name; archived ones only when `include_archived`.
+    pub async fn list_repositories(
+        &self,
+        include_archived: bool,
+    ) -> Result<Vec<Repository>, StoreError> {
         sqlx::query_as!(
             RepositoryRow,
-            "SELECT id, name, remote_url, default_branch, created_at, updated_at
-             FROM repositories ORDER BY name, id",
+            "SELECT id, name, remote_url, default_branch, created_at, updated_at, archived_at
+             FROM repositories
+             WHERE ?1 OR archived_at IS NULL
+             ORDER BY name, id",
+            include_archived,
         )
         .fetch_all(&self.pool)
         .await?
         .into_iter()
         .map(Repository::try_from)
         .collect()
+    }
+
+    /// Rename a repository and/or set its default branch.
+    pub async fn update_repository(
+        &self,
+        id: RepositoryId,
+        patch: RepositoryPatch,
+    ) -> Result<Repository, StoreError> {
+        let name = patch.name.as_deref().map(str::trim).map(str::to_owned);
+        if name.as_deref().is_some_and(str::is_empty) {
+            return Err(StoreError::Invalid("a repository needs a name".to_owned()));
+        }
+        let (set_branch, branch) = patch.default_branch.into_parts();
+        let id_text = id.to_string();
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        let done = sqlx::query!(
+            "UPDATE repositories SET
+                 name = coalesce(?2, name),
+                 default_branch = CASE WHEN ?3 THEN ?4 ELSE default_branch END,
+                 updated_at = ?5
+             WHERE id = ?1",
+            id_text,
+            name,
+            set_branch,
+            branch,
+            now.0,
+        )
+        .execute(&mut *tx)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(StoreError::NotFound("repository"));
+        }
+        let repository = get_repository_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("repository"))?;
+        let event = record_change(&mut tx, Change::RepositoryChanged(id), now).await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok(repository)
+    }
+
+    /// Hide a repository from lists and pickers, keeping its checkouts, ledger and links.
+    /// Archiving an archived repository changes nothing (it keeps its first `archived_at`).
+    pub async fn archive_repository(&self, id: RepositoryId) -> Result<Repository, StoreError> {
+        self.set_archived(id, true).await
+    }
+
+    /// Bring an archived repository back. Unarchiving an active one changes nothing.
+    pub async fn unarchive_repository(&self, id: RepositoryId) -> Result<Repository, StoreError> {
+        self.set_archived(id, false).await
+    }
+
+    async fn set_archived(
+        &self,
+        id: RepositoryId,
+        archived: bool,
+    ) -> Result<Repository, StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        let current = get_repository_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("repository"))?;
+        if current.archived_at.is_some() == archived {
+            return Ok(current);
+        }
+        let archived_at = archived.then_some(now.0);
+        sqlx::query!(
+            "UPDATE repositories SET archived_at = ?2, updated_at = ?3 WHERE id = ?1",
+            id_text,
+            archived_at,
+            now.0,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let repository = get_repository_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("repository"))?;
+        let event = record_change(&mut tx, Change::RepositoryChanged(id), now).await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok(repository)
+    }
+
+    /// Delete a repository. Refused ([`Refusal::RepositoryHasHistory`]) while it has any checkout
+    /// or work-ledger row (`work_artifacts`): those make it history, and it is archived instead.
+    /// Its project links and ledger harvest cursor go with it (a cursor is bookkeeping, not
+    /// history), and plans whose `repository_id` it was lose that link (`SET NULL`).
+    pub async fn delete_repository(&self, id: RepositoryId) -> Result<(), StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        let counts = sqlx::query!(
+            r#"SELECT
+                   (SELECT count(*) FROM repository_checkouts WHERE repository_id = ?1)
+                       AS "checkouts!: i64",
+                   (SELECT count(*) FROM work_artifacts WHERE repository_id = ?1)
+                       AS "artifacts!: i64",
+                   EXISTS (SELECT 1 FROM repositories WHERE id = ?1) AS "found!: bool""#,
+            id_text,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !counts.found {
+            return Err(StoreError::NotFound("repository"));
+        }
+        if counts.checkouts > 0 || counts.artifacts > 0 {
+            return Err(Refusal::RepositoryHasHistory {
+                repository_id: id,
+                checkouts: u32::try_from(counts.checkouts).map_err(StoreError::corrupt)?,
+                artifacts: u32::try_from(counts.artifacts).map_err(StoreError::corrupt)?,
+            }
+            .into());
+        }
+        let projects = sqlx::query_scalar!(
+            r#"SELECT project_id AS "project_id!" FROM project_repositories
+               WHERE repository_id = ?1 ORDER BY project_id"#,
+            id_text,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query!("DELETE FROM repositories WHERE id = ?1", id_text)
+            .execute(&mut *tx)
+            .await?;
+        let mut events: Vec<EntityChanged> =
+            vec![record_change(&mut tx, Change::RepositoryDeleted(id), now).await?];
+        // The projects it was linked to have one repository fewer.
+        for project in projects {
+            let project = project.parse().map_err(StoreError::corrupt)?;
+            events.push(record_change(&mut tx, Change::ProjectChanged(project), now).await?);
+        }
+        tx.commit().await?;
+        self.publish_changes(events);
+        Ok(())
     }
 
     /// Register a folder as a checkout of a repository. Registering a path again updates it
@@ -259,7 +408,14 @@ impl Store {
             .into_iter()
             .next()
             .ok_or(StoreError::NotFound("checkout"))?;
+        let event = record_change(
+            &mut tx,
+            Change::RepositoryChanged(checkout.repository_id),
+            UnixMillis(now),
+        )
+        .await?;
         tx.commit().await?;
+        self.publish_changes([event]);
         Ok(checkout)
     }
 
@@ -339,7 +495,14 @@ impl Store {
         sqlx::query!("DELETE FROM repository_checkouts WHERE id = ?1", id)
             .execute(&mut *tx)
             .await?;
+        let event = record_change(
+            &mut tx,
+            Change::RepositoryChanged(checkout.repository_id),
+            UnixMillis::now(),
+        )
+        .await?;
         tx.commit().await?;
+        self.publish_changes([event]);
         Ok(checkout)
     }
 }

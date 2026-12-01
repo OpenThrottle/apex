@@ -29,7 +29,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .app { display: flex; height: 100%; }
 .main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .tabs {
-  width: 188px;
+  width: fit-content;
+  min-width: 188px;
+  max-width: 45%;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -322,3 +324,40 @@ details > summary::-webkit-details-marker { display: none; }
 .send { padding: var(--ot-space-xs) var(--ot-space-md); }
 .composer-warning { display: flex; align-items: center; gap: var(--ot-space-xs); color: var(--ot-color-tone-warning); font-size: var(--ot-font-size-caption); }
 .composer-error { color: var(--ot-color-tone-danger); font-size: var(--ot-font-size-caption); }
+/* Project badges: the colours come inline from the project's data; sizes follow the text size. */
+.badge { display: inline-flex; align-items: center; justify-content: center; flex: none; overflow: hidden; border-radius: var(--ot-radius-sm); font-weight: 700; letter-spacing: 0.02em; line-height: 1; white-space: nowrap; user-select: none; }
+.badge.s { width: calc(20px * var(--ot-text-scale)); height: calc(20px * var(--ot-text-scale)); font-size: calc(9px * var(--ot-text-scale)); border-radius: 4px; }
+.badge.m { width: calc(32px * var(--ot-text-scale)); height: calc(32px * var(--ot-text-scale)); font-size: calc(12px * var(--ot-text-scale)); }
+.badge.l { width: calc(56px * var(--ot-text-scale)); height: calc(56px * var(--ot-text-scale)); font-size: calc(20px * var(--ot-text-scale)); border-radius: var(--ot-radius-md); }
+.badge-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.badges { display: flex; flex-wrap: wrap; gap: var(--ot-space-xs); justify-content: flex-end; max-width: 40%; }
+.project-value { display: flex; align-items: center; gap: var(--ot-space-sm); }
+.filter-row { display: flex; align-items: center; gap: var(--ot-space-sm); }
+.input.picker { flex: none; max-width: 100%; }
+.check { width: 1.2em; flex: none; text-align: center; color: var(--ot-color-tone-active); font-weight: 700; }
+.choices { background: var(--ot-color-surface); }
+.row[role="radio"][aria-checked="true"] { background: var(--ot-color-border); }
+
+/* Forms (the project editor, the repository rename, linking). */
+.form { gap: var(--ot-space-lg); }
+.form-field { display: flex; flex-direction: column; gap: var(--ot-space-xs); min-width: 0; }
+.preview { display: flex; align-items: center; gap: var(--ot-space-md); }
+.preview-name { font-size: var(--ot-font-size-headline); font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.input.area { resize: vertical; }
+.input.hex, .input.abbreviation { flex: none; width: calc(140px * var(--ot-text-scale)); font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+.colour-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-sm); }
+.swatches { display: flex; flex-wrap: wrap; gap: var(--ot-space-sm); }
+.swatch { width: calc(28px * var(--ot-text-scale)); height: calc(28px * var(--ot-text-scale)); border-radius: 50%; border: 2px solid var(--ot-color-surface-raised); padding: 0; font-weight: 700; line-height: 1; }
+.swatch.selected { outline: 2px solid var(--ot-color-text); outline-offset: 1px; }
+.swatch:focus-visible, .btn:focus-visible, .row:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: 1px; }
+.error { color: var(--ot-color-tone-danger); }
+.btn.file { display: inline-block; cursor: pointer; }
+.btn.file.disabled { opacity: 0.4; cursor: not-allowed; }
+.btn.file input { display: none; }
+.btn.danger { color: var(--ot-color-tone-danger); }
+.action.confirm { max-width: 320px; }
+.rename { display: flex; gap: var(--ot-space-sm); align-items: center; }
+.link-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ot-space-sm); }
+.row.split { justify-content: space-between; align-items: flex-start; }
+.row-open { flex: 1; min-width: 0; border: 0; background: none; padding: 0; text-align: left; display: flex; flex-direction: column; gap: var(--ot-space-xs); }
+.row-open:hover .row-title { text-decoration: underline; }

@@ -9,6 +9,7 @@ mod event;
 mod page;
 mod pairing;
 mod phone;
+mod project;
 mod system;
 
 use jsonrpsee::core::SubscriptionResult;
@@ -18,11 +19,11 @@ pub use ot_domain as domain;
 use ot_domain::{
     Activity, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
     CheckoutId, Device, DeviceId, DriverCapabilities, JobId, LastActivity, MessageKind,
-    MessageStatus, NewCheckout, NewNote, NewPlan, NewRepository, NewTask, Note, NoteId, NotePatch,
-    OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, Repository,
-    RepositoryId, ResolvedCheckout, RunId, RunSkill, RunStatus, SearchResults, SearchSource,
-    SessionId, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, WorkArtifact, WorkSession,
-    WorkStatus,
+    MessageStatus, NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewTask, Note, NoteId,
+    NotePatch, OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag,
+    ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId,
+    RunSkill, RunStatus, SearchResults, SearchSource, SessionId, Task, TaskDraft, TaskId,
+    TaskPatch, TurnEdit, UnixMillis, WorkArtifact, WorkSession, WorkStatus,
 };
 
 pub use chat::{
@@ -30,14 +31,15 @@ pub use chat::{
     ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, TurnSettings, chat_page_limit,
     chat_turns_limit,
 };
-pub use error::{ApiError, codes};
-pub use event::TaskStatusChanged;
+pub use error::{ApiError, Conflict, codes};
+pub use event::{Change, EntityChanged, TaskStatusChanged};
 pub use page::{Cursor, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PlanPage, plan_page_limit};
 pub use pairing::{
     PAIR_PATH, PairedDevice, PairingInvite, PairingPayload, PayloadError, fingerprint_of,
     normalize_fingerprint, to_hex,
 };
 pub use phone::{DEFAULT_PHONE_BIND, PhoneAccess, PhoneAccessUpdate, check_advertise, parse_bind};
+pub use project::{Base64Bytes, ProjectAvatar, ProjectSummary, RunTarget, RunTargetSource};
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
 
 /// The result every method returns over the wire.
@@ -117,16 +119,25 @@ pub trait OtApi {
     /// order, plus how many plans the whole table holds in each status. Pass a page's `next` as
     /// `after` for the page after it; a plan created meanwhile sorts before the first page, so the
     /// walk neither repeats nor skips a row. `limit` defaults to [`PLAN_PAGE_DEFAULT`] and is
-    /// clamped to `1..=`[`PLAN_PAGE_MAX`]; `statuses`, when given, keeps only plans in one of them.
-    /// A cursor no page produced is invalid.
+    /// clamped to `1..=`[`PLAN_PAGE_MAX`]; `statuses`, when given, keeps only plans in one of them,
+    /// and `project_id` only the plans of that project. A cursor no page produced is invalid.
     #[method(name = "plan.page", param_kind = map)]
     async fn plan_page(
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
         statuses: Option<Vec<WorkStatus>>,
+        project_id: Option<ProjectId>,
     ) -> RpcResult<PlanPage>;
 
+    /// The repository a run of the plan would use (ADR-25): the plan's own repository, else its
+    /// project's only active one. Otherwise a conflict (`RUN_TARGET_AMBIGUOUS`, listing the
+    /// candidates, or `RUN_TARGET_NONE`).
+    #[method(name = "plan.runTarget", param_kind = map)]
+    async fn plan_run_target(&self, plan_id: PlanId) -> RpcResult<RunTarget>;
+
+    /// Update a plan. `projectId` and `repositoryId` may be set or cleared; a repository must be
+    /// one of the project's (`REPOSITORY_NOT_IN_PROJECT`).
     #[method(name = "plan.update", param_kind = map)]
     async fn plan_update(&self, id: PlanId, patch: PlanPatch) -> RpcResult<Plan>;
 
@@ -354,9 +365,82 @@ pub trait OtApi {
     #[method(name = "repository.get", param_kind = map)]
     async fn repository_get(&self, id: RepositoryId) -> RpcResult<Option<Repository>>;
 
-    /// Every repository by name.
-    #[method(name = "repository.list")]
-    async fn repository_list(&self) -> RpcResult<Vec<Repository>>;
+    /// Every repository by name. Archived ones are hidden unless `include_archived`.
+    #[method(name = "repository.list", param_kind = map)]
+    async fn repository_list(&self, include_archived: Option<bool>) -> RpcResult<Vec<Repository>>;
+
+    /// Rename a repository and/or set or clear its default branch.
+    #[method(name = "repository.update", param_kind = map)]
+    async fn repository_update(
+        &self,
+        id: RepositoryId,
+        patch: RepositoryPatch,
+    ) -> RpcResult<Repository>;
+
+    /// Hide a repository from lists and pickers, keeping its checkouts, ledger and links.
+    #[method(name = "repository.archive", param_kind = map)]
+    async fn repository_archive(&self, id: RepositoryId) -> RpcResult<Repository>;
+
+    #[method(name = "repository.unarchive", param_kind = map)]
+    async fn repository_unarchive(&self, id: RepositoryId) -> RpcResult<Repository>;
+
+    /// Delete a repository. Refused with `REPOSITORY_HAS_HISTORY` while it has checkouts or
+    /// ledger rows: archive it instead.
+    #[method(name = "repository.delete", param_kind = map)]
+    async fn repository_delete(&self, id: RepositoryId) -> RpcResult<()>;
+
+    #[method(name = "project.create", param_kind = map)]
+    async fn project_create(&self, project: NewProject) -> RpcResult<ProjectSummary>;
+
+    #[method(name = "project.get", param_kind = map)]
+    async fn project_get(&self, id: ProjectId) -> RpcResult<Option<ProjectSummary>>;
+
+    /// Every project, with its repository ids and plan count. Never carries avatar bytes.
+    #[method(name = "project.list")]
+    async fn project_list(&self) -> RpcResult<Vec<ProjectSummary>>;
+
+    #[method(name = "project.update", param_kind = map)]
+    async fn project_update(&self, id: ProjectId, patch: ProjectPatch)
+    -> RpcResult<ProjectSummary>;
+
+    /// Delete a project; its plans stay, unlinked from it.
+    #[method(name = "project.delete", param_kind = map)]
+    async fn project_delete(&self, id: ProjectId) -> RpcResult<()>;
+
+    /// Add a repository to a project. Linking twice changes nothing.
+    #[method(name = "project.linkRepository", param_kind = map)]
+    async fn project_link_repository(
+        &self,
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+    ) -> RpcResult<ProjectSummary>;
+
+    /// Remove a repository from a project; `REPOSITORY_IN_USE` while one of the project's plans
+    /// runs in it.
+    #[method(name = "project.unlinkRepository", param_kind = map)]
+    async fn project_unlink_repository(
+        &self,
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+    ) -> RpcResult<ProjectSummary>;
+
+    /// Set the project's avatar: `data` is the image as standard base64, `mime` one of
+    /// `image/png`, `image/jpeg`, `image/webp` (`AVATAR_TYPE` otherwise), at most 512 KB
+    /// decoded (`AVATAR_TOO_LARGE`). Returns the project with its new `avatarVersion`.
+    #[method(name = "project.setAvatar", param_kind = map)]
+    async fn project_set_avatar(
+        &self,
+        id: ProjectId,
+        mime: String,
+        data: Base64Bytes,
+    ) -> RpcResult<ProjectSummary>;
+
+    #[method(name = "project.clearAvatar", param_kind = map)]
+    async fn project_clear_avatar(&self, id: ProjectId) -> RpcResult<()>;
+
+    /// The project's avatar and its version; null when it has none.
+    #[method(name = "project.avatar", param_kind = map)]
+    async fn project_avatar(&self, id: ProjectId) -> RpcResult<Option<ProjectAvatar>>;
 
     /// Register a folder as a checkout (`primary` or `worktree`) of a repository. Registering a
     /// path again updates it; a path that belongs to another repository is refused. `busy` on the
@@ -601,4 +685,16 @@ pub trait OtApi {
         param_kind = map
     )]
     async fn chat_subscribe_list(&self) -> SubscriptionResult;
+    /// Project and repository changes: a client refreshes the entity named.
+    ///
+    /// With `since` (the `eventId` of the last event the client saw) every later change is
+    /// replayed first, in order, then the stream goes live with nothing repeated or skipped.
+    /// Without it the stream starts from now. Event ids share one log with `task.statusChanged`.
+    #[subscription(
+        name = "entity.subscribeChanges" => "entity.changed",
+        unsubscribe = "entity.unsubscribeChanges",
+        item = EntityChanged,
+        param_kind = map
+    )]
+    async fn entity_subscribe_changes(&self, since: Option<i64>) -> SubscriptionResult;
 }

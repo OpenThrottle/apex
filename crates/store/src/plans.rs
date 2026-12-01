@@ -3,13 +3,13 @@
 use std::collections::HashMap;
 
 use ot_api::domain::{
-    NewPlan, NewPlanTag, Plan, PlanDraft, PlanId, PlanListItem, PlanPatch, PlanTag, TaskId,
-    UnixMillis, WorkStatus, check_tag,
+    NewPlan, NewPlanTag, Plan, PlanDraft, PlanId, PlanListItem, PlanPatch, PlanTag, ProjectId,
+    TaskId, UnixMillis, WorkStatus, check_tag,
 };
 use serde_json::Value;
 use sqlx::SqliteConnection;
 
-use crate::{Store, StoreError};
+use crate::{Refusal, Store, StoreError};
 
 /// A `plans` row as SQLite returns it, before the domain types check it.
 struct PlanRow {
@@ -27,6 +27,7 @@ struct PlanRow {
     run_config_json: Option<String>,
     job_run_hooks_json: Option<String>,
     repository_id: Option<String>,
+    project_id: Option<String>,
 }
 
 fn parse_json(text: Option<String>) -> Result<Option<Value>, StoreError> {
@@ -53,6 +54,11 @@ impl TryFrom<PlanRow> for Plan {
             run_config: parse_json(row.run_config_json)?,
             job_run_hooks: parse_json(row.job_run_hooks_json)?,
             repository_id: row.repository_id,
+            project_id: row
+                .project_id
+                .map(|id| id.parse())
+                .transpose()
+                .map_err(StoreError::corrupt)?,
         })
     }
 }
@@ -65,9 +71,60 @@ pub struct PlanPageRows {
     /// The key to pass as `after` for the next page: the last row's `(created_at, id)`. `None`
     /// on the last page.
     pub next: Option<(UnixMillis, PlanId)>,
-    /// Plans per status across the whole table, whatever the filter; statuses with none are left
+    /// Plans per status across the whole table (or the whole project when paging one), whatever
+    /// the status filter; statuses with none are left
     /// out. Ordered by status name.
     pub counts: Vec<(WorkStatus, u32)>,
+}
+
+/// Check the project and repository a plan is about to have (ADR-25): each must exist, and when
+/// both are set the repository must be one of the project's. Runs on the write's own connection,
+/// so the check and the write are one transaction.
+async fn check_plan_target(
+    conn: &mut SqliteConnection,
+    project: Option<&str>,
+    repository: Option<&str>,
+) -> Result<(), StoreError> {
+    if let Some(project) = project {
+        let found = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!: i64" FROM projects WHERE id = ?1"#,
+            project,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if found == 0 {
+            return Err(StoreError::NotFound("project"));
+        }
+    }
+    if let Some(repository) = repository {
+        let found = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!: i64" FROM repositories WHERE id = ?1"#,
+            repository,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if found == 0 {
+            return Err(StoreError::NotFound("repository"));
+        }
+    }
+    if let (Some(project), Some(repository)) = (project, repository) {
+        let linked = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!: i64" FROM project_repositories
+               WHERE project_id = ?1 AND repository_id = ?2"#,
+            project,
+            repository,
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if linked == 0 {
+            return Err(Refusal::RepositoryNotInProject {
+                project_id: project.parse().map_err(StoreError::corrupt)?,
+                repository_id: repository.parse().map_err(StoreError::corrupt)?,
+            }
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// Insert one plan row on `conn`. The caller owns the transaction (or accepts a lone statement).
@@ -87,16 +144,18 @@ async fn insert_plan(
     let status = status.as_str();
     let run_config = new.run_config.map(|v| v.to_string());
     let job_run_hooks = new.job_run_hooks.map(|v| v.to_string());
+    let project_id = new.project_id.map(|id| id.to_string());
+    check_plan_target(conn, project_id.as_deref(), new.repository_id.as_deref()).await?;
     let row = sqlx::query_as!(
         PlanRow,
         r#"INSERT INTO plans (id, title, description, status, author, category, summary,
                               created_at, updated_at, completed_at, assignee, run_config_json,
-                              job_run_hooks_json, repository_id)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13)
+                              job_run_hooks_json, repository_id, project_id)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
            RETURNING id AS "id!", title AS "title!", description, status AS "status!",
                      author AS "author!", category AS "category!", summary,
                      created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
-                     assignee, run_config_json AS "run_config_json?", job_run_hooks_json AS "job_run_hooks_json?", repository_id"#,
+                     assignee, run_config_json AS "run_config_json?", job_run_hooks_json AS "job_run_hooks_json?", repository_id AS "repository_id?", project_id AS "project_id?""#,
         id,
         new.title,
         new.description,
@@ -110,6 +169,7 @@ async fn insert_plan(
         run_config,
         job_run_hooks,
         new.repository_id,
+        project_id,
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -140,6 +200,16 @@ async fn insert_tags(
         .await?;
     }
     Ok(())
+}
+
+async fn plan_exists(conn: &mut SqliteConnection, id: &str) -> Result<bool, StoreError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!: i64" FROM plans WHERE id = ?1"#,
+        id
+    )
+    .fetch_one(conn)
+    .await?
+        > 0)
 }
 
 impl Store {
@@ -176,7 +246,7 @@ impl Store {
             PlanRow,
             "SELECT id, title, description, status, author, category, summary,
                     created_at, updated_at, completed_at, assignee, run_config_json,
-                    job_run_hooks_json, repository_id
+                    job_run_hooks_json, repository_id, project_id
              FROM plans WHERE id = ?1",
             id,
         )
@@ -213,8 +283,29 @@ impl Store {
             PlanRow,
             "SELECT id, title, description, status, author, category, summary,
                     created_at, updated_at, completed_at, assignee, run_config_json,
-                    job_run_hooks_json, repository_id
+                    job_run_hooks_json, repository_id, project_id
              FROM plans ORDER BY created_at DESC, id DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(Plan::try_from)
+        .collect()
+    }
+
+    /// Every plan in a project, newest first (see [`Store::page_plans`] to page them).
+    pub async fn list_plans_in_project(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<Vec<Plan>, StoreError> {
+        let project_id = project_id.to_string();
+        sqlx::query_as!(
+            PlanRow,
+            "SELECT id, title, description, status, author, category, summary,
+                    created_at, updated_at, completed_at, assignee, run_config_json,
+                    job_run_hooks_json, repository_id, project_id
+             FROM plans WHERE project_id = ?1 ORDER BY created_at DESC, id DESC",
+            project_id,
         )
         .fetch_all(&self.pool)
         .await?
@@ -225,7 +316,7 @@ impl Store {
 
     /// One page of plans, newest first (`created_at DESC, id DESC`, as [`Store::list_plans`]),
     /// starting after the key `after` and at most `limit` long, optionally only those whose
-    /// status is in `statuses`. Keyset paging: a plan created between two page loads sorts before
+    /// status is in `statuses` and only those in the project `project_id`. Keyset paging: a plan created between two page loads sorts before
     /// the first page, so it neither repeats a row nor opens a gap in the pages after it.
     ///
     /// The page's tasks come from one query, not one per plan, and the counts from one
@@ -235,6 +326,7 @@ impl Store {
         after: Option<(UnixMillis, PlanId)>,
         limit: u32,
         statuses: Option<&[WorkStatus]>,
+        project_id: Option<ProjectId>,
     ) -> Result<PlanPageRows, StoreError> {
         // No key starts before every row: no id sorts above "~" (ids are lower-case hex).
         let (after_at, after_id) = after.map_or((i64::MAX, "~".to_owned()), |(at, id)| {
@@ -249,6 +341,7 @@ impl Store {
             )
             .to_string()
         });
+        let project_id = project_id.map(|id| id.to_string());
         // One row more than asked for says whether there is a next page.
         let fetch = i64::from(limit) + 1;
         let limit = usize::try_from(limit).map_err(StoreError::corrupt)?;
@@ -260,16 +353,18 @@ impl Store {
             r#"SELECT id AS "id!", title AS "title!", description, status AS "status!",
                       author AS "author!", category AS "category!", summary,
                       created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
-                      assignee, run_config_json, job_run_hooks_json, repository_id
+                      assignee, run_config_json, job_run_hooks_json, repository_id, project_id
                FROM plans
                WHERE (created_at, id) < (?1, ?2)
                  AND (?3 IS NULL OR status IN (SELECT value FROM json_each(?3)))
+                 AND (?5 IS NULL OR project_id = ?5)
                ORDER BY created_at DESC, id DESC
                LIMIT ?4"#,
             after_at,
             after_id,
             statuses,
             fetch,
+            project_id,
         )
         .fetch_all(&mut *tx)
         .await?
@@ -308,7 +403,9 @@ impl Store {
 
         let counts = sqlx::query!(
             r#"SELECT status AS "status!", count(*) AS "n!: i64" FROM plans
+               WHERE (?1 IS NULL OR project_id = ?1)
                GROUP BY status ORDER BY status"#,
+            project_id,
         )
         .fetch_all(&mut *tx)
         .await?
@@ -353,6 +450,36 @@ impl Store {
         let (set_hooks, hooks) = patch.job_run_hooks.into_parts();
         let hooks = hooks.map(|v| v.to_string());
         let (set_repository, repository) = patch.repository_id.into_parts();
+        let (set_project, project) = patch.project_id.into_parts();
+        let project = project.map(|id| id.to_string());
+        let retargets = set_repository || set_project;
+        let mut tx = self.begin().await?;
+        if retargets {
+            // Validate the pair the plan will have: the stored values with the patch merged in.
+            let current = sqlx::query!(
+                "SELECT repository_id, project_id FROM plans WHERE id = ?1",
+                id,
+            )
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(StoreError::NotFound("plan"))?;
+            let merged_repository = if set_repository {
+                repository.clone()
+            } else {
+                current.repository_id
+            };
+            let merged_project = if set_project {
+                project.clone()
+            } else {
+                current.project_id
+            };
+            check_plan_target(
+                &mut tx,
+                merged_project.as_deref(),
+                merged_repository.as_deref(),
+            )
+            .await?;
+        }
         let row = sqlx::query_as!(
             PlanRow,
             r#"UPDATE plans SET
@@ -366,6 +493,7 @@ impl Store {
                    repository_id = CASE WHEN ?15 THEN ?16 ELSE repository_id END,
                    author = coalesce(?17, author),
                    category = coalesce(?18, category),
+                   project_id = CASE WHEN ?19 THEN ?20 ELSE project_id END,
                    updated_at = ?8,
                    completed_at = CASE
                        WHEN ?5 = 'COMPLETED' THEN coalesce(completed_at, ?8)
@@ -379,7 +507,7 @@ impl Store {
                RETURNING id AS "id!", title AS "title!", description, status AS "status!",
                          author AS "author!", category AS "category!", summary,
                          created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
-                         assignee, run_config_json AS "run_config_json?", job_run_hooks_json AS "job_run_hooks_json?", repository_id"#,
+                         assignee, run_config_json AS "run_config_json?", job_run_hooks_json AS "job_run_hooks_json?", repository_id AS "repository_id?", project_id AS "project_id?""#,
             id,
             patch.title,
             set_description,
@@ -398,11 +526,14 @@ impl Store {
             repository,
             patch.author,
             patch.category,
+            set_project,
+            project,
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
         match row {
             Some(row) => {
+                tx.commit().await?;
                 if text_changed {
                     self.wake_search();
                 }
@@ -416,9 +547,9 @@ impl Store {
                          AND status IN ('BLOCKED', 'IN_PROGRESS', 'PENDING', 'QUEUED')"#,
                     id,
                 )
-                .fetch_one(&self.pool)
+                .fetch_one(&mut *tx)
                 .await?;
-                if self.get_plan_exists(&id).await? {
+                if plan_exists(&mut tx, &id).await? {
                     Err(StoreError::Invalid(format!(
                         "a plan cannot be COMPLETED while {unresolved} of its tasks are unresolved \
                          (BLOCKED, IN_PROGRESS, PENDING or QUEUED)"
@@ -428,16 +559,6 @@ impl Store {
                 }
             }
         }
-    }
-
-    async fn get_plan_exists(&self, id: &str) -> Result<bool, StoreError> {
-        Ok(sqlx::query_scalar!(
-            r#"SELECT count(*) AS "n!: i64" FROM plans WHERE id = ?1"#,
-            id
-        )
-        .fetch_one(&self.pool)
-        .await?
-            > 0)
     }
 
     /// Delete a plan; its tasks, runs, sessions, output and messages go with it.

@@ -37,7 +37,7 @@ use ot_store::domain::{
     CheckoutKind, NewCheckout, Patch, Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId,
     RunStatus, SessionId, Task, TaskId, TaskPatch, WorkStatus, parse_commit_footers,
 };
-use ot_store::{Store, StoreError};
+use ot_store::{Refusal, Store, StoreError};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -269,6 +269,31 @@ fn squash_message(plan: &Plan, commits: &[worktree::Commit]) -> String {
 }
 
 /// The run's branch: the one it was started with, or `ot/<plan slug>-<plan id prefix>`.
+/// Why a run cannot start, in words the run's output and settled reason show the user. The
+/// ambiguous case names every candidate so the user knows what to pick on the plan.
+fn run_target_reason(refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::RunTargetAmbiguous { candidates, .. } => {
+            let names: Vec<&str> = candidates.iter().map(|r| r.name.as_str()).collect();
+            format!(
+                "the plan's project has {} repositories ({}): pick one on the plan",
+                names.len(),
+                names.join(", ")
+            )
+        }
+        Refusal::RunTargetNone {
+            project_id: Some(_),
+            ..
+        } => "the plan names no repository and its project has none: link one to the project or \
+             pick one on the plan"
+            .to_owned(),
+        Refusal::RunTargetNone {
+            project_id: None, ..
+        } => "the plan names no repository and has no project".to_owned(),
+        other => other.to_string(),
+    }
+}
+
 fn branch_name(run: &PlanRun, plan: &Plan) -> String {
     if let Some(branch) = run
         .branch
@@ -446,22 +471,17 @@ impl Inner {
         Ok(())
     }
 
-    /// The repository the plan works in, and its primary checkout's folder.
+    /// The repository the plan works in (the shared run-target rule, ADR-25) and its primary
+    /// checkout's folder. Refused before any worktree is made when the rule finds none or several.
     async fn repository(&self, plan: &Plan) -> Result<(Repository, PathBuf), Stop> {
-        let id: RepositoryId = plan
-            .repository_id
-            .as_deref()
-            .ok_or_else(|| Stop::Fail("the plan names no repository".to_owned()))?
-            .trim()
-            .parse()
-            .map_err(|_| {
-                Stop::Fail("the plan's repository id is not a registered repository".to_owned())
-            })?;
-        let repository = self
-            .store
-            .get_repository(id)
-            .await?
-            .ok_or_else(|| Stop::Fail("the plan's repository is not registered".to_owned()))?;
+        let repository = match self.store.resolve_run_target(plan.id).await {
+            Ok(target) => target.repository,
+            Err(StoreError::Refused(refusal)) => {
+                return Err(Stop::Fail(run_target_reason(&refusal)));
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let id: RepositoryId = repository.id;
         let primary = self
             .store
             .list_checkouts(Some(id))

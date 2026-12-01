@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM project_repositories WHERE project_id = ?1 AND repository_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2f17bdcccec60a9f75c710d4330e100314bbdbb35adf2397a64fc13bdecc29d3"
+}

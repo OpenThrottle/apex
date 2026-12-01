@@ -2,6 +2,63 @@
 
 use std::path::PathBuf;
 
+use ot_api::domain::{PlanId, ProjectId, Repository, RepositoryId};
+
+/// A rule that refused a request that was otherwise well formed (ADR-25). Each is its own variant
+/// so a caller (the API layer) maps it by type, never by reading the message.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    /// A project's plan still runs in the repository, so it cannot be unlinked from the project.
+    #[error(
+        "repository {repository_id} cannot be unlinked from project {project_id}: {plans} of \
+         its plans run in it"
+    )]
+    RepositoryInUse {
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+        plans: u32,
+    },
+    /// A repository with checkouts or work-ledger rows is archived, not deleted.
+    #[error(
+        "repository {repository_id} has history ({checkouts} checkouts, {artifacts} ledger \
+         rows) and cannot be deleted; archive it instead"
+    )]
+    RepositoryHasHistory {
+        repository_id: RepositoryId,
+        checkouts: u32,
+        artifacts: u32,
+    },
+    /// A plan's repository must be one of its project's repositories.
+    #[error("repository {repository_id} is not one of project {project_id}'s repositories")]
+    RepositoryNotInProject {
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+    },
+    /// An avatar must be PNG, JPEG or WebP.
+    #[error("unsupported avatar type {0:?}: use image/png, image/jpeg or image/webp")]
+    AvatarType(String),
+    #[error("an avatar cannot be empty")]
+    AvatarEmpty,
+    #[error("an avatar is {len} bytes; the most allowed is {max}")]
+    AvatarTooLarge { len: usize, max: usize },
+    /// The plan names no repository and its project has several active ones.
+    #[error(
+        "plan {plan_id} could run in {} repositories: pick one on the plan",
+        candidates.len()
+    )]
+    RunTargetAmbiguous {
+        plan_id: PlanId,
+        project_id: ProjectId,
+        candidates: Vec<Repository>,
+    },
+    /// The plan has no repository, and neither does its project (or it has no project).
+    #[error("plan {plan_id} has no repository to run in")]
+    RunTargetNone {
+        plan_id: PlanId,
+        project_id: Option<ProjectId>,
+    },
+}
+
 /// What a store call can fail with.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -10,6 +67,9 @@ pub enum StoreError {
     /// The request is well formed but not allowed in the current state: a rule refused it.
     #[error("{0}")]
     Invalid(String),
+    /// A rule refused it; see [`Refusal`].
+    #[error("{0}")]
+    Refused(#[from] Refusal),
     #[error("could not create {0}: {1}")]
     Io(PathBuf, #[source] std::io::Error),
     #[error("database: {0}")]

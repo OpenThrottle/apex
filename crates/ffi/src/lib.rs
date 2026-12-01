@@ -20,13 +20,17 @@ use ot_app_core::markdown::{
 };
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
-    AccessChoiceView, AppView, ChatListView, ChatPhase, ChatRowView, ChatSectionKind,
-    ChatSectionView, ChatView, ChoiceView, ComposerView, ConnectionStatus, ConnectionView,
-    Credentials, DeviceRowView, FilterChipView, Intent, PairView, PairingView, PhoneAccessView,
-    PlanDetailView, PlanFilter, PlanRowView, PlansView, QueuedTurnView, RunRowView, RunView,
-    ScreenView, SearchGroupView, SearchHitView, SearchView, SettingsView, SourceKind, Tab,
-    TargetChoiceView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale, Tone,
-    ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageView,
+    AccessChoiceView, AppView, AvatarImage, AvatarRef, AvatarState, ChatListView, ChatPhase,
+    ChatRowView, ChatSectionKind, ChatSectionView, ChatView, CheckoutRowView, ChoiceView,
+    ComposerView, ConnectionStatus, ConnectionView, Credentials, DeviceRowView, FilterChipView,
+    Intent, PairView, PairingView, PhoneAccessView, PlanDetailView, PlanFilter,
+    PlanProjectEditView, PlanRowView, PlansView, ProjectBadge, ProjectChoiceView,
+    ProjectDetailView, ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
+    ProjectsView, QueuedTurnView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
+    RepositoryRowView, RunRowView, RunView, ScreenView, SearchGroupView, SearchHitView, SearchView,
+    SettingsView, SourceKind, SwatchView, Tab, TargetChoiceView, TaskDetailRowView, TaskDetailView,
+    TaskRowView, TextScale, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView,
+    UsageView,
 };
 
 uniffi::setup_scaffolding!();
@@ -159,9 +163,11 @@ pub fn markdown_is_safe_link(url: String) -> bool {
 #[uniffi::remote(Enum)]
 pub enum Tab {
     Plans,
+    Chats,
+    Projects,
+    Repositories,
     Search,
     Settings,
-    Chats,
 }
 
 /// How much a chat's agent may do without asking (ADR-24).
@@ -217,6 +223,65 @@ pub enum Intent {
     SetPlanFilter {
         filter: PlanFilter,
     },
+    SetPlanProjectFilter {
+        project_id: Option<String>,
+    },
+    OpenProject {
+        project_id: String,
+    },
+    OpenProjectEditor {
+        project_id: Option<String>,
+        seed: u64,
+    },
+    OpenRepository {
+        repository_id: String,
+    },
+    SetShowArchivedRepositories {
+        show: bool,
+    },
+    RenameRepository {
+        name: String,
+    },
+    ArchiveRepository,
+    UnarchiveRepository,
+    DeleteRepository,
+    LinkRepository {
+        repository_id: String,
+    },
+    UnlinkRepository {
+        repository_id: String,
+    },
+    DeleteProject,
+    SetProjectName {
+        name: String,
+    },
+    SetProjectDescription {
+        description: String,
+    },
+    SetProjectAbbreviation {
+        abbreviation: String,
+    },
+    SetProjectColor {
+        hex: String,
+    },
+    ShuffleProjectColor {
+        seed: u64,
+    },
+    SetProjectAvatar {
+        mime: String,
+        bytes: Vec<u8>,
+    },
+    RemoveProjectAvatar,
+    SaveProject,
+    ChangePlanProject,
+    PickPlanProject {
+        project_id: Option<String>,
+    },
+    PickPlanRepository {
+        repository_id: Option<String>,
+    },
+    SavePlanProject,
+    CancelPlanProject,
     LoadMorePlans,
     StartRun,
     CancelRun,
@@ -526,6 +591,34 @@ pub struct PlanRowView {
     pub is_active: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    pub project: Option<ProjectRefView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AvatarRef {
+    pub project_id: String,
+    pub version: u32,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectBadge {
+    pub abbreviation: String,
+    pub color_hex: String,
+    pub text_color_hex: String,
+    pub avatar: Option<AvatarRef>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectRefView {
+    pub id: String,
+    pub name: String,
+    pub badge: ProjectBadge,
+}
+
+#[uniffi::remote(Record)]
+pub struct AvatarImage {
+    pub mime: String,
+    pub bytes: Vec<u8>,
 }
 
 #[uniffi::remote(Record)]
@@ -541,6 +634,8 @@ pub struct PlansView {
     pub rows: Vec<PlanRowView>,
     pub filters: Vec<FilterChipView>,
     pub filter: PlanFilter,
+    pub projects: Vec<ProjectRefView>,
+    pub project_filter: Option<ProjectRefView>,
     pub total: u32,
     pub loading: bool,
     pub has_more: bool,
@@ -594,6 +689,11 @@ pub struct PlanDetailView {
     pub category: String,
     pub assignee: Option<String>,
     pub repository: Option<String>,
+    pub repository_id: Option<String>,
+    pub project: Option<ProjectRefView>,
+    pub can_change_project: bool,
+    pub change_project_disabled_reason: Option<String>,
+    pub project_edit: Option<PlanProjectEditView>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub subtitle: String,
@@ -605,6 +705,185 @@ pub struct PlanDetailView {
     pub start_disabled_reason: Option<String>,
     pub can_cancel_run: bool,
     pub cancel_disabled_reason: Option<String>,
+    pub loading: bool,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectChoiceView {
+    pub project: ProjectRefView,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryChoiceView {
+    pub id: String,
+    pub name: String,
+    pub remote_url: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PlanProjectEditView {
+    pub projects: Vec<ProjectChoiceView>,
+    pub no_project_selected: bool,
+    pub repositories: Vec<RepositoryChoiceView>,
+    pub selected_repository_id: Option<String>,
+    pub repository_hint: Option<String>,
+    pub can_save: bool,
+    pub save_disabled_reason: Option<String>,
+    pub saving: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectRowView {
+    pub id: String,
+    pub name: String,
+    pub badge: ProjectBadge,
+    pub description: Option<String>,
+    pub repositories_label: String,
+    pub plans_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectsView {
+    pub rows: Vec<ProjectRowView>,
+    pub can_create: bool,
+    pub create_disabled_reason: Option<String>,
+    pub empty_message: Option<String>,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectRepositoryRowView {
+    pub id: String,
+    pub name: String,
+    pub remote_url: Option<String>,
+    pub archived: bool,
+    pub can_unlink: bool,
+    pub unlink_disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectDetailView {
+    pub project_id: String,
+    pub name: String,
+    pub badge: ProjectBadge,
+    pub description: Option<String>,
+    pub repositories: Vec<ProjectRepositoryRowView>,
+    pub linkable_repositories: Vec<RepositoryChoiceView>,
+    pub can_link: bool,
+    pub link_disabled_reason: Option<String>,
+    pub plans: Vec<PlanRowView>,
+    pub plans_label: String,
+    pub can_edit: bool,
+    pub edit_disabled_reason: Option<String>,
+    pub can_delete: bool,
+    pub delete_disabled_reason: Option<String>,
+    pub working: bool,
+    pub loading: bool,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AvatarState {
+    None,
+    Current,
+    Pending,
+    Removed,
+}
+
+#[uniffi::remote(Record)]
+pub struct SwatchView {
+    pub color_hex: String,
+    pub text_color_hex: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProjectEditorView {
+    pub project_id: Option<String>,
+    pub is_new: bool,
+    pub name: String,
+    pub description: String,
+    pub abbreviation: String,
+    pub abbreviation_placeholder: String,
+    pub color_hex: String,
+    pub swatches: Vec<SwatchView>,
+    pub custom_color: bool,
+    pub badge: ProjectBadge,
+    pub avatar: AvatarState,
+    pub can_set_avatar: bool,
+    pub can_remove_avatar: bool,
+    pub name_error: Option<String>,
+    pub abbreviation_error: Option<String>,
+    pub color_error: Option<String>,
+    pub avatar_error: Option<String>,
+    pub can_save: bool,
+    pub save_disabled_reason: Option<String>,
+    pub saving: bool,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryRowView {
+    pub id: String,
+    pub name: String,
+    pub remote_url: Option<String>,
+    pub default_branch: Option<String>,
+    pub archived: bool,
+    pub projects: Vec<ProjectBadge>,
+    pub projects_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoriesView {
+    pub rows: Vec<RepositoryRowView>,
+    pub show_archived: bool,
+    pub archived_count: u32,
+    pub empty_message: Option<String>,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct CheckoutRowView {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub kind_label: String,
+    pub branch: Option<String>,
+    pub busy: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepositoryDetailView {
+    pub repository_id: String,
+    pub name: String,
+    pub remote_url: Option<String>,
+    pub default_branch: Option<String>,
+    pub archived: bool,
+    pub checkouts: Vec<CheckoutRowView>,
+    pub busy: bool,
+    pub busy_label: Option<String>,
+    pub projects: Vec<ProjectRefView>,
+    pub can_rename: bool,
+    pub rename_disabled_reason: Option<String>,
+    pub can_archive: bool,
+    pub archive_disabled_reason: Option<String>,
+    pub can_unarchive: bool,
+    pub unarchive_disabled_reason: Option<String>,
+    pub can_delete: bool,
+    pub delete_disabled_reason: Option<String>,
+    pub working: bool,
     pub loading: bool,
     pub stale: bool,
     pub banner: Option<String>,
@@ -804,6 +1083,21 @@ pub enum ScreenView {
     Run {
         view: RunView,
     },
+    Projects {
+        view: ProjectsView,
+    },
+    ProjectDetail {
+        view: ProjectDetailView,
+    },
+    ProjectEditor {
+        view: ProjectEditorView,
+    },
+    Repositories {
+        view: RepositoriesView,
+    },
+    RepositoryDetail {
+        view: RepositoryDetailView,
+    },
     Search {
         view: SearchView,
     },
@@ -953,6 +1247,13 @@ impl AppHandle {
     /// Send what the user did. Ids are the strings the views carry.
     pub fn send(&self, intent: Intent) {
         self.controller.intent(intent);
+    }
+
+    /// The cached image of a badge's avatar (`AvatarRef.projectId`, `.version`), or nil while it
+    /// has not arrived: draw the abbreviation on the color until then. Cheap: call it as the badge
+    /// is drawn. The cache lives beside the offline cache, so an iPhone shows it offline.
+    pub fn avatar(&self, project_id: String, version: u32) -> Option<AvatarImage> {
+        self.controller.avatar(&project_id, version)
     }
 }
 

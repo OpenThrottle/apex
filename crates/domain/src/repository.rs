@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CheckoutId, RepositoryId, StatusParseError, UnixMillis};
+use crate::{CheckoutId, Patch, RepositoryId, StatusParseError, UnixMillis};
 
 /// A repository: one project's identity, however many folders it is checked out in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +19,19 @@ pub struct Repository {
     pub default_branch: Option<String>,
     pub created_at: UnixMillis,
     pub updated_at: UnixMillis,
+    /// When it was archived (hidden from pickers and lists, history kept; ADR-25); none if active.
+    pub archived_at: Option<UnixMillis>,
+}
+
+/// A partial update of a repository: a `None` or [`Patch::Keep`] field is left alone, and
+/// [`Patch::Clear`] on the default branch forgets it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryPatch {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    pub default_branch: Patch<String>,
 }
 
 /// What a caller supplies to register a repository.

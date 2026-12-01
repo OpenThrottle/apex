@@ -55,7 +55,7 @@ async fn repositories_and_checkouts_register_resolve_and_list() -> anyhow::Resul
     assert_eq!(again.id, repo.id);
     assert_eq!(client.repository_get(repo.id).await?, Some(again.clone()));
     assert_eq!(
-        client.repository_list().await?,
+        client.repository_list(None).await?,
         std::slice::from_ref(&again)
     );
     assert_eq!(client.repository_get(RepositoryId::new_v7()).await?, None);

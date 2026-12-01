@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE projects SET avatar_version = avatar_version + 1, updated_at = ?2\n               WHERE id = ?1 RETURNING avatar_version AS \"avatar_version!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "avatar_version!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "projects",
+            "name": "avatar_version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4a6683371f9bc1ffc7ce9a623930b8d8d99f10e36bade649aefa72729058b801"
+}

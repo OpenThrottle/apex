@@ -2,19 +2,25 @@
 
 use std::time::Instant;
 
-use ot_client::domain::PlanId;
+use ot_client::ProjectSummary;
+use ot_client::domain::{Patch, PlanId, PlanPatch, ProjectPatch, Repository};
 use tokio::sync::mpsc::UnboundedSender;
 
 use ot_client::domain::TurnEdit;
 
 use crate::app::{ConnectionEvent, Event};
+use crate::avatars::{self, AvatarCache, AvatarImage};
+use crate::catalog;
 use crate::chat_list;
-use crate::client::{AppClient, ClientFailure, FailureKind, OUTPUT_PAGE};
+use crate::client::{AppClient, ClientFailure, FailureKind, Fallible, OUTPUT_PAGE};
 use crate::composer;
 use crate::conversation;
 use crate::detail;
 use crate::effect::Effect;
 use crate::plans;
+use crate::project_editor::{self, AvatarChange, ProjectSave};
+use crate::projects::{self, ProjectWrite};
+use crate::repositories::{self, RepositoryWrite};
 use crate::run_screen::{self, TaskSnapshot};
 use crate::search;
 use crate::settings;
@@ -41,15 +47,24 @@ impl Out {
 
 /// Perform one effect that needs a client. `Persist`, `Reconnect`, `Debounce` and `Subscribe` are
 /// the driver's own.
-pub(crate) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out) {
+pub(crate) async fn perform<C: AppClient>(
+    client: &C,
+    effect: Effect,
+    out: &Out,
+    avatars: &AvatarCache,
+) {
     match effect {
         Effect::LoadPlans {
             filter,
+            project_id,
             after,
             generation,
         } => {
             let more = after.is_some();
-            let event = match client.plan_page(after, None, filter.statuses()).await {
+            let event = match client
+                .plan_page(after, None, filter.statuses(), project_id)
+                .await
+            {
                 Ok(page) => plans::Event::Loaded {
                     generation,
                     more,
@@ -363,7 +378,7 @@ pub(crate) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
         Effect::LoadChatSetup => {
             let loaded = async {
                 let capabilities = client.chat_capabilities().await?;
-                let checkouts = client.checkout_list().await?;
+                let checkouts = client.checkout_list(None).await?;
                 Ok::<_, ClientFailure>((capabilities, checkouts))
             }
             .await;
@@ -394,6 +409,175 @@ pub(crate) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             }
             out.send(Event::ChatSendFinished { token, result });
         }
+        Effect::LoadCatalog => {
+            let loaded = async {
+                let projects = client.project_list().await?;
+                let repositories = client.repository_list(true).await?;
+                Ok::<_, ClientFailure>((projects, repositories))
+            }
+            .await;
+            let event = match loaded {
+                Ok((projects, repositories)) => {
+                    // Images of deleted projects, and old versions, are not kept.
+                    let current: Vec<_> = projects
+                        .iter()
+                        .filter_map(|p| p.project.avatar_version.map(|v| (p.project.id, v)))
+                        .collect();
+                    avatars.retain(&current);
+                    catalog::Event::Loaded {
+                        projects,
+                        repositories,
+                    }
+                }
+                Err(failure) => {
+                    out.failed(&failure);
+                    catalog::Event::LoadFailed { failure }
+                }
+            };
+            out.send(Event::Catalog(event));
+        }
+        Effect::LoadCheckouts { repository_id } => {
+            let event = match client.checkout_list(Some(repository_id)).await {
+                Ok(checkouts) => repositories::Event::CheckoutsLoaded {
+                    repository_id,
+                    checkouts,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    repositories::Event::LoadFailed {
+                        repository_id,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Repository(event));
+        }
+        Effect::WriteRepository {
+            repository_id,
+            write,
+        } => {
+            let outcome: Fallible<Option<Repository>> = match write {
+                RepositoryWrite::Rename(name) => client
+                    .repository_update(repository_id, RepositoryWrite::patch(&name))
+                    .await
+                    .map(Some),
+                RepositoryWrite::Archive => {
+                    client.repository_archive(repository_id).await.map(Some)
+                }
+                RepositoryWrite::Unarchive => {
+                    client.repository_unarchive(repository_id).await.map(Some)
+                }
+                RepositoryWrite::Delete => {
+                    client.repository_delete(repository_id).await.map(|()| None)
+                }
+            };
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::RepositoryWritten {
+                repository_id,
+                outcome,
+            });
+        }
+        Effect::LoadProjectPlans { project_id } => {
+            let event = match client.plan_page(None, None, None, Some(project_id)).await {
+                Ok(page) => projects::Event::PlansLoaded {
+                    project_id,
+                    items: page.page.items,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    projects::Event::LoadFailed {
+                        project_id,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::ProjectDetail(event));
+        }
+        Effect::WriteProject { project_id, write } => {
+            let outcome: Fallible<Option<ProjectSummary>> = match write {
+                ProjectWrite::Link(repository_id) => client
+                    .project_link_repository(project_id, repository_id)
+                    .await
+                    .map(Some),
+                ProjectWrite::Unlink(repository_id) => client
+                    .project_unlink_repository(project_id, repository_id)
+                    .await
+                    .map(Some),
+                ProjectWrite::Delete => client.project_delete(project_id).await.map(|()| None),
+            };
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::ProjectWritten {
+                project_id,
+                outcome,
+            });
+        }
+        Effect::SaveProject { save, avatar } => {
+            let event = match save_project(client, save, avatar).await {
+                Ok((summary, avatar_failure)) => {
+                    if let Some(failure) = &avatar_failure {
+                        out.failed(failure);
+                    }
+                    project_editor::Event::Saved {
+                        summary,
+                        avatar_failure,
+                    }
+                }
+                Err(failure) => {
+                    out.failed(&failure);
+                    project_editor::Event::SaveFailed { failure }
+                }
+            };
+            out.send(Event::Editor(event));
+        }
+        Effect::UpdatePlanProject {
+            plan_id,
+            project_id,
+            repository_id,
+        } => {
+            let patch = PlanPatch {
+                project_id: project_id.map_or(Patch::Clear, Patch::Set),
+                repository_id: repository_id.map_or(Patch::Clear, |id| Patch::Set(id.to_string())),
+                ..PlanPatch::default()
+            };
+            let event = match client.plan_update(plan_id, patch).await {
+                Ok(plan) => detail::Event::PlanUpdated { plan },
+                Err(failure) => {
+                    out.failed(&failure);
+                    detail::Event::PlanUpdateFailed { failure }
+                }
+            };
+            out.send(Event::Detail(event));
+        }
+        Effect::LoadAvatar {
+            project_id,
+            version,
+        } => match client.project_avatar(project_id).await {
+            Ok(Some(avatar)) => {
+                let fetched = avatar.version;
+                avatars.put(
+                    project_id,
+                    fetched,
+                    AvatarImage {
+                        mime: avatar.mime.as_str().to_owned(),
+                        bytes: avatar.data.0,
+                    },
+                );
+                out.send(Event::Avatar(avatars::Event::Loaded((project_id, fetched))));
+                if fetched != version {
+                    // The avatar moved on while this was asked for: the catalog will ask again.
+                    out.send(Event::Avatar(avatars::Event::Failed((project_id, version))));
+                }
+            }
+            Ok(None) => out.send(Event::Avatar(avatars::Event::Failed((project_id, version)))),
+            Err(failure) => {
+                out.failed(&failure);
+                out.send(Event::Avatar(avatars::Event::Failed((project_id, version))));
+            }
+        },
         // The driver's own: streams and files.
         Effect::Persist
         | Effect::ReloadPlans
@@ -446,4 +630,55 @@ async fn load_plan<C: AppClient>(client: &C, plan_id: PlanId) -> Result<Loaded, 
     let tasks = client.task_list_by_plan(plan_id).await?;
     let runs = client.run_list(plan_id).await?;
     Ok((plan, tasks, runs))
+}
+
+/// Create or update the project, then set or clear its avatar. A refused avatar is not a failed
+/// save: the project is saved, and the avatar's failure comes back beside it.
+async fn save_project<C: AppClient>(
+    client: &C,
+    save: ProjectSave,
+    avatar: AvatarChange,
+) -> Result<(ProjectSummary, Option<ClientFailure>), ClientFailure> {
+    let (id, mut summary) = match save {
+        ProjectSave::Create(new) => {
+            let summary = client.project_create(new).await?;
+            (summary.project.id, Some(summary))
+        }
+        ProjectSave::Update { id, patch } => match patch {
+            Some(patch) if patch != ProjectPatch::default() => {
+                (id, Some(client.project_update(id, patch).await?))
+            }
+            _ => (id, None),
+        },
+    };
+    let mut avatar_failure = None;
+    match avatar {
+        AvatarChange::Keep => {}
+        AvatarChange::Set { mime, bytes } => match client.project_set_avatar(id, mime, bytes).await
+        {
+            Ok(updated) => summary = Some(updated),
+            Err(failure) => avatar_failure = Some(failure),
+        },
+        AvatarChange::Remove => match client.project_clear_avatar(id).await {
+            Ok(()) => {
+                if let Some(summary) = &mut summary {
+                    summary.project.avatar_version = None;
+                }
+            }
+            Err(failure) => avatar_failure = Some(failure),
+        },
+    }
+    let summary = match summary {
+        Some(summary) => summary,
+        // Only the avatar changed: read the project back.
+        None => client
+            .project_list()
+            .await?
+            .into_iter()
+            .find(|p| p.project.id == id)
+            .ok_or_else(|| {
+                ClientFailure::new(FailureKind::NotFound, "That project no longer exists")
+            })?,
+    };
+    Ok((summary, avatar_failure))
 }

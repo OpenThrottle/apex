@@ -141,6 +141,7 @@ mod tests {
             run_config: None,
             job_run_hooks: None,
             repository_id: None,
+            project_id: None,
         }
     }
 

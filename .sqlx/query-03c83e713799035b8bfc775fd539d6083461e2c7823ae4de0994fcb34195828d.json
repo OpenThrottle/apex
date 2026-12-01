@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT pr.project_id AS \"project_id!\", pr.repository_id AS \"repository_id!\"\n               FROM project_repositories pr JOIN repositories r ON r.id = pr.repository_id\n               ORDER BY r.name COLLATE NOCASE, r.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "project_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_repositories",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_repositories",
+            "name": "repository_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "03c83e713799035b8bfc775fd539d6083461e2c7823ae4de0994fcb34195828d"
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT status AS \"status!\", count(*) AS \"n!: i64\" FROM plans\n               GROUP BY status ORDER BY status",
+  "query": "SELECT status AS \"status!\", count(*) AS \"n!: i64\" FROM plans\n               WHERE (?1 IS NULL OR project_id = ?1)\n               GROUP BY status ORDER BY status",
   "describe": {
     "columns": [
       {
@@ -22,12 +22,12 @@
       }
     ],
     "parameters": {
-      "Right": 0
+      "Right": 1
     },
     "nullable": [
       false,
       false
     ]
   },
-  "hash": "bf0592a558cae1561621b59f78b3ba4fafef5995620d91db8d5dd062b83f90c5"
+  "hash": "fc9256305e9a29b8f3c02437853b7b221ee0d5afef219e27d308d20099e38272"
 }

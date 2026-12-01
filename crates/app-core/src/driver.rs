@@ -17,6 +17,7 @@ use tokio::task::AbortHandle;
 pub use crate::memory::Demo;
 
 use crate::app::{App, AppConfig, AppView, ConnectionEvent, Event, Intent};
+use crate::avatars::{self, AvatarCache, AvatarImage};
 use crate::cache;
 use crate::chat_list;
 use crate::chat_prefs;
@@ -108,6 +109,7 @@ impl Drop for Alive {
 #[derive(Clone, Debug)]
 pub struct Controller {
     events: mpsc::UnboundedSender<Event>,
+    avatars: Arc<AvatarCache>,
     _alive: Arc<Alive>,
 }
 
@@ -115,6 +117,14 @@ impl Controller {
     /// Send a user intent to the app.
     pub fn intent(&self, intent: Intent) {
         self.send(Event::Intent(intent));
+    }
+
+    /// The cached image of a project's avatar (a badge's [`AvatarRef`](crate::AvatarRef)), or
+    /// `None` while it has not arrived: draw the abbreviation until then. Cheap; call it as the
+    /// badge is drawn.
+    #[must_use]
+    pub fn avatar(&self, project_id: &str, version: u32) -> Option<AvatarImage> {
+        self.avatars.get(project_id.parse().ok()?, version)
     }
 
     /// Send any event to the app.
@@ -181,8 +191,12 @@ pub fn spawn_with<K: Connector>(
 ) -> Controller {
     let (tx, rx) = mpsc::unbounded_channel();
     let stop = Arc::new(Notify::new());
+    let avatars = Arc::new(AvatarCache::new(
+        options.cache_dir.as_ref().map(|dir| dir.join("avatars")),
+    ));
     let controller = Controller {
         events: tx.clone(),
+        avatars: Arc::clone(&avatars),
         _alive: Arc::new(Alive(Arc::clone(&stop))),
     };
     tokio::spawn(run(
@@ -194,6 +208,7 @@ pub fn spawn_with<K: Connector>(
         rx,
         stop,
         open_run,
+        avatars,
     ));
     controller
 }
@@ -207,6 +222,7 @@ struct Shared<K: Connector> {
     connector: Arc<K>,
     options: Options,
     out: Out,
+    avatars: Arc<AvatarCache>,
     client: Mutex<Option<Arc<K::Client>>>,
     subscription: Mutex<Option<AbortHandle>>,
     /// The sidebar's stream and the open conversation's.
@@ -298,16 +314,42 @@ impl<K: Connector> Shared<K> {
                 }
                 let out = self.out.clone();
                 let handle = tokio::spawn(async move {
-                    match client.subscribe_status(since).await {
-                        Err(failure) => out.send(Event::StatusSubscribeFailed(failure)),
-                        Ok(mut changes) => {
-                            out.send(Event::StatusSubscribed);
-                            while let Some(change) = changes.recv().await {
-                                out.send(Event::StatusChanged(change));
-                            }
-                            out.send(Event::StatusStreamEnded);
+                    // Task statuses and project/repository changes share one event log: both
+                    // streams resume from the same cursor, and the app reloads once both are up.
+                    let (mut changes, mut entities) = match async {
+                        let changes = client.subscribe_status(since).await?;
+                        let entities = client.subscribe_entities(since).await?;
+                        Ok((changes, entities))
+                    }
+                    .await
+                    {
+                        Ok(streams) => streams,
+                        Err(failure) => {
+                            out.send(Event::StatusSubscribeFailed(failure));
+                            return;
+                        }
+                    };
+                    out.send(Event::StatusSubscribed);
+                    loop {
+                        tokio::select! {
+                            change = changes.recv() => match change {
+                                Some(change) => out.send(Event::StatusChanged(change)),
+                                None => break,
+                            },
+                            change = entities.recv() => match change {
+                                Some(change) => out.send(Event::EntityChanged(change)),
+                                None => break,
+                            },
                         }
                     }
+                    // One stream closing must not drop what the other already delivered.
+                    while let Ok(change) = changes.try_recv() {
+                        out.send(Event::StatusChanged(change));
+                    }
+                    while let Ok(change) = entities.try_recv() {
+                        out.send(Event::EntityChanged(change));
+                    }
+                    out.send(Event::StatusStreamEnded);
                 });
                 if let Some(old) = lock(&self.subscription).replace(handle.abort_handle()) {
                     old.abort();
@@ -410,7 +452,10 @@ impl<K: Connector> Shared<K> {
             other => {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();
-                tokio::spawn(async move { effects::perform(&*client, other, &out).await });
+                let avatars = Arc::clone(&self.avatars);
+                tokio::spawn(
+                    async move { effects::perform(&*client, other, &out, &avatars).await },
+                );
             }
         }
     }
@@ -426,6 +471,7 @@ async fn run<K: Connector>(
     mut rx: mpsc::UnboundedReceiver<Event>,
     stop: Arc<Notify>,
     open_run: Option<PlanId>,
+    avatars: Arc<AvatarCache>,
 ) {
     let mut config = config;
     let cache_dir = options.cache_dir.clone();
@@ -436,10 +482,13 @@ async fn run<K: Connector>(
         config.chat_prefs = chat_prefs::load(dir).for_new_session();
     }
     let mut app = App::new(config, cached, now_ms());
+    // The avatar images the cache directory already holds: badges show them at once, stale.
+    app.update(Event::Avatar(avatars::Event::Known(avatars.keys())));
     let shared = Arc::new(Shared {
         connector,
         options,
         out: Out(tx),
+        avatars,
         client: Mutex::new(None),
         subscription: Mutex::new(None),
         chat_list_stream: Mutex::new(None),

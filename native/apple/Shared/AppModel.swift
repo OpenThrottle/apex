@@ -54,6 +54,11 @@ final class AppModel: ObservableObject {
         handle?.send(intent: intent)
     }
 
+    /// A project's cached picture, from the app's avatar cache (it shows offline too).
+    func avatar(_ ref: AvatarRef) -> AvatarImage? {
+        handle?.avatar(projectId: ref.projectId, version: ref.version)
+    }
+
     /// A Binding for the selected tab: reads the view, writes an intent.
     var tab: Binding<Tab> {
         Binding(get: { self.view?.tab ?? .plans }, set: { self.send(.openTab(tab: $0)) })
@@ -126,13 +131,15 @@ final class AppModel: ObservableObject {
             )
         }
 
-        /// `OT_APP_START_TAB=plans|chats|search|settings`, for screenshots.
+        /// `OT_APP_START_TAB=plans|chats|projects|repositories|search|settings`, for screenshots.
         static func startTabFromEnvironment() -> Tab? {
             switch ProcessInfo.processInfo.environment["OT_APP_START_TAB"] {
             case "plans": .plans
+            case "chats": .chats
+            case "projects": .projects
+            case "repositories": .repositories
             case "search": .search
             case "settings": .settings
-            case "chats": .chats
             default: nil
             }
         }

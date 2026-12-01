@@ -92,6 +92,10 @@ id_type!(
     CheckoutId
 );
 id_type!(
+    /// A project's id (ADR-25).
+    ProjectId
+);
+id_type!(
     /// A work-ledger artifact's id.
     ArtifactId
 );

@@ -20,22 +20,26 @@ extension Tab {
     var label: String {
         switch self {
         case .plans: "Plans"
+        case .chats: "Chats"
+        case .projects: "Projects"
+        case .repositories: "Repositories"
         case .search: "Search"
         case .settings: "Settings"
-        case .chats: "Chats"
         }
     }
 
     var icon: String {
         switch self {
         case .plans: "list.bullet.rectangle"
+        case .chats: "bubble.left.and.bubble.right"
+        case .projects: "folder"
+        case .repositories: "externaldrive.connected.to.line.below"
         case .search: "magnifyingglass"
         case .settings: "gearshape"
-        case .chats: "bubble.left.and.bubble.right"
         }
     }
 
-    static let all: [Tab] = [.plans, .chats, .search, .settings]
+    static let all: [Tab] = [.plans, .chats, .projects, .repositories, .search, .settings]
 }
 
 #if os(macOS)
@@ -191,6 +195,7 @@ struct ScreenContainer: View {
             }
             .background(Tokens.Colors.surface)
         }
+        .environment(\.otAvatar, AvatarLookup { model.avatar($0) })
     }
 }
 
@@ -222,6 +227,11 @@ struct ScreenContent: View {
         case let .planDetail(view): PlanDetailScreen(view: view, send: send)
         case let .taskDetail(view): TaskDetailScreen(view: view, send: send)
         case let .run(view): RunScreen(view: view, send: send)
+        case let .projects(view): ProjectsScreen(view: view, send: send)
+        case let .projectDetail(view): ProjectDetailScreen(view: view, send: send)
+        case let .projectEditor(view): ProjectEditorScreen(view: view, send: send)
+        case let .repositories(view): RepositoriesScreen(view: view, send: send)
+        case let .repositoryDetail(view): RepositoryDetailScreen(view: view, send: send)
         case let .search(view): SearchScreen(view: view, send: send)
         case let .settings(view): SettingsScreen(view: view, send: send)
         // The compact layout: the list, and a conversation pushed over it. The Mac shows both side

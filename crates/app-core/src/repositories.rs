@@ -1,0 +1,637 @@
+//! Repositories (ADR-25): the list, with archived ones behind a toggle, and a repository's detail
+//! with its checkouts, the projects it is in, rename, archive, unarchive and delete.
+//!
+//! Both read the repositories from the app's [`Catalog`]; the detail adds the checkouts it loads
+//! itself (`checkout.list`), with their busy state.
+
+use ot_client::domain::{Checkout, CheckoutKind, Repository, RepositoryId, RepositoryPatch};
+
+use crate::badge::{ProjectBadge, ProjectRefView, badge_of};
+use crate::catalog::Catalog;
+use crate::client::ClientFailure;
+use crate::common::{OFFLINE_REASON, Tone, count_of};
+use crate::effect::Effect;
+
+/// One write to a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RepositoryWrite {
+    Rename(String),
+    Archive,
+    Unarchive,
+    Delete,
+}
+
+impl RepositoryWrite {
+    /// The `repository.update` patch for a rename.
+    pub(crate) fn patch(name: &str) -> RepositoryPatch {
+        RepositoryPatch {
+            name: Some(name.to_owned()),
+            ..RepositoryPatch::default()
+        }
+    }
+}
+
+/// What can happen to the repositories list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListEvent {
+    SetShowArchived(bool),
+}
+
+/// One repository row, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepositoryRowView {
+    pub id: String,
+    pub name: String,
+    pub remote_url: Option<String>,
+    pub default_branch: Option<String>,
+    pub archived: bool,
+    /// The badges of the projects it is in.
+    pub projects: Vec<ProjectBadge>,
+    /// e.g. "2 projects"; empty when it is in none.
+    pub projects_label: String,
+}
+
+/// The repositories list, ready to draw. Open one with `Intent::OpenRepository`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepositoriesView {
+    /// By name; archived ones only while `show_archived`.
+    pub rows: Vec<RepositoryRowView>,
+    pub show_archived: bool,
+    /// How many archived repositories the toggle would show.
+    pub archived_count: u32,
+    pub empty_message: Option<String>,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+/// The list's own state: just the toggle.
+#[derive(Debug, Default)]
+pub struct RepositoriesScreen {
+    show_archived: bool,
+}
+
+impl RepositoriesScreen {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn update(&mut self, event: ListEvent) -> Vec<Effect> {
+        match event {
+            ListEvent::SetShowArchived(show) => self.show_archived = show,
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn view(&self, catalog: &Catalog) -> RepositoriesView {
+        let archived_count = catalog
+            .repositories()
+            .iter()
+            .filter(|r| r.archived_at.is_some())
+            .count();
+        let rows: Vec<RepositoryRowView> = catalog
+            .repositories()
+            .iter()
+            .filter(|r| self.show_archived || r.archived_at.is_none())
+            .map(|r| {
+                let projects: Vec<ProjectBadge> = catalog
+                    .projects_of(r.id)
+                    .into_iter()
+                    .map(badge_of)
+                    .collect();
+                RepositoryRowView {
+                    id: r.id.to_string(),
+                    name: r.name.clone(),
+                    remote_url: r.remote_url.clone(),
+                    default_branch: r.default_branch.clone(),
+                    archived: r.archived_at.is_some(),
+                    projects_label: if projects.is_empty() {
+                        String::new()
+                    } else {
+                        count_of(projects.len() as u32, "project", "projects")
+                    },
+                    projects,
+                }
+            })
+            .collect();
+        let empty_message = rows.is_empty().then(|| {
+            if catalog.is_stale() && catalog.repositories().is_empty() {
+                "Loading repositories…".to_owned()
+            } else if archived_count > 0 && !self.show_archived {
+                "Every repository is archived".to_owned()
+            } else {
+                "No repositories yet. Register one with `ot` or an agent.".to_owned()
+            }
+        });
+        RepositoriesView {
+            rows,
+            show_archived: self.show_archived,
+            archived_count: archived_count as u32,
+            empty_message,
+            stale: catalog.is_stale(),
+            banner_tone: if catalog.error().is_some() {
+                Tone::Danger
+            } else {
+                Tone::Neutral
+            },
+            banner: catalog.error().map(str::to_owned),
+        }
+    }
+}
+
+/// What can happen to a repository's detail.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Opened,
+    Refresh,
+    CheckoutsLoaded {
+        repository_id: RepositoryId,
+        checkouts: Vec<Checkout>,
+    },
+    LoadFailed {
+        repository_id: RepositoryId,
+        failure: ClientFailure,
+    },
+    RenameTapped {
+        name: String,
+    },
+    ArchiveTapped,
+    UnarchiveTapped,
+    DeleteTapped,
+    /// A write was refused or failed.
+    WriteFailed {
+        failure: ClientFailure,
+    },
+    /// A write went through (the app has already put the answer in the catalog).
+    Written,
+}
+
+/// One checkout, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckoutRowView {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    /// "Primary" or "Worktree".
+    pub kind_label: String,
+    pub branch: Option<String>,
+    /// A run that has not settled works in it.
+    pub busy: bool,
+}
+
+/// A repository's detail, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepositoryDetailView {
+    pub repository_id: String,
+    pub name: String,
+    pub remote_url: Option<String>,
+    pub default_branch: Option<String>,
+    pub archived: bool,
+    pub checkouts: Vec<CheckoutRowView>,
+    /// A run is working in at least one checkout.
+    pub busy: bool,
+    /// e.g. "A run is working in 1 of 3 checkouts"; `None` when idle.
+    pub busy_label: Option<String>,
+    /// The projects it is linked to.
+    pub projects: Vec<ProjectRefView>,
+    pub can_rename: bool,
+    pub rename_disabled_reason: Option<String>,
+    pub can_archive: bool,
+    pub archive_disabled_reason: Option<String>,
+    pub can_unarchive: bool,
+    pub unarchive_disabled_reason: Option<String>,
+    /// Only a repository with no history can be deleted.
+    pub can_delete: bool,
+    pub delete_disabled_reason: Option<String>,
+    /// A write is on its way.
+    pub working: bool,
+    pub loading: bool,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[derive(Debug)]
+pub struct RepositoryDetailScreen {
+    repository_id: RepositoryId,
+    checkouts: Option<Vec<Checkout>>,
+    loading: bool,
+    working: bool,
+    online: bool,
+    error: Option<String>,
+}
+
+impl RepositoryDetailScreen {
+    #[must_use]
+    pub const fn new(repository_id: RepositoryId) -> Self {
+        Self {
+            repository_id,
+            checkouts: None,
+            loading: false,
+            working: false,
+            online: false,
+            error: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn repository_id(&self) -> RepositoryId {
+        self.repository_id
+    }
+
+    pub(crate) fn set_online(&mut self, online: bool) {
+        self.online = online;
+        if !online {
+            self.loading = false;
+            self.working = false;
+        }
+    }
+
+    fn load(&mut self) -> Vec<Effect> {
+        if !self.online {
+            return Vec::new();
+        }
+        self.loading = true;
+        vec![Effect::LoadCheckouts {
+            repository_id: self.repository_id,
+        }]
+    }
+
+    fn write(&mut self, repository: Option<&Repository>, write: RepositoryWrite) -> Vec<Effect> {
+        let blocked = match &write {
+            RepositoryWrite::Rename(name) => self.rename_block(repository, Some(name)),
+            RepositoryWrite::Archive => self.archive_block(repository),
+            RepositoryWrite::Unarchive => self.unarchive_block(repository),
+            RepositoryWrite::Delete => self.delete_block(repository),
+        };
+        if blocked.is_some() {
+            return Vec::new();
+        }
+        let write = match write {
+            RepositoryWrite::Rename(name) => RepositoryWrite::Rename(name.trim().to_owned()),
+            other => other,
+        };
+        self.working = true;
+        self.error = None;
+        vec![Effect::WriteRepository {
+            repository_id: self.repository_id,
+            write,
+        }]
+    }
+
+    /// `repository` is this screen's entry in the catalog.
+    pub(crate) fn update(&mut self, event: Event, repository: Option<&Repository>) -> Vec<Effect> {
+        match event {
+            Event::Opened | Event::Refresh => self.load(),
+            Event::CheckoutsLoaded {
+                repository_id,
+                checkouts,
+            } if repository_id == self.repository_id => {
+                self.loading = false;
+                self.error = None;
+                self.checkouts = Some(checkouts);
+                Vec::new()
+            }
+            Event::LoadFailed {
+                repository_id,
+                failure,
+            } if repository_id == self.repository_id => {
+                self.loading = false;
+                self.error = failure.display();
+                Vec::new()
+            }
+            Event::RenameTapped { name } => self.write(repository, RepositoryWrite::Rename(name)),
+            Event::ArchiveTapped => self.write(repository, RepositoryWrite::Archive),
+            Event::UnarchiveTapped => self.write(repository, RepositoryWrite::Unarchive),
+            Event::DeleteTapped => self.write(repository, RepositoryWrite::Delete),
+            Event::WriteFailed { failure } => {
+                self.working = false;
+                self.error = failure.display();
+                Vec::new()
+            }
+            Event::Written => {
+                self.working = false;
+                self.error = None;
+                // Archiving or renaming changes what the checkouts' list says too.
+                self.load()
+            }
+            Event::CheckoutsLoaded { .. } | Event::LoadFailed { .. } => Vec::new(),
+        }
+    }
+
+    fn write_block(&self, repository: Option<&Repository>) -> Option<String> {
+        if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if repository.is_none() {
+            Some("The repository has not loaded".to_owned())
+        } else if self.working {
+            Some("Saving…".to_owned())
+        } else {
+            None
+        }
+    }
+
+    /// `name` is the new name; `None` asks only whether renaming is possible at all.
+    fn rename_block(&self, repository: Option<&Repository>, name: Option<&str>) -> Option<String> {
+        self.write_block(repository).or_else(|| {
+            let name = name?.trim();
+            if name.is_empty() {
+                Some("A repository needs a name".to_owned())
+            } else if repository.is_some_and(|r| r.name == name) {
+                Some("That is already its name".to_owned())
+            } else {
+                None
+            }
+        })
+    }
+
+    fn archive_block(&self, repository: Option<&Repository>) -> Option<String> {
+        self.write_block(repository).or_else(|| {
+            repository
+                .is_some_and(|r| r.archived_at.is_some())
+                .then(|| "Already archived".to_owned())
+        })
+    }
+
+    fn unarchive_block(&self, repository: Option<&Repository>) -> Option<String> {
+        self.write_block(repository).or_else(|| {
+            repository
+                .is_some_and(|r| r.archived_at.is_none())
+                .then(|| "Not archived".to_owned())
+        })
+    }
+
+    fn delete_block(&self, repository: Option<&Repository>) -> Option<String> {
+        self.write_block(repository)
+            .or_else(|| match &self.checkouts {
+                None => Some("Loading its checkouts…".to_owned()),
+                Some(checkouts) if !checkouts.is_empty() => Some(format!(
+                    "It has history ({}). Archive it instead.",
+                    count_of(checkouts.len() as u32, "checkout", "checkouts")
+                )),
+                Some(_) => None,
+            })
+    }
+
+    pub(crate) fn view(&self, catalog: &Catalog) -> RepositoryDetailView {
+        let repository = catalog.repository(self.repository_id);
+        let checkouts: Vec<CheckoutRowView> = self
+            .checkouts
+            .iter()
+            .flatten()
+            .map(|c| CheckoutRowView {
+                id: c.id.to_string(),
+                name: c.display_name.clone(),
+                path: c.path.clone(),
+                kind_label: match c.kind {
+                    CheckoutKind::Primary => "Primary",
+                    CheckoutKind::Worktree => "Worktree",
+                }
+                .to_owned(),
+                branch: c.branch.clone(),
+                busy: c.busy,
+            })
+            .collect();
+        let busy_count = checkouts.iter().filter(|c| c.busy).count();
+        let (rename, archive, unarchive, delete) = (
+            self.rename_block(repository, None),
+            self.archive_block(repository),
+            self.unarchive_block(repository),
+            self.delete_block(repository),
+        );
+        let not_found = repository.is_none() && !catalog.is_stale();
+        RepositoryDetailView {
+            repository_id: self.repository_id.to_string(),
+            name: repository.map_or_else(
+                || {
+                    if not_found {
+                        "Repository".to_owned()
+                    } else {
+                        "Loading…".to_owned()
+                    }
+                },
+                |r| r.name.clone(),
+            ),
+            remote_url: repository.and_then(|r| r.remote_url.clone()),
+            default_branch: repository.and_then(|r| r.default_branch.clone()),
+            archived: repository.is_some_and(|r| r.archived_at.is_some()),
+            busy: busy_count > 0,
+            busy_label: (busy_count > 0).then(|| {
+                format!(
+                    "A run is working in {busy_count} of {}",
+                    count_of(checkouts.len() as u32, "checkout", "checkouts")
+                )
+            }),
+            checkouts,
+            projects: catalog
+                .projects_of(self.repository_id)
+                .into_iter()
+                .map(ProjectRefView::of)
+                .collect(),
+            can_rename: rename.is_none(),
+            rename_disabled_reason: rename,
+            can_archive: archive.is_none(),
+            archive_disabled_reason: archive,
+            can_unarchive: unarchive.is_none(),
+            unarchive_disabled_reason: unarchive,
+            can_delete: delete.is_none(),
+            delete_disabled_reason: delete,
+            working: self.working,
+            loading: self.loading,
+            stale: catalog.is_stale() || !self.online,
+            banner_tone: if self.error.is_some() || not_found {
+                Tone::Danger
+            } else {
+                Tone::Neutral
+            },
+            banner: if not_found {
+                Some("That repository no longer exists".to_owned())
+            } else {
+                self.error.clone()
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_client::domain::{CheckoutId, UnixMillis};
+
+    use super::*;
+
+    fn repo(name: &str) -> Repository {
+        Repository {
+            id: RepositoryId::new_v7(),
+            name: name.to_owned(),
+            remote_url: Some(format!("https://github.com/o/{name}")),
+            default_branch: Some("main".to_owned()),
+            created_at: UnixMillis(1),
+            updated_at: UnixMillis(1),
+            archived_at: None,
+        }
+    }
+
+    fn checkout(repository_id: RepositoryId, busy: bool) -> Checkout {
+        Checkout {
+            id: CheckoutId::new_v7(),
+            repository_id,
+            kind: CheckoutKind::Primary,
+            path: "/code/x".to_owned(),
+            branch: Some("main".to_owned()),
+            display_name: "x".to_owned(),
+            foreign_skill_injection_enabled: false,
+            busy,
+            created_at: UnixMillis(1),
+            updated_at: UnixMillis(1),
+        }
+    }
+
+    fn catalog(repositories: Vec<Repository>) -> Catalog {
+        let mut catalog = Catalog::default();
+        catalog.update(crate::catalog::Event::Loaded {
+            projects: Vec::new(),
+            repositories,
+        });
+        catalog
+    }
+
+    #[test]
+    fn archived_repositories_hide_behind_the_toggle() {
+        let mut archived = repo("old");
+        archived.archived_at = Some(UnixMillis(5));
+        let catalog = catalog(vec![repo("apex"), archived]);
+        let mut screen = RepositoriesScreen::new();
+        let view = screen.view(&catalog);
+        assert_eq!(
+            view.rows
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            ["apex"]
+        );
+        assert_eq!((view.show_archived, view.archived_count), (false, 1));
+        screen.update(ListEvent::SetShowArchived(true));
+        let view = screen.view(&catalog);
+        assert_eq!(view.rows.len(), 2);
+        assert!(view.rows.iter().any(|r| r.name == "old" && r.archived));
+    }
+
+    #[test]
+    fn delete_waits_for_the_checkouts_and_is_refused_while_there_is_history() {
+        let r = repo("apex");
+        let mut screen = RepositoryDetailScreen::new(r.id);
+        screen.set_online(true);
+        let catalog = catalog(vec![r.clone()]);
+        assert_eq!(
+            screen.update(Event::Opened, Some(&r)),
+            [Effect::LoadCheckouts {
+                repository_id: r.id
+            }]
+        );
+        let view = screen.view(&catalog);
+        assert!(!view.can_delete);
+        assert_eq!(
+            view.delete_disabled_reason.as_deref(),
+            Some("Loading its checkouts…")
+        );
+
+        screen.update(
+            Event::CheckoutsLoaded {
+                repository_id: r.id,
+                checkouts: vec![checkout(r.id, true), checkout(r.id, false)],
+            },
+            Some(&r),
+        );
+        let view = screen.view(&catalog);
+        assert!(!view.can_delete && view.can_archive && view.can_rename);
+        assert_eq!(
+            view.delete_disabled_reason.as_deref(),
+            Some("It has history (2 checkouts). Archive it instead.")
+        );
+        assert_eq!(
+            view.busy_label.as_deref(),
+            Some("A run is working in 1 of 2 checkouts")
+        );
+        assert_eq!(screen.update(Event::DeleteTapped, Some(&r)), []);
+
+        screen.update(
+            Event::CheckoutsLoaded {
+                repository_id: r.id,
+                checkouts: Vec::new(),
+            },
+            Some(&r),
+        );
+        assert!(screen.view(&catalog).can_delete);
+        assert_eq!(
+            screen.update(Event::DeleteTapped, Some(&r)),
+            [Effect::WriteRepository {
+                repository_id: r.id,
+                write: RepositoryWrite::Delete
+            }]
+        );
+        assert!(screen.view(&catalog).working);
+    }
+
+    #[test]
+    fn renaming_needs_a_new_non_empty_name_and_archiving_toggles() {
+        let mut r = repo("apex");
+        let mut screen = RepositoryDetailScreen::new(r.id);
+        screen.set_online(true);
+        assert_eq!(
+            screen.update(Event::RenameTapped { name: "  ".into() }, Some(&r)),
+            []
+        );
+        assert_eq!(
+            screen.update(
+                Event::RenameTapped {
+                    name: "apex".into()
+                },
+                Some(&r)
+            ),
+            []
+        );
+        assert_eq!(
+            screen.update(
+                Event::RenameTapped {
+                    name: " rocket ".into()
+                },
+                Some(&r)
+            ),
+            [Effect::WriteRepository {
+                repository_id: r.id,
+                write: RepositoryWrite::Rename("rocket".to_owned())
+            }]
+        );
+        screen.update(
+            Event::WriteFailed {
+                failure: ClientFailure::new(crate::client::FailureKind::Conflict, "nope"),
+            },
+            Some(&r),
+        );
+        assert_eq!(
+            screen.view(&catalog(vec![r.clone()])).banner.as_deref(),
+            Some("nope")
+        );
+
+        assert_eq!(screen.update(Event::UnarchiveTapped, Some(&r)), []);
+        assert_eq!(screen.update(Event::ArchiveTapped, Some(&r)).len(), 1);
+        screen.update(Event::Written, Some(&r));
+        r.archived_at = Some(UnixMillis(9));
+        assert_eq!(screen.update(Event::ArchiveTapped, Some(&r)), []);
+        assert_eq!(screen.update(Event::UnarchiveTapped, Some(&r)).len(), 1);
+    }
+
+    #[test]
+    fn writes_are_disabled_offline() {
+        let r = repo("apex");
+        let screen = RepositoryDetailScreen::new(r.id);
+        let view = screen.view(&catalog(vec![r]));
+        assert!(!view.can_rename && !view.can_archive);
+        assert_eq!(
+            view.archive_disabled_reason.as_deref(),
+            Some(OFFLINE_REASON)
+        );
+        assert!(view.stale);
+    }
+}
