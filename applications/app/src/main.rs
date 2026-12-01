@@ -139,6 +139,8 @@ fn Root() -> Element {
         dioxus::desktop::use_muda_event_handler(move |event| {
             if let Some(step) = menu::zoom_for(event) {
                 ot_ui::zoom(scale, step);
+            } else if menu::is_commander(event) {
+                ot_ui::toggle_commander();
             }
         });
         use_effect(move || menu::sync_items(scale()));

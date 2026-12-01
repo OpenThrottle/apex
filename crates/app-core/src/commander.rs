@@ -1,0 +1,1231 @@
+//! The ⌘K palette (plan e563d222): an overlay over whatever screen is showing, not a tab.
+//!
+//! The screen holds the query, the selection, the id and search lookups (debounced like the
+//! search screen's, tagged with a generation so a late answer to an older query is dropped) and
+//! the recents. The catalogue of commands is built by the app from the current screen's view
+//! (`catalogue`), ranking is `ot-commander`'s, and activating a row hands its target back to the
+//! app, which closes the palette and sends the intents it already has.
+
+use std::time::Duration;
+
+use ot_client::IdMatch;
+use ot_client::domain::{IdQuery, SearchHit, SearchMode, SearchResults, SearchSource};
+use ot_commander::{
+    Command, CommandId, EntityKind, Group, IdHit, Input, Recent, RecentKind, Row, RowTarget,
+    Section, Span, first_selectable, rank,
+};
+
+use crate::app::{Intent, ScreenView, Tab};
+use crate::commander_prefs::{CommanderPrefs, RecentEntity, RecentEntityKind};
+use crate::common::{OFFLINE_REASON, Tone, work_label};
+use crate::effect::Effect;
+use crate::plans::PlanFilter;
+use crate::search::lexical_notice;
+
+/// How long typing must pause before the lookups are sent.
+pub const DEBOUNCE: Duration = Duration::from_millis(120);
+
+/// The most id matches asked for.
+pub const ID_LIMIT: u32 = 8;
+
+/// The most search hits shown.
+pub const SEARCH_LIMIT: usize = 6;
+
+/// Search runs for queries of at least this many characters (trimmed).
+const SEARCH_MIN_CHARS: usize = 2;
+
+// ----- view -----
+
+/// A half-open range of `char` indices into a row's title or id, to highlight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HighlightRange {
+    pub start: u32,
+    pub end: u32,
+}
+
+impl From<Span> for HighlightRange {
+    fn from(span: Span) -> Self {
+        Self {
+            start: span.start,
+            end: span.end,
+        }
+    }
+}
+
+/// What a row is, for its icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommanderRowKind {
+    Command,
+    Plan,
+    Task,
+    Note,
+    /// "Search for "…"": opens the Search tab with the query.
+    SearchFallback,
+}
+
+/// One row of the palette, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommanderRowView {
+    /// Unique within the view; what `Intent::ActivateCommanderRow` and `selected` carry.
+    pub id: String,
+    pub kind: CommanderRowKind,
+    pub title: String,
+    /// A task's plan title, a search hit's snippet.
+    pub subtitle: Option<String>,
+    /// A plan's or task's status label, for id matches.
+    pub status: Option<String>,
+    pub status_tone: Option<Tone>,
+    /// e.g. "⌘N"; only for shortcuts the apps really have.
+    pub shortcut_hint: Option<String>,
+    /// The matched characters of `title`.
+    pub title_highlights: Vec<HighlightRange>,
+    /// The dashed id, for rows found by id.
+    pub id_text: Option<String>,
+    /// The matched characters of `id_text`.
+    pub id_highlight: Option<HighlightRange>,
+    /// A disabled row can be selected (its reason shows) but activating it does nothing.
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+}
+
+/// A titled run of rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommanderGroupView {
+    pub title: String,
+    pub rows: Vec<CommanderRowView>,
+}
+
+/// The open palette, ready to draw (`AppView::commander`; `None` while it is closed).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommanderView {
+    /// The text the query box holds.
+    pub query: String,
+    /// In order. An empty query shows recents, then every command by section; otherwise the
+    /// last group is always the "Search for" row.
+    pub groups: Vec<CommanderGroupView>,
+    /// The selected row's id: Return activates it (`Intent::ActivateCommanderSelection`).
+    pub selected: Option<String>,
+    /// An id lookup is on its way.
+    pub id_lookup_pending: bool,
+    /// A search is on its way.
+    pub search_pending: bool,
+    /// Set when the search hits are keyword-only (the embedding model is not available).
+    pub search_mode_note: Option<String>,
+    /// The daemon is unreachable: commands work, lookups are skipped.
+    pub stale: bool,
+}
+
+// ----- model -----
+
+/// What can happen to the palette.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Opened,
+    Closed,
+    /// The text in the query box changed.
+    QueryChanged(String),
+    /// Move the selection by `delta` rows, wrapping around across groups.
+    MoveSelection(i32),
+    /// The debounce timer for `token` fired.
+    DebounceElapsed {
+        token: u64,
+    },
+    /// Look up again (after reconnecting).
+    Refresh,
+    IdsResolved {
+        generation: u64,
+        matches: Vec<IdMatch>,
+    },
+    IdsFailed {
+        generation: u64,
+    },
+    SearchAnswered {
+        generation: u64,
+        results: SearchResults,
+    },
+    SearchFailed {
+        generation: u64,
+    },
+}
+
+/// A row that was activated (enabled), and the query it was activated from. The palette has
+/// closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Activated {
+    pub row: Row,
+    pub query: String,
+}
+
+#[derive(Debug)]
+pub struct CommanderScreen {
+    open: bool,
+    query: String,
+    /// The selected row's key; reconciled after every change: the top row, until the user picks
+    /// one, which is kept for as long as it is a row.
+    selected: Option<String>,
+    /// The user moved the selection (or picked a disabled row).
+    picked: bool,
+    /// Bumped on every query change, open and close: the debounce token and the lookups'
+    /// generation.
+    token: u64,
+    online: bool,
+    debounce: Duration,
+    ids: Vec<IdMatch>,
+    /// `ids` answered a full id.
+    ids_exact: bool,
+    search: Option<SearchResults>,
+    ids_pending: bool,
+    search_pending: bool,
+    prefs: CommanderPrefs,
+}
+
+impl CommanderScreen {
+    #[must_use]
+    pub fn new(debounce: Duration, prefs: CommanderPrefs) -> Self {
+        Self {
+            open: false,
+            query: String::new(),
+            selected: None,
+            picked: false,
+            token: 0,
+            online: false,
+            debounce,
+            ids: Vec::new(),
+            ids_exact: false,
+            search: None,
+            ids_pending: false,
+            search_pending: false,
+            prefs,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub(crate) fn set_online(&mut self, online: bool) {
+        self.online = online;
+        if !online {
+            self.ids_pending = false;
+            self.search_pending = false;
+        }
+    }
+
+    pub(crate) const fn prefs(&self) -> &CommanderPrefs {
+        &self.prefs
+    }
+
+    fn wants_ids(&self) -> bool {
+        IdQuery::parse(&self.query).is_some()
+    }
+
+    fn wants_search(&self) -> bool {
+        self.query.trim().chars().count() >= SEARCH_MIN_CHARS
+    }
+
+    /// The lookups for the current query, now.
+    fn lookups(&mut self) -> Vec<Effect> {
+        if !self.open || !self.online {
+            return Vec::new();
+        }
+        let query = self.query.trim().to_owned();
+        let mut effects = Vec::new();
+        if self.wants_ids() {
+            self.ids_pending = true;
+            effects.push(Effect::ResolveIds {
+                query: query.clone(),
+                limit: ID_LIMIT,
+                generation: self.token,
+            });
+        }
+        if self.wants_search() {
+            self.search_pending = true;
+            effects.push(Effect::CommanderSearch {
+                query,
+                generation: self.token,
+            });
+        }
+        effects
+    }
+
+    fn reset(&mut self) {
+        self.query.clear();
+        self.selected = None;
+        self.picked = false;
+        self.token += 1;
+        self.ids.clear();
+        self.ids_exact = false;
+        self.search = None;
+        self.ids_pending = false;
+        self.search_pending = false;
+    }
+
+    /// Apply an event against the current catalogue and return the effects it calls for.
+    pub fn update(&mut self, event: Event, commands: &[Command]) -> Vec<Effect> {
+        let effects = match event {
+            Event::Opened => {
+                if !self.open {
+                    self.reset();
+                    self.open = true;
+                }
+                Vec::new()
+            }
+            Event::Closed => {
+                self.open = false;
+                self.reset();
+                Vec::new()
+            }
+            Event::QueryChanged(query) => self.query_changed(query),
+            Event::MoveSelection(delta) => {
+                self.move_selection(delta, commands);
+                Vec::new()
+            }
+            Event::DebounceElapsed { token } if token == self.token => self.lookups(),
+            Event::Refresh => self.lookups(),
+            Event::IdsResolved {
+                generation,
+                matches,
+            } if self.open && generation == self.token => {
+                self.ids_pending = false;
+                self.ids_exact = matches!(IdQuery::parse(&self.query), Some(IdQuery::Full(_)));
+                self.ids = matches;
+                Vec::new()
+            }
+            Event::IdsFailed { generation } if self.open && generation == self.token => {
+                self.ids_pending = false;
+                self.ids.clear();
+                Vec::new()
+            }
+            Event::SearchAnswered {
+                generation,
+                results,
+            } if self.open && generation == self.token => {
+                self.search_pending = false;
+                self.search = Some(results);
+                Vec::new()
+            }
+            Event::SearchFailed { generation } if self.open && generation == self.token => {
+                self.search_pending = false;
+                self.search = None;
+                Vec::new()
+            }
+            Event::DebounceElapsed { .. }
+            | Event::IdsResolved { .. }
+            | Event::IdsFailed { .. }
+            | Event::SearchAnswered { .. }
+            | Event::SearchFailed { .. } => Vec::new(),
+        };
+        if self.open {
+            let groups = self.groups(commands);
+            self.selected = self.effective_selection(&groups);
+        }
+        effects
+    }
+
+    fn query_changed(&mut self, query: String) -> Vec<Effect> {
+        if !self.open || query == self.query {
+            return Vec::new();
+        }
+        self.query = query;
+        self.token += 1;
+        let (ids, search) = (self.wants_ids(), self.wants_search());
+        // Answers to the previous query stay until this one's arrive, unless they cannot come
+        // (not an id any more, too short, or offline).
+        if !ids || !self.online {
+            self.ids.clear();
+            self.ids_exact = false;
+        }
+        if !search || !self.online {
+            self.search = None;
+        }
+        self.ids_pending = ids && self.online;
+        self.search_pending = search && self.online;
+        if self.ids_pending || self.search_pending {
+            vec![Effect::CommanderDebounce {
+                token: self.token,
+                delay: self.debounce,
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn move_selection(&mut self, delta: i32, commands: &[Command]) {
+        let groups = self.groups(commands);
+        let keys: Vec<&str> = groups
+            .iter()
+            .flat_map(|g| g.rows.iter().map(|r| r.key.as_str()))
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let current = self
+            .effective_selection(&groups)
+            .and_then(|key| keys.iter().position(|k| *k == key))
+            .unwrap_or(0);
+        self.picked = true;
+        let len = i64::try_from(keys.len()).unwrap_or(i64::MAX);
+        let next = (i64::try_from(current).unwrap_or(0) + i64::from(delta)).rem_euclid(len);
+        self.selected = usize::try_from(next)
+            .ok()
+            .and_then(|i| keys.get(i))
+            .map(|k| (*k).to_owned());
+    }
+
+    /// The row the user picked if it is still a row, else the first row.
+    fn effective_selection(&self, groups: &[Group]) -> Option<String> {
+        self.selected
+            .as_ref()
+            .filter(|key| {
+                self.picked && groups.iter().any(|g| g.rows.iter().any(|r| r.key == **key))
+            })
+            .cloned()
+            .or_else(|| first_selectable(groups).map(|r| r.key.clone()))
+    }
+
+    fn recents(&self) -> Vec<Recent> {
+        let entities = self.prefs.entities.iter().map(|e| Recent {
+            kind: match e.kind {
+                RecentEntityKind::Plan => RecentKind::Plan,
+                RecentEntityKind::Task => RecentKind::Task,
+            },
+            key: e.id.clone(),
+            plan_id: e.plan_id.clone(),
+            title: e.title.clone(),
+            subtitle: e.plan_title.clone(),
+        });
+        let commands = self.prefs.commands.iter().map(|id| Recent {
+            kind: RecentKind::Command,
+            key: id.clone(),
+            plan_id: None,
+            title: String::new(),
+            subtitle: None,
+        });
+        entities.chain(commands).collect()
+    }
+
+    fn groups(&self, commands: &[Command]) -> Vec<Group> {
+        let id_hits: Vec<IdHit> = self.ids.iter().map(|m| id_hit(m, self.ids_exact)).collect();
+        let search_hits: Vec<ot_commander::SearchHit> = self
+            .search
+            .iter()
+            .flat_map(|r| r.hits.iter())
+            .take(SEARCH_LIMIT)
+            .map(search_hit)
+            .collect();
+        let recents = self.recents();
+        rank(&Input {
+            query: &self.query,
+            commands,
+            id_hits: &id_hits,
+            search_hits: &search_hits,
+            recents: &recents,
+        })
+    }
+
+    /// Activate the row `key`. An enabled row closes the palette and comes back for the app to
+    /// act on; a disabled one is selected (so its reason shows) and the palette stays open.
+    pub(crate) fn activate(&mut self, key: &str, commands: &[Command]) -> Option<Activated> {
+        if !self.open {
+            return None;
+        }
+        let row = self
+            .groups(commands)
+            .into_iter()
+            .flat_map(|g| g.rows)
+            .find(|r| r.key == key)?;
+        if row.enabled.is_err() {
+            self.selected = Some(row.key);
+            self.picked = true;
+            return None;
+        }
+        let query = self.query.trim().to_owned();
+        self.open = false;
+        self.reset();
+        Some(Activated { row, query })
+    }
+
+    /// Activate the selected row (the return key).
+    pub(crate) fn activate_selection(&mut self, commands: &[Command]) -> Option<Activated> {
+        if !self.open {
+            return None;
+        }
+        let key = self.effective_selection(&self.groups(commands))?;
+        self.activate(&key, commands)
+    }
+
+    fn save_if(&self, changed: bool) -> Vec<Effect> {
+        if changed {
+            vec![Effect::SaveCommanderPrefs {
+                prefs: self.prefs.clone(),
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Remember an opened plan or task.
+    pub(crate) fn record_entity(&mut self, entity: RecentEntity) -> Vec<Effect> {
+        let changed = self.prefs.record_entity(entity);
+        self.save_if(changed)
+    }
+
+    /// Remember a command run from the palette.
+    pub(crate) fn record_command(&mut self, id: &str) -> Vec<Effect> {
+        let changed = self.prefs.record_command(id);
+        self.save_if(changed)
+    }
+
+    /// Bring the stored titles of a plan and its tasks up to date.
+    pub(crate) fn retitle(
+        &mut self,
+        plan_id: &str,
+        plan_title: &str,
+        tasks: &[(String, String)],
+    ) -> Vec<Effect> {
+        let changed = self.prefs.retitle(plan_id, plan_title, tasks);
+        self.save_if(changed)
+    }
+
+    /// The palette as a UI should draw it, for the current catalogue.
+    #[must_use]
+    pub fn view(&self, commands: &[Command]) -> CommanderView {
+        let groups = self.groups(commands);
+        let selected = self.effective_selection(&groups);
+        let search_mode_note = self
+            .search
+            .as_ref()
+            .filter(|r| r.mode == SearchMode::Lexical)
+            .map(|r| lexical_notice(r.reason.as_deref()));
+        CommanderView {
+            query: self.query.clone(),
+            groups: groups
+                .iter()
+                .map(|g| CommanderGroupView {
+                    title: g.title.clone(),
+                    rows: g.rows.iter().map(|r| self.row_view(r)).collect(),
+                })
+                .collect(),
+            selected,
+            id_lookup_pending: self.ids_pending,
+            search_pending: self.search_pending,
+            search_mode_note,
+            stale: !self.online,
+        }
+    }
+
+    fn row_view(&self, row: &Row) -> CommanderRowView {
+        let (kind, entity_id) = match &row.target {
+            RowTarget::Command(_) => (CommanderRowKind::Command, None),
+            RowTarget::Entity { kind, id, .. } => (
+                match kind {
+                    EntityKind::Plan => CommanderRowKind::Plan,
+                    EntityKind::Task => CommanderRowKind::Task,
+                    EntityKind::Note => CommanderRowKind::Note,
+                },
+                Some(id.as_str()),
+            ),
+            RowTarget::SearchFallback { .. } => (CommanderRowKind::SearchFallback, None),
+        };
+        let status_tone = row
+            .status
+            .as_ref()
+            .and(entity_id)
+            .and_then(|id| self.ids.iter().find(|m| match_id(m) == id))
+            .map(|m| {
+                Tone::of_work(match m {
+                    IdMatch::Plan { status, .. } | IdMatch::Task { status, .. } => *status,
+                })
+            });
+        CommanderRowView {
+            id: row.key.clone(),
+            kind,
+            title: row.title.clone(),
+            subtitle: row.subtitle.clone(),
+            status: row.status.clone(),
+            status_tone,
+            shortcut_hint: row.shortcut.as_ref().map(|s| s.0.clone()),
+            title_highlights: row.title_spans.iter().copied().map(Into::into).collect(),
+            id_text: row.id_span.and(entity_id).map(str::to_owned),
+            id_highlight: row.id_span.map(Into::into),
+            enabled: row.enabled.is_ok(),
+            disabled_reason: row.enabled.clone().err(),
+        }
+    }
+}
+
+fn match_id(m: &IdMatch) -> String {
+    match m {
+        IdMatch::Plan { id, .. } => id.to_string(),
+        IdMatch::Task { id, .. } => id.to_string(),
+    }
+}
+
+fn id_hit(m: &IdMatch, exact: bool) -> IdHit {
+    match m {
+        IdMatch::Plan {
+            id,
+            title,
+            status,
+            matched,
+        } => IdHit {
+            kind: EntityKind::Plan,
+            id: id.to_string(),
+            plan_id: None,
+            title: title.clone(),
+            subtitle: None,
+            status: Some(work_label(*status).to_owned()),
+            matched: Span {
+                start: matched.start,
+                end: matched.end,
+            },
+            exact,
+        },
+        IdMatch::Task {
+            id,
+            plan_id,
+            plan_title,
+            title,
+            status,
+            matched,
+        } => IdHit {
+            kind: EntityKind::Task,
+            id: id.to_string(),
+            plan_id: Some(plan_id.to_string()),
+            title: title.clone(),
+            subtitle: Some(plan_title.clone()),
+            status: Some(work_label(*status).to_owned()),
+            matched: Span {
+                start: matched.start,
+                end: matched.end,
+            },
+            exact,
+        },
+    }
+}
+
+fn search_hit(hit: &SearchHit) -> ot_commander::SearchHit {
+    let (kind, id, plan_id) = match hit.source {
+        SearchSource::Plan => (
+            EntityKind::Plan,
+            hit.plan_id
+                .map_or_else(|| hit.id.clone(), |id| id.to_string()),
+            None,
+        ),
+        SearchSource::Task => (
+            EntityKind::Task,
+            hit.task_id
+                .map_or_else(|| hit.id.clone(), |id| id.to_string()),
+            hit.plan_id.map(|id| id.to_string()),
+        ),
+        SearchSource::Note => (EntityKind::Note, hit.id.clone(), None),
+    };
+    ot_commander::SearchHit {
+        kind,
+        id,
+        plan_id,
+        title: hit.title.clone(),
+        snippet: (!hit.snippet.is_empty()).then(|| hit.snippet.clone()),
+    }
+}
+
+// ----- catalogue -----
+
+/// What the palette can do. Each is one command of the catalogue, and maps to intents the app
+/// already has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    Go(Tab),
+    Filter(PlanFilter),
+    Back,
+    Refresh,
+    StartRun,
+    CancelRun,
+    OpenLiveRun,
+    PreviousTask,
+    NextTask,
+    NewChat,
+    PairPhone,
+}
+
+const TABS: [Tab; 6] = [
+    Tab::Plans,
+    Tab::Chats,
+    Tab::Projects,
+    Tab::Repositories,
+    Tab::Search,
+    Tab::Settings,
+];
+
+const fn tab_slug(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Plans => "plans",
+        Tab::Chats => "chats",
+        Tab::Projects => "projects",
+        Tab::Repositories => "repositories",
+        Tab::Search => "search",
+        Tab::Settings => "settings",
+    }
+}
+
+const fn tab_title(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Plans => "Plans",
+        Tab::Chats => "Chats",
+        Tab::Projects => "Projects",
+        Tab::Repositories => "Repositories",
+        Tab::Search => "Search",
+        Tab::Settings => "Settings",
+    }
+}
+
+const fn tab_keywords(tab: Tab) -> &'static [&'static str] {
+    match tab {
+        Tab::Plans => &["home", "list", "tasks"],
+        Tab::Chats => &["conversations", "messages", "agent"],
+        Tab::Projects => &["workspaces", "groups"],
+        Tab::Repositories => &["repos", "git", "checkouts"],
+        Tab::Search => &["find", "notes", "query"],
+        Tab::Settings => &["preferences", "options", "devices", "connection"],
+    }
+}
+
+const fn filter_slug(filter: PlanFilter) -> &'static str {
+    match filter {
+        PlanFilter::All => "all",
+        PlanFilter::InProgress => "in-progress",
+        PlanFilter::Pending => "pending",
+        PlanFilter::Blocked => "blocked",
+        PlanFilter::Completed => "completed",
+        PlanFilter::Closed => "closed",
+    }
+}
+
+const fn filter_keywords(filter: PlanFilter) -> &'static [&'static str] {
+    match filter {
+        PlanFilter::All => &["filter", "status", "every plan", "clear filter"],
+        PlanFilter::InProgress => &["filter", "status", "running", "active"],
+        PlanFilter::Pending => &["filter", "status", "queued", "backlog", "not started"],
+        PlanFilter::Blocked => &["filter", "status", "stuck"],
+        PlanFilter::Completed => &["filter", "status", "done", "finished"],
+        PlanFilter::Closed => &["filter", "status", "canceled", "skipped", "promoted"],
+    }
+}
+
+impl Action {
+    fn all() -> Vec<Self> {
+        let mut all: Vec<Self> = TABS.into_iter().map(Self::Go).collect();
+        all.extend(PlanFilter::ALL.into_iter().map(Self::Filter));
+        all.extend([
+            Self::Back,
+            Self::Refresh,
+            Self::StartRun,
+            Self::CancelRun,
+            Self::OpenLiveRun,
+            Self::PreviousTask,
+            Self::NextTask,
+            Self::NewChat,
+            Self::PairPhone,
+        ]);
+        all
+    }
+
+    /// The stable command id, e.g. `go-plans`.
+    pub(crate) fn id(self) -> String {
+        match self {
+            Self::Go(tab) => format!("go-{}", tab_slug(tab)),
+            Self::Filter(filter) => format!("filter-{}", filter_slug(filter)),
+            Self::Back => "back".to_owned(),
+            Self::Refresh => "refresh".to_owned(),
+            Self::StartRun => "start-run".to_owned(),
+            Self::CancelRun => "cancel-run".to_owned(),
+            Self::OpenLiveRun => "open-live-run".to_owned(),
+            Self::PreviousTask => "previous-task".to_owned(),
+            Self::NextTask => "next-task".to_owned(),
+            Self::NewChat => "new-chat".to_owned(),
+            Self::PairPhone => "pair-phone".to_owned(),
+        }
+    }
+
+    pub(crate) fn parse(id: &str) -> Option<Self> {
+        Self::all().into_iter().find(|a| a.id() == id)
+    }
+}
+
+/// What the catalogue is built from.
+pub(crate) struct Context<'a> {
+    /// The screen under the palette.
+    pub screen: &'a ScreenView,
+    pub can_go_back: bool,
+    pub online: bool,
+    /// Whether "Pair a phone" works, from the settings model.
+    pub pair: Result<(), String>,
+}
+
+fn allowed(can: bool, reason: Option<&String>) -> Result<(), String> {
+    if can {
+        Ok(())
+    } else {
+        Err(reason.map_or_else(|| "Not available right now".to_owned(), Clone::clone))
+    }
+}
+
+/// The commands for the screen in `ctx`. A command that cannot run now is listed with its reason.
+pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
+    let mut out = Vec::new();
+    let mut add = |action: Action,
+                   title: String,
+                   keywords: &[&str],
+                   section: Section,
+                   enabled: Result<(), String>| {
+        out.push(Command {
+            id: CommandId(action.id()),
+            title,
+            keywords: keywords.iter().map(|k| (*k).to_owned()).collect(),
+            section,
+            shortcut: None,
+            enabled,
+        });
+    };
+    for tab in TABS {
+        add(
+            Action::Go(tab),
+            format!("Go to {}", tab_title(tab)),
+            tab_keywords(tab),
+            Section::Navigate,
+            Ok(()),
+        );
+    }
+    add(
+        Action::Back,
+        "Go back".to_owned(),
+        &["back", "previous screen", "return"],
+        Section::Navigate,
+        if ctx.can_go_back {
+            Ok(())
+        } else {
+            Err("Nothing to go back to".to_owned())
+        },
+    );
+    for filter in PlanFilter::ALL {
+        let title = match filter {
+            PlanFilter::All => "Show all plans".to_owned(),
+            other => format!("Show {} plans", other.label().to_lowercase()),
+        };
+        add(
+            Action::Filter(filter),
+            title,
+            filter_keywords(filter),
+            Section::Plan,
+            Ok(()),
+        );
+    }
+    match ctx.screen {
+        ScreenView::TaskDetail { view } => {
+            add(
+                Action::PreviousTask,
+                "Previous task".to_owned(),
+                &["prev", "up", "before"],
+                Section::Plan,
+                if view.previous_task_id.is_some() {
+                    Ok(())
+                } else {
+                    Err("This is the plan's first task".to_owned())
+                },
+            );
+            add(
+                Action::NextTask,
+                "Next task".to_owned(),
+                &["down", "after"],
+                Section::Plan,
+                if view.next_task_id.is_some() {
+                    Ok(())
+                } else {
+                    Err("This is the plan's last task".to_owned())
+                },
+            );
+        }
+        ScreenView::PlanDetail { view } => {
+            add(
+                Action::StartRun,
+                "Start run".to_owned(),
+                &["run", "execute", "loop", "go"],
+                Section::Run,
+                allowed(view.can_start_run, view.start_disabled_reason.as_ref()),
+            );
+            add(
+                Action::CancelRun,
+                "Cancel run".to_owned(),
+                &["stop", "abort", "halt"],
+                Section::Run,
+                allowed(view.can_cancel_run, view.cancel_disabled_reason.as_ref()),
+            );
+            add(
+                Action::OpenLiveRun,
+                "Open live run".to_owned(),
+                &["output", "log", "watch", "progress"],
+                Section::Run,
+                if view.runs.is_empty() {
+                    Err("This plan has not run yet".to_owned())
+                } else {
+                    Ok(())
+                },
+            );
+        }
+        ScreenView::Run { view } => {
+            add(
+                Action::StartRun,
+                "Start run".to_owned(),
+                &["run", "execute", "loop", "go"],
+                Section::Run,
+                allowed(view.can_start, view.start_disabled_reason.as_ref()),
+            );
+            add(
+                Action::CancelRun,
+                "Cancel run".to_owned(),
+                &["stop", "abort", "halt"],
+                Section::Run,
+                allowed(view.can_cancel, view.cancel_disabled_reason.as_ref()),
+            );
+        }
+        _ => {}
+    }
+    add(
+        Action::NewChat,
+        "New chat".to_owned(),
+        &["chat", "conversation", "ask", "agent"],
+        Section::Chat,
+        Ok(()),
+    );
+    add(
+        Action::PairPhone,
+        "Pair a phone".to_owned(),
+        &["phone", "iphone", "device", "mobile", "pairing"],
+        Section::Settings,
+        ctx.pair.clone(),
+    );
+    add(
+        Action::Refresh,
+        "Refresh".to_owned(),
+        &["reload", "update", "sync"],
+        Section::View,
+        if ctx.online {
+            Ok(())
+        } else {
+            Err(OFFLINE_REASON.to_owned())
+        },
+    );
+    out
+}
+
+/// The intents an action sends, from `screen`. `on_plans_list` is whether the plans list is the
+/// only screen (a filter from anywhere else opens it first).
+pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) -> Vec<Intent> {
+    match action {
+        Action::Go(tab) => vec![Intent::OpenTab { tab }],
+        Action::Filter(filter) => {
+            let mut intents = Vec::new();
+            if !on_plans_list {
+                intents.push(Intent::OpenTab { tab: Tab::Plans });
+            }
+            intents.push(Intent::SetPlanFilter { filter });
+            intents
+        }
+        Action::Back => vec![Intent::Back],
+        Action::Refresh => vec![Intent::Refresh],
+        Action::StartRun => vec![Intent::StartRun],
+        Action::CancelRun => vec![Intent::CancelRun],
+        Action::OpenLiveRun => match screen {
+            ScreenView::PlanDetail { view } => vec![Intent::OpenRun {
+                plan_id: view.plan_id.clone(),
+                run_id: None,
+            }],
+            _ => Vec::new(),
+        },
+        Action::PreviousTask | Action::NextTask => match screen {
+            ScreenView::TaskDetail { view } => {
+                let task_id = if action == Action::PreviousTask {
+                    view.previous_task_id.clone()
+                } else {
+                    view.next_task_id.clone()
+                };
+                task_id
+                    .map(|task_id| Intent::OpenTask {
+                        plan_id: view.plan_id.clone(),
+                        task_id,
+                    })
+                    .into_iter()
+                    .collect()
+            }
+            _ => Vec::new(),
+        },
+        Action::NewChat => vec![Intent::OpenChat { chat_id: None }],
+        Action::PairPhone => vec![Intent::OpenTab { tab: Tab::Settings }, Intent::StartPairing],
+    }
+}
+
+/// The intents that search for `query` on the Search tab.
+pub(crate) fn search_intents(query: &str) -> Vec<Intent> {
+    vec![
+        Intent::OpenTab { tab: Tab::Search },
+        Intent::SetQuery {
+            query: query.to_owned(),
+        },
+        Intent::SubmitQuery,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_client::domain::{IdRange, PlanId, TaskId, WorkStatus};
+
+    use super::*;
+    use crate::plans::PlansScreen;
+
+    fn plans_screen() -> ScreenView {
+        ScreenView::Plans {
+            view: PlansScreen::new().view(),
+        }
+    }
+
+    fn commands(online: bool) -> Vec<Command> {
+        catalogue(&Context {
+            screen: &plans_screen(),
+            can_go_back: false,
+            online,
+            pair: Ok(()),
+        })
+    }
+
+    fn open(online: bool) -> CommanderScreen {
+        let mut screen = CommanderScreen::new(DEBOUNCE, CommanderPrefs::default());
+        screen.set_online(online);
+        screen.update(Event::Opened, &commands(online));
+        screen
+    }
+
+    fn type_query(screen: &mut CommanderScreen, query: &str) -> Vec<Effect> {
+        screen.update(Event::QueryChanged(query.to_owned()), &commands(true))
+    }
+
+    fn debounce_token(effects: &[Effect]) -> Option<u64> {
+        effects.iter().find_map(|e| match e {
+            Effect::CommanderDebounce { token, .. } => Some(*token),
+            _ => None,
+        })
+    }
+
+    fn task_match(id: TaskId, title: &str) -> IdMatch {
+        IdMatch::Task {
+            id,
+            plan_id: PlanId::new_v7(),
+            plan_title: "The plan".to_owned(),
+            title: title.to_owned(),
+            status: WorkStatus::InProgress,
+            matched: IdRange { start: 28, end: 36 },
+        }
+    }
+
+    #[test]
+    fn every_action_round_trips_through_its_id() {
+        for action in Action::all() {
+            assert_eq!(Action::parse(&action.id()), Some(action));
+        }
+        assert_eq!(Action::parse("nope"), None);
+    }
+
+    #[test]
+    fn typing_debounces_then_looks_up_ids_and_search_with_one_generation() {
+        let mut screen = open(true);
+        let effects = type_query(&mut screen, "a1b2c3d4");
+        let token = debounce_token(&effects);
+        assert!(token.is_some());
+        assert!(screen.view(&commands(true)).id_lookup_pending);
+        let effects = screen.update(
+            Event::DebounceElapsed {
+                token: token.unwrap_or_default(),
+            },
+            &commands(true),
+        );
+        assert_eq!(
+            effects,
+            [
+                Effect::ResolveIds {
+                    query: "a1b2c3d4".to_owned(),
+                    limit: ID_LIMIT,
+                    generation: token.unwrap_or_default(),
+                },
+                Effect::CommanderSearch {
+                    query: "a1b2c3d4".to_owned(),
+                    generation: token.unwrap_or_default(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_short_non_id_query_looks_nothing_up() {
+        let mut screen = open(true);
+        assert_eq!(type_query(&mut screen, "g"), []);
+        let view = screen.view(&commands(true));
+        assert!(!view.id_lookup_pending && !view.search_pending);
+        // "go" is two characters: search only, no id lookup.
+        let effects = type_query(&mut screen, "go");
+        let token = debounce_token(&effects).unwrap_or_default();
+        assert_eq!(
+            screen.update(Event::DebounceElapsed { token }, &commands(true)),
+            [Effect::CommanderSearch {
+                query: "go".to_owned(),
+                generation: token,
+            }]
+        );
+    }
+
+    #[test]
+    fn answers_to_an_older_query_are_dropped_even_out_of_order() {
+        let mut screen = open(true);
+        let old = debounce_token(&type_query(&mut screen, "a1b2c3d4")).unwrap_or_default();
+        let new = debounce_token(&type_query(&mut screen, "a1b2c3d5")).unwrap_or_default();
+        let (old_task, new_task) = (TaskId::new_v7(), TaskId::new_v7());
+        // The newer answer arrives first, then the older one.
+        screen.update(
+            Event::IdsResolved {
+                generation: new,
+                matches: vec![task_match(new_task, "new")],
+            },
+            &commands(true),
+        );
+        screen.update(
+            Event::IdsResolved {
+                generation: old,
+                matches: vec![task_match(old_task, "old")],
+            },
+            &commands(true),
+        );
+        let view = screen.view(&commands(true));
+        let titles: Vec<&str> = view
+            .groups
+            .iter()
+            .flat_map(|g| g.rows.iter())
+            .filter(|r| r.kind == CommanderRowKind::Task)
+            .map(|r| r.title.as_str())
+            .collect();
+        assert_eq!(titles, ["new"]);
+        assert!(!view.id_lookup_pending);
+    }
+
+    #[test]
+    fn a_failed_lookup_clears_the_pending_flags() {
+        let mut screen = open(true);
+        let token = debounce_token(&type_query(&mut screen, "a1b2c3d4")).unwrap_or_default();
+        screen.update(Event::DebounceElapsed { token }, &commands(true));
+        screen.update(Event::IdsFailed { generation: token }, &commands(true));
+        screen.update(Event::SearchFailed { generation: token }, &commands(true));
+        let view = screen.view(&commands(true));
+        assert!(!view.id_lookup_pending && !view.search_pending);
+    }
+
+    #[test]
+    fn selection_wraps_across_groups_and_survives_a_rerank() {
+        let mut screen = open(true);
+        let cmds = commands(true);
+        let all: Vec<String> = screen
+            .view(&cmds)
+            .groups
+            .iter()
+            .flat_map(|g| g.rows.iter().map(|r| r.id.clone()))
+            .collect();
+        assert_eq!(screen.view(&cmds).selected.as_ref(), all.first());
+        screen.update(Event::MoveSelection(-1), &cmds);
+        assert_eq!(screen.view(&cmds).selected.as_ref(), all.last());
+        screen.update(Event::MoveSelection(2), &cmds);
+        assert_eq!(screen.view(&cmds).selected.as_ref(), all.get(1));
+
+        // "Go to Settings" stays selected while it still matches.
+        screen.update(Event::QueryChanged("set".to_owned()), &cmds);
+        screen.update(Event::MoveSelection(0), &cmds);
+        let target = "cmd:go-settings".to_owned();
+        let view = screen.view(&cmds);
+        let position = view
+            .groups
+            .iter()
+            .flat_map(|g| g.rows.iter())
+            .position(|r| r.id == target);
+        assert!(position.is_some());
+        let mut moves = 0;
+        while screen.view(&cmds).selected.as_ref() != Some(&target) && moves < 50 {
+            screen.update(Event::MoveSelection(1), &cmds);
+            moves += 1;
+        }
+        screen.update(Event::QueryChanged("setti".to_owned()), &cmds);
+        assert_eq!(screen.view(&cmds).selected, Some(target));
+        // Gone from the results: the first row is selected.
+        screen.update(Event::QueryChanged("zzqx".to_owned()), &cmds);
+        assert_eq!(screen.view(&cmds).selected.as_deref(), Some("fallback"));
+    }
+
+    #[test]
+    fn a_disabled_row_is_selectable_but_does_not_activate() {
+        let mut screen = open(true);
+        let cmds = commands(true);
+        let view = screen.view(&cmds);
+        let back = view
+            .groups
+            .iter()
+            .flat_map(|g| g.rows.iter())
+            .find(|r| r.id == "cmd:back");
+        assert_eq!(
+            back.map(|r| (r.enabled, r.disabled_reason.as_deref())),
+            Some((false, Some("Nothing to go back to")))
+        );
+        assert_eq!(screen.activate("cmd:back", &cmds), None);
+        assert!(screen.is_open());
+        assert_eq!(screen.view(&cmds).selected.as_deref(), Some("cmd:back"));
+    }
+
+    #[test]
+    fn offline_keeps_commands_and_skips_lookups() {
+        let mut screen = open(false);
+        let cmds = commands(false);
+        assert_eq!(
+            screen.update(Event::QueryChanged("a1b2c3d4".to_owned()), &cmds),
+            []
+        );
+        assert_eq!(screen.update(Event::Refresh, &cmds), []);
+        let view = screen.view(&cmds);
+        assert!(view.stale && !view.id_lookup_pending && !view.search_pending);
+        screen.update(Event::QueryChanged("refresh".to_owned()), &cmds);
+        let view = screen.view(&cmds);
+        let refresh = view
+            .groups
+            .iter()
+            .flat_map(|g| g.rows.iter())
+            .find(|r| r.id == "cmd:refresh");
+        assert_eq!(
+            refresh.and_then(|r| r.disabled_reason.as_deref()),
+            Some(OFFLINE_REASON)
+        );
+    }
+
+    #[test]
+    fn a_lexical_answer_carries_the_note() {
+        let mut screen = open(true);
+        let token = debounce_token(&type_query(&mut screen, "spike")).unwrap_or_default();
+        screen.update(
+            Event::SearchAnswered {
+                generation: token,
+                results: SearchResults {
+                    mode: SearchMode::Lexical,
+                    reason: Some("the embedding model is loading".to_owned()),
+                    hits: Vec::new(),
+                },
+            },
+            &commands(true),
+        );
+        assert_eq!(
+            screen.view(&commands(true)).search_mode_note.as_deref(),
+            Some("Showing keyword matches only: the embedding model is loading")
+        );
+    }
+}

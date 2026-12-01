@@ -12,6 +12,7 @@ mod db;
 mod devices;
 mod error;
 mod events;
+mod ids;
 mod ledger;
 mod messages;
 mod notes;

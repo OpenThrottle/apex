@@ -6,6 +6,7 @@
 mod chat;
 mod error;
 mod event;
+mod id;
 mod page;
 mod pairing;
 mod phone;
@@ -33,6 +34,7 @@ pub use chat::{
 };
 pub use error::{ApiError, Conflict, codes};
 pub use event::{Change, EntityChanged, TaskStatusChanged};
+pub use id::{ID_RESOLVE_DEFAULT, ID_RESOLVE_MAX, IdMatch, id_resolve_limit};
 pub use page::{Cursor, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PlanPage, plan_page_limit};
 pub use pairing::{
     PAIR_PATH, PairedDevice, PairingInvite, PairingPayload, PayloadError, fingerprint_of,
@@ -508,6 +510,14 @@ pub trait OtApi {
         limit: Option<u32>,
         sources: Option<Vec<SearchSource>>,
     ) -> RpcResult<SearchResults>;
+
+    /// Plans and tasks whose id matches `query`, a full or partial id (plan e563d222). The query is read
+    /// by `IdQuery::parse`: a full id matches exactly, 4 to 31 hex characters match anywhere in
+    /// the dashless id. Plans come before tasks, newest first; `limit` defaults to 8 (at most 50).
+    /// Each match carries the characters it matched in the hyphenated id. A query that is not an
+    /// id returns an empty list, never an error.
+    #[method(name = "id.resolve", param_kind = map)]
+    async fn id_resolve(&self, query: String, limit: Option<u32>) -> RpcResult<Vec<IdMatch>>;
 
     /// What happened across plans in a window of time: commits the work ledger recorded, plan
     /// output, tasks and plans created or changed (completing counts), work sessions and plan

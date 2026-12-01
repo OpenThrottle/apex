@@ -6,7 +6,7 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, Device, DeviceId, DriverCapabilities, JobId, LastActivity, MessageKind,
+    CheckoutId, Device, DeviceId, DriverCapabilities, IdQuery, JobId, LastActivity, MessageKind,
     MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject,
     NewRepository, NewTask, Note, NoteId, NotePatch, OutputChunk, Plan, PlanDraft, PlanId,
     PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, Repository, RepositoryId,
@@ -16,9 +16,10 @@ use ot_api::domain::{
 };
 use ot_api::{
     ApiError, Base64Bytes, ChatSent, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Conflict,
-    Cursor, DaemonInfo, ModelCacheInfo, OtApiServer, Page, PairedDevice, PairedDevices,
+    Cursor, DaemonInfo, IdMatch, ModelCacheInfo, OtApiServer, Page, PairedDevice, PairedDevices,
     PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    RpcResult, RunTarget, TurnSettings, chat_page_limit, chat_turns_limit, plan_page_limit,
+    RpcResult, RunTarget, TurnSettings, chat_page_limit, chat_turns_limit, id_resolve_limit,
+    plan_page_limit,
 };
 use ot_loop::{LoopError, SearchError, StartOptions};
 use ot_store::{ChatStreamItem, Refusal as StoreRefusal, StoreError};
@@ -1047,6 +1048,16 @@ impl OtApiServer for Service {
     ) -> RpcResult<Option<LastActivity>> {
         self.store
             .last_activity(plan_id, task_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn id_resolve(&self, query: String, limit: Option<u32>) -> RpcResult<Vec<IdMatch>> {
+        let Some(query) = IdQuery::parse(&query) else {
+            return Ok(Vec::new());
+        };
+        self.store
+            .resolve_ids(&query, id_resolve_limit(limit))
             .await
             .map_err(store_error)
     }

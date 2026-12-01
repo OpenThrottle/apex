@@ -17,7 +17,7 @@ const GENERATED: &str = "native/generated/OtFfi";
 /// The Swift smoke program that calls the bindings.
 const SMOKE_MAIN: &str = "native/smoke/main.swift";
 /// What the smoke program prints after walking a parsed Markdown tree across the FFI.
-const SMOKE_MARKDOWN: &str = "ot-ffi markdown quote>list>checked>strong>link";
+const SMOKE_PRINTS: &str = "ot-ffi markdown quote>list>checked>strong>link\not-ffi commander plan";
 
 const FFI_LIB: &str = "ot_ffi";
 
@@ -100,7 +100,7 @@ pub(crate) fn swift_smoke(root: &Path) -> anyhow::Result<()> {
     )?;
     let printed = workspace::output(&mut Command::new(&binary))?;
     let expected = env!("CARGO_PKG_VERSION");
-    let want = format!("ot-ffi core {expected}\n{SMOKE_MARKDOWN}");
+    let want = format!("ot-ffi core {expected}\n{SMOKE_PRINTS}");
     if printed.trim() != want {
         bail!("swift-smoke: expected `{want}`, got `{}`", printed.trim());
     }

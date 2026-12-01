@@ -282,6 +282,14 @@ impl PlansScreen {
         self.next = None;
     }
 
+    /// The title of a loaded plan row.
+    pub(crate) fn plan_title(&self, plan_id: PlanId) -> Option<&str> {
+        self.rows
+            .iter()
+            .find(|r| r.plan.id == plan_id)
+            .map(|r| r.plan.title.as_str())
+    }
+
     pub(crate) fn snapshot(&self) -> PlansSnapshot {
         PlansSnapshot {
             filter: self.filter,

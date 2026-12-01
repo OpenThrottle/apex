@@ -1410,15 +1410,17 @@ public struct AppView: Equatable, Hashable {
     public var tab: Tab
     public var canGoBack: Bool
     public var connection: ConnectionView
+    public var commander: CommanderView?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(screen: ScreenView, title: String, tab: Tab, canGoBack: Bool, connection: ConnectionView) {
+    public init(screen: ScreenView, title: String, tab: Tab, canGoBack: Bool, connection: ConnectionView, commander: CommanderView?) {
         self.screen = screen
         self.title = title
         self.tab = tab
         self.canGoBack = canGoBack
         self.connection = connection
+        self.commander = commander
     }
 
     
@@ -1441,7 +1443,8 @@ public struct FfiConverterTypeAppView: FfiConverterRustBuffer {
                 title: FfiConverterString.read(from: &buf), 
                 tab: FfiConverterTypeTab.read(from: &buf), 
                 canGoBack: FfiConverterBool.read(from: &buf), 
-                connection: FfiConverterTypeConnectionView.read(from: &buf)
+                connection: FfiConverterTypeConnectionView.read(from: &buf), 
+                commander: FfiConverterOptionTypeCommanderView.read(from: &buf)
         )
     }
 
@@ -1451,6 +1454,7 @@ public struct FfiConverterTypeAppView: FfiConverterRustBuffer {
         FfiConverterTypeTab.write(value.tab, into: &buf)
         FfiConverterBool.write(value.canGoBack, into: &buf)
         FfiConverterTypeConnectionView.write(value.connection, into: &buf)
+        FfiConverterOptionTypeCommanderView.write(value.commander, into: &buf)
     }
 }
 
@@ -2074,6 +2078,228 @@ public func FfiConverterTypeChoiceView_lift(_ buf: RustBuffer) throws -> ChoiceV
 }
 
 
+public struct CommanderGroupView: Equatable, Hashable {
+    public var title: String
+    public var rows: [CommanderRowView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, rows: [CommanderRowView]) {
+        self.title = title
+        self.rows = rows
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CommanderGroupView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCommanderGroupView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CommanderGroupView {
+        return
+            try CommanderGroupView(
+                title: FfiConverterString.read(from: &buf), 
+                rows: FfiConverterSequenceTypeCommanderRowView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CommanderGroupView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterSequenceTypeCommanderRowView.write(value.rows, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCommanderGroupView_lift(_ buf: RustBuffer) throws -> CommanderGroupView {
+    return try FfiConverterTypeCommanderGroupView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCommanderGroupView_lower(_ value: CommanderGroupView) -> RustBuffer {
+    return FfiConverterTypeCommanderGroupView.lower(value)
+}
+
+
+public struct CommanderRowView: Equatable, Hashable {
+    public var id: String
+    public var kind: CommanderRowKind
+    public var title: String
+    public var subtitle: String?
+    public var status: String?
+    public var statusTone: Tone?
+    public var shortcutHint: String?
+    public var titleHighlights: [HighlightRange]
+    public var idText: String?
+    public var idHighlight: HighlightRange?
+    public var enabled: Bool
+    public var disabledReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, kind: CommanderRowKind, title: String, subtitle: String?, status: String?, statusTone: Tone?, shortcutHint: String?, titleHighlights: [HighlightRange], idText: String?, idHighlight: HighlightRange?, enabled: Bool, disabledReason: String?) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.status = status
+        self.statusTone = statusTone
+        self.shortcutHint = shortcutHint
+        self.titleHighlights = titleHighlights
+        self.idText = idText
+        self.idHighlight = idHighlight
+        self.enabled = enabled
+        self.disabledReason = disabledReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CommanderRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCommanderRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CommanderRowView {
+        return
+            try CommanderRowView(
+                id: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeCommanderRowKind.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                subtitle: FfiConverterOptionString.read(from: &buf), 
+                status: FfiConverterOptionString.read(from: &buf), 
+                statusTone: FfiConverterOptionTypeTone.read(from: &buf), 
+                shortcutHint: FfiConverterOptionString.read(from: &buf), 
+                titleHighlights: FfiConverterSequenceTypeHighlightRange.read(from: &buf), 
+                idText: FfiConverterOptionString.read(from: &buf), 
+                idHighlight: FfiConverterOptionTypeHighlightRange.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CommanderRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterTypeCommanderRowKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.subtitle, into: &buf)
+        FfiConverterOptionString.write(value.status, into: &buf)
+        FfiConverterOptionTypeTone.write(value.statusTone, into: &buf)
+        FfiConverterOptionString.write(value.shortcutHint, into: &buf)
+        FfiConverterSequenceTypeHighlightRange.write(value.titleHighlights, into: &buf)
+        FfiConverterOptionString.write(value.idText, into: &buf)
+        FfiConverterOptionTypeHighlightRange.write(value.idHighlight, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCommanderRowView_lift(_ buf: RustBuffer) throws -> CommanderRowView {
+    return try FfiConverterTypeCommanderRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCommanderRowView_lower(_ value: CommanderRowView) -> RustBuffer {
+    return FfiConverterTypeCommanderRowView.lower(value)
+}
+
+
+public struct CommanderView: Equatable, Hashable {
+    public var query: String
+    public var groups: [CommanderGroupView]
+    public var selected: String?
+    public var idLookupPending: Bool
+    public var searchPending: Bool
+    public var searchModeNote: String?
+    public var stale: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(query: String, groups: [CommanderGroupView], selected: String?, idLookupPending: Bool, searchPending: Bool, searchModeNote: String?, stale: Bool) {
+        self.query = query
+        self.groups = groups
+        self.selected = selected
+        self.idLookupPending = idLookupPending
+        self.searchPending = searchPending
+        self.searchModeNote = searchModeNote
+        self.stale = stale
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CommanderView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCommanderView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CommanderView {
+        return
+            try CommanderView(
+                query: FfiConverterString.read(from: &buf), 
+                groups: FfiConverterSequenceTypeCommanderGroupView.read(from: &buf), 
+                selected: FfiConverterOptionString.read(from: &buf), 
+                idLookupPending: FfiConverterBool.read(from: &buf), 
+                searchPending: FfiConverterBool.read(from: &buf), 
+                searchModeNote: FfiConverterOptionString.read(from: &buf), 
+                stale: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CommanderView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.query, into: &buf)
+        FfiConverterSequenceTypeCommanderGroupView.write(value.groups, into: &buf)
+        FfiConverterOptionString.write(value.selected, into: &buf)
+        FfiConverterBool.write(value.idLookupPending, into: &buf)
+        FfiConverterBool.write(value.searchPending, into: &buf)
+        FfiConverterOptionString.write(value.searchModeNote, into: &buf)
+        FfiConverterBool.write(value.stale, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCommanderView_lift(_ buf: RustBuffer) throws -> CommanderView {
+    return try FfiConverterTypeCommanderView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCommanderView_lower(_ value: CommanderView) -> RustBuffer {
+    return FfiConverterTypeCommanderView.lower(value)
+}
+
+
 public struct ComposerView: Equatable, Hashable {
     public var driverName: String
     public var draft: String
@@ -2507,6 +2733,60 @@ public func FfiConverterTypeFilterChipView_lift(_ buf: RustBuffer) throws -> Fil
 #endif
 @Sendable public func FfiConverterTypeFilterChipView_lower(_ value: FilterChipView) -> RustBuffer {
     return FfiConverterTypeFilterChipView.lower(value)
+}
+
+
+public struct HighlightRange: Equatable, Hashable {
+    public var start: UInt32
+    public var end: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(start: UInt32, end: UInt32) {
+        self.start = start
+        self.end = end
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension HighlightRange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHighlightRange: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HighlightRange {
+        return
+            try HighlightRange(
+                start: FfiConverterUInt32.read(from: &buf), 
+                end: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HighlightRange, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.start, into: &buf)
+        FfiConverterUInt32.write(value.end, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHighlightRange_lift(_ buf: RustBuffer) throws -> HighlightRange {
+    return try FfiConverterTypeHighlightRange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeHighlightRange_lower(_ value: HighlightRange) -> RustBuffer {
+    return FfiConverterTypeHighlightRange.lower(value)
 }
 
 
@@ -6308,6 +6588,93 @@ public func FfiConverterTypeColumnAlignment_lift(_ buf: RustBuffer) throws -> Co
 
 
 
+public enum CommanderRowKind: Equatable, Hashable {
+    
+    case command
+    case plan
+    case task
+    case note
+    case searchFallback
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CommanderRowKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCommanderRowKind: FfiConverterRustBuffer {
+    typealias SwiftType = CommanderRowKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CommanderRowKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .command
+        
+        case 2: return .plan
+        
+        case 3: return .task
+        
+        case 4: return .note
+        
+        case 5: return .searchFallback
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CommanderRowKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .command:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .plan:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .task:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .note:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .searchFallback:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCommanderRowKind_lift(_ buf: RustBuffer) throws -> CommanderRowKind {
+    return try FfiConverterTypeCommanderRowKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeCommanderRowKind_lower(_ value: CommanderRowKind) -> RustBuffer {
+    return FfiConverterTypeCommanderRowKind.lower(value)
+}
+
+
+
+
 public enum ConnectionStatus: Equatable, Hashable {
     
     case connecting
@@ -6617,6 +6984,16 @@ public enum Intent: Equatable, Hashable {
     case sendChat
     case setUtcOffset(seconds: Int32
     )
+    case openCommander
+    case closeCommander
+    case toggleCommander
+    case setCommanderQuery(query: String
+    )
+    case moveCommanderSelection(delta: Int32
+    )
+    case activateCommanderRow(rowId: String
+    )
+    case activateCommanderSelection
 
 
 
@@ -6807,6 +7184,23 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         
         case 64: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
         )
+        
+        case 65: return .openCommander
+        
+        case 66: return .closeCommander
+        
+        case 67: return .toggleCommander
+        
+        case 68: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 69: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
+        )
+        
+        case 70: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 71: return .activateCommanderSelection
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -7121,6 +7515,37 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             writeInt(&buf, Int32(64))
             FfiConverterInt32.write(seconds, into: &buf)
             
+        
+        case .openCommander:
+            writeInt(&buf, Int32(65))
+        
+        
+        case .closeCommander:
+            writeInt(&buf, Int32(66))
+        
+        
+        case .toggleCommander:
+            writeInt(&buf, Int32(67))
+        
+        
+        case let .setCommanderQuery(query):
+            writeInt(&buf, Int32(68))
+            FfiConverterString.write(query, into: &buf)
+            
+        
+        case let .moveCommanderSelection(delta):
+            writeInt(&buf, Int32(69))
+            FfiConverterInt32.write(delta, into: &buf)
+            
+        
+        case let .activateCommanderRow(rowId):
+            writeInt(&buf, Int32(70))
+            FfiConverterString.write(rowId, into: &buf)
+            
+        
+        case .activateCommanderSelection:
+            writeInt(&buf, Int32(71))
+        
         }
     }
 }
@@ -8081,6 +8506,30 @@ fileprivate struct FfiConverterOptionTypeChatView: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeCommanderView: FfiConverterRustBuffer {
+    typealias SwiftType = CommanderView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCommanderView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCommanderView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeCredentials: FfiConverterRustBuffer {
     typealias SwiftType = Credentials?
 
@@ -8121,6 +8570,30 @@ fileprivate struct FfiConverterOptionTypeDocument: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeDocument.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeHighlightRange: FfiConverterRustBuffer {
+    typealias SwiftType = HighlightRange?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeHighlightRange.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeHighlightRange.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -8265,6 +8738,30 @@ fileprivate struct FfiConverterOptionTypeUsageView: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeUsageView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTone: FfiConverterRustBuffer {
+    typealias SwiftType = Tone?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTone.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTone.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -8423,6 +8920,56 @@ fileprivate struct FfiConverterSequenceTypeChoiceView: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeCommanderGroupView: FfiConverterRustBuffer {
+    typealias SwiftType = [CommanderGroupView]
+
+    public static func write(_ value: [CommanderGroupView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCommanderGroupView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CommanderGroupView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CommanderGroupView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCommanderGroupView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCommanderRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [CommanderRowView]
+
+    public static func write(_ value: [CommanderRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCommanderRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CommanderRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CommanderRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCommanderRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeDeviceRowView: FfiConverterRustBuffer {
     typealias SwiftType = [DeviceRowView]
 
@@ -8465,6 +9012,31 @@ fileprivate struct FfiConverterSequenceTypeFilterChipView: FfiConverterRustBuffe
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeFilterChipView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeHighlightRange: FfiConverterRustBuffer {
+    typealias SwiftType = [HighlightRange]
+
+    public static func write(_ value: [HighlightRange], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeHighlightRange.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [HighlightRange] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [HighlightRange]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeHighlightRange.read(from: &buf))
         }
         return seq
     }

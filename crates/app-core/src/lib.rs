@@ -19,6 +19,13 @@
 //!    is enabled by the view's `can_*` flag and, when it is not, the sibling `*_disabled_reason`
 //!    says why: show it.
 //!
+//! The ⌘K palette (plan e563d222) is an overlay: [`AppView::commander`] is `Some` while it is open, drawn
+//! over `screen`. Its intents are `ToggleCommander` (⌘K, Ctrl+K off Apple platforms), `OpenCommander`,
+//! `CloseCommander`, `SetCommanderQuery { query }`, `MoveCommanderSelection { delta }`,
+//! `ActivateCommanderRow { row_id }` and `ActivateCommanderSelection` (Return). Activating a row
+//! closes it and sends the intents above; the command catalogue is built here from the current
+//! screen's view (`commander::catalogue`), ranked by `ot-commander`.
+//!
 //! Views never need a client-side cache of their own: while the daemon is unreachable every view
 //! has `stale: true`, keeps showing the last loaded data, and write intents are disabled with
 //! [`OFFLINE_REASON`] (ADR-16). The screen models are:
@@ -37,6 +44,7 @@
 //! | chat sidebar | [`chat_list::ChatListScreen`] | [`ChatListView`] |
 //! | one conversation | [`conversation::ConversationScreen`] | [`ChatView`] |
 //! | its composer | [`composer::ComposerScreen`] | [`ComposerView`] (inside [`ChatView`]) |
+//! | the ⌘K palette, over any screen | [`commander::CommanderScreen`] | [`CommanderView`] (`AppView::commander`) |
 //!
 //! Chat (ADR-24) has one tab: [`ScreenView::ChatList`] carries the sidebar and, for a wide layout,
 //! the selected conversation beside it (`Intent::SelectChat`); a compact layout pushes the
@@ -61,6 +69,8 @@ pub mod catalog;
 pub mod chat_list;
 pub mod chat_prefs;
 pub mod client;
+pub mod commander;
+pub mod commander_prefs;
 pub mod common;
 pub mod composer;
 pub mod conversation;
@@ -92,6 +102,11 @@ pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
 pub use chat_list::{ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, UndoView};
 pub use chat_prefs::ChatPrefs;
+pub use commander::{
+    CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderScreen, CommanderView,
+    HighlightRange,
+};
+pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{AccessChoiceView, ChoiceView, ComposerView, TargetChoiceView};
 pub use conversation::{

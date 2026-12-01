@@ -28,6 +28,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-domain", &[]),
     // Markdown parsing (ADR-23): a leaf, so app-core, ui, ffi, search and cli can all use it.
     ("ot-markdown", &[]),
+    // The command palette's catalogue, scoring and ranking (plan e563d222): pure client-side logic.
+    ("ot-commander", &["ot-domain"]),
     ("ot-api", &["ot-domain"]),
     ("ot-store", &["ot-api"]),
     ("ot-jobs", &["ot-api"]),
@@ -45,7 +47,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-service", &["ot-loop", "ot-chat"]),
     ("otd", &["ot-service"]),
     ("ot-client", &["ot-api"]),
-    ("ot-app-core", &["ot-client", "ot-markdown"]),
+    ("ot-app-core", &["ot-client", "ot-commander", "ot-markdown"]),
     ("ot-design-tokens", &[]),
     ("ot-ui", &["ot-app-core", "ot-design-tokens"]),
     ("ot-app", &["ot-ui"]),
@@ -56,7 +58,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
 ];
 
 /// Crates that must never reach a UI framework, even transitively.
-pub(crate) const UI_FREE: &[&str] = &["ot-app-core"];
+pub(crate) const UI_FREE: &[&str] = &["ot-app-core", "ot-commander"];
 
 /// UI framework crates. A package matches when its name equals an entry or starts with
 /// `<entry>-` (so `dioxus` also catches `dioxus-desktop`).

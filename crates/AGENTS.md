@@ -27,6 +27,10 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
   see [docs/remote-access.md](../docs/remote-access.md)).
 - `app-core`: screen models as typed event → state + effects, tested headless. **No UI framework**,
   even transitively (ADR-08, kept by ADR-22); `check-boundaries` fails if one appears. See *Consuming app-core* below.
+- `commander`: the ⌘K palette's logic (plan e563d222): the command catalogue types, fuzzy scoring with highlight
+  spans, and `rank`, which merges commands, id matches, search hits and recents into ordered groups. Pure and
+  synchronous (no I/O, no async, no UI framework); `app-core` maps its own types into its inputs and both UIs
+  render the result. Depends on `domain` only.
 - `ui`: views over `app-core`, in whichever framework the UI spike picks.
 - `design-tokens`: tokens as data (TOML), generated into CSS and Swift.
 - `ffi`: UniFFI bindings over `app-core` and `client` for Swift. After changing it, run
@@ -55,10 +59,25 @@ A UI (Dioxus through `ot-ui`, SwiftUI through `ot-ffi`'s `AppHandle`):
 
 1. starts it once (`driver::spawn(source, options, sink)`; Swift `AppHandle.daemon/demo(listener:…)`);
 2. renders each `AppView` the sink receives: `screen` (a `ScreenView` of five screens), `title`, `tab`,
-   `can_go_back`, `connection`. It keeps no state of its own beyond the latest view;
+   `can_go_back`, `connection`, and `commander` (the ⌘K palette, drawn over `screen` while it is
+   `Some`). It keeps no state of its own beyond the latest view;
 3. sends `Intent`s (`OpenTab`, `OpenPlan`, `OpenRun`, `Back`, `Refresh`, `SetPlanFilter`, `StartRun`,
    `CancelRun`, `SetQuery`, `SubmitQuery`, `StartPairing`, `DismissPairing`, `RevokeDevice`, `SetPhoneAccess`,
    `SetPhoneAddresses`) carrying the string ids the views carry.
+
+The ⌘K palette (plan e563d222) is `commander::CommanderScreen`, an overlay rather than a tab. Bind ⌘K (Ctrl+K off
+Apple platforms) to `ToggleCommander`, also while a text field has focus; Escape sends `CloseCommander`.
+The query box sends `SetCommanderQuery { query }` on every keystroke, the arrow keys
+`MoveCommanderSelection { delta: -1 | 1 }` (it wraps), Return `ActivateCommanderSelection`, and a click
+`ActivateCommanderRow { row_id }`. Render `CommanderView`: `groups` of `CommanderRowView`s in order, the
+row whose `id` equals `selected` highlighted, `title_highlights` and `id_highlight` as char ranges of
+`title` and `id_text`, `status` in `status_tone`, and a disabled row's `disabled_reason` (it stays
+selectable; activating it does nothing). `id_lookup_pending` / `search_pending` are for a spinner,
+`search_mode_note` is the keyword-only notice and `stale` means the daemon is unreachable (commands still
+work, lookups are skipped). Activating an enabled row closes the palette and sends the app's own intents
+(`OpenTab`, `OpenPlan`, `OpenTask`, `OpenRun`, `StartRun`, …); the catalogue is built in app-core from the
+current screen's view, so a new command never needs a view change. Recents (plans and tasks opened from
+anywhere, commands run from the palette) live in `commander-prefs.json` beside the offline cache.
 
 Buttons follow the view's `can_*` flag and show the sibling `*_disabled_reason`; every view has `stale`
 (cached, or the daemon is unreachable). Do not re-derive any of it in a view.

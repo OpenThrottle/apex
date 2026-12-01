@@ -26,12 +26,14 @@ ot-app-core = { path = "crates/app-core" }
 ot-ui = { path = "crates/ui" }
 ot-design-tokens = { path = "crates/design-tokens" }
 ot-markdown = { path = "crates/markdown" }
+ot-commander = { path = "crates/commander" }
 
 # Third-party crates. Members take them with `<name>.workspace = true`; never pin a version in a member.
 anyhow = "1.0.105"
 base64 = "0.22.1"
 cargo_metadata = "0.23.1"
 libsqlite3-sys = "0.40.0"
+nucleo-matcher = "0.3.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 dioxus = "0.7.10"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }

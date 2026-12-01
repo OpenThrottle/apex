@@ -12,8 +12,8 @@ use ot_client::domain::{
 };
 use ot_client::{
     Base64Bytes, ChatSent, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor, EntityChanged,
-    OtApiClient, Page, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
-    ProjectSummary, TaskStatusChanged, TurnSettings, codes,
+    IdMatch, OtApiClient, Page, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage,
+    ProjectAvatar, ProjectSummary, TaskStatusChanged, TurnSettings, codes,
 };
 use tokio::sync::mpsc;
 
@@ -184,6 +184,13 @@ pub trait AppClient: Send + Sync + 'static {
         limit: i64,
     ) -> impl Future<Output = Fallible<Vec<OutputChunk>>> + Send;
     fn search_query(&self, query: String) -> impl Future<Output = Fallible<SearchResults>> + Send;
+    /// Plans and tasks whose id matches `query` (a full or partial id), plans first. A query
+    /// that is not an id gives an empty list. `limit` defaults to 8 (at most 50).
+    fn resolve_ids(
+        &self,
+        query: String,
+        limit: Option<u32>,
+    ) -> impl Future<Output = Fallible<Vec<IdMatch>>> + Send;
     /// Paired phones, oldest first (a phone sees only itself).
     fn device_list(&self) -> impl Future<Output = Fallible<Vec<Device>>> + Send;
     /// A one-time pairing code for a new phone. Only a local client may ask.
@@ -464,6 +471,12 @@ impl AppClient for ot_client::Client {
 
     async fn search_query(&self, query: String) -> Fallible<SearchResults> {
         OtApiClient::search_query(self, query, None, None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn resolve_ids(&self, query: String, limit: Option<u32>) -> Fallible<Vec<IdMatch>> {
+        OtApiClient::id_resolve(self, query, limit)
             .await
             .map_err(failure)
     }

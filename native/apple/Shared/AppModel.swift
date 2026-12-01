@@ -70,7 +70,7 @@ final class AppModel: ObservableObject {
     }
 
     // Screenshot driver: `OT_APP_SCRIPT=plan,run` opens the first plan, then its first run;
-    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…"; `send:hello` types and sends a message. Each step fires once, when its screen is showing.
+    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…"; `send:hello` types and sends a message; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). Each step fires once, when its screen is showing.
     private var script: [String] = (ProcessInfo.processInfo.environment["OT_APP_SCRIPT"] ?? "")
         .split(separator: ",").map(String.init)
 
@@ -96,6 +96,12 @@ final class AppModel: ObservableObject {
             script.removeFirst()
             send(.setChatDraft(text: String(step.dropFirst(5))))
             send(.sendChat)
+        case let (_, .plans(plans)) where step.hasPrefix("cmdk:"):
+            guard let row = plans.rows.first else { break }
+            script.removeFirst()
+            let text = String(step.dropFirst(5))
+            send(.openCommander)
+            send(.setCommanderQuery(query: text == "#" ? String(row.id.suffix(8)) : text))
         case (_, .search) where step.hasPrefix("query:"):
             script.removeFirst()
             send(.setQuery(query: String(step.dropFirst(6))))

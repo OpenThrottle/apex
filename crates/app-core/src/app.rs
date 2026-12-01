@@ -12,6 +12,7 @@ use ot_client::domain::{
     RepositoryId, RunId, TaskId,
 };
 use ot_client::{Change, ChatSent, EntityChanged, ProjectSummary, TaskStatusChanged};
+use ot_commander::{Command, EntityKind, RowTarget};
 
 use crate::avatars::{self, AvatarKey};
 use crate::cache::{self, CacheData};
@@ -19,6 +20,8 @@ use crate::catalog::{self, Catalog};
 use crate::chat_list::{self, ChatListScreen, ChatListView};
 use crate::chat_prefs::ChatPrefs;
 use crate::client::{ClientFailure, FailureKind};
+use crate::commander::{self, Activated, CommanderScreen, CommanderView};
+use crate::commander_prefs::{CommanderPrefs, RecentEntity, RecentEntityKind};
 use crate::common::{Clock, Tone};
 use crate::composer::{self, ComposerScreen};
 use crate::conversation::{self, ChatView, ConversationScreen, RETRY_TOKEN};
@@ -260,6 +263,29 @@ pub enum Intent {
     SetUtcOffset {
         seconds: i32,
     },
+
+    // ----- the ⌘K palette (plan e563d222) -----
+    /// Show the palette over the current screen, with an empty query.
+    OpenCommander,
+    /// Hide the palette (Escape, a click outside).
+    CloseCommander,
+    /// ⌘K (Ctrl+K off Apple platforms): open the palette, or close it when open.
+    ToggleCommander,
+    /// The palette's query box changed (every keystroke): looks ids and search up after a pause.
+    SetCommanderQuery {
+        query: String,
+    },
+    /// Move the palette's selection (arrow keys: -1 up, 1 down), wrapping around.
+    MoveCommanderSelection {
+        delta: i32,
+    },
+    /// Activate a row by its id (a click). An enabled row closes the palette and does what it
+    /// says; a disabled one is selected so its reason shows, and nothing happens.
+    ActivateCommanderRow {
+        row_id: String,
+    },
+    /// Activate the selected row (the return key).
+    ActivateCommanderSelection,
 }
 
 /// What the connection to the daemon is doing; the driver reports it.
@@ -281,6 +307,8 @@ pub enum Event {
     ChatList(chat_list::Event),
     Conversation(conversation::Event),
     Composer(composer::Event),
+    /// The ⌘K palette's timers and lookups.
+    Commander(commander::Event),
     /// A `chat.send` finished: the composer's (`token` from 1) or a Retry's ([`RETRY_TOKEN`]).
     ChatSendFinished {
         token: u64,
@@ -347,6 +375,10 @@ pub struct AppConfig {
     pub clock: Clock,
     /// The composer's remembered choices, read by the driver at startup.
     pub chat_prefs: ChatPrefs,
+    /// How long typing pauses in the ⌘K palette before ids and search are looked up.
+    pub commander_debounce: Duration,
+    /// The palette's recents, read by the driver at startup.
+    pub commander_prefs: CommanderPrefs,
 }
 
 impl Default for AppConfig {
@@ -359,6 +391,8 @@ impl Default for AppConfig {
             pairing_unavailable: None,
             clock: Clock::system(),
             chat_prefs: ChatPrefs::default(),
+            commander_debounce: commander::DEBOUNCE,
+            commander_prefs: CommanderPrefs::default(),
         }
     }
 }
@@ -497,6 +531,8 @@ pub struct AppView {
     /// `Intent::Back` does something.
     pub can_go_back: bool,
     pub connection: ConnectionView,
+    /// The ⌘K palette, drawn over `screen` while it is open; `None` while it is closed.
+    pub commander: Option<CommanderView>,
 }
 
 /// The app model.
@@ -523,6 +559,8 @@ pub struct App {
     chat_list: ChatListScreen,
     conversation: Option<ConversationScreen>,
     composer: ComposerScreen,
+    /// The ⌘K palette, over whatever screen is on top.
+    commander: CommanderScreen,
     /// Counts the conversations opened, so a late answer for an earlier one is never applied.
     conversation_epoch: u64,
     /// The newest event id seen, status or entity (one log): where the streams resume.
@@ -554,6 +592,10 @@ impl App {
             chat_list: ChatListScreen::new(config.clock.clone()),
             conversation: None,
             composer: ComposerScreen::new(config.chat_prefs.clone()),
+            commander: CommanderScreen::new(
+                config.commander_debounce,
+                config.commander_prefs.clone(),
+            ),
             conversation_epoch: 0,
             config,
             link: Link::Connecting,
@@ -614,6 +656,7 @@ impl App {
             run.set_online(online);
         }
         self.search.set_online(online);
+        self.commander.set_online(online);
         self.settings.set_online(online);
         self.chat_list.set_online(online);
         self.composer.set_online(online);
@@ -639,10 +682,14 @@ impl App {
         let mut effects = match event {
             Event::Intent(intent) => self.intent(intent),
             Event::Plans(event) => self.plans.update(event),
-            Event::Detail(event) => self
-                .detail
-                .as_mut()
-                .map_or_else(Vec::new, |d| d.update(event)),
+            Event::Detail(event) => {
+                let mut effects = self
+                    .detail
+                    .as_mut()
+                    .map_or_else(Vec::new, |d| d.update(event));
+                effects.extend(self.retitle_recents());
+                effects
+            }
             Event::Run(event) => self.run.as_mut().map_or_else(Vec::new, |r| r.update(event)),
             Event::Search(event) => {
                 let effects = self.search.update(event);
@@ -653,6 +700,7 @@ impl App {
             Event::ChatList(event) => self.chat_list.update(event),
             Event::Conversation(event) => self.conversation_event(event),
             Event::Composer(event) => self.composer.update(event),
+            Event::Commander(event) => self.commander_event(event),
             Event::ChatSendFinished { token, result } => self.chat_send_finished(token, result),
             Event::Catalog(event) => {
                 self.catalog.update(event);
@@ -840,6 +888,7 @@ impl App {
             effects.extend(project.update(projects::Event::Refresh, exists));
         }
         effects.extend(self.search.update(search::Event::Refresh));
+        effects.extend(self.commander_event(commander::Event::Refresh));
         if self.stack.last() == Some(&Route::Settings) {
             effects.extend(self.settings.update(settings::Event::Refresh));
         }
@@ -1261,7 +1310,9 @@ impl App {
             Intent::OpenPlan { plan_id } => match plan_id.parse() {
                 Ok(plan_id) => {
                     self.stack.push(Route::Detail(plan_id));
-                    self.enter()
+                    let mut effects = self.enter();
+                    effects.extend(self.remember_plan(plan_id, None));
+                    effects
                 }
                 Err(_) => Vec::new(),
             },
@@ -1270,7 +1321,7 @@ impl App {
                     return Vec::new();
                 };
                 let route = Route::Task { plan_id, task_id };
-                match self.stack.last() {
+                let mut effects = match self.stack.last() {
                     Some(Route::Task { plan_id: on, .. }) if *on == plan_id => {
                         // Stepping along the plan: no reload, the plan is already on hand.
                         if let Some(top) = self.stack.last_mut() {
@@ -1282,7 +1333,9 @@ impl App {
                         self.stack.push(route);
                         self.enter()
                     }
-                }
+                };
+                effects.extend(self.remember_task(plan_id, task_id, None, None));
+                effects
             }
             Intent::OpenRun { plan_id, run_id } => {
                 let Ok(plan_id) = plan_id.parse() else {
@@ -1550,7 +1603,253 @@ impl App {
                 .composer
                 .update(composer::Event::RememberChanged(remember)),
             Intent::SendChat => self.composer.update(composer::Event::SendTapped),
+            Intent::OpenCommander => self.commander_event(commander::Event::Opened),
+            Intent::CloseCommander => self.commander_event(commander::Event::Closed),
+            Intent::ToggleCommander => self.commander_event(if self.commander.is_open() {
+                commander::Event::Closed
+            } else {
+                commander::Event::Opened
+            }),
+            Intent::SetCommanderQuery { query } => {
+                self.commander_event(commander::Event::QueryChanged(query))
+            }
+            Intent::MoveCommanderSelection { delta } => {
+                self.commander_event(commander::Event::MoveSelection(delta))
+            }
+            Intent::ActivateCommanderRow { row_id } => {
+                let (screen, commands) = self.screen_and_commands();
+                let activated = self.commander.activate(&row_id, &commands);
+                self.commander_activated(activated, &screen)
+            }
+            Intent::ActivateCommanderSelection => {
+                let (screen, commands) = self.screen_and_commands();
+                let activated = self.commander.activate_selection(&commands);
+                self.commander_activated(activated, &screen)
+            }
         }
+    }
+
+    /// The current screen's view and the palette's catalogue for it.
+    fn screen_and_commands(&self) -> (ScreenView, Vec<Command>) {
+        let connection = self.connection_view();
+        let (screen, _) = self.screen_view(&connection);
+        let commands = self.commands_for(&screen, &connection);
+        (screen, commands)
+    }
+
+    /// The palette's catalogue over `screen`.
+    fn commands_for(&self, screen: &ScreenView, connection: &ConnectionView) -> Vec<Command> {
+        let settings = self.settings.view((
+            &connection.label,
+            connection.tone,
+            connection.detail.as_deref(),
+        ));
+        let pair = if settings.can_pair {
+            Ok(())
+        } else {
+            Err(settings
+                .pair_disabled_reason
+                .unwrap_or_else(|| "Pairing is not available right now".to_owned()))
+        };
+        commander::catalogue(&commander::Context {
+            screen,
+            can_go_back: self.stack.len() > 1,
+            online: self.online(),
+            pair,
+        })
+    }
+
+    fn commander_event(&mut self, event: commander::Event) -> Vec<Effect> {
+        let commands = if self.commander.is_open() || event == commander::Event::Opened {
+            self.screen_and_commands().1
+        } else {
+            Vec::new()
+        };
+        self.commander.update(event, &commands)
+    }
+
+    /// The palette closed on `activated`: send what it stands for.
+    fn commander_activated(
+        &mut self,
+        activated: Option<Activated>,
+        screen: &ScreenView,
+    ) -> Vec<Effect> {
+        let Some(Activated { row, query }) = activated else {
+            return Vec::new();
+        };
+        let mut effects = Vec::new();
+        // The row's titles are the freshest known: remembered after the intents, so they win.
+        let mut remember: Option<RecentEntity> = None;
+        let intents = match row.target {
+            RowTarget::Command(id) => {
+                effects.extend(self.commander.record_command(&id.0));
+                commander::Action::parse(&id.0).map_or_else(Vec::new, |action| {
+                    commander::intents(action, screen, self.stack == [Route::Plans])
+                })
+            }
+            RowTarget::Entity {
+                kind: EntityKind::Plan,
+                id,
+                ..
+            } => {
+                remember = Some(RecentEntity {
+                    kind: RecentEntityKind::Plan,
+                    id: id.clone(),
+                    plan_id: None,
+                    title: row.title.clone(),
+                    plan_title: None,
+                });
+                vec![Intent::OpenPlan { plan_id: id }]
+            }
+            RowTarget::Entity {
+                kind: EntityKind::Task,
+                id,
+                plan_id: Some(plan_id),
+            } => {
+                // A search hit's subtitle is its snippet; id matches and recents carry the plan.
+                let plan_title = if row.key.starts_with("search:") {
+                    None
+                } else {
+                    row.subtitle.clone()
+                };
+                remember = Some(RecentEntity {
+                    kind: RecentEntityKind::Task,
+                    id: id.clone(),
+                    plan_id: Some(plan_id.clone()),
+                    title: row.title.clone(),
+                    plan_title,
+                });
+                vec![Intent::OpenTask {
+                    plan_id,
+                    task_id: id,
+                }]
+            }
+            // Notes have no screen (and a task without its plan cannot open): search for them.
+            RowTarget::Entity { .. } => commander::search_intents(&query),
+            RowTarget::SearchFallback { query } => commander::search_intents(&query),
+        };
+        for intent in intents {
+            effects.extend(self.intent(intent));
+        }
+        if let Some(mut entity) = remember {
+            if entity.plan_title.is_none() {
+                entity.plan_title = self
+                    .commander
+                    .prefs()
+                    .entity(entity.kind, &entity.id)
+                    .and_then(|e| e.plan_title.clone());
+            }
+            effects.extend(self.commander.record_entity(entity));
+        }
+        effects
+    }
+
+    /// A plan's title as the app knows it now: its detail, the list, the cache, a search hit.
+    fn known_plan_title(&self, plan_id: PlanId) -> Option<String> {
+        self.detail
+            .as_ref()
+            .filter(|d| d.plan_id() == plan_id)
+            .and_then(PlanDetailScreen::plan)
+            .map(|p| p.title.as_str())
+            .or_else(|| self.plans.plan_title(plan_id))
+            .or_else(|| {
+                self.cache
+                    .details
+                    .iter()
+                    .find(|s| s.plan.id == plan_id)
+                    .map(|s| s.plan.title.as_str())
+            })
+            .or_else(|| self.search.hit_title(plan_id, None))
+            .map(str::to_owned)
+    }
+
+    /// A task's title as the app knows it now.
+    fn known_task_title(&self, plan_id: PlanId, task_id: TaskId) -> Option<String> {
+        let from_detail = self
+            .detail
+            .as_ref()
+            .filter(|d| d.plan_id() == plan_id)
+            .and_then(|d| d.tasks().iter().find(|t| t.id == task_id))
+            .map(|t| t.title.as_str());
+        from_detail
+            .or_else(|| {
+                self.cache
+                    .details
+                    .iter()
+                    .filter(|s| s.plan.id == plan_id)
+                    .find_map(|s| s.tasks.iter().find(|t| t.id == task_id))
+                    .map(|t| t.title.as_str())
+            })
+            .or_else(|| self.search.hit_title(plan_id, Some(task_id)))
+            .map(str::to_owned)
+    }
+
+    /// Remember an opened plan for the palette's recents.
+    fn remember_plan(&mut self, plan_id: PlanId, title: Option<String>) -> Vec<Effect> {
+        let id = plan_id.to_string();
+        let title = title
+            .or_else(|| self.known_plan_title(plan_id))
+            .or_else(|| {
+                self.commander
+                    .prefs()
+                    .entity(RecentEntityKind::Plan, &id)
+                    .map(|e| e.title.clone())
+            })
+            .unwrap_or_else(|| "Plan".to_owned());
+        self.commander.record_entity(RecentEntity {
+            kind: RecentEntityKind::Plan,
+            id,
+            plan_id: None,
+            title,
+            plan_title: None,
+        })
+    }
+
+    /// Remember an opened task for the palette's recents.
+    fn remember_task(
+        &mut self,
+        plan_id: PlanId,
+        task_id: TaskId,
+        title: Option<String>,
+        plan_title: Option<String>,
+    ) -> Vec<Effect> {
+        let id = task_id.to_string();
+        let earlier = self
+            .commander
+            .prefs()
+            .entity(RecentEntityKind::Task, &id)
+            .cloned();
+        let title = title
+            .or_else(|| self.known_task_title(plan_id, task_id))
+            .or_else(|| earlier.as_ref().map(|e| e.title.clone()))
+            .unwrap_or_else(|| "Task".to_owned());
+        let plan_title = plan_title
+            .or_else(|| self.known_plan_title(plan_id))
+            .or_else(|| earlier.and_then(|e| e.plan_title));
+        self.commander.record_entity(RecentEntity {
+            kind: RecentEntityKind::Task,
+            id,
+            plan_id: Some(plan_id.to_string()),
+            title,
+            plan_title,
+        })
+    }
+
+    /// The open plan loaded: bring the recents' titles for it and its tasks up to date.
+    fn retitle_recents(&mut self) -> Vec<Effect> {
+        let Some(detail) = &self.detail else {
+            return Vec::new();
+        };
+        let Some(plan) = detail.plan() else {
+            return Vec::new();
+        };
+        let (plan_id, plan_title) = (plan.id.to_string(), plan.title.clone());
+        let tasks: Vec<(String, String)> = detail
+            .tasks()
+            .iter()
+            .map(|t| (t.id.to_string(), t.title.clone()))
+            .collect();
+        self.commander.retitle(&plan_id, &plan_title, &tasks)
     }
 
     fn conversation_intent(&mut self, event: conversation::Event) -> Vec<Effect> {
@@ -1711,8 +2010,25 @@ impl App {
     #[must_use]
     pub fn view(&self) -> AppView {
         let connection = self.connection_view();
+        let (screen, title) = self.screen_view(&connection);
+        let commander = self.commander.is_open().then(|| {
+            self.commander
+                .view(&self.commands_for(&screen, &connection))
+        });
+        AppView {
+            screen,
+            title,
+            tab: self.stack.first().map_or(Tab::Plans, Route::tab),
+            can_go_back: self.stack.len() > 1,
+            connection,
+            commander,
+        }
+    }
+
+    /// The screen on top, and its title.
+    fn screen_view(&self, connection: &ConnectionView) -> (ScreenView, String) {
         let route = self.stack.last().cloned().unwrap_or(Route::Plans);
-        let (screen, title) = match &route {
+        match &route {
             Route::Plans => (
                 ScreenView::Plans {
                     view: self.plans.view_in(&self.catalog),
@@ -1821,13 +2137,6 @@ impl App {
                     title,
                 )
             }
-        };
-        AppView {
-            screen,
-            title,
-            tab: self.stack.first().map_or(Tab::Plans, Route::tab),
-            can_go_back: self.stack.len() > 1,
-            connection,
         }
     }
 }
@@ -1867,8 +2176,99 @@ mod tests {
         }
     }
 
+    /// The effects of `intent`, without the palette's recents being written (opening a plan or
+    /// task records it; `commander_*` tests below cover that).
     fn intent(app: &mut App, intent: Intent) -> Vec<Effect> {
-        app.update(Event::Intent(intent))
+        let mut effects = app.update(Event::Intent(intent));
+        effects.retain(|e| !matches!(e, Effect::SaveCommanderPrefs { .. }));
+        effects
+    }
+
+    #[test]
+    fn commander_recents_record_plans_and_tasks_opened_anywhere_with_known_titles() {
+        let mut app = app();
+        let p = plan("Spikes", WorkStatus::InProgress, 1);
+        let tasks = [
+            task(p.id, 1, WorkStatus::Pending),
+            task(p.id, 2, WorkStatus::Pending),
+        ];
+        // Unknown at the time: a placeholder, corrected once the plan loads.
+        let effects = app.update(Event::Intent(Intent::OpenTask {
+            plan_id: p.id.to_string(),
+            task_id: tasks[1].id.to_string(),
+        }));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::SaveCommanderPrefs { .. }))
+        );
+        app.update(Event::Detail(detail::Event::Loaded {
+            plan_id: p.id,
+            plan: Some(p.clone()),
+            tasks: tasks.to_vec(),
+            runs: Vec::new(),
+        }));
+        intent(&mut app, Intent::Back);
+        intent(
+            &mut app,
+            Intent::OpenTask {
+                plan_id: p.id.to_string(),
+                task_id: tasks[0].id.to_string(),
+            },
+        );
+        intent(&mut app, Intent::Back);
+        intent(&mut app, Intent::Back);
+        intent(
+            &mut app,
+            Intent::OpenPlan {
+                plan_id: p.id.to_string(),
+            },
+        );
+        let recents: Vec<(&str, &str, Option<&str>)> = app
+            .commander
+            .prefs()
+            .entities
+            .iter()
+            .map(|e| (e.id.as_str(), e.title.as_str(), e.plan_title.as_deref()))
+            .collect();
+        let (plan_id, first, second) = (
+            p.id.to_string(),
+            tasks[0].id.to_string(),
+            tasks[1].id.to_string(),
+        );
+        assert_eq!(
+            recents,
+            [
+                (plan_id.as_str(), "Spikes", None),
+                (first.as_str(), "task 1", Some("Spikes")),
+                (second.as_str(), "task 2", Some("Spikes")),
+            ]
+        );
+    }
+
+    #[test]
+    fn commander_offline_lists_commands_and_asks_for_no_lookups() {
+        let mut app = App::new(AppConfig::default(), None, 0);
+        app.update(Event::Connection(ConnectionEvent::Lost {
+            reason: "gone".to_owned(),
+        }));
+        assert_eq!(intent(&mut app, Intent::ToggleCommander), []);
+        let plan_id = PlanId::new_v7().to_string();
+        assert_eq!(
+            intent(&mut app, Intent::SetCommanderQuery { query: plan_id }),
+            []
+        );
+        let view = app.view().commander;
+        assert!(
+            view.as_ref()
+                .is_some_and(|v| v.stale && !v.id_lookup_pending)
+        );
+        assert!(
+            view.is_some_and(|v| v.groups.iter().any(|g| g.title == "Search")),
+            "the fallback row is there"
+        );
+        assert_eq!(intent(&mut app, Intent::ToggleCommander), []);
+        assert!(app.view().commander.is_none());
     }
 
     /// The plans list's page as the daemon would send it, answering the load of `generation`.

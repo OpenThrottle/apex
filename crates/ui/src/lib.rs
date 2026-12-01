@@ -10,6 +10,7 @@ mod avatar;
 mod badge;
 mod chat;
 mod chat_list;
+mod commander;
 mod common;
 mod composer;
 mod detail;
@@ -27,6 +28,7 @@ mod text_scale;
 
 use std::sync::{Arc, OnceLock};
 
+pub use commander::toggle_commander;
 use dioxus::prelude::*;
 use ot_app_core::AppView;
 pub use ot_app_core::driver;
@@ -110,6 +112,7 @@ pub fn App(launch: Launch) -> Element {
         });
         controller
     });
+    commander::register(&controller);
     use_context_provider(|| controller);
     use_effect(move || {
         if view.read().is_some() {

@@ -13,6 +13,7 @@ use crate::avatars::{self, AvatarCache, AvatarImage};
 use crate::catalog;
 use crate::chat_list;
 use crate::client::{AppClient, ClientFailure, FailureKind, Fallible, OUTPUT_PAGE};
+use crate::commander;
 use crate::composer;
 use crate::conversation;
 use crate::detail;
@@ -187,6 +188,36 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Search(event));
+        }
+        Effect::ResolveIds {
+            query,
+            limit,
+            generation,
+        } => {
+            let event = match client.resolve_ids(query, Some(limit)).await {
+                Ok(matches) => commander::Event::IdsResolved {
+                    generation,
+                    matches,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    commander::Event::IdsFailed { generation }
+                }
+            };
+            out.send(Event::Commander(event));
+        }
+        Effect::CommanderSearch { query, generation } => {
+            let event = match client.search_query(query).await {
+                Ok(results) => commander::Event::SearchAnswered {
+                    generation,
+                    results,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    commander::Event::SearchFailed { generation }
+                }
+            };
+            out.send(Event::Commander(event));
         }
         Effect::Ping => {
             let started = Instant::now();
@@ -587,7 +618,9 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SubscribeChatList { .. }
         | Effect::SubscribeChat { .. }
         | Effect::UnsubscribeChat
-        | Effect::SaveChatPrefs { .. } => {}
+        | Effect::SaveChatPrefs { .. }
+        | Effect::CommanderDebounce { .. }
+        | Effect::SaveCommanderPrefs { .. } => {}
     }
 }
 

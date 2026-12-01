@@ -8,11 +8,21 @@ struct AppShell: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        #if os(macOS)
-        MacShell(model: model)
-        #else
-        PhoneShell(model: model)
-        #endif
+        CommanderHost(commander: model.view?.commander, send: model.send) {
+            #if os(macOS)
+            MacShell(model: model)
+            #else
+            PhoneShell(model: model)
+                // ⌘K from a hardware keyboard; the toolbar magnifier covers touch.
+                .background {
+                    Button("Open Commander") { model.send(.toggleCommander) }
+                        .keyboardShortcut("k", modifiers: .command)
+                        .opacity(0)
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                }
+            #endif
+        }
     }
 }
 
@@ -182,6 +192,13 @@ struct ScreenContainer: View {
                                 }
                             }
                         }
+                        #if os(iOS)
+                        ToolbarItem(placement: .primaryAction) {
+                            Button { model.send(.openCommander) } label: {
+                                Label("Open Commander", systemImage: "magnifyingglass")
+                            }
+                        }
+                        #endif
                         ToolbarItem(placement: .primaryAction) {
                             ConnectionPill(connection: view.connection)
                         }
