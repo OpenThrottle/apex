@@ -17,6 +17,8 @@
 //!   (screenshots; the demo's schedules are `00000000-0000-7000-8000-000000001770` upward).
 //! - `OT_APP_WINDOW_SIZE=980x700` sets the window's size in points (screenshots).
 //! - The text size (View menu, Cmd/Ctrl +, −, 0) is kept in `~/.openthrottle/apex/app-prefs.json`.
+//! - On macOS 26 the chat composer dictates on device (Cmd+Shift+M), through the SwiftUI app's
+//!   SpeechAnalyzer engine linked in as a static library (`build.rs`, `src/dictation.rs`).
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
 
 #[cfg(all(
@@ -25,11 +27,13 @@
 ))]
 mod menu;
 
+mod dictation;
+
 use std::path::PathBuf;
 
 use dioxus::prelude::*;
 use ot_ui::driver::Source;
-use ot_ui::{App, Intent, Launch, OptionsSpec, Tab};
+use ot_ui::{App, Dictation, Intent, Launch, OptionsSpec, Tab};
 
 fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
@@ -132,6 +136,7 @@ fn main() {
         source: source(),
         options: OptionsSpec {
             cache_dir: Some(cache_dir()),
+            dictation: dictation::engine().map(Dictation),
         },
         start_intents: start_intents(),
     };

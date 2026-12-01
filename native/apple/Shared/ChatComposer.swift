@@ -1,7 +1,7 @@
 // The chat composer: a growing text field, a toolbar of system menus (model, effort, access) and a
-// popover for the targets, the full-access warning, a "Remember" toggle and the send button. Return
-// sends and Shift+Return adds a newline on the Mac. Everything the controls offer, and whether they
-// are enabled, comes from `ComposerView`.
+// popover for the targets, the full-access warning, a "Remember" toggle, the dictation mic and the
+// send button. Return sends and Shift+Return adds a newline on the Mac; Shift+Command+M dictates.
+// Everything the controls offer, and whether they are enabled, comes from `ComposerView`.
 
 import SwiftUI
 
@@ -28,6 +28,7 @@ struct ChatComposer: View {
                     .otFont(.caption)
                     .foregroundStyle(Tokens.Colors.toneDanger)
             }
+            DictationStrip(dictation: composer.dictation, send: send)
             field
             toolbar
             if let warning = composer.driverWarning {
@@ -46,6 +47,11 @@ struct ChatComposer: View {
         .frame(maxWidth: .infinity)
         .onChange(of: composer.draft) { _, draft in
             if draft.isEmpty || text.isEmpty { text = draft }
+        }
+        // A finished dictation appends to the model's draft: take it, even over typed text (the
+        // draft already holds that typing).
+        .onChange(of: composer.dictation.phase) { old, new in
+            if old != .idle, new == .idle { text = composer.draft }
         }
     }
 
@@ -100,6 +106,7 @@ struct ChatComposer: View {
                 .otFont(.caption)
                 .help("Keep this access level for new chats")
             }
+            DictationButton(dictation: composer.dictation, send: send)
             Button(action: submit) {
                 Label(composer.sendLabel, systemImage: composer.willQueue ? "text.append" : "arrow.up")
                     .otFont(.body, weight: .medium)

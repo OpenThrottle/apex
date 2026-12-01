@@ -1,0 +1,20 @@
+u01	add a task to the rebuild plan to wire dictation into the chat composer
+u02	what did otd do overnight
+u03	mark the app-core task as completed
+u04	open the plan for the voice dictation fast path
+u05	summarize the last three agent runs on the apex repository
+u06	create a note saying the sqlx migrations need a review before cutover
+u07	why did the clippy check fail on the store crate
+u08	run cargo xtask ci and tell me what breaks
+u09	move the search task above the import task
+u10	show me every blocked task in the rebuild plan
+u11	ask the agent to refactor the commander scoring into its own module
+u12	the daemon should own the SQLite file and nothing else should write to it
+u13	draft a pull request description for the chat drawer
+u14	start a new chat about the UniFFI bindings for the iOS app
+u15	which tasks did I finish yesterday
+u16	queue a steer telling the loop to skip the Dioxus task
+u17	rename the plan to on device dictation in the apps
+u18	how many tokens did the last run use
+u19	link this plan to the openthrottle project
+u20	remind me to dogfood dictation on the iPhone for a week

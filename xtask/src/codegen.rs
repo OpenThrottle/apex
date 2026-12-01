@@ -17,7 +17,10 @@ const GENERATED: &str = "native/generated/OtFfi";
 /// The Swift smoke program that calls the bindings.
 const SMOKE_MAIN: &str = "native/smoke/main.swift";
 /// What the smoke program prints after walking a parsed Markdown tree across the FFI.
-const SMOKE_PRINTS: &str = "ot-ffi markdown quote>list>checked>strong>link\not-ffi commander plan";
+const SMOKE_PRINTS: &str = "ot-ffi markdown quote>list>checked>strong>link\not-ffi commander plan\not-ffi dictation please add a test";
+/// The app's SpeechAnalyzer engine, compiled into the smoke program so a binding change that
+/// breaks it fails here (it needs a microphone, so the program never runs it).
+const SMOKE_DICTATION: &str = "native/apple/Shared/SpeechDictationEngine.swift";
 
 const FFI_LIB: &str = "ot_ffi";
 
@@ -93,6 +96,7 @@ pub(crate) fn swift_smoke(root: &Path) -> anyhow::Result<()> {
             .arg("-I")
             .arg(&generated)
             .arg(generated.join(format!("{FFI_LIB}.swift")))
+            .arg(root.join(SMOKE_DICTATION))
             .arg(root.join(SMOKE_MAIN))
             .arg(target.join("debug").join(format!("lib{FFI_LIB}.a")))
             .arg("-o")

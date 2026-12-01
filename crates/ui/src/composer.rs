@@ -1,10 +1,12 @@
 //! The chat composer: a growing textarea, model / effort / access selects, a targets popover,
-//! the full-access warning, a Remember toggle and the Send / Queue button. Enter sends and
-//! Shift+Enter adds a newline. What the controls offer, and whether they work, comes from
-//! `ComposerView`.
+//! the full-access warning, a Remember toggle, the dictation mic and the Send / Queue button. Enter
+//! sends and Shift+Enter adds a newline; Cmd/Ctrl+Shift+M dictates (the shell's hotkeys). What the
+//! controls offer, and whether they work, comes from `ComposerView`.
 
 use dioxus::prelude::*;
-use ot_app_core::{ChoiceView, ComposerView, DriverChoiceView, Intent};
+use ot_app_core::{
+    ChoiceView, ComposerView, DictationPhase, DictationView, DriverChoiceView, Intent,
+};
 
 use crate::common::{Icon, send};
 use crate::target_picker::Targets;
@@ -12,6 +14,10 @@ use crate::target_picker::Targets;
 const ICON_SEND: &str = "M12 19V5M5 12l7-7 7 7";
 const ICON_QUEUE: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 7v5l3 2";
 const ICON_WARN: &str = "M12 3l10 18H2zM12 10v5M12 18h.01";
+const ICON_MIC: &str =
+    "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3";
+const ICON_WAVE: &str = "M3 12h1M7 8v8M11 5v14M15 8v8M19 10v4";
+const ICON_DISCARD: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM15 9l-6 6M9 9l6 6";
 
 #[component]
 pub fn Composer(composer: ComposerView, online: bool) -> Element {
@@ -22,6 +28,20 @@ pub fn Composer(composer: ComposerView, online: bool) -> Element {
     use_effect(use_reactive!(|draft| {
         if draft.is_empty() || text.peek().is_empty() {
             text.set(draft);
+        }
+    }));
+    // A finished dictation appends to the model's draft: take it, even over typed text (the draft
+    // already holds that typing).
+    let phase = composer.dictation.phase;
+    let mut last_phase = use_signal(|| phase);
+    let dictated = composer.draft.clone();
+    use_effect(use_reactive!(|phase, dictated| {
+        let before = *last_phase.peek();
+        if before != DictationPhase::Idle && phase == DictationPhase::Idle {
+            text.set(dictated);
+        }
+        if before != phase {
+            last_phase.set(phase);
         }
     }));
     let editable = composer.can_edit && online;
@@ -53,6 +73,7 @@ pub fn Composer(composer: ComposerView, online: bool) -> Element {
             if let Some(error) = composer.setup_error.as_ref().or(composer.error.as_ref()) {
                 div { class: "composer-error", "{error}" }
             }
+            DictationStrip { dictation: composer.dictation.clone() }
             textarea {
                 class: "composer-input",
                 rows: "{rows}",
@@ -129,6 +150,7 @@ pub fn Composer(composer: ComposerView, online: bool) -> Element {
                         "Remember"
                     }
                 }
+                DictationButton { dictation: composer.dictation.clone() }
                 button {
                     class: "btn primary send",
                     disabled: !can_send,
@@ -214,6 +236,82 @@ pub(crate) fn Picker(
             onchange: move |event| onselect.call(event.value()),
             for choice in choices.iter() {
                 option { key: "{choice.id}", value: "{choice.id}", selected: choice.selected, "{choice.label}" }
+            }
+        }
+    }
+}
+
+/// The mic: starts a dictation, or finishes the one running. Hidden with no engine.
+#[component]
+fn DictationButton(dictation: DictationView) -> Element {
+    if !dictation.available {
+        return rsx! {};
+    }
+    let listening = dictation.phase != DictationPhase::Idle;
+    let (label, title) = match dictation.phase {
+        DictationPhase::Idle => (
+            "Dictate",
+            dictation
+                .start_disabled_reason
+                .clone()
+                .unwrap_or_else(|| "Dictate (Cmd+Shift+M)".to_owned()),
+        ),
+        DictationPhase::Listening => (
+            "Finish dictation",
+            "Finish dictation (Cmd+Shift+M)".to_owned(),
+        ),
+        DictationPhase::Stopping => ("Finish dictation", "Finishing…".to_owned()),
+    };
+    let disabled = if listening {
+        !dictation.can_stop
+    } else {
+        !dictation.can_start
+    };
+    let class = if dictation.phase == DictationPhase::Listening {
+        "dictate listening"
+    } else {
+        "dictate"
+    };
+    rsx! {
+        button {
+            class: "{class}",
+            aria_label: "{label}",
+            aria_pressed: listening,
+            title: "{title}",
+            disabled,
+            onclick: move |_| send(Intent::ToggleDictation),
+            Icon { d: ICON_MIC }
+        }
+    }
+}
+
+/// While a dictation runs: what has been heard so far and a discard button. After a failure: why.
+#[component]
+fn DictationStrip(dictation: DictationView) -> Element {
+    if dictation.phase == DictationPhase::Idle {
+        return match &dictation.error {
+            Some(error) => rsx! { div { class: "composer-error", "{error}" } },
+            None => rsx! {},
+        };
+    }
+    let (text, class) = if !dictation.partial.is_empty() {
+        (dictation.partial.clone(), "dictation-text")
+    } else if dictation.phase == DictationPhase::Stopping {
+        ("Finishing…".to_owned(), "dictation-text muted")
+    } else {
+        ("Listening…".to_owned(), "dictation-text muted")
+    };
+    rsx! {
+        div { class: "dictation-strip", role: "status", aria_live: "polite", aria_label: "Dictating",
+            span { class: "dictation-wave", Icon { d: ICON_WAVE } }
+            span { class: "{class}", "{text}" }
+            button {
+                class: "dictation-discard",
+                aria_label: "Discard dictation",
+                title: "Discard what was dictated",
+                disabled: !dictation.can_cancel,
+                onclick: move |_| send(Intent::CancelDictation),
+                Icon { d: ICON_DISCARD }
             }
         }
     }
