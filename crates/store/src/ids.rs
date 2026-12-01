@@ -3,8 +3,10 @@
 //! A full id is an exact `id = ?` lookup. A fragment is matched anywhere in the id with its dashes
 //! removed, by scanning the table: fine at one user's scale, and no index can serve `instr`.
 
-use ot_api::IdMatch;
+use std::collections::HashMap;
+
 use ot_api::domain::{IdQuery, PlanId, TaskId, WorkStatus};
+use ot_api::{IdMatch, ResolvedItem, ResolvedKind, Uuid};
 
 use crate::{Store, StoreError};
 
@@ -124,5 +126,64 @@ impl Store {
             });
         }
         Ok(matches)
+    }
+}
+
+impl Store {
+    /// What each of `ids` names: a plan or a task, in the order of `ids`. An id that is neither is
+    /// left out, and a repeated one is returned once. Two queries (plans, then tasks) read the whole
+    /// batch; an empty `ids` runs none. The caller bounds the batch.
+    pub async fn resolve_items(&self, ids: &[Uuid]) -> Result<Vec<ResolvedItem>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = serde_json::Value::from(
+            ids.iter()
+                .map(|id| id.hyphenated().to_string())
+                .collect::<Vec<_>>(),
+        )
+        .to_string();
+
+        let mut found: HashMap<Uuid, ResolvedKind> = HashMap::with_capacity(ids.len());
+        for row in sqlx::query!(
+            r#"SELECT id AS "id!", title AS "title!", status AS "status!" FROM plans
+               WHERE id IN (SELECT value FROM json_each(?1))"#,
+            list,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        {
+            let id: PlanId = row.id.parse().map_err(StoreError::corrupt)?;
+            found.insert(
+                id.as_uuid(),
+                ResolvedKind::Plan {
+                    title: row.title,
+                    status: parse_status(&row.status)?,
+                },
+            );
+        }
+        for row in sqlx::query!(
+            r#"SELECT id AS "id!", plan_id AS "plan_id!", title AS "title!", status AS "status!"
+               FROM tasks WHERE id IN (SELECT value FROM json_each(?1))"#,
+            list,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        {
+            let id: TaskId = row.id.parse().map_err(StoreError::corrupt)?;
+            found.insert(
+                id.as_uuid(),
+                ResolvedKind::Task {
+                    plan_id: row.plan_id.parse().map_err(StoreError::corrupt)?,
+                    title: row.title,
+                    status: parse_status(&row.status)?,
+                },
+            );
+        }
+
+        Ok(ids
+            .iter()
+            .filter_map(|id| found.remove(id).map(|kind| ResolvedItem { id: *id, kind }))
+            .collect())
     }
 }

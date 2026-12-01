@@ -1,0 +1,151 @@
+{
+  "blocks": [
+    {
+      "type": "heading",
+      "level": 1,
+      "content": [
+        {
+          "type": "text",
+          "text": "References to "
+        },
+        {
+          "type": "reference",
+          "id": "9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8",
+          "text": "9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8",
+          "code": false
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "The parent plan is the rebuild, "
+        },
+        {
+          "type": "reference",
+          "id": "9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8",
+          "text": "9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8",
+          "code": true
+        },
+        {
+          "type": "text",
+          "text": ". The first task is"
+        },
+        {
+          "type": "soft_break"
+        },
+        {
+          "type": "reference",
+          "id": "01a2335d-c91a-7fd9-ad93-072d7f1fa7b7",
+          "text": "01A2335D-C91A-7FD9-AD93-072D7F1FA7B7",
+          "code": false
+        },
+        {
+          "type": "text",
+          "text": ", and "
+        },
+        {
+          "type": "emphasis",
+          "content": [
+            {
+              "type": "text",
+              "text": "emphasised "
+            },
+            {
+              "type": "reference",
+              "id": "01a2335d-c91c-7776-a644-cd7e001fd605",
+              "text": "01a2335d-c91c-7776-a644-cd7e001fd605",
+              "code": false
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": " too."
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "Not references: "
+        },
+        {
+          "type": "code",
+          "text": "see 9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8"
+        },
+        {
+          "type": "text",
+          "text": ", x9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8,"
+        },
+        {
+          "type": "soft_break"
+        },
+        {
+          "type": "text",
+          "text": "9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8-old, 9be2c046-27d7-4ba8-bf99-cb7f1dcb16dz,"
+        },
+        {
+          "type": "soft_break"
+        },
+        {
+          "type": "link",
+          "url": "https://example.com/plans/9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8",
+          "title": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "https://example.com/plans/9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": " and"
+        },
+        {
+          "type": "soft_break"
+        },
+        {
+          "type": "link",
+          "url": "https://example.com",
+          "title": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "a link"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": " with "
+        },
+        {
+          "type": "link",
+          "url": "https://example.com",
+          "title": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "01a2335d-c91c-7776-a644-cd7e001fd605"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": "."
+        }
+      ]
+    },
+    {
+      "type": "code",
+      "language": null,
+      "text": "9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8"
+    }
+  ]
+}

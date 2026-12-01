@@ -84,7 +84,7 @@ final class AppModel: ObservableObject {
         advanceScript(view)
     }
 
-    // Screenshot driver: `OT_APP_SCRIPT=plan,run` opens the first plan, then its first run;
+    // Screenshot driver: `OT_APP_SCRIPT=plan,run` opens the first plan (`plan:<id tail>` a given one), then its first run;
     // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…"; `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). Each step fires once, when its screen is showing; `provider:codex` filters the Usage tab to one provider; `newchat` opens a new chat's composer, `mic` presses its microphone; `install` presses Settings › Dictation's Download.
     private var script: [String] = (ProcessInfo.processInfo.environment["OT_APP_SCRIPT"] ?? "")
         .split(separator: ",").map(String.init)
@@ -94,6 +94,13 @@ final class AppModel: ObservableObject {
         switch (step, view.screen) {
         case let ("plan", .plans(plans)):
             if let row = plans.rows.first { script.removeFirst(); send(.openPlan(planId: row.id)) }
+        case let (_, .plans(plans)) where step.hasPrefix("plan:"):
+            // `plan:<id or its tail>` opens that plan instead of the first.
+            let wanted = String(step.dropFirst(5))
+            if let row = plans.rows.first(where: { $0.id.hasSuffix(wanted) }) {
+                script.removeFirst()
+                send(.openPlan(planId: row.id))
+            }
         case let ("run", .planDetail(detail)):
             if let run = detail.runs.first {
                 script.removeFirst()

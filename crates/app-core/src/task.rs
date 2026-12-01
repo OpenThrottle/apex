@@ -13,6 +13,10 @@ use crate::detail::PlanDetailScreen;
 
 /// The task detail screen, ready to draw. Move along the plan with `Intent::OpenTask` and the
 /// `previous_task_id` / `next_task_id` it carries.
+///
+/// The main column draws the title, status, position, description and summary. The inspector
+/// (OT plan 2472466d) draws the details: `category`, `assignee`, `wave`, `skill`, the parent
+/// task, `requirements` and the created, updated and completed times.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskDetailView {
     pub plan_id: String,
@@ -29,6 +33,8 @@ pub struct TaskDetailView {
     pub description: Option<String>,
     /// The description parsed as Markdown, for display. `None` when there is nothing to show.
     pub description_doc: Option<ot_markdown::Document>,
+    /// The references in the plan's descriptions that name a plan or a task (the plan screen's).
+    pub references: Vec<crate::detail::ReferenceView>,
     /// What the work came to, once there is something to say.
     pub summary: Option<String>,
     pub category: Option<String>,
@@ -54,6 +60,8 @@ pub struct TaskDetailView {
     pub stale: bool,
     pub banner: Option<String>,
     pub banner_tone: Tone,
+    /// Whether the inspector is shown (`Intent::ToggleInspector`); the app sets it.
+    pub inspector_open: bool,
 }
 
 /// The view of `task_id` as the plan's detail screen knows it.
@@ -96,6 +104,7 @@ pub fn view(detail: &PlanDetailScreen, task_id: TaskId) -> TaskDetailView {
         }),
         description: task.and_then(|t| t.description.clone()),
         description_doc: index.and_then(|i| detail.task_description_doc(i)).cloned(),
+        references: detail.reference_views(),
         summary: task.and_then(|t| t.summary.clone()),
         category: task.and_then(|t| t.category.clone()),
         assignee: task.and_then(|t| t.assignee.clone()),
@@ -117,6 +126,7 @@ pub fn view(detail: &PlanDetailScreen, task_id: TaskId) -> TaskDetailView {
             Tone::Neutral
         },
         banner,
+        inspector_open: false,
     }
 }
 

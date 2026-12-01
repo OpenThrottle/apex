@@ -64,6 +64,13 @@ pub struct ChatPrefs {
     /// The driver the user last picked for a new chat: the next new chat starts on it.
     #[serde(default)]
     pub last_driver: Option<String>,
+    /// Whether the plan and task inspector (details and run configuration, OT plan 2472466d) was
+    /// left open on a wide window; none until the user toggles it.
+    #[serde(default)]
+    pub inspector_wide: Option<bool>,
+    /// The same for a narrow window.
+    #[serde(default)]
+    pub inspector_narrow: Option<bool>,
 }
 
 impl ChatPrefs {
@@ -89,6 +96,25 @@ impl ChatPrefs {
         match width {
             WidthClass::Wide => self.drawer_wide = Some(open),
             WidthClass::Narrow => self.drawer_narrow = Some(open),
+        }
+    }
+
+    /// Whether the plan and task inspector is open: the user's last choice for this width class,
+    /// else open on a wide window and closed on a narrow one, like the session drawer.
+    #[must_use]
+    pub fn inspector_open(&self, width: WidthClass) -> bool {
+        match width {
+            WidthClass::Wide => self.inspector_wide.unwrap_or(true),
+            WidthClass::Narrow => self.inspector_narrow.unwrap_or(false),
+        }
+    }
+
+    /// Remember the inspector open or closed for `width`.
+    pub fn set_inspector_open(&mut self, width: WidthClass, open: bool) {
+        self.version = VERSION;
+        match width {
+            WidthClass::Wide => self.inspector_wide = Some(open),
+            WidthClass::Narrow => self.inspector_narrow = Some(open),
         }
     }
 

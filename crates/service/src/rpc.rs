@@ -21,11 +21,11 @@ use ot_api::{
     ApiError, Base64Bytes, Change, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
     ChatTurnsPage, Conflict, Cursor, DaemonInfo, IdMatch, ModelCacheInfo, OtApiServer, Page,
     PairedDevice, PairedDevices, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    ProjectAvatar, ProjectSummary, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, UsageSummary,
+    ProjectAvatar, ProjectSummary, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, SessionActivity, SessionContext,
+    SessionCost, SessionSettings, SessionTarget, SessionToolCall, TurnSettings, UsageSummary, Uuid,
     WorktreeCleanupEntry, WorktreeSettingsState, chat_page_limit, chat_turns_limit,
-    id_resolve_limit, plan_page_limit, schedule_runs_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
 use ot_store::{ChatStreamItem, Refusal as StoreRefusal, StoreError};
@@ -1294,6 +1294,11 @@ impl OtApiServer for Service {
             .resolve_ids(&query, id_resolve_limit(limit))
             .await
             .map_err(store_error)
+    }
+
+    async fn item_resolve(&self, ids: Vec<Uuid>) -> RpcResult<Vec<ResolvedItem>> {
+        let ids = item_resolve_ids(ids).map_err(jsonrpsee::types::ErrorObjectOwned::from)?;
+        self.store.resolve_items(&ids).await.map_err(store_error)
     }
 
     async fn search_query(

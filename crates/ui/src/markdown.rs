@@ -4,29 +4,44 @@
 //! A link is an `<a target="_blank">` only when `is_safe_link` says so. The desktop webview opens
 //! those in the system browser; any other link is drawn as its text.
 
+use std::collections::HashMap;
+
 use dioxus::prelude::*;
 use ot_app_core::markdown::{Block, ColumnAlignment, Document, Inline, ListItem, is_safe_link};
+use ot_app_core::{Intent, ReferenceView};
 
-/// A parsed document.
+use crate::common::send;
+
+/// The resolved references of a document by id; a reference not in it is unresolved.
+type Refs<'a> = HashMap<&'a str, &'a ReferenceView>;
+
+/// A parsed document. `references` are the plan and task ids in it that resolved to a known item
+/// (`PlanDetailView::references`); each draws as a link that sends `Intent::OpenReference`, and any
+/// other id stays the text it was written as. Chat and other callers pass none.
 #[component]
-pub fn Markdown(doc: Document) -> Element {
+pub fn Markdown(doc: Document, references: Option<Vec<ReferenceView>>) -> Element {
+    let refs: Refs = references
+        .iter()
+        .flatten()
+        .map(|reference| (reference.id.as_str(), reference))
+        .collect();
     rsx! {
-        div { class: "md", {blocks(&doc.blocks)} }
+        div { class: "md", {blocks(&doc.blocks, &refs)} }
     }
 }
 
-fn blocks(blocks: &[Block]) -> Element {
+fn blocks(blocks: &[Block], refs: &Refs) -> Element {
     rsx! {
         for block in blocks {
-            {self::block(block)}
+            {self::block(block, refs)}
         }
     }
 }
 
-fn block(block: &Block) -> Element {
+fn block(block: &Block, refs: &Refs) -> Element {
     match block {
         Block::Heading { level, content } => {
-            let content = inlines(content);
+            let content = inlines(content, refs);
             match level {
                 1 => rsx! { h1 { {content} } },
                 2 => rsx! { h2 { {content} } },
@@ -36,7 +51,7 @@ fn block(block: &Block) -> Element {
                 _ => rsx! { h6 { {content} } },
             }
         }
-        Block::Paragraph { content } => rsx! { p { {inlines(content)} } },
+        Block::Paragraph { content } => rsx! { p { {inlines(content, refs)} } },
         Block::List {
             start,
             tight,
@@ -45,14 +60,14 @@ fn block(block: &Block) -> Element {
             let class = if *tight { "tight" } else { "loose" };
             match start {
                 Some(start) => rsx! {
-                    ol { class, start: "{start}", {list_items(items)} }
+                    ol { class, start: "{start}", {list_items(items, refs)} }
                 },
                 None => rsx! {
-                    ul { class, {list_items(items)} }
+                    ul { class, {list_items(items, refs)} }
                 },
             }
         }
-        Block::Quote { blocks: quoted } => rsx! { blockquote { {blocks(quoted)} } },
+        Block::Quote { blocks: quoted } => rsx! { blockquote { {blocks(quoted, refs)} } },
         Block::Code { language, text } => rsx! {
             pre {
                 code { "data-language": language.clone(), "{text}" }
@@ -78,7 +93,7 @@ fn block(block: &Block) -> Element {
                         thead {
                             tr {
                                 for (column, cell) in header.cells.iter().enumerate() {
-                                    th { style: align(column), {inlines(&cell.content)} }
+                                    th { style: align(column), {inlines(&cell.content, refs)} }
                                 }
                             }
                         }
@@ -86,7 +101,7 @@ fn block(block: &Block) -> Element {
                             for row in rows {
                                 tr {
                                     for (column, cell) in row.cells.iter().enumerate() {
-                                        td { style: align(column), {inlines(&cell.content)} }
+                                        td { style: align(column), {inlines(&cell.content, refs)} }
                                     }
                                 }
                             }
@@ -99,38 +114,38 @@ fn block(block: &Block) -> Element {
     }
 }
 
-fn list_items(items: &[ListItem]) -> Element {
+fn list_items(items: &[ListItem], refs: &Refs) -> Element {
     rsx! {
         for item in items {
             match item.checked {
                 Some(checked) => rsx! {
                     li { class: "task",
                         input { r#type: "checkbox", checked, disabled: true, tabindex: "-1" }
-                        div { class: "task-body", {blocks(&item.blocks)} }
+                        div { class: "task-body", {blocks(&item.blocks, refs)} }
                     }
                 },
                 None => rsx! {
-                    li { {blocks(&item.blocks)} }
+                    li { {blocks(&item.blocks, refs)} }
                 },
             }
         }
     }
 }
 
-fn inlines(inlines: &[Inline]) -> Element {
+fn inlines(inlines: &[Inline], refs: &Refs) -> Element {
     rsx! {
         for inline in inlines {
-            {self::inline(inline)}
+            {self::inline(inline, refs)}
         }
     }
 }
 
-fn inline(inline: &Inline) -> Element {
+fn inline(inline: &Inline, refs: &Refs) -> Element {
     match inline {
         Inline::Text { text } => rsx! { "{text}" },
-        Inline::Emphasis { content } => rsx! { em { {inlines(content)} } },
-        Inline::Strong { content } => rsx! { strong { {inlines(content)} } },
-        Inline::Strikethrough { content } => rsx! { del { {inlines(content)} } },
+        Inline::Emphasis { content } => rsx! { em { {inlines(content, refs)} } },
+        Inline::Strong { content } => rsx! { strong { {inlines(content, refs)} } },
+        Inline::Strikethrough { content } => rsx! { del { {inlines(content, refs)} } },
         Inline::Code { text } => rsx! { code { "{text}" } },
         Inline::Link {
             url,
@@ -144,15 +159,36 @@ fn inline(inline: &Inline) -> Element {
                         title: title.clone().unwrap_or_else(|| url.clone()),
                         target: "_blank",
                         rel: "noopener noreferrer",
-                        {inlines(content)}
+                        {inlines(content, refs)}
                     }
                 }
             } else {
                 rsx! {
-                    span { class: "md-unsafe-link", title: url.clone(), {inlines(content)} }
+                    span { class: "md-unsafe-link", title: url.clone(), {inlines(content, refs)} }
                 }
             }
         }
+        // A reference that resolved is a link to its plan or task; any other is the text it was
+        // written as.
+        Inline::Reference { id, text, code } => match refs.get(id.as_str()) {
+            Some(reference) => {
+                let id = reference.id.clone();
+                let label = format!("{} · {}", reference.title, reference.status_label);
+                let class = if *code { "md-ref code" } else { "md-ref" };
+                rsx! {
+                    button {
+                        class,
+                        r#type: "button",
+                        title: "{label}",
+                        aria_label: "{text}: {label}",
+                        onclick: move |_| send(Intent::OpenReference { id: id.clone() }),
+                        "{text}"
+                    }
+                }
+            }
+            None if *code => rsx! { code { "{text}" } },
+            None => rsx! { "{text}" },
+        },
         Inline::SoftBreak => rsx! { " " },
         Inline::HardBreak => rsx! { br {} },
     }

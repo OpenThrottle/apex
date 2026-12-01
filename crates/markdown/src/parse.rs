@@ -537,7 +537,9 @@ fn push_merged(target: &mut Vec<Inline>, inline: Inline) {
 /// The literal text an inline stands for, used where only text can go.
 fn inline_source(inline: &Inline) -> String {
     match inline {
-        Inline::Text { text } | Inline::Code { text } => text.clone(),
+        Inline::Text { text } | Inline::Code { text } | Inline::Reference { text, .. } => {
+            text.clone()
+        }
         Inline::Emphasis { content }
         | Inline::Strong { content }
         | Inline::Strikethrough { content }

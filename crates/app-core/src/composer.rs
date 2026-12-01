@@ -1078,6 +1078,18 @@ impl ComposerScreen {
         }]
     }
 
+    pub(crate) fn inspector_open(&self, width: WidthClass) -> bool {
+        self.prefs.inspector_open(width)
+    }
+
+    /// Open or close the plan and task inspector for `width`, and remember it.
+    pub(crate) fn set_inspector_open(&mut self, width: WidthClass, open: bool) -> Vec<Effect> {
+        self.prefs.set_inspector_open(width, open);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
+    }
+
     /// The composer as a UI draws it. `busy` is whether a turn of this chat is running, so a send
     /// will queue.
     #[must_use]

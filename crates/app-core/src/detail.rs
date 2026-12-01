@@ -5,8 +5,10 @@ use ot_client::domain::{
     AgentStatus, DriverCapabilities, Plan, PlanId, PlanRun, ProjectId, RepositoryId, Task, TaskId,
     WorkStatus, requirement_text,
 };
+use ot_client::{ResolvedItem, ResolvedKind};
 use ot_markdown::Document;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::agents::{self, DriverChoiceView};
 use crate::badge::ProjectRefView;
@@ -41,6 +43,15 @@ pub enum Event {
     LoadFailed {
         plan_id: PlanId,
         failure: ClientFailure,
+    },
+    /// The descriptions' references, resolved (`Effect::ResolveItems`).
+    ItemsResolved {
+        plan_id: PlanId,
+        items: Vec<ResolvedItem>,
+    },
+    /// Resolving failed; the references stay text until the next load.
+    ResolveFailed {
+        plan_id: PlanId,
     },
     TaskStatus {
         plan_id: PlanId,
@@ -163,6 +174,28 @@ pub struct TaskDetailRowView {
     pub requirements: Vec<String>,
 }
 
+/// What a resolved reference names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReferenceKind {
+    Plan,
+    Task,
+}
+
+/// A plan or task id in a description that names a known item, ready to draw as a link. A
+/// reference not listed here draws as the text it was written as. Open it with
+/// `Intent::OpenReference`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReferenceView {
+    /// The id in lower case, as `Inline::Reference::id` carries it.
+    pub id: String,
+    pub kind: ReferenceKind,
+    pub title: String,
+    pub status_label: String,
+    pub tone: Tone,
+    /// The plan itself, or the task's plan.
+    pub plan_id: String,
+}
+
 /// One run of the plan, ready to draw. Open it with `Intent::OpenRun`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunRowView {
@@ -181,6 +214,11 @@ pub struct RunRowView {
 }
 
 /// The plan detail screen, ready to draw.
+///
+/// The main column draws the title, status, description, tasks and runs. The inspector (OT plan
+/// 2472466d) draws the details (`author`, `category`, `assignee`, `project` with its picker,
+/// `repository`, `created_at_ms`, `updated_at_ms`) and `run_config`, beside the main column when
+/// the window is wide and as a sheet when it is narrow.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanDetailView {
     pub plan_id: String,
@@ -191,6 +229,8 @@ pub struct PlanDetailView {
     pub description: Option<String>,
     /// The description parsed as Markdown, for display. `None` when there is nothing to show.
     pub description_doc: Option<Document>,
+    /// The references in the plan's and its tasks' descriptions that name a plan or a task.
+    pub references: Vec<ReferenceView>,
     pub summary: Option<String>,
     pub author: String,
     pub category: String,
@@ -228,6 +268,8 @@ pub struct PlanDetailView {
     pub stale: bool,
     pub banner: Option<String>,
     pub banner_tone: Tone,
+    /// Whether the inspector is shown (`Intent::ToggleInspector`); the app sets it.
+    pub inspector_open: bool,
 }
 
 #[derive(Debug)]
@@ -240,6 +282,10 @@ pub struct PlanDetailScreen {
     plan_doc: Option<Document>,
     /// Parallel to `tasks`.
     task_docs: Vec<Option<ParsedDescription>>,
+    /// The descriptions' references that name a plan or a task.
+    resolved: Vec<ResolvedItem>,
+    /// The ids last sent to `item.resolve`, so a reload with the same references asks nothing.
+    asked: Vec<Uuid>,
     loading: bool,
     from_cache: bool,
     not_found: bool,
@@ -268,6 +314,8 @@ impl PlanDetailScreen {
             runs: Vec::new(),
             plan_doc: None,
             task_docs: Vec::new(),
+            resolved: Vec::new(),
+            asked: Vec::new(),
             loading: false,
             from_cache: false,
             not_found: false,
@@ -362,6 +410,72 @@ impl PlanDetailScreen {
         self.tasks = tasks;
     }
 
+    /// Every id the plan's and its tasks' descriptions reference, sorted, each once.
+    fn reference_ids(&self) -> Vec<Uuid> {
+        let docs = self
+            .plan_doc
+            .iter()
+            .chain(self.task_docs.iter().flatten().map(|p| &p.doc));
+        let mut ids: Vec<Uuid> = docs
+            .flat_map(Document::reference_ids)
+            .filter_map(|id| id.parse().ok())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// Ask for the references to be resolved when they changed since the last ask.
+    fn resolve_references(&mut self) -> Option<Effect> {
+        let ids = self.reference_ids();
+        if ids.is_empty() || ids == self.asked {
+            return None;
+        }
+        self.asked.clone_from(&ids);
+        Some(Effect::ResolveItems {
+            plan_id: self.plan_id,
+            ids,
+        })
+    }
+
+    /// The resolved references, ready to draw.
+    pub(crate) fn reference_views(&self) -> Vec<ReferenceView> {
+        self.resolved
+            .iter()
+            .map(|item| {
+                let (kind, title, status, plan_id) = match &item.kind {
+                    ResolvedKind::Plan { title, status } => {
+                        (ReferenceKind::Plan, title, *status, item.id.to_string())
+                    }
+                    ResolvedKind::Task {
+                        plan_id,
+                        title,
+                        status,
+                    } => (ReferenceKind::Task, title, *status, plan_id.to_string()),
+                };
+                ReferenceView {
+                    id: item.id.to_string(),
+                    kind,
+                    title: title.clone(),
+                    status_label: work_label(status).to_owned(),
+                    tone: Tone::of_work(status),
+                    plan_id,
+                }
+            })
+            .collect()
+    }
+
+    /// Where a resolved reference leads: its plan, and the task when it is one. `None` for an
+    /// id that is not one of this screen's resolved references.
+    pub(crate) fn reference_target(&self, id: &str) -> Option<(PlanId, Option<TaskId>)> {
+        let id: Uuid = id.parse().ok()?;
+        let item = self.resolved.iter().find(|item| item.id == id)?;
+        Some(match &item.kind {
+            ResolvedKind::Plan { .. } => (PlanId::from(item.id), None),
+            ResolvedKind::Task { plan_id, .. } => (*plan_id, Some(TaskId::from(item.id))),
+        })
+    }
+
     /// The parsed description of the task at `index` in run order.
     pub(crate) fn task_description_doc(&self, index: usize) -> Option<&Document> {
         self.task_docs.get(index)?.as_ref().map(|p| &p.doc)
@@ -422,7 +536,17 @@ impl PlanDetailScreen {
                 }
                 self.set_tasks(tasks);
                 self.runs = runs;
-                vec![Effect::Persist]
+                let mut effects = vec![Effect::Persist];
+                effects.extend(self.resolve_references());
+                effects
+            }
+            Event::ItemsResolved { plan_id: id, items } if id == plan_id => {
+                self.resolved = items;
+                Vec::new()
+            }
+            Event::ResolveFailed { plan_id: id } if id == plan_id => {
+                self.asked.clear();
+                Vec::new()
             }
             Event::LoadFailed {
                 plan_id: id,
@@ -594,6 +718,8 @@ impl PlanDetailScreen {
             Event::PlanUpdated { .. }
             | Event::Loaded { .. }
             | Event::LoadFailed { .. }
+            | Event::ItemsResolved { .. }
+            | Event::ResolveFailed { .. }
             | Event::TaskStatus { .. }
             | Event::RunStarted { .. }
             | Event::CancelRequested { .. } => Vec::new(),
@@ -851,6 +977,7 @@ impl PlanDetailScreen {
             tone: status.map_or(Tone::Neutral, Tone::of_work),
             description: plan.and_then(|p| p.description.clone()),
             description_doc: self.plan_doc.clone(),
+            references: self.reference_views(),
             summary: plan.and_then(|p| p.summary.clone()),
             author: plan.map_or_else(String::new, |p| p.author.clone()),
             category: plan.map_or_else(String::new, |p| p.category.clone()),
@@ -928,6 +1055,7 @@ impl PlanDetailScreen {
                 Tone::Neutral
             },
             banner,
+            inspector_open: false,
         }
     }
 }
@@ -993,6 +1121,114 @@ mod tests {
             runs,
         });
         (screen, plan, tasks)
+    }
+
+    /// A plan whose description names `other` (a plan), and whose first task's names `step` (a
+    /// task of `other`) and an unknown id; the second task names `other` again.
+    fn referencing(other: &Plan, step: &Task, unknown: Uuid) -> (Plan, Vec<Task>) {
+        let mut p = plan("Links", WorkStatus::Pending, 1);
+        p.description = Some(format!("Builds on `{}`.", other.id));
+        let mut first = task(p.id, 1, WorkStatus::Pending);
+        first.description = Some(format!("After {}, not {unknown}.", step.id));
+        let mut second = task(p.id, 2, WorkStatus::Pending);
+        second.description = Some(format!("Also {}.", other.id.to_string().to_uppercase()));
+        (p, vec![first, second])
+    }
+
+    fn load(screen: &mut PlanDetailScreen, p: &Plan, tasks: &[Task]) -> Vec<Effect> {
+        screen.update(Event::Loaded {
+            plan_id: p.id,
+            plan: Some(p.clone()),
+            tasks: tasks.to_vec(),
+            runs: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn references_are_resolved_in_one_call_when_they_change() {
+        let other = plan("Rebuild", WorkStatus::InProgress, 0);
+        let step = task(other.id, 1, WorkStatus::Completed);
+        let unknown = Uuid::from_u128(7);
+        let (p, tasks) = referencing(&other, &step, unknown);
+        let mut screen = PlanDetailScreen::new(p.id);
+        screen.set_online(true);
+
+        let mut ids = vec![other.id.as_uuid(), step.id.as_uuid(), unknown];
+        ids.sort_unstable();
+        let ask = Effect::ResolveItems { plan_id: p.id, ids };
+        assert_eq!(
+            load(&mut screen, &p, &tasks),
+            [Effect::Persist, ask.clone()]
+        );
+        assert!(
+            screen.view().references.is_empty(),
+            "unresolved until answered"
+        );
+        assert_eq!(
+            load(&mut screen, &p, &tasks),
+            [Effect::Persist],
+            "the same references are not asked again"
+        );
+
+        screen.update(Event::ItemsResolved {
+            plan_id: p.id,
+            items: vec![
+                ResolvedItem {
+                    id: other.id.as_uuid(),
+                    kind: ResolvedKind::Plan {
+                        title: other.title.clone(),
+                        status: other.status,
+                    },
+                },
+                ResolvedItem {
+                    id: step.id.as_uuid(),
+                    kind: ResolvedKind::Task {
+                        plan_id: other.id,
+                        title: step.title.clone(),
+                        status: step.status,
+                    },
+                },
+            ],
+        });
+        let refs = screen.view().references;
+        assert_eq!(refs.len(), 2);
+        assert_eq!(
+            (
+                refs[0].kind,
+                refs[0].title.as_str(),
+                refs[0].status_label.as_str()
+            ),
+            (ReferenceKind::Plan, "Rebuild", "Running")
+        );
+        assert_eq!(refs[1].kind, ReferenceKind::Task);
+        assert_eq!(refs[1].plan_id, other.id.to_string());
+        assert_eq!(
+            screen.reference_target(&other.id.to_string()),
+            Some((other.id, None))
+        );
+        assert_eq!(
+            screen.reference_target(&step.id.to_string().to_uppercase()),
+            Some((other.id, Some(step.id)))
+        );
+        assert_eq!(screen.reference_target(&unknown.to_string()), None);
+        assert_eq!(screen.reference_target("not an id"), None);
+
+        screen.update(Event::ResolveFailed { plan_id: p.id });
+        assert_eq!(
+            load(&mut screen, &p, &tasks),
+            [Effect::Persist, ask],
+            "a failed resolve is asked again on the next load"
+        );
+    }
+
+    #[test]
+    fn a_plan_without_references_resolves_nothing() {
+        let mut screen = PlanDetailScreen::new(PlanId::new_v7());
+        screen.set_online(true);
+        let mut p = plan("Plain", WorkStatus::Pending, 1);
+        p.id = screen.plan_id();
+        p.description = Some("No ids here, just `code`.".to_owned());
+        assert_eq!(load(&mut screen, &p, &[]), [Effect::Persist]);
     }
 
     #[test]

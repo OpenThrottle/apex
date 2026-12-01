@@ -52,3 +52,19 @@ fn fixtures_parse_to_their_expected_trees() {
         "fixtures differ (rerun with OT_MARKDOWN_BLESS=1 and review): {failures:#?}"
     );
 }
+
+#[test]
+fn reference_ids_lists_each_referenced_id_once_in_order() {
+    let doc = parse(
+        "See 9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8 and `01A2335D-C91A-7FD9-AD93-072D7F1FA7B7`.\n\n\
+         - again 9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8\n\n\
+         ```\n01a2335d-c91c-7776-a644-cd7e001fd605\n```\n",
+    );
+    assert_eq!(
+        doc.reference_ids(),
+        [
+            "9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8",
+            "01a2335d-c91a-7fd9-ad93-072d7f1fa7b7"
+        ]
+    );
+}

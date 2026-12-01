@@ -14,6 +14,46 @@ impl Document {
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }
+
+    /// The ids of every [`Inline::Reference`] in the document, in order of appearance, each once.
+    pub fn reference_ids(&self) -> Vec<&str> {
+        let mut ids = Vec::new();
+        self.blocks.iter().for_each(|b| block_refs(b, &mut ids));
+        ids
+    }
+}
+
+fn block_refs<'a>(block: &'a Block, ids: &mut Vec<&'a str>) {
+    match block {
+        Block::Heading { content, .. } | Block::Paragraph { content } => inline_refs(content, ids),
+        Block::List { items, .. } => items
+            .iter()
+            .flat_map(|item| item.blocks.iter())
+            .for_each(|b| block_refs(b, ids)),
+        Block::Quote { blocks } => blocks.iter().for_each(|b| block_refs(b, ids)),
+        Block::Table { header, rows, .. } => std::iter::once(header)
+            .chain(rows)
+            .flat_map(|row| row.cells.iter())
+            .for_each(|cell| inline_refs(&cell.content, ids)),
+        Block::Code { .. } | Block::Rule => {}
+    }
+}
+
+fn inline_refs<'a>(inlines: &'a [Inline], ids: &mut Vec<&'a str>) {
+    for inline in inlines {
+        match inline {
+            Inline::Reference { id, .. } => {
+                if !ids.contains(&id.as_str()) {
+                    ids.push(id);
+                }
+            }
+            Inline::Emphasis { content }
+            | Inline::Strong { content }
+            | Inline::Strikethrough { content }
+            | Inline::Link { content, .. } => inline_refs(content, ids),
+            Inline::Text { .. } | Inline::Code { .. } | Inline::SoftBreak | Inline::HardBreak => {}
+        }
+    }
 }
 
 /// A block-level element.
@@ -105,6 +145,15 @@ pub enum Inline {
         url: String,
         title: Option<String>,
         content: Vec<Inline>,
+    },
+    /// A plan or task id written in the text: a bare UUID, or an inline code span that is only a
+    /// UUID (`code` is then true, so it keeps the code styling). `id` is the UUID in lower case;
+    /// `text` is how it was written. Which item it names, if any, is for the app to resolve: until
+    /// then a renderer draws `text` as it would plain text or code.
+    Reference {
+        id: String,
+        text: String,
+        code: bool,
     },
     /// A line break in the source that renders as a space.
     SoftBreak,

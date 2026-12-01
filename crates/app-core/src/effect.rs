@@ -8,6 +8,7 @@ use ot_client::domain::{
     ScheduleId, ScheduleRunId, ScheduleSpec, SettingsScope, UsageRange, WorktreeSettingsPatch,
 };
 use ot_client::{Cursor, PhoneAccessUpdate, TurnSettings};
+use uuid::Uuid;
 
 use crate::chat_prefs::ChatPrefs;
 use crate::commander_prefs::CommanderPrefs;
@@ -74,6 +75,12 @@ pub enum Effect {
     /// A plan, its tasks and its runs.
     LoadPlan {
         plan_id: PlanId,
+    },
+    /// Which of the ids the plan's and its tasks' descriptions mention are plans or tasks
+    /// (`item.resolve`). Reports `detail::Event::ItemsResolved`.
+    ResolveItems {
+        plan_id: PlanId,
+        ids: Vec<Uuid>,
     },
     /// What the live run screen shows: the plan, its tasks and its runs.
     LoadRun {

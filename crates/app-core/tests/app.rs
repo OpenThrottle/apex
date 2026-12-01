@@ -1595,3 +1595,70 @@ async fn settings_lists_the_agents_and_a_plan_runs_on_the_driver_picked_for_it()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_plan_resolves_its_references_in_one_call_and_opens_them() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, options(None));
+    let first = frames
+        .until("the first page", |v| {
+            v.connection.online && plans(v).is_some_and(|p| !p.loading && p.rows.len() > 1)
+        })
+        .await?;
+    let target = plans(&first)
+        .and_then(|p| p.rows.first())
+        .ok_or_else(|| anyhow::anyhow!("a plan"))?
+        .clone();
+
+    let now = ot_app_core::domain::UnixMillis::now();
+    let linking = PlanId::new_v7();
+    daemon.insert_plan(
+        ot_app_core::domain::Plan {
+            id: linking,
+            title: "Links".to_owned(),
+            description: Some(format!(
+                "Builds on `{}`, not {}.",
+                target.id,
+                PlanId::new_v7()
+            )),
+            status: WorkStatus::Pending,
+            author: "matt".to_owned(),
+            category: "feature".to_owned(),
+            summary: None,
+            created_at: now,
+            updated_at: now,
+            completed_at: None,
+            assignee: None,
+            run_config: None,
+            job_run_hooks: None,
+            repository_id: None,
+            project_id: None,
+        },
+        Vec::new(),
+    );
+    controller.intent(Intent::OpenPlan {
+        plan_id: linking.to_string(),
+    });
+    let view = frames
+        .until("the reference resolved", |v| {
+            detail(v).is_some_and(|d| d.plan_id == linking.to_string() && !d.references.is_empty())
+        })
+        .await?;
+    let refs = &detail(&view)
+        .ok_or_else(|| anyhow::anyhow!("detail"))?
+        .references;
+    assert_eq!(refs.len(), 1, "the unknown id stays text");
+    assert_eq!(refs[0].id, target.id);
+    assert_eq!(refs[0].title, target.title);
+    assert_eq!(daemon.resolve_calls(), 1, "one item.resolve for the screen");
+
+    controller.intent(Intent::OpenReference {
+        id: target.id.clone(),
+    });
+    frames
+        .until("the referenced plan", |v| {
+            detail(v).is_some_and(|d| d.plan_id == target.id && !d.loading)
+        })
+        .await?;
+    Ok(())
+}

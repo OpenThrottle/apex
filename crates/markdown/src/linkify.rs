@@ -1,5 +1,8 @@
 //! Bare-URL linking. pulldown-cmark only links `<https://…>`, but 2% of real descriptions carry
 //! bare URLs (ADR-23), so text runs outside links and code are split here.
+//!
+//! The same pass marks plan and task ids: a bare UUID in text, or an inline code span that is only
+//! a UUID, becomes an [`Inline::Reference`] (OT plan 2472466d).
 
 use crate::ast::{Block, Document, Inline, ListItem, TableRow};
 use crate::parse::MAX_INLINE_DEPTH;
@@ -35,7 +38,19 @@ fn linkify_inlines(inlines: &mut Vec<Inline>, depth: usize) {
     let mut out = Vec::with_capacity(inlines.len());
     for inline in inlines.drain(..) {
         match inline {
-            Inline::Text { text } if depth < MAX_INLINE_DEPTH => out.extend(split_urls(&text)),
+            Inline::Text { text } if depth < MAX_INLINE_DEPTH => {
+                for part in split_urls(&text) {
+                    match part {
+                        Inline::Text { text } => out.extend(split_uuids(&text)),
+                        link => out.push(link),
+                    }
+                }
+            }
+            Inline::Code { text } if is_uuid(text.trim()) => out.push(Inline::Reference {
+                id: text.trim().to_ascii_lowercase(),
+                text,
+                code: true,
+            }),
             Inline::Emphasis { mut content } => {
                 linkify_inlines(&mut content, depth + 1);
                 out.push(Inline::Emphasis { content });
@@ -51,6 +66,7 @@ fn linkify_inlines(inlines: &mut Vec<Inline>, depth: usize) {
             other @ (Inline::Text { .. }
             | Inline::Code { .. }
             | Inline::Link { .. }
+            | Inline::Reference { .. }
             | Inline::SoftBreak
             | Inline::HardBreak) => out.push(other),
         }
@@ -77,6 +93,62 @@ pub(crate) fn split_urls(text: &str) -> Vec<Inline> {
         });
         rest_from = end;
         search_from = end;
+    }
+    if rest_from < text.len() || out.is_empty() {
+        out.push(Inline::Text {
+            text: text[rest_from..].to_owned(),
+        });
+    }
+    out
+}
+
+/// The length of a canonical UUID: 8-4-4-4-12 hex digits.
+const UUID_LEN: usize = 36;
+
+/// Whether `s` is exactly a canonical UUID, hex digits in either case.
+pub(crate) fn is_uuid(s: &str) -> bool {
+    s.len() == UUID_LEN
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+/// A character that continues a UUID-like token, so a UUID next to one is part of something
+/// longer (a word, a longer hex run, a hyphenated slug) and not a reference.
+fn continues_token(c: char) -> bool {
+    is_word_char(c) || c == '-'
+}
+
+/// Splits `text` into text and reference runs. Returns one `Text` when it has no UUID.
+pub(crate) fn split_uuids(text: &str) -> Vec<Inline> {
+    let mut out = Vec::new();
+    let mut rest_from = 0;
+    let mut i = 0;
+    while i + UUID_LEN <= text.len() {
+        // `get` is `None` when the range splits a character, so `i + UUID_LEN` is a boundary below.
+        if let Some(id) = text.get(i..i + UUID_LEN).filter(|c| is_uuid(c))
+            && !text[..i].chars().next_back().is_some_and(continues_token)
+            && !text[i + UUID_LEN..]
+                .chars()
+                .next()
+                .is_some_and(continues_token)
+        {
+            if i > rest_from {
+                out.push(Inline::Text {
+                    text: text[rest_from..i].to_owned(),
+                });
+            }
+            out.push(Inline::Reference {
+                id: id.to_ascii_lowercase(),
+                text: id.to_owned(),
+                code: false,
+            });
+            i += UUID_LEN;
+            rest_from = i;
+            continue;
+        }
+        i += text[i..].chars().next().map_or(1, char::len_utf8);
     }
     if rest_from < text.len() || out.is_empty() {
         out.push(Inline::Text {
@@ -148,7 +220,7 @@ fn trim_url(mut url: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::split_urls;
+    use super::{is_uuid, split_urls, split_uuids};
     use crate::ast::Inline;
 
     fn urls(text: &str) -> Vec<String> {
@@ -217,5 +289,76 @@ mod tests {
     fn handles_multibyte_text() {
         assert_eq!(urls("→ https://ä.example/ü ←"), ["https://ä.example/ü"]);
         assert_eq!(urls("éhttps://a.b"), Vec::<String>::new());
+    }
+
+    const ID: &str = "9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8";
+
+    fn references(text: &str) -> Vec<(String, String)> {
+        split_uuids(text)
+            .into_iter()
+            .filter_map(|i| match i {
+                Inline::Reference { id, text, code } => {
+                    assert!(!code);
+                    Some((id, text))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn recognises_canonical_uuids_only() {
+        assert!(is_uuid(ID));
+        assert!(is_uuid(&ID.to_ascii_uppercase()));
+        assert!(!is_uuid("9be2c046-27d7-4ba8-bf99-cb7f1dcb16d"));
+        assert!(!is_uuid("9be2c04627d74ba8bf99cb7f1dcb16d8"));
+        assert!(!is_uuid("9be2c046_27d7-4ba8-bf99-cb7f1dcb16d8"));
+        assert!(!is_uuid("zbe2c046-27d7-4ba8-bf99-cb7f1dcb16d8"));
+    }
+
+    #[test]
+    fn splits_bare_uuids_out_of_text() {
+        let parts = split_uuids(&format!("The parent is {ID}. Next."));
+        assert_eq!(
+            parts,
+            [
+                Inline::Text {
+                    text: "The parent is ".into()
+                },
+                Inline::Reference {
+                    id: ID.into(),
+                    text: ID.into(),
+                    code: false
+                },
+                Inline::Text {
+                    text: ". Next.".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_how_it_was_written_and_lowercases_the_id() {
+        let upper = ID.to_ascii_uppercase();
+        assert_eq!(
+            references(&format!("({upper})")),
+            [(ID.to_owned(), upper.clone())]
+        );
+    }
+
+    #[test]
+    fn leaves_uuids_inside_longer_tokens_alone() {
+        assert!(references(&format!("x{ID}")).is_empty());
+        assert!(references(&format!("{ID}0")).is_empty());
+        assert!(references(&format!("{ID}-suffix")).is_empty());
+        assert!(references(&format!("prefix-{ID}")).is_empty());
+        assert!(references("9be2c046-27d7-4ba8-bf99-cb7f1dcb16dz").is_empty());
+        assert_eq!(references(&format!("{ID}, {ID}")).len(), 2);
+    }
+
+    #[test]
+    fn handles_multibyte_text_around_uuids() {
+        assert_eq!(references(&format!("→ {ID} ←")).len(), 1);
+        assert_eq!(split_uuids("ü").len(), 1);
     }
 }
