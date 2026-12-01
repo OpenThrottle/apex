@@ -102,7 +102,9 @@ pub use app::{
 };
 pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
-pub use chat_list::{ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, UndoView};
+pub use chat_list::{
+    ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, RowAction, RowActionView, UndoView,
+};
 pub use chat_prefs::{ChatPrefs, WidthClass};
 pub use commander::{
     CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderScreen, CommanderView,
@@ -110,7 +112,7 @@ pub use commander::{
 };
 pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
-pub use composer::{AccessChoiceView, ChoiceView, ComposerView, TargetChoiceView};
+pub use composer::{AccessChoiceView, ChoiceView, ComposerView, TargetChoiceView, TargetGroupView};
 pub use conversation::{
     ChatPhase, ChatView, QueuedTurnView, ToolCallView, ToolCategory, TurnItemView, TurnView,
     UsageView,

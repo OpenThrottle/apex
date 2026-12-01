@@ -3,6 +3,7 @@
 //! ends) comes from the `ChatListView`; this file draws it and sends intents.
 
 use dioxus::prelude::*;
+use ot_app_core::RowActionView;
 use ot_app_core::{ChatListView, ChatRowView, Intent, UndoView};
 
 use crate::common::{Banner, Dot, Empty, Icon, now_ms, relative_time, send};
@@ -10,6 +11,7 @@ use ot_app_core::Tone;
 
 pub(crate) const ICON_PIN: &str = "M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z";
 const ICON_NEW: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
+const ICON_BACK: &str = "M15 18l-6-6 6-6";
 const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
 
 /// Opens a conversation: beside the list on a wide window, over it on a narrow one.
@@ -23,12 +25,40 @@ pub(crate) fn open_chat(wide: bool, chat_id: Option<String>) {
 
 #[component]
 pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
-    let renaming = use_signal(|| None::<String>);
     let menu = use_signal(|| None::<String>);
     let can_write = view.can_write;
+    let archived = view.archived;
+    let renaming_id = view.renaming_id.clone();
     rsx! {
-        div { class: "chat-list",
-            div { class: "chat-list-top",
+        div {
+            class: "chat-list",
+            tabindex: "0",
+            onkeydown: move |event| {
+                // Text fields inside the list stop their own key events, so only list focus gets here.
+                let mods = event.modifiers();
+                if mods.ctrl() || mods.alt() || mods.meta() {
+                    return;
+                }
+                if let Key::Character(key) = event.key()
+                    && key.chars().count() == 1
+                    && key.chars().all(char::is_alphabetic)
+                {
+                    send(Intent::ChatShortcut { key });
+                }
+            },
+            if archived {
+                div { class: "chat-list-top archived-head",
+                    button {
+                        class: "icon-btn",
+                        aria_label: "Back to chats",
+                        title: "Back to chats",
+                        onclick: move |_| send(Intent::ToggleArchivedChats),
+                        Icon { d: ICON_BACK }
+                    }
+                    h2 { class: "archived-title", "Archived" }
+                }
+            } else {
+                div { class: "chat-list-top",
                 button {
                     class: "btn new-chat",
                     disabled: !can_write,
@@ -39,6 +69,7 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                 }
                 if !can_write && let Some(reason) = &view.write_disabled_reason {
                     div { class: "caption", "{reason}" }
+                }
                 }
             }
             if let Some(banner) = &view.banner {
@@ -61,13 +92,15 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                                         key: "{row.id}",
                                         row: row.clone(),
                                         wide,
-                                        renaming,
+                                        renaming: renaming_id.as_deref() == Some(row.id.as_str()),
                                         menu,
                                     }
                                 }
                             }
                         }
                     }
+                }
+                if !view.sections.is_empty() {
                     if view.loading_more {
                         div { class: "list-footer", span { class: "spinner", "Loading more chats…" } }
                     } else if view.has_more {
@@ -81,6 +114,15 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                         }
                     }
                 }
+                if !archived {
+                    div { class: "list-footer",
+                        button {
+                            class: "btn archived-entry",
+                            onclick: move |_| send(Intent::ToggleArchivedChats),
+                            "Archived"
+                        }
+                    }
+                }
             }
             if let Some(undo) = &view.undo {
                 UndoToast { undo: undo.clone() }
@@ -90,25 +132,21 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
 }
 
 #[component]
-fn ChatRow(
-    row: ChatRowView,
-    wide: bool,
-    renaming: Signal<Option<String>>,
-    menu: Signal<Option<String>>,
-) -> Element {
+fn ChatRow(row: ChatRowView, wide: bool, renaming: bool, menu: Signal<Option<String>>) -> Element {
     let id = row.id.clone();
-    let is_renaming = renaming.read().as_deref() == Some(row.id.as_str());
     let menu_open = menu.read().as_deref() == Some(row.id.as_str());
-    let class = if row.selected {
-        "chat-row selected"
-    } else {
-        "chat-row"
-    };
+    let mut class = String::from("chat-row");
+    if row.selected {
+        class.push_str(" selected");
+    }
+    if menu_open {
+        class.push_str(" menu-open");
+    }
     let now = now_ms();
     rsx! {
         li { class: "{class}",
-            if is_renaming {
-                RenameField { row: row.clone(), renaming }
+            if renaming {
+                RenameField { row: row.clone() }
             } else {
                 button {
                     class: "chat-row-main",
@@ -124,6 +162,9 @@ fn ChatRow(
                         }
                     },
                     span { class: "chat-row-title",
+                        if row.unread {
+                            span { class: "unread-dot", role: "img", aria_label: "Unread" }
+                        }
                         if row.pinned {
                             Icon { d: ICON_PIN, class: "pin", filled: true }
                         }
@@ -141,7 +182,7 @@ fn ChatRow(
                 button {
                     class: "icon-btn chat-row-more",
                     aria_label: "Chat actions",
-                    title: "Rename, pin or delete",
+                    title: "Chat actions",
                     onclick: {
                         let id = id.clone();
                         move |_| menu.set(Some(id.clone()))
@@ -152,44 +193,8 @@ fn ChatRow(
             if menu_open {
                 div { class: "menu-backdrop", onclick: move |_| menu.set(None) }
                 div { class: "menu", role: "menu",
-                    button {
-                        role: "menuitem",
-                        disabled: !row.can_rename,
-                        onclick: {
-                            let id = id.clone();
-                            move |_| {
-                                menu.set(None);
-                                renaming.set(Some(id.clone()));
-                            }
-                        },
-                        "Rename"
-                    }
-                    button {
-                        role: "menuitem",
-                        disabled: !row.can_pin,
-                        onclick: {
-                            let (id, pinned) = (id.clone(), !row.pinned);
-                            move |_| {
-                                menu.set(None);
-                                send(Intent::PinChat { chat_id: id.clone(), pinned });
-                            }
-                        },
-                        if row.pinned { "Unpin" } else { "Pin" }
-                    }
-                    hr {}
-                    button {
-                        class: "danger",
-                        role: "menuitem",
-                        disabled: !row.can_delete,
-                        title: row.delete_disabled_reason.clone().unwrap_or_default(),
-                        onclick: {
-                            let id = id.clone();
-                            move |_| {
-                                menu.set(None);
-                                send(Intent::DeleteChat { chat_id: id.clone() });
-                            }
-                        },
-                        "Delete"
+                    for action in row.actions.iter().cloned() {
+                        MenuItem { key: "{action.label}", chat_id: id.clone(), action, menu }
                     }
                 }
             }
@@ -197,24 +202,46 @@ fn ChatRow(
     }
 }
 
-/// The inline rename input: Enter or leaving it saves, Esc cancels.
 #[component]
-fn RenameField(row: ChatRowView, renaming: Signal<Option<String>>) -> Element {
+fn MenuItem(chat_id: String, action: RowActionView, menu: Signal<Option<String>>) -> Element {
+    let class = if action.destructive { "danger" } else { "" };
+    let id = action.id;
+    rsx! {
+        button {
+            class,
+            role: "menuitem",
+            disabled: !action.enabled,
+            onclick: move |_| {
+                menu.set(None);
+                send(Intent::ChatRowAction { chat_id: chat_id.clone(), action: id });
+            },
+            span { class: "menu-label", "{action.label}" }
+            span { class: "menu-shortcut", "{action.shortcut}" }
+        }
+    }
+}
+
+/// The inline rename input: Enter or leaving it saves, Esc cancels. Its keys never reach the
+/// list's one-letter shortcuts.
+#[component]
+fn RenameField(row: ChatRowView) -> Element {
     let mut draft = use_signal(|| row.title.clone());
+    let mut done = use_signal(|| false);
     let id = row.id.clone();
     let title = row.title.clone();
     let mut commit = move || {
         // Enter removes the input, which blurs it: only the first call counts.
-        if renaming.peek().as_deref() != Some(id.as_str()) {
+        if done.replace(true) {
             return;
         }
-        renaming.set(None);
         let new = draft.peek().trim().to_owned();
         if !new.is_empty() && new != title {
             send(Intent::RenameChat {
                 chat_id: id.clone(),
                 title: new,
             });
+        } else {
+            send(Intent::CancelRenameChat);
         }
     };
     let mut on_blur = commit.clone();
@@ -227,10 +254,13 @@ fn RenameField(row: ChatRowView, renaming: Signal<Option<String>>) -> Element {
                 let _ = event.set_focus(true).await;
             },
             oninput: move |event| draft.set(event.value()),
-            onkeydown: move |event| match event.key() {
-                Key::Enter => commit(),
-                Key::Escape => renaming.set(None),
-                _ => {}
+            onkeydown: move |event| {
+                event.stop_propagation();
+                match event.key() {
+                    Key::Enter => commit(),
+                    Key::Escape if !done.replace(true) => send(Intent::CancelRenameChat),
+                    _ => {}
+                }
             },
             onblur: move |_| on_blur(),
         }

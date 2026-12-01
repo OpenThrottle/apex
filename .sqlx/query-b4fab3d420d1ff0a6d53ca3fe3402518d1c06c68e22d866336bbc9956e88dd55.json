@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT fork_session_id FROM chats WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "fork_session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "fork_session_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "b4fab3d420d1ff0a6d53ca3fe3402518d1c06c68e22d866336bbc9956e88dd55"
+}

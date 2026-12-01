@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_events (chat_id, turn_id, kind, payload, at)\n                 VALUES (?1, ?2, ?3, ?4, ?5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "87124712ae28e1f4a2e3afbefb134765b23ea7cbe61d0f57f154469f6309e7a3"
+}

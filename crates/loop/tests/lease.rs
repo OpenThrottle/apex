@@ -38,6 +38,7 @@ impl AgentDriver for Sleeper {
             access_modes: Vec::new(),
             max_targets: 1,
             target_required: false,
+            fork: false,
         }
     }
 

@@ -122,6 +122,7 @@ impl AgentDriver for ReplayDriver {
             access_modes: ChatAccess::ALL.to_vec(),
             max_targets: 8,
             target_required: false,
+            fork: true,
         }
     }
 

@@ -182,6 +182,9 @@ pub struct DriverCapabilities {
     pub max_targets: u32,
     /// Whether a chat needs at least one target.
     pub target_required: bool,
+    /// Whether the driver can start a new session from a copy of an existing one (`chat.fork`).
+    #[serde(default)]
+    pub fork: bool,
 }
 
 /// A chat.
@@ -204,6 +207,17 @@ pub struct Chat {
     pub resume_session_id: Option<String>,
     /// Set while the chat is soft-deleted.
     pub deleted_at: Option<UnixMillis>,
+    /// Set while the chat is archived: out of the default list, in the archived one. Archiving
+    /// does not move `updated_at`; a new user turn clears it.
+    #[serde(default)]
+    pub archived_at: Option<UnixMillis>,
+    /// A turn settled since the user last looked: set when a turn ends, cleared by `chat.send`
+    /// and `chat.markRead`, set by `chat.markUnread`. Never moves `updated_at`.
+    #[serde(default)]
+    pub unread: bool,
+    /// The chat this one was forked from, when it was.
+    #[serde(default)]
+    pub forked_from_chat_id: Option<ChatId>,
     pub created_at: UnixMillis,
     /// Moves only when a turn starts or ends.
     pub updated_at: UnixMillis,

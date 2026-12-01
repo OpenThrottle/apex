@@ -26,6 +26,8 @@ pub struct Turn {
     pub interrupt: bool,
     /// Pass the scenario's extra directories as `--add-dir`.
     pub add_dirs: bool,
+    /// Fork the conversation so far into a new session instead of resuming it. Never the first turn.
+    pub fork: bool,
 }
 
 impl Turn {
@@ -37,6 +39,7 @@ impl Turn {
             append_system_prompt: None,
             interrupt: false,
             add_dirs: false,
+            fork: false,
         }
     }
 }
@@ -167,6 +170,17 @@ pub fn scenarios() -> Vec<Scenario> {
             ],
         ),
         Scenario::new(
+            "fork",
+            "A second turn forks the first turn's session into a new one (`chat.fork`).",
+            vec![
+                Turn::new("Remember the code word: heron. Reply with: OK."),
+                Turn {
+                    fork: true,
+                    ..Turn::new("What was the code word? Reply with the word only.")
+                },
+            ],
+        ),
+        Scenario::new(
             "full-access",
             "Full access in chat: a shell command writes a file without approval.",
             vec![Turn {
@@ -222,7 +236,8 @@ mod tests {
             .iter()
             .flat_map(|s| (0..s.turns.len()).map(|i| s.stem(i)))
             .collect();
-        assert_eq!(stems.len(), 13, "{stems:?}");
+        assert_eq!(stems.len(), 15, "{stems:?}");
+        assert!(stems.contains(&"fork.turn-2".to_owned()));
         assert!(stems.contains(&"multi-dir".to_owned()));
         assert!(stems.contains(&"full-access".to_owned()));
         assert!(stems.contains(&"resume.turn-1".to_owned()));

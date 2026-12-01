@@ -243,6 +243,7 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
+        archived: bool,
     ) -> impl Future<Output = Fallible<Page<ChatListItem>>> + Send;
     fn chat_get(&self, id: ChatId) -> impl Future<Output = Fallible<Option<ChatListItem>>> + Send;
     fn chat_rename(&self, id: ChatId, title: String)
@@ -250,6 +251,12 @@ pub trait AppClient: Send + Sync + 'static {
     fn chat_pin(&self, id: ChatId, pinned: bool) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_delete(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_restore(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    fn chat_archive(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    fn chat_unarchive(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    fn chat_mark_read(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    fn chat_mark_unread(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// A new chat holding a copy of `chat_id`'s history (`chat.fork`).
+    fn chat_fork(&self, chat_id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     /// A window of a chat's turns with their events, oldest first.
     fn chat_turns(
         &self,
@@ -286,8 +293,11 @@ pub trait AppClient: Send + Sync + 'static {
         chat_id: ChatId,
         since: Option<i64>,
     ) -> impl Future<Output = Fallible<ChatStream>> + Send;
-    /// Follow the sidebar.
-    fn subscribe_chat_list(&self) -> impl Future<Output = Fallible<ChatListStream>> + Send;
+    /// Follow the sidebar. Every change arrives whichever view `archived` names.
+    fn subscribe_chat_list(
+        &self,
+        archived: bool,
+    ) -> impl Future<Output = Fallible<ChatListStream>> + Send;
     /// Project and repository changes, replayed from `since` (an event id, shared with the status
     /// events) when given.
     fn subscribe_entities(
@@ -588,8 +598,9 @@ impl AppClient for ot_client::Client {
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
+        archived: bool,
     ) -> Fallible<Page<ChatListItem>> {
-        OtApiClient::chat_list(self, after, limit)
+        OtApiClient::chat_list(self, after, limit, archived.then_some(true))
             .await
             .map_err(failure)
     }
@@ -616,6 +627,28 @@ impl AppClient for ot_client::Client {
 
     async fn chat_restore(&self, id: ChatId) -> Fallible<Chat> {
         OtApiClient::chat_restore(self, id).await.map_err(failure)
+    }
+
+    async fn chat_archive(&self, id: ChatId) -> Fallible<Chat> {
+        OtApiClient::chat_archive(self, id).await.map_err(failure)
+    }
+
+    async fn chat_unarchive(&self, id: ChatId) -> Fallible<Chat> {
+        OtApiClient::chat_unarchive(self, id).await.map_err(failure)
+    }
+
+    async fn chat_mark_read(&self, id: ChatId) -> Fallible<Chat> {
+        OtApiClient::chat_mark_read(self, id).await.map_err(failure)
+    }
+
+    async fn chat_mark_unread(&self, id: ChatId) -> Fallible<Chat> {
+        OtApiClient::chat_mark_unread(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_fork(&self, chat_id: ChatId) -> Fallible<Chat> {
+        OtApiClient::chat_fork(self, chat_id).await.map_err(failure)
     }
 
     async fn chat_turns(
@@ -686,8 +719,8 @@ impl AppClient for ot_client::Client {
         Ok(rx)
     }
 
-    async fn subscribe_chat_list(&self) -> Fallible<ChatListStream> {
-        let mut items = OtApiClient::chat_subscribe_list(self)
+    async fn subscribe_chat_list(&self, archived: bool) -> Fallible<ChatListStream> {
+        let mut items = OtApiClient::chat_subscribe_list(self, archived.then_some(true))
             .await
             .map_err(failure)?;
         let (tx, rx) = mpsc::unbounded_channel();

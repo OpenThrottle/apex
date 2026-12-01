@@ -228,6 +228,14 @@ impl Service {
         })
     }
 
+    /// Replace the agent drivers (the real ones by default): what `chat.capabilities` lists and
+    /// what chat workers run. For tests and embedders; call it before serving or spawning workers.
+    #[must_use]
+    pub fn with_drivers(mut self, drivers: Drivers) -> Self {
+        self.drivers = drivers;
+        self
+    }
+
     /// The store behind the service, for the parts of the daemon that write alongside it (the
     /// chat runner publishes deltas and events through it).
     #[must_use]

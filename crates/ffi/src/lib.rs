@@ -29,14 +29,14 @@ use ot_app_core::{
     PlanProjectEditView, PlanRowView, PlansView, ProjectBadge, ProjectChoiceView,
     ProjectDetailView, ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
     ProjectsView, QueuedTurnView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
-    RepositoryRowView, RunRowView, RunView, ScreenView, SearchGroupView, SearchHitView, SearchView,
-    SessionView, SettingsView, SourceKind, SwatchView, Tab, TargetChoiceView, TaskDetailRowView,
-    TaskDetailView, TaskRowView, TextScale, TokenRow, Tone, ToolCallView, ToolCategory,
-    TurnItemView, TurnView, UndoView, UsageView, WidthClass, WorktreeAdvancedView,
-    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup,
-    WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView, WorktreePreviewView,
-    WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind,
-    WorktreeTextView, WorktreeToggleView,
+    RepositoryRowView, RowAction, RowActionView, RunRowView, RunView, ScreenView, SearchGroupView,
+    SearchHitView, SearchView, SessionView, SettingsView, SourceKind, SwatchView, Tab,
+    TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale,
+    TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageView,
+    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
+    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
+    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 
 uniffi::setup_scaffolding!();
@@ -329,6 +329,15 @@ pub enum Intent {
     },
     UndoDeleteChat,
     LoadMoreChats,
+    ToggleArchivedChats,
+    ChatRowAction {
+        chat_id: String,
+        action: RowAction,
+    },
+    ChatShortcut {
+        key: String,
+    },
+    CancelRenameChat,
     StopChat,
     LoadEarlierTurns,
     EditQueuedTurn {
@@ -361,6 +370,12 @@ pub enum Intent {
     },
     SetChatPrimaryTarget {
         checkout_id: String,
+    },
+    SetChatTargetFilter {
+        text: String,
+    },
+    ToggleChatTargetGroup {
+        repository_id: Option<String>,
     },
     SetChatRemember {
         remember: bool,
@@ -396,6 +411,28 @@ pub enum ChatSectionKind {
     Older,
 }
 
+#[uniffi::remote(Enum)]
+pub enum RowAction {
+    Pin,
+    Unpin,
+    MarkUnread,
+    MarkRead,
+    Rename,
+    Fork,
+    Archive,
+    Unarchive,
+    Delete,
+}
+
+#[uniffi::remote(Record)]
+pub struct RowActionView {
+    pub id: RowAction,
+    pub label: String,
+    pub shortcut: String,
+    pub destructive: bool,
+    pub enabled: bool,
+}
+
 #[uniffi::remote(Record)]
 pub struct ChatRowView {
     pub id: String,
@@ -403,7 +440,9 @@ pub struct ChatRowView {
     pub pinned: bool,
     pub running: bool,
     pub updated_at_ms: i64,
+    pub unread: bool,
     pub selected: bool,
+    pub actions: Vec<RowActionView>,
     pub can_rename: bool,
     pub can_pin: bool,
     pub can_delete: bool,
@@ -442,6 +481,8 @@ pub struct ChatListView {
     pub empty_message: Option<String>,
     pub banner: Option<String>,
     pub banner_tone: Tone,
+    pub archived: bool,
+    pub renaming_id: Option<String>,
 }
 
 #[uniffi::remote(Enum)]
@@ -550,11 +591,25 @@ pub struct TargetChoiceView {
     pub id: String,
     pub label: String,
     pub detail: String,
+    pub branch: Option<String>,
+    pub kind: String,
+    pub path_label: String,
+    pub path: String,
     pub is_primary_checkout: bool,
     pub selected: bool,
     pub position: Option<u32>,
     pub can_toggle: bool,
     pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct TargetGroupView {
+    pub repository_id: Option<String>,
+    pub name: String,
+    pub remote_label: Option<String>,
+    pub choices: Vec<TargetChoiceView>,
+    pub selected_count: u32,
+    pub expanded: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -564,7 +619,9 @@ pub struct ComposerView {
     pub models: Vec<ChoiceView>,
     pub efforts: Vec<ChoiceView>,
     pub access_modes: Vec<AccessChoiceView>,
-    pub targets: Vec<TargetChoiceView>,
+    pub target_groups: Vec<TargetGroupView>,
+    pub target_filter: String,
+    pub target_summary: String,
     pub max_targets: u32,
     pub target_required: bool,
     pub remember_access: bool,

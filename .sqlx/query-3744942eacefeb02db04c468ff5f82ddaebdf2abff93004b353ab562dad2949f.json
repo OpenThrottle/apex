@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", title AS \"title!\",\n                      title_set_by_user AS \"title_set_by_user!: bool\",\n                      pinned AS \"pinned!: bool\", driver AS \"driver!\", model, effort,\n                      access AS \"access!\", targets AS \"targets!\", resume_session_id, deleted_at,\n                      created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n               FROM chats\n               WHERE deleted_at IS NULL AND (pinned, updated_at, id) < (?1, ?2, ?3)\n               ORDER BY pinned DESC, updated_at DESC, id DESC\n               LIMIT ?4",
+  "query": "SELECT id AS \"id!\", title AS \"title!\", title_set_by_user AS \"title_set_by_user!: bool\",\n                  pinned AS \"pinned!: bool\", driver AS \"driver!\", model, effort,\n                  access AS \"access!\", targets AS \"targets!\", resume_session_id, deleted_at,\n                  archived_at, unread AS \"unread!: bool\", forked_from_chat_id,\n                  created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n           FROM chats WHERE id = ?1",
   "describe": {
     "columns": [
       {
@@ -125,8 +125,41 @@
         }
       },
       {
-        "name": "created_at!",
+        "name": "archived_at",
         "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "archived_at"
+          }
+        }
+      },
+      {
+        "name": "unread!: bool",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "unread"
+          }
+        }
+      },
+      {
+        "name": "forked_from_chat_id",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "forked_from_chat_id"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 14,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -137,7 +170,7 @@
       },
       {
         "name": "updated_at!",
-        "ordinal": 12,
+        "ordinal": 15,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -148,7 +181,7 @@
       }
     ],
     "parameters": {
-      "Right": 4
+      "Right": 1
     },
     "nullable": [
       false,
@@ -162,9 +195,12 @@
       false,
       true,
       true,
+      true,
+      false,
+      true,
       false,
       false
     ]
   },
-  "hash": "a70b8839a13728515d0a5ec6f6b3527f853401bef3a753b9c07ce2f798b7dcc9"
+  "hash": "3744942eacefeb02db04c468ff5f82ddaebdf2abff93004b353ab562dad2949f"
 }

@@ -17,6 +17,9 @@ pub enum Session {
     New(Uuid),
     /// Continue a conversation the CLI already knows, by the id it reported.
     Resume(String),
+    /// Start a new conversation `new` that begins as a copy of the conversation `from`, which stays
+    /// as it was. Only a driver whose [`DriverCapabilities::fork`] is true accepts it.
+    Fork { from: String, new: Uuid },
 }
 
 /// How much the agent may do without asking. Each driver maps these onto its CLI's own modes and

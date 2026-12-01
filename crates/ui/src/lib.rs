@@ -25,6 +25,7 @@ mod search;
 mod settings;
 mod settings_rows;
 mod shell;
+mod target_picker;
 mod task;
 mod text_scale;
 

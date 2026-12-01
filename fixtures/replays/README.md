@@ -12,7 +12,8 @@ and the Claude recorder pins `permissions.defaultMode` to `default` there, so a 
 sorted, which v1's recordings did not do.
 
 `multi-dir` and `full-access` were added for chat (ADR-24): a turn with `--add-dir`, and one with
-`--permission-mode bypassPermissions`. They are apex's own, not v1's.
+`--permission-mode bypassPermissions`. They are apex's own, not v1's. `fork` (two turns) was added for `chat.fork`: the second turn runs
+`--resume <turn 1's session> --fork-session --session-id <new>`.
 
 Each file is NDJSON, one frame per line:
 

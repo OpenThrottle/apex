@@ -582,14 +582,16 @@ pub trait OtApi {
     async fn chat_capabilities(&self) -> RpcResult<Vec<DriverCapabilities>>;
 
     /// One page of the sidebar: pinned chats first, then the most recently active, soft-deleted
-    /// chats left out, each with whether a turn is running. Keyset paging as `plan.page`: pass a
-    /// page's `next` as `after`. `limit` defaults to [`CHAT_PAGE_DEFAULT`] and is clamped to
-    /// `1..=`[`CHAT_PAGE_MAX`].
+    /// and archived chats left out, each with whether a turn is running. With `archived: true`
+    /// (absent or null is false) only the archived chats are listed instead, by `updatedAt` newest first,
+    /// ignoring pin. Keyset paging as `plan.page`: pass a page's `next` as `after`. `limit`
+    /// defaults to [`CHAT_PAGE_DEFAULT`] and is clamped to `1..=`[`CHAT_PAGE_MAX`].
     #[method(name = "chat.list", param_kind = map)]
     async fn chat_list(
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
+        archived: Option<bool>,
     ) -> RpcResult<Page<ChatListItem>>;
 
     /// A chat, soft-deleted or not, with its running flag; null when there is none.
@@ -624,9 +626,34 @@ pub trait OtApi {
     #[method(name = "chat.delete", param_kind = map)]
     async fn chat_delete(&self, id: ChatId) -> RpcResult<Chat>;
 
-    /// Undo a soft delete; the chat returns to its place.
+    /// Undo a soft delete; the chat returns to its place (an archived chat, to the archive).
     #[method(name = "chat.restore", param_kind = map)]
     async fn chat_restore(&self, id: ChatId) -> RpcResult<Chat>;
+
+    /// Archive a chat: it leaves the default list for the archived one (`chat.list` with
+    /// `archived: true`). Allowed while a turn runs. Does not change its `updatedAt`; the next
+    /// `chat.send` unarchives it.
+    #[method(name = "chat.archive", param_kind = map)]
+    async fn chat_archive(&self, id: ChatId) -> RpcResult<Chat>;
+
+    /// Bring an archived chat back to the default list. Does not change its `updatedAt`.
+    #[method(name = "chat.unarchive", param_kind = map)]
+    async fn chat_unarchive(&self, id: ChatId) -> RpcResult<Chat>;
+
+    /// Clear a chat's unread flag. Does not change its `updatedAt`.
+    #[method(name = "chat.markRead", param_kind = map)]
+    async fn chat_mark_read(&self, id: ChatId) -> RpcResult<Chat>;
+
+    /// Set a chat's unread flag. Does not change its `updatedAt`.
+    #[method(name = "chat.markUnread", param_kind = map)]
+    async fn chat_mark_unread(&self, id: ChatId) -> RpcResult<Chat>;
+
+    /// Fork a chat: a new chat with the same driver, model, effort, access and targets, titled
+    /// "Fork of <title>", that holds copies of the source's settled turns and events and whose
+    /// first turn forks the source's agent session. Refused unless the driver can fork and the
+    /// source has a session (its first turn has started).
+    #[method(name = "chat.fork", param_kind = map)]
+    async fn chat_fork(&self, chat_id: ChatId) -> RpcResult<Chat>;
 
     /// A window of a chat's turns, each with its events, oldest first. Without `before` it is the
     /// newest turns; pass the previous window's `earlier` as `before` to load earlier ones.
@@ -698,16 +725,22 @@ pub trait OtApi {
     async fn chat_subscribe(&self, chat_id: ChatId, since: Option<i64>) -> SubscriptionResult;
 
     /// Follow the sidebar: a [`ChatListItem`] each time a chat is created, renamed, pinned,
-    /// deleted, restored, or starts or ends a turn (its `running` flag and `updatedAt` move, so
-    /// the order does). Starts from now: list first, then subscribe. If the stream ends on its
-    /// own the client fell behind: list again and resubscribe.
+    /// deleted, restored, archived, unarchived, marked read or unread, or starts or ends a turn
+    /// (its `running` flag and `updatedAt` move, so the order does). Starts from now: list first,
+    /// then subscribe. If the stream ends on its own the client fell behind: list again and
+    /// resubscribe.
+    ///
+    /// `archived` (absent or null is false) names the view the client shows. A change moves a chat between
+    /// views, so every event is sent whichever view is asked for: the item's `chat.archivedAt`
+    /// (and `deletedAt`) says whether the chat now belongs in the archived list, the default
+    /// list, or neither, and the client inserts, updates or removes it accordingly.
     #[subscription(
         name = "chat.subscribeList" => "chat.listChanged",
         unsubscribe = "chat.unsubscribeList",
         item = ChatListItem,
         param_kind = map
     )]
-    async fn chat_subscribe_list(&self) -> SubscriptionResult;
+    async fn chat_subscribe_list(&self, archived: Option<bool>) -> SubscriptionResult;
     /// Worktree settings (OT plan 4ae66d2c) of a scope: what it stores (`null` inherits), the effective
     /// values with where each came from (repository, global or default), and the built-in
     /// defaults. A repository scope that does not exist is `NOT_FOUND`.
