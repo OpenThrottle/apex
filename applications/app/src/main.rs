@@ -21,6 +21,10 @@
 //! - The text size (View menu, Cmd/Ctrl +, −, 0) is kept in `~/.openthrottle/apex/app-prefs.json`.
 //! - On macOS 26 the chat composer dictates on device (Cmd+Shift+M), through the SwiftUI app's
 //!   SpeechAnalyzer engine linked in as a static library (`build.rs`, `src/dictation.rs`).
+//! - `OT_APP_DICTATION=settings|install` opens Settings at Dictation, as the composer's mic does
+//!   while the speech model is missing; `install` also presses Download (screenshots).
+//! - `OT_DICTATION_FAKE_MODEL=missing|fail|stuck` pretends the speech model is missing, to show its
+//!   download in Settings › Dictation (screenshots; see `SpeechDictationEngine.swift`).
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
 
 #[cfg(all(
@@ -119,6 +123,14 @@ fn start_intents() -> Vec<Intent> {
             schedule_id: (editor != "new").then_some(editor),
         });
     }
+    if let Some(dictation) = var("OT_APP_DICTATION") {
+        // What the composer's mic does while the speech model is missing; `install` then presses
+        // Download.
+        intents.push(Intent::OpenDictationSettings);
+        if dictation == "install" {
+            intents.push(Intent::InstallDictationModel);
+        }
+    }
     if let Some(query) = var("OT_APP_QUERY") {
         intents.push(Intent::SetQuery { query });
         intents.push(Intent::SubmitQuery);
@@ -186,6 +198,17 @@ fn Root() -> Element {
                 }
             } else if menu::is_commander(event) {
                 ot_ui::toggle_commander();
+            }
+        });
+        // The OS can install or remove the speech model while the window is away: ask again.
+        dioxus::desktop::use_wry_event_handler(|event, _| {
+            use dioxus::desktop::tao::event::{Event, WindowEvent};
+            if let Event::WindowEvent {
+                event: WindowEvent::Focused(true),
+                ..
+            } = event
+            {
+                ot_ui::check_dictation_model();
             }
         });
         use_effect(move || menu::sync_items(scale()));

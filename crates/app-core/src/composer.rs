@@ -362,6 +362,19 @@ impl ComposerScreen {
         self.dictation.set_available(available);
     }
 
+    /// The mic should open Settings › Dictation rather than start a session.
+    pub(crate) fn dictation_needs_model(&self) -> bool {
+        self.dictation.needs_model()
+    }
+
+    /// Where the dictation engine's speech model stands.
+    pub(crate) fn set_dictation_model(
+        &mut self,
+        model: crate::dictation_model::DictationModelView,
+    ) {
+        self.dictation.set_model(model);
+    }
+
     /// Where dictation sessions read the time from.
     pub(crate) fn set_clock(&mut self, clock: Clock) {
         self.clock = clock;
@@ -1308,6 +1321,10 @@ mod tests {
     fn dictating(prefs: ChatPrefs) -> ComposerScreen {
         let (mut screen, _) = ready(prefs);
         screen.set_dictation_available(true);
+        screen.set_dictation_model(crate::dictation_model::DictationModelView {
+            status: crate::dictation_model::DictationModelStatus::Installed,
+            ..crate::dictation_model::DictationModelView::default()
+        });
         screen
     }
 
@@ -1459,6 +1476,10 @@ mod tests {
     fn timed() -> (ComposerScreen, Arc<AtomicI64>, CheckoutId) {
         let (mut screen, checkouts) = ready(ChatPrefs::default());
         screen.set_dictation_available(true);
+        screen.set_dictation_model(crate::dictation_model::DictationModelView {
+            status: crate::dictation_model::DictationModelStatus::Installed,
+            ..crate::dictation_model::DictationModelView::default()
+        });
         let now = Arc::new(AtomicI64::new(10_000));
         let clock = Arc::clone(&now);
         screen.set_clock(Clock::from_fn(move || clock.load(Ordering::SeqCst)));

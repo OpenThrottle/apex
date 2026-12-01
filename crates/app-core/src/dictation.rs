@@ -17,6 +17,7 @@ use std::fmt;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::app;
+use crate::dictation_model::{DictationModelStatus, DictationModelView, ModelSink};
 use crate::effect::Effect;
 
 /// Performs dictation for the app. Implemented by a platform (Swift over UniFFI) or the daemon.
@@ -32,6 +33,12 @@ pub trait DictationEngine: Send + Sync + 'static {
     fn stop(&self, session: u64);
     /// Discard `session`: the engine delivers nothing more for it.
     fn cancel(&self, session: u64);
+    /// Say where the speech model stands, once, with [`ModelSink::status`] (or
+    /// [`ModelSink::failed`]). See [`crate::dictation_model`].
+    fn check_model(&self, sink: ModelSink);
+    /// Download and install the speech model: report [`ModelSink::progress`] while it runs, then
+    /// [`ModelSink::status`] with `Installed`, or [`ModelSink::failed`].
+    fn install_model(&self, sink: ModelSink);
 }
 
 /// How an engine reports back for one session. Cheap to clone; usable from any thread.
@@ -170,6 +177,13 @@ pub struct DictationView {
     pub can_cancel: bool,
     /// The last session's failure, until the next start.
     pub error: Option<String>,
+    /// The engine's speech model: a session starts only once it is installed.
+    pub model: DictationModelView,
+    /// The model is missing, failed to download or has no language here: the mic opens
+    /// Settings › Dictation instead of starting (`StartDictation` and `ToggleDictation` do that).
+    pub needs_model: bool,
+    /// What the mic says while it cannot dictate because of the model: why, and where it leads.
+    pub model_hint: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -195,6 +209,9 @@ pub struct DictationScreen {
     last_session: u64,
     state: State,
     error: Option<String>,
+    /// The speech model, as the app's [`DictationModel`](crate::dictation_model::DictationModel)
+    /// last reported it.
+    model: DictationModelView,
 }
 
 impl DictationScreen {
@@ -209,6 +226,52 @@ impl DictationScreen {
         self.available = available;
     }
 
+    /// Where the speech model stands: the app passes it on whenever it changes.
+    pub fn set_model(&mut self, model: DictationModelView) {
+        self.model = model;
+    }
+
+    fn model_installed(&self) -> bool {
+        self.model.status == DictationModelStatus::Installed
+    }
+
+    /// The mic should lead to Settings › Dictation rather than start: an engine is there, nothing
+    /// is being dictated, and the model is missing, failed or unsupported.
+    #[must_use]
+    pub fn needs_model(&self) -> bool {
+        self.available
+            && matches!(self.state, State::Idle)
+            && matches!(
+                self.model.status,
+                DictationModelStatus::NotInstalled
+                    | DictationModelStatus::Failed
+                    | DictationModelStatus::Unsupported
+            )
+    }
+
+    fn model_hint(&self) -> Option<String> {
+        if !self.available || !matches!(self.state, State::Idle) {
+            return None;
+        }
+        let hint = match self.model.status {
+            DictationModelStatus::NotInstalled => {
+                "Dictation needs a one-time download. Open Settings".to_owned()
+            }
+            DictationModelStatus::Failed => {
+                "The speech model didn't download. Open Settings".to_owned()
+            }
+            DictationModelStatus::Unsupported => {
+                "Dictation isn't available for this language. Open Settings".to_owned()
+            }
+            DictationModelStatus::Downloading => self.model.percent.map_or_else(
+                || "Downloading the speech model…".to_owned(),
+                |p| format!("Downloading the speech model… {p}%"),
+            ),
+            DictationModelStatus::Unknown | DictationModelStatus::Installed => return None,
+        };
+        Some(hint)
+    }
+
     /// The session being listened to or finished, if any.
     pub(crate) const fn current_session(&self) -> Option<u64> {
         self.session()
@@ -221,9 +284,14 @@ impl DictationScreen {
         }
     }
 
-    /// Start a session: only from idle, with an engine, and when the composer `can_edit`.
+    /// Start a session: only from idle, with an engine whose model is installed, and when the
+    /// composer `can_edit`.
     pub fn start(&mut self, can_edit: bool) -> Vec<Effect> {
-        if !self.available || !can_edit || !matches!(self.state, State::Idle) {
+        if !self.available
+            || !self.model_installed()
+            || !can_edit
+            || !matches!(self.state, State::Idle)
+        {
             return Vec::new();
         }
         self.last_session += 1;
@@ -315,13 +383,16 @@ impl DictationScreen {
             available: self.available,
             phase,
             partial,
-            can_start: self.available && idle && can_edit,
+            can_start: self.available && self.model_installed() && idle && can_edit,
             start_disabled_reason: (self.available && idle && !can_edit)
                 .then(|| reason.map(str::to_owned))
                 .flatten(),
             can_stop: phase == DictationPhase::Listening,
             can_cancel: !idle,
             error: self.error.clone(),
+            model: self.model.clone(),
+            needs_model: self.needs_model(),
+            model_hint: self.model_hint(),
         }
     }
 }
@@ -345,7 +416,53 @@ mod tests {
     fn screen() -> DictationScreen {
         let mut screen = DictationScreen::new();
         screen.set_available(true);
+        screen.set_model(DictationModelView {
+            status: DictationModelStatus::Installed,
+            ..DictationModelView::default()
+        });
         screen
+    }
+
+    #[test]
+    fn start_needs_the_model_installed() {
+        let mut s = screen();
+        s.set_model(DictationModelView {
+            status: DictationModelStatus::NotInstalled,
+            can_install: true,
+            ..DictationModelView::default()
+        });
+        assert!(s.start(true).is_empty());
+        assert!(s.toggle(true).is_empty());
+        let v = s.view(true, None);
+        assert!(!v.can_start);
+        assert_eq!(v.model.status, DictationModelStatus::NotInstalled);
+        assert!(v.needs_model);
+        assert_eq!(
+            v.model_hint.as_deref(),
+            Some("Dictation needs a one-time download. Open Settings")
+        );
+    }
+
+    #[test]
+    fn a_download_disables_the_mic_and_shows_its_progress() {
+        let mut s = screen();
+        s.set_model(DictationModelView {
+            status: DictationModelStatus::Downloading,
+            percent: Some(40),
+            ..DictationModelView::default()
+        });
+        let v = s.view(true, None);
+        assert!(!v.can_start && !v.needs_model);
+        assert_eq!(
+            v.model_hint.as_deref(),
+            Some("Downloading the speech model… 40%")
+        );
+    }
+
+    #[test]
+    fn an_installed_model_needs_nothing() {
+        let v = screen().view(true, None);
+        assert!(v.can_start && !v.needs_model && v.model_hint.is_none());
     }
 
     fn finished(session: u64, text: &str) -> Event {

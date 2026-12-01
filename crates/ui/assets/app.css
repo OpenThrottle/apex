@@ -360,6 +360,7 @@ details > summary::-webkit-details-marker { display: none; }
 .dictate:disabled { opacity: 0.4; cursor: not-allowed; }
 .dictate.listening { color: var(--ot-color-tone-danger); animation: dictate-pulse 1.2s ease-in-out infinite; }
 @keyframes dictate-pulse { 50% { opacity: 0.45; } }
+.dictate.downloading { animation: dictate-pulse 1.2s ease-in-out infinite; }
 .dictation-strip { display: flex; align-items: baseline; gap: var(--ot-space-sm); padding: var(--ot-space-sm) var(--ot-space-md); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); }
 .dictation-wave { color: var(--ot-color-tone-danger); align-self: center; display: inline-flex; }
 .dictation-text { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
@@ -476,6 +477,7 @@ details > summary::-webkit-details-marker { display: none; }
 .ws-reset:disabled { opacity: 0.5; cursor: not-allowed; }
 .ws-error { font-size: var(--ot-font-size-caption); color: var(--ot-color-tone-danger); }
 .ws-row-control { flex: none; display: flex; align-items: center; }
+.ws-row-actions { gap: var(--ot-space-sm); }
 .ws-row.disabled .ws-row-title, .ws-row.disabled .ws-row-desc { opacity: 0.5; }
 .ws-inline { display: flex; align-items: center; gap: var(--ot-space-sm); }
 .ws-unit { color: var(--ot-color-text-muted); }

@@ -271,6 +271,20 @@ typedef void (*UniffiCallbackInterfaceDictationEngineMethod2)(uint64_t, uint64_t
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_DICTATION_ENGINE_METHOD3
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_DICTATION_ENGINE_METHOD3
+typedef void (*UniffiCallbackInterfaceDictationEngineMethod3)(uint64_t, uint64_t, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_DICTATION_ENGINE_METHOD4
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_DICTATION_ENGINE_METHOD4
+typedef void (*UniffiCallbackInterfaceDictationEngineMethod4)(uint64_t, uint64_t, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_VIEW_LISTENER
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_VIEW_LISTENER
 typedef struct UniffiVTableCallbackInterfaceAppViewListener {
@@ -288,6 +302,8 @@ typedef struct UniffiVTableCallbackInterfaceDictationEngine {
     UniffiCallbackInterfaceDictationEngineMethod0 _Nonnull start;
     UniffiCallbackInterfaceDictationEngineMethod1 _Nonnull stop;
     UniffiCallbackInterfaceDictationEngineMethod2 _Nonnull cancel;
+    UniffiCallbackInterfaceDictationEngineMethod3 _Nonnull checkModel;
+    UniffiCallbackInterfaceDictationEngineMethod4 _Nonnull installModel;
 } UniffiVTableCallbackInterfaceDictationEngine;
 
 #endif
@@ -376,6 +392,16 @@ void uniffi_ot_ffi_fn_method_dictationengine_stop(uint64_t ptr, uint64_t session
 void uniffi_ot_ffi_fn_method_dictationengine_cancel(uint64_t ptr, uint64_t session, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONENGINE_CHECK_MODEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONENGINE_CHECK_MODEL
+void uniffi_ot_ffi_fn_method_dictationengine_check_model(uint64_t ptr, uint64_t sink, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONENGINE_INSTALL_MODEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONENGINE_INSTALL_MODEL
+void uniffi_ot_ffi_fn_method_dictationengine_install_model(uint64_t ptr, uint64_t sink, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_DICTATIONSINK
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_DICTATIONSINK
 uint64_t uniffi_ot_ffi_fn_clone_dictationsink(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -399,6 +425,31 @@ void uniffi_ot_ffi_fn_method_dictationsink_finished(uint64_t ptr, RustBuffer tex
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONSINK_PARTIAL
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_DICTATIONSINK_PARTIAL
 void uniffi_ot_ffi_fn_method_dictationsink_partial(uint64_t ptr, RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_MODELSINK
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_MODELSINK
+uint64_t uniffi_ot_ffi_fn_clone_modelsink(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_MODELSINK
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_MODELSINK
+void uniffi_ot_ffi_fn_free_modelsink(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_MODELSINK_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_MODELSINK_FAILED
+void uniffi_ot_ffi_fn_method_modelsink_failed(uint64_t ptr, RustBuffer message, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_MODELSINK_PROGRESS
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_MODELSINK_PROGRESS
+void uniffi_ot_ffi_fn_method_modelsink_progress(uint64_t ptr, RustBuffer fraction, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_MODELSINK_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_MODELSINK_STATUS
+void uniffi_ot_ffi_fn_method_modelsink_status(uint64_t ptr, RustBuffer availability, RustBuffer language, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_PAIRFLOW
@@ -866,6 +917,18 @@ uint16_t uniffi_ot_ffi_checksum_method_dictationengine_cancel(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONENGINE_CHECK_MODEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONENGINE_CHECK_MODEL
+uint16_t uniffi_ot_ffi_checksum_method_dictationengine_check_model(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONENGINE_INSTALL_MODEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONENGINE_INSTALL_MODEL
+uint16_t uniffi_ot_ffi_checksum_method_dictationengine_install_model(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONSINK_FAILED
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONSINK_FAILED
 uint16_t uniffi_ot_ffi_checksum_method_dictationsink_failed(void
@@ -881,6 +944,24 @@ uint16_t uniffi_ot_ffi_checksum_method_dictationsink_finished(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONSINK_PARTIAL
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_DICTATIONSINK_PARTIAL
 uint16_t uniffi_ot_ffi_checksum_method_dictationsink_partial(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_MODELSINK_FAILED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_MODELSINK_FAILED
+uint16_t uniffi_ot_ffi_checksum_method_modelsink_failed(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_MODELSINK_PROGRESS
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_MODELSINK_PROGRESS
+uint16_t uniffi_ot_ffi_checksum_method_modelsink_progress(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_MODELSINK_STATUS
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_MODELSINK_STATUS
+uint16_t uniffi_ot_ffi_checksum_method_modelsink_status(void
     
 );
 #endif

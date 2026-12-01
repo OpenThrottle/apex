@@ -1017,6 +1017,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::StartDictation { .. }
         | Effect::StopDictation { .. }
         | Effect::CancelDictation { .. }
+        | Effect::CheckDictationModel { .. }
+        | Effect::InstallDictationModel { .. }
         | Effect::RecordDictation { .. } => {}
     }
 }

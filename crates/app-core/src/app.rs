@@ -31,6 +31,8 @@ use crate::composer::{self, ComposerScreen};
 use crate::conversation::{self, ChatView, ConversationScreen, RETRY_TOKEN};
 use crate::detail::{self, PlanDetailScreen, PlanDetailView};
 use crate::dictation;
+use crate::dictation_model::{self, DictationModel};
+use crate::dictation_settings;
 use crate::dictation_usage::{DictationRecord, DictationUsage};
 use crate::effect::Effect;
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
@@ -363,6 +365,13 @@ pub enum Intent {
     CancelDictation,
     /// The dictation shortcut: start, or stop when listening.
     ToggleDictation,
+    /// Ask again whether the speech model is installed: the app became active, or Settings
+    /// opened. The OS can install or remove it behind the app's back.
+    CheckDictationModel,
+    /// Download the speech model (Settings › Dictation).
+    InstallDictationModel,
+    /// Open Settings at its Dictation section: where the speech model is downloaded.
+    OpenDictationSettings,
     /// Open or close the session drawer (OT plan 180bae08), and remember it for the current width
     /// class.
     ToggleChatDrawer,
@@ -532,6 +541,8 @@ pub enum Event {
     Agents(agents::Event),
     /// What the dictation engine reported (see [`crate::dictation`]).
     Dictation(dictation::Event),
+    /// What the dictation engine reported about its speech model.
+    DictationModel(dictation_model::ModelEvent),
     /// The driver logged a dictation session: fold it into settings' summary.
     DictationRecorded(DictationRecord),
     /// The ⌘K palette's timers and lookups.
@@ -840,6 +851,8 @@ pub struct App {
     settings: SettingsScreen,
     /// Totals over the dictation log, for the settings debug line.
     dictation_usage: DictationUsage,
+    /// The dictation engine's speech model; the composer reads it to know whether it can start.
+    dictation_model: DictationModel,
     /// Projects and repositories: names, badges and pickers read them from here.
     catalog: Catalog,
     repositories: RepositoriesScreen,
@@ -887,6 +900,21 @@ impl App {
         dictation_usage_text(self.config.dictation_available, &self.dictation_usage)
     }
 
+    /// Settings, scrolled to Dictation: the mic's answer while the model is missing.
+    fn open_dictation_settings(&mut self) -> Vec<Effect> {
+        let effects = self.intent(Intent::OpenTab { tab: Tab::Settings });
+        self.settings.reveal(dictation_settings::ANCHOR);
+        effects
+    }
+
+    /// Hand the speech model's state to the screens that show it.
+    fn share_dictation_model(&mut self) {
+        let view = self.dictation_model.view();
+        self.settings
+            .set_dictation(self.config.dictation_available, view.clone());
+        self.composer.set_dictation_model(view);
+    }
+
     /// A new app, optionally restoring the offline `cache`. It starts connecting: the driver
     /// reports the connection.
     #[must_use]
@@ -912,6 +940,9 @@ impl App {
         composer.set_dictation_available(config.dictation_available);
         composer.set_clock(config.clock.clone());
         let dictation_usage = config.dictation_usage.clone();
+        let mut dictation_model = DictationModel::new();
+        dictation_model.set_available(config.dictation_available);
+        settings.set_dictation(config.dictation_available, dictation_model.view());
         settings.set_dictation_usage(dictation_usage_text(
             config.dictation_available,
             &config.dictation_usage,
@@ -944,6 +975,7 @@ impl App {
             run: None,
             settings,
             dictation_usage,
+            dictation_model,
             catalog,
             repositories: RepositoriesScreen::new(),
             repository: None,
@@ -1103,6 +1135,12 @@ impl App {
             }
             Event::Agents(event) => self.agents_event(event),
             Event::Dictation(event) => self.composer.update(composer::Event::Dictation(event)),
+            Event::DictationModel(event) => {
+                if self.dictation_model.update(event) {
+                    self.share_dictation_model();
+                }
+                Vec::new()
+            }
             Event::DictationRecorded(record) => {
                 self.dictation_usage.add(&record);
                 self.settings
@@ -2249,10 +2287,22 @@ impl App {
                 .composer
                 .update(composer::Event::RememberChanged(remember)),
             Intent::SendChat => self.composer.update(composer::Event::SendTapped),
+            Intent::StartDictation | Intent::ToggleDictation
+                if self.composer.dictation_needs_model() =>
+            {
+                self.open_dictation_settings()
+            }
+            Intent::OpenDictationSettings => self.open_dictation_settings(),
             Intent::StartDictation => self.composer.update(composer::Event::DictationStart),
             Intent::StopDictation => self.composer.update(composer::Event::DictationStop),
             Intent::CancelDictation => self.composer.update(composer::Event::DictationCancel),
             Intent::ToggleDictation => self.composer.update(composer::Event::DictationToggle),
+            Intent::CheckDictationModel => self.dictation_model.check(),
+            Intent::InstallDictationModel => {
+                let effects = self.dictation_model.install();
+                self.share_dictation_model();
+                effects
+            }
             Intent::OpenCommander => self.commander_event(commander::Event::Opened),
             Intent::CloseCommander => self.commander_event(commander::Event::Closed),
             Intent::ToggleCommander => self.commander_event(if self.commander.is_open() {
@@ -2612,7 +2662,13 @@ impl App {
             }
             Some(Route::Search) => Vec::new(),
             Some(Route::Usage) => self.usage.update(usage::Event::Opened),
-            Some(Route::Settings) => self.settings.update(settings::Event::Opened),
+            Some(Route::Settings) => {
+                // Opened on its own it starts at the top; `open_dictation_settings` asks again.
+                self.settings.clear_reveal();
+                let mut effects = self.settings.update(settings::Event::Opened);
+                effects.extend(self.dictation_model.check());
+                effects
+            }
             Some(Route::Chats) => {
                 let mut effects = self.chat_list.update(chat_list::Event::Opened);
                 effects.extend(self.composer.update(composer::Event::LoadSetup));

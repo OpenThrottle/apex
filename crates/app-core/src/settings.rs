@@ -25,6 +25,8 @@ use ot_client::{PairingInvite, PhoneAccess, PhoneAccessUpdate};
 
 use crate::agents::{self, AgentRowView};
 use crate::common::{OFFLINE_REASON, Tone};
+use crate::dictation_model::DictationModelView;
+use crate::dictation_settings::{self, DictationSettingsView};
 use crate::effect::Effect;
 use crate::worktree_settings::{self, WorktreeSettingsView, WorktreesSettings};
 
@@ -203,10 +205,20 @@ pub struct SettingsView {
     pub devices_notice: Option<String>,
     /// Where worktrees go, how their branches are named and when they are cleaned up.
     pub worktrees: WorktreeSettingsView,
-    /// How dictation has been used, one line, for debugging: sessions, outcomes, words and how
-    /// often dictated text was edited before sending. None when dictation is not available and
-    /// nothing was recorded.
-    pub dictation_usage: Option<String>,
+    /// Dictation: the speech model, its download, and how dictation has been used (see
+    /// [`crate::dictation_settings`]).
+    pub dictation: DictationSettingsView,
+    /// A section to scroll to, when another screen sent the user to it.
+    pub reveal: Option<SettingsReveal>,
+}
+
+/// A request to scroll Settings to one section. `token` changes with every request, so a UI scrolls
+/// once per request, and again when the same section is asked for a second time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsReveal {
+    /// The section's id, such as [`dictation_settings::ANCHOR`].
+    pub anchor: String,
+    pub token: u64,
 }
 
 /// `a, b` or one per line, as a list; empty entries and repeats dropped.
@@ -250,7 +262,14 @@ pub struct SettingsScreen {
     agents: Option<Vec<AgentStatus>>,
     agents_refreshing: bool,
     agents_error: Option<String>,
+    /// A dictation engine is configured.
+    dictation_available: bool,
+    /// The speech model, as the app's `DictationModel` last reported it.
+    dictation_model: DictationModelView,
+    /// How dictation has been used, one line, for debugging: sessions, outcomes, words and how
+    /// often dictated text was edited before sending.
     dictation_usage: Option<String>,
+    reveal: Option<SettingsReveal>,
 }
 
 impl SettingsScreen {
@@ -280,12 +299,35 @@ impl SettingsScreen {
             agents: None,
             agents_refreshing: false,
             agents_error: None,
+            dictation_available: false,
+            dictation_model: DictationModelView::default(),
             dictation_usage: None,
+            reveal: None,
         }
     }
 
     pub(crate) fn set_dictation_usage(&mut self, line: Option<String>) {
         self.dictation_usage = line;
+    }
+
+    /// Forget the last scroll request: Settings opened on its own, at the top.
+    pub(crate) fn clear_reveal(&mut self) {
+        self.reveal = None;
+    }
+
+    /// Scroll to the section `anchor` names.
+    pub(crate) fn reveal(&mut self, anchor: &str) {
+        let token = self.reveal.as_ref().map_or(1, |r| r.token + 1);
+        self.reveal = Some(SettingsReveal {
+            anchor: anchor.to_owned(),
+            token,
+        });
+    }
+
+    /// Whether a dictation engine is configured, and where its speech model stands.
+    pub(crate) fn set_dictation(&mut self, available: bool, model: DictationModelView) {
+        self.dictation_available = available;
+        self.dictation_model = model;
     }
 
     /// This app cannot pair phones, for `reason`.
@@ -688,7 +730,12 @@ impl SettingsScreen {
             devices_error: self.error.clone(),
             devices_notice: self.notice.clone(),
             worktrees: self.worktrees.view(),
-            dictation_usage: self.dictation_usage.clone(),
+            dictation: dictation_settings::view(
+                self.dictation_available,
+                self.dictation_model.clone(),
+                self.dictation_usage.clone(),
+            ),
+            reveal: self.reveal.clone(),
         }
     }
 }

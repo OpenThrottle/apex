@@ -26,6 +26,7 @@ use crate::commander;
 use crate::commander_prefs;
 use crate::conversation;
 use crate::dictation::{DictationEngine, DictationSink};
+use crate::dictation_model::ModelSink;
 use crate::dictation_usage::{self, DictationRecord};
 use crate::effect::Effect;
 use crate::effects::{self, Out};
@@ -404,6 +405,16 @@ impl<K: Connector> Shared<K> {
                     engine.cancel(session);
                 }
             }
+            Effect::CheckDictationModel { request } => {
+                if let Some(engine) = &self.options.dictation {
+                    engine.check_model(ModelSink::new(request, self.out.0.clone()));
+                }
+            }
+            Effect::InstallDictationModel { request } => {
+                if let Some(engine) = &self.options.dictation {
+                    engine.install_model(ModelSink::new(request, self.out.0.clone()));
+                }
+            }
             Effect::RecordDictation { record } => self.record_dictation(record),
             Effect::Subscribe { since } => {
                 let Some(client) = self.client() else { return };
@@ -649,6 +660,10 @@ async fn run<K: Connector>(
             plan_id: plan_id.to_string(),
             run_id: None,
         }));
+    }
+    // Where the speech model stands, so the composer knows whether dictation can start.
+    for effect in app.update(Event::Intent(Intent::CheckDictationModel)) {
+        shared.perform(effect);
     }
     // What the cache held shows at once, stale, while the connection is made.
     sink.render(app.view());

@@ -47,6 +47,8 @@
 //! | one conversation | [`conversation::ConversationScreen`] | [`ChatView`] |
 //! | its composer | [`composer::ComposerScreen`] | [`ComposerView`] (inside [`ChatView`]) |
 //! | dictation into the composer | [`dictation::DictationScreen`], inside the composer, run by a [`DictationEngine`] | [`DictationView`] (`ComposerView::dictation`) |
+//! | the engine's speech model | [`dictation_model::DictationModel`], in the app, shared with the composer and settings | [`DictationModelView`] (`DictationView::model`) |
+//! | Settings › Dictation | built by [`dictation_settings::view`] | [`DictationSettingsView`] (`SettingsView::dictation`) |
 //! | the ⌘K palette, over any screen | [`commander::CommanderScreen`] | [`CommanderView`] (`AppView::commander`) |
 //!
 //! Chat (ADR-24) has one tab: [`ScreenView::ChatList`] carries the sidebar and, for a wide layout,
@@ -80,6 +82,8 @@ pub mod composer;
 pub mod conversation;
 pub mod detail;
 pub mod dictation;
+pub mod dictation_model;
+pub mod dictation_settings;
 pub mod dictation_usage;
 pub mod drawer;
 pub mod driver;
@@ -134,6 +138,10 @@ pub use detail::{
     TaskDetailRowView,
 };
 pub use dictation::{DictationEngine, DictationPhase, DictationSink, DictationView};
+pub use dictation_model::{
+    DictationModelStatus, DictationModelView, ModelAvailability, ModelEvent, ModelSink,
+};
+pub use dictation_settings::DictationSettingsView;
 pub use dictation_usage::{DictationOutcome, DictationRecord, DictationUsage};
 pub use drawer::{
     ActivityView, ContextView, CostView, DrawerView, EnvironmentRow, InFlightView, SessionView,
@@ -163,7 +171,7 @@ pub use schedule_editor::{
 };
 pub use scheduled::{LastRunView, ScheduleRowView, ScheduledScreen, ScheduledView};
 pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
-pub use settings::{DeviceRowView, PairingView, PhoneAccessView, SettingsView};
+pub use settings::{DeviceRowView, PairingView, PhoneAccessView, SettingsReveal, SettingsView};
 pub use source::{SourceError, source_from_env};
 pub use task::TaskDetailView;
 pub use text_scale::{TEXT_SCALE_STEPS, TextScale};
