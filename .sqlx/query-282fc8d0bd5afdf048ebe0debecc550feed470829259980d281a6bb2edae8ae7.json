@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO worktree_settings\n                     (repository_id, location, start_from_remote, submodules, branch_naming,\n                      branch_prefix, delete_with_deleted, delete_merged, inactive_days,\n                      delete_merged_branches, dry_run, updated_at)\n                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": []
+  },
+  "hash": "282fc8d0bd5afdf048ebe0debecc550feed470829259980d281a6bb2edae8ae7"
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT c.id, c.repository_id, c.kind, c.path, c.branch, c.display_name,\n                  c.foreign_skill_injection_enabled AS \"foreign_skill_injection_enabled!: bool\",\n                  EXISTS (SELECT 1 FROM plan_runs r\n                          WHERE r.settled_at IS NULL\n                            AND (r.checkout_id = c.id OR r.checkout = c.path)) AS \"busy!: bool\",\n                  c.created_at, c.updated_at\n           FROM repository_checkouts c\n           WHERE (?1 IS NULL OR c.repository_id = ?1) AND (?2 IS NULL OR c.path = ?2)\n           ORDER BY c.path",
+  "query": "SELECT c.id, c.repository_id, c.kind, c.path, c.branch, c.display_name,\n                  c.foreign_skill_injection_enabled AS \"foreign_skill_injection_enabled!: bool\",\n                  c.managed AS \"managed!: bool\",\n                  EXISTS (SELECT 1 FROM plan_runs r\n                          WHERE r.settled_at IS NULL\n                            AND (r.checkout_id = c.id OR r.checkout = c.path)) AS \"busy!: bool\",\n                  c.created_at, c.updated_at\n           FROM repository_checkouts c\n           WHERE c.path = ?1 OR substr(?1, 1, length(c.path) + 1) = c.path || '/'\n           ORDER BY length(c.path) DESC\n           LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -81,14 +81,25 @@
         }
       },
       {
-        "name": "busy!: bool",
+        "name": "managed!: bool",
         "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "managed"
+          }
+        }
+      },
+      {
+        "name": "busy!: bool",
+        "ordinal": 8,
         "type_info": "Integer",
         "origin": "Expression"
       },
       {
         "name": "created_at",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -99,7 +110,7 @@
       },
       {
         "name": "updated_at",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -110,7 +121,7 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 1
     },
     "nullable": [
       false,
@@ -122,8 +133,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "85e44dc5a1a2dd7f5cf2688e0c1b56bff7bd8fdc2430f77aebb8b9cbe6b7bedb"
+  "hash": "1d53675c508d0803706eb1681fb1f702c96ac0b89aa66a714cc9f9758281039b"
 }

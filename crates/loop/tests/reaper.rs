@@ -1,0 +1,766 @@
+//! Worktree cleanup (OT plan 4ae66d2c) over real temporary git repositories, a fake forge and a temporary
+//! store: the three policies, every guard, dry run, the branch and a folder already gone.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use ot_loop::{FakeForge, Forge, Pick, PullRequestState, ReapMode, Reaper, ReaperConfig};
+use ot_store::domain::{
+    ChatAccess, Checkout, CheckoutKind, InactiveDays, NewChat, NewChatTurn, NewCheckout, NewPlan,
+    NewRepository, Patch, PlanId, Repository, RunId, RunStatus, SettingsScope, UnixMillis,
+    WorktreeSettingsPatch,
+};
+use ot_store::{CleanupAction, CleanupPolicy, Store, WorktreeCleanupEntry};
+use tokio_util::sync::CancellationToken;
+
+const HOUR: i64 = 60 * 60 * 1000;
+const DAY: i64 = 24 * HOUR;
+
+fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+fn commit(dir: &Path, message: &str) -> anyhow::Result<String> {
+    git(dir, &["commit", "--allow-empty", "-m", message])?;
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+fn branch_exists(primary: &Path, branch: &str) -> bool {
+    git(
+        primary,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .is_ok()
+}
+
+struct Fixture {
+    _root: tempfile::TempDir,
+    primary: PathBuf,
+    worktrees: PathBuf,
+    store: Store,
+    repository: Repository,
+    primary_checkout: Checkout,
+    forge: Arc<FakeForge>,
+    reaper: Reaper,
+}
+
+async fn fixture() -> anyhow::Result<Fixture> {
+    fixture_with(FakeForge::default()).await
+}
+
+async fn fixture_with(forge: FakeForge) -> anyhow::Result<Fixture> {
+    let root = tempfile::tempdir()?;
+    let origin = root.path().join("origin.git");
+    let primary = root.path().join("primary");
+    let worktrees = root.path().join("worktrees");
+    std::fs::create_dir_all(&origin)?;
+    std::fs::create_dir_all(&primary)?;
+    std::fs::create_dir_all(&worktrees)?;
+    git(&origin, &["init", "--bare", "-b", "main"])?;
+    git(&primary, &["init", "-b", "main"])?;
+    git(
+        &primary,
+        &["remote", "add", "origin", &origin.to_string_lossy()],
+    )?;
+    commit(&primary, "chore: init")?;
+    git(&primary, &["push", "-u", "origin", "main"])?;
+
+    let store = Store::open(&root.path().join("otd.db")).await?;
+    let repository = store
+        .register_repository(NewRepository {
+            name: "app".to_owned(),
+            default_branch: Some("main".to_owned()),
+            ..NewRepository::default()
+        })
+        .await?;
+    let primary_checkout = store
+        .register_checkout(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Primary,
+            path: primary.to_string_lossy().into_owned(),
+            branch: Some("main".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    let forge = Arc::new(forge);
+    let dyn_forge: Arc<dyn Forge> = forge.clone();
+    let mut config = ReaperConfig::new(ot_store::domain::WorktreeSettings::default());
+    config.unreferenced_grace = std::time::Duration::ZERO;
+    let reaper = Reaper::new(store.clone(), dyn_forge, config);
+    Ok(Fixture {
+        _root: root,
+        primary,
+        worktrees,
+        store,
+        repository,
+        primary_checkout,
+        forge,
+        reaper,
+    })
+}
+
+impl Fixture {
+    /// A worktree on a new branch, registered as managed or not.
+    async fn worktree(&self, name: &str, managed: bool) -> anyhow::Result<Checkout> {
+        let path = self.worktrees.join(name);
+        let branch = format!("ot/{name}");
+        git(
+            &self.primary,
+            &["worktree", "add", "-b", &branch, &path.to_string_lossy()],
+        )?;
+        Ok(self
+            .store
+            .register_checkout(NewCheckout {
+                repository_id: self.repository.id,
+                kind: CheckoutKind::Worktree,
+                path: path.to_string_lossy().into_owned(),
+                branch: Some(branch),
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed,
+            })
+            .await?)
+    }
+
+    async fn settings(&self, patch: WorktreeSettingsPatch) -> anyhow::Result<()> {
+        self.store
+            .set_worktree_settings(SettingsScope::Global, patch)
+            .await?;
+        Ok(())
+    }
+
+    async fn reap(
+        &self,
+        mode: ReapMode,
+        now: UnixMillis,
+    ) -> anyhow::Result<Vec<WorktreeCleanupEntry>> {
+        Ok(self
+            .reaper
+            .reap(
+                Some(self.repository.id),
+                mode,
+                now,
+                &CancellationToken::new(),
+            )
+            .await?)
+    }
+
+    async fn apply_at(&self, offset_millis: i64) -> anyhow::Result<Vec<WorktreeCleanupEntry>> {
+        self.reap(
+            ReapMode::Apply,
+            UnixMillis::now().plus_millis(offset_millis),
+        )
+        .await
+    }
+
+    async fn plan(&self) -> anyhow::Result<PlanId> {
+        Ok(self
+            .store
+            .create_plan(NewPlan {
+                title: "p".to_owned(),
+                author: "visormatt".to_owned(),
+                category: "spike".to_owned(),
+                ..NewPlan::default()
+            })
+            .await?
+            .id)
+    }
+
+    /// An open run of a new plan working in `checkout`.
+    async fn run_in(&self, checkout: &Checkout) -> anyhow::Result<(PlanId, RunId)> {
+        let plan_id = self.plan().await?;
+        let run = self
+            .store
+            .register_run(plan_id, "claude".to_owned(), None, None)
+            .await?;
+        self.store.set_run_checkout(run.id, &checkout.path).await?;
+        Ok((plan_id, run.id))
+    }
+
+    async fn chat_on(&self, checkout: &Checkout) -> anyhow::Result<ot_store::domain::ChatId> {
+        Ok(self
+            .store
+            .create_chat(NewChat {
+                id: None,
+                title: "c".to_owned(),
+                title_set_by_user: false,
+                driver: "claude".to_owned(),
+                model: None,
+                effort: None,
+                access: ChatAccess::default(),
+                targets: vec![checkout.id],
+            })
+            .await?
+            .id)
+    }
+
+    async fn registered(&self, checkout: &Checkout) -> anyhow::Result<bool> {
+        Ok(self.store.get_checkout(checkout.id).await?.is_some())
+    }
+
+    async fn kinds(&self) -> anyhow::Result<Vec<String>> {
+        Ok(self
+            .store
+            .worktree_decisions(None, 50)
+            .await?
+            .into_iter()
+            .rev()
+            .map(|event| {
+                let kind = match event.entry.action {
+                    CleanupAction::Removed => "removed",
+                    CleanupAction::Refused => "refused",
+                    CleanupAction::WouldRemove => "wouldRemove",
+                };
+                format!("worktree.{kind}")
+            })
+            .collect())
+    }
+}
+
+fn on(delete: bool, merged: bool, days: Option<u32>) -> WorktreeSettingsPatch {
+    WorktreeSettingsPatch {
+        delete_with_deleted: Patch::Set(delete),
+        delete_merged: Patch::Set(merged),
+        inactive_days: days.map_or(Patch::Set(InactiveDays::Off), |days| {
+            Patch::Set(InactiveDays::Days(days))
+        }),
+        ..WorktreeSettingsPatch::default()
+    }
+}
+
+fn only(entries: &[WorktreeCleanupEntry]) -> anyhow::Result<&WorktreeCleanupEntry> {
+    anyhow::ensure!(entries.len() == 1, "expected one entry, got {entries:?}");
+    Ok(&entries[0])
+}
+
+#[tokio::test]
+async fn nothing_is_touched_while_every_policy_is_off() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let wt = fx.worktree("quiet", true).await?;
+    assert!(fx.apply_at(400 * DAY).await?.is_empty());
+    assert!(Path::new(&wt.path).is_dir());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deleted_plan_frees_its_worktree_but_a_live_one_does_not() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(true, false, None)).await?;
+    let wt = fx.worktree("plan", true).await?;
+    let (plan_id, run_id) = fx.run_in(&wt).await?;
+    fx.store
+        .settle_run(run_id, RunStatus::Completed, None, None, None)
+        .await?;
+
+    // The plan and its run still exist.
+    assert!(fx.apply_at(2 * HOUR).await?.is_empty());
+    assert!(fx.registered(&wt).await?);
+
+    fx.store.delete_plan(plan_id).await?;
+    let entries = fx.apply_at(2 * HOUR).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.policy, CleanupPolicy::Deleted);
+    assert_eq!(entry.action, CleanupAction::Removed);
+    assert_eq!(entry.checkout_id, wt.id);
+    assert!(!Path::new(&wt.path).exists());
+    assert!(!fx.registered(&wt).await?);
+    // The branch stays unless "also delete merged branches" is on.
+    assert!(branch_exists(&fx.primary, "ot/plan"));
+    assert_eq!(fx.kinds().await?, ["worktree.removed"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deleted_chat_frees_its_worktree_only_after_a_day() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(true, false, None)).await?;
+    let wt = fx.worktree("chat", true).await?;
+    let chat = fx.chat_on(&wt).await?;
+
+    // A live chat keeps it, however long ago it was made.
+    assert!(fx.apply_at(3 * DAY).await?.is_empty());
+
+    fx.store.delete_chat(chat).await?;
+    // Deleted an hour ago in the reaper's clock: an undo must still find the folder.
+    assert!(fx.apply_at(HOUR).await?.is_empty());
+    assert!(Path::new(&wt.path).is_dir());
+
+    let entries = fx.apply_at(25 * HOUR).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.policy, CleanupPolicy::Deleted);
+    assert_eq!(entry.action, CleanupAction::Removed);
+    assert!(!Path::new(&wt.path).exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_brand_new_unreferenced_worktree_is_not_called_deleted() -> anyhow::Result<()> {
+    let mut fx = fixture().await?;
+    let mut config = ReaperConfig::new(ot_store::domain::WorktreeSettings::default());
+    config.unreferenced_grace = std::time::Duration::from_secs(3600);
+    let forge: Arc<dyn Forge> = fx.forge.clone();
+    fx.reaper = Reaper::new(fx.store.clone(), forge, config);
+    fx.settings(on(true, false, None)).await?;
+    let wt = fx.worktree("fresh", true).await?;
+    assert!(fx.apply_at(0).await?.is_empty());
+    assert!(fx.registered(&wt).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_merged_pull_request_whose_head_is_the_tip_counts_even_squashed() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, true, None)).await?;
+    let wt = fx.worktree("squashed", true).await?;
+    let tip = commit(Path::new(&wt.path), "feat: work")?;
+
+    // No pull request, and the work is not in main: not merged.
+    assert!(fx.apply_at(HOUR).await?.is_empty());
+    // An open one is not merged either.
+    fx.forge
+        .set_pull_request("ot/squashed", PullRequestState::Open, &tip);
+    assert!(fx.apply_at(HOUR).await?.is_empty());
+
+    fx.forge
+        .set_pull_request("ot/squashed", PullRequestState::Merged, &tip);
+    let entries = fx.apply_at(HOUR).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.policy, CleanupPolicy::Merged);
+    assert_eq!(entry.action, CleanupAction::Removed);
+    assert!(!Path::new(&wt.path).exists());
+    assert!(
+        branch_exists(&fx.primary, "ot/squashed"),
+        "branch kept by default"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn commits_after_the_merged_head_keep_the_worktree() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, true, None)).await?;
+    let wt = fx.worktree("late", true).await?;
+    let merged_head = commit(Path::new(&wt.path), "feat: merged part")?;
+    commit(Path::new(&wt.path), "feat: after the merge")?;
+    fx.forge
+        .set_pull_request("ot/late", PullRequestState::Merged, merged_head);
+    assert!(fx.apply_at(HOUR).await?.is_empty());
+    assert!(Path::new(&wt.path).is_dir());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_tip_behind_the_merged_head_counts() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, true, None)).await?;
+    let wt = fx.worktree("behind", true).await?;
+    commit(Path::new(&wt.path), "feat: one")?;
+    let head = commit(Path::new(&wt.path), "feat: two")?;
+    // The local branch was reset back; the pull request's head is ahead of it.
+    git(Path::new(&wt.path), &["reset", "--hard", "HEAD~1"])?;
+    fx.forge
+        .set_pull_request("ot/behind", PullRequestState::Merged, head);
+    let entries = fx.apply_at(HOUR).await?;
+    assert_eq!(only(&entries)?.action, CleanupAction::Removed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_gh_a_branch_in_the_remote_default_counts_as_merged() -> anyhow::Result<()> {
+    let fx = fixture_with(FakeForge::unreachable()).await?;
+    fx.settings(on(false, true, None)).await?;
+    let merged = fx.worktree("landed", true).await?;
+    let unmerged = fx.worktree("pending", true).await?;
+    // A branch with no commits of its own sits on main's first-parent line: not merged.
+    let empty = fx.worktree("empty", true).await?;
+    commit(Path::new(&merged.path), "feat: landed")?;
+    commit(Path::new(&unmerged.path), "feat: pending")?;
+    // The first branch lands on origin's main by a merge commit, without a pull request.
+    git(
+        &fx.primary,
+        &["merge", "--no-ff", "-m", "merge landed", "ot/landed"],
+    )?;
+    git(&fx.primary, &["push", "origin", "main"])?;
+
+    let entries = fx.apply_at(HOUR).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.checkout_id, merged.id);
+    assert_eq!(entry.policy, CleanupPolicy::Merged);
+    assert_eq!(entry.action, CleanupAction::Removed);
+    assert!(Path::new(&unmerged.path).is_dir());
+    assert!(Path::new(&empty.path).is_dir());
+    Ok(())
+}
+
+#[tokio::test]
+async fn merged_branches_are_deleted_only_when_asked_and_proven() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(WorktreeSettingsPatch {
+        delete_merged_branches: Patch::Set(true),
+        ..on(false, true, None)
+    })
+    .await?;
+
+    // A squash merge: the branch is not in main's history, so only `-D` removes it, and only the
+    // merged pull request licenses that.
+    let squashed = fx.worktree("squash", true).await?;
+    let tip = commit(Path::new(&squashed.path), "feat: squashed")?;
+    fx.forge
+        .set_pull_request("ot/squash", PullRequestState::Merged, tip);
+    let entries = fx.apply_at(HOUR).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.action, CleanupAction::Removed);
+    assert!(
+        entry.reason.contains("branch ot/squash deleted"),
+        "{}",
+        entry.reason
+    );
+    assert!(!branch_exists(&fx.primary, "ot/squash"));
+
+    // Merged by ancestry (a merge commit), no gh: `-d` is enough.
+    let fx = fixture_with(FakeForge::unreachable()).await?;
+    fx.settings(WorktreeSettingsPatch {
+        delete_merged_branches: Patch::Set(true),
+        ..on(false, true, None)
+    })
+    .await?;
+    let landed = fx.worktree("ff", true).await?;
+    commit(Path::new(&landed.path), "feat: ff")?;
+    git(
+        &fx.primary,
+        &["merge", "--no-ff", "-m", "merge ff", "ot/ff"],
+    )?;
+    git(&fx.primary, &["push", "origin", "main"])?;
+    let entries = fx.apply_at(HOUR).await?;
+    assert_eq!(only(&entries)?.action, CleanupAction::Removed);
+    assert!(!branch_exists(&fx.primary, "ot/ff"));
+
+    // Deleting is off for a worktree removed by another policy: the branch is kept.
+    let fx = fixture().await?;
+    fx.settings(WorktreeSettingsPatch {
+        delete_merged_branches: Patch::Set(true),
+        ..on(false, false, Some(7))
+    })
+    .await?;
+    let idle = fx.worktree("idle", true).await?;
+    commit(Path::new(&idle.path), "feat: unmerged")?;
+    let entries = fx.apply_at(8 * DAY).await?;
+    assert_eq!(only(&entries)?.action, CleanupAction::Removed);
+    assert!(
+        branch_exists(&fx.primary, "ot/idle"),
+        "unmerged branch kept"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_inactive_worktree_goes_after_n_days() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(7))).await?;
+    let wt = fx.worktree("old", true).await?;
+    let busy = fx.worktree("busy", true).await?;
+    let (_, run_id) = fx.run_in(&busy).await?;
+    fx.store
+        .settle_run(run_id, RunStatus::Completed, None, None, None)
+        .await?;
+
+    // Six days in: nothing is old enough.
+    assert!(fx.apply_at(6 * DAY).await?.is_empty());
+
+    // Eight days in: both were last touched just now, so both are idle for eight days.
+    let entries = fx.apply_at(8 * DAY).await?;
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().all(|e| e.policy == CleanupPolicy::Inactive));
+    assert!(entries.iter().all(|e| e.action == CleanupAction::Removed));
+    assert!(!Path::new(&wt.path).exists());
+    assert!(!Path::new(&busy.path).exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_recent_chat_turn_counts_as_activity() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(7))).await?;
+    let wt = fx.worktree("talked", true).await?;
+    let chat = fx.chat_on(&wt).await?;
+    let turn = fx
+        .store
+        .append_turn(NewChatTurn {
+            chat_id: chat,
+            prompt: "hi".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::default(),
+            targets: vec![wt.id],
+            enqueue: false,
+        })
+        .await?;
+    fx.store.start_chat_turn(turn.id).await?;
+    fx.store
+        .finish_chat_turn(turn.id, ot_store::domain::TurnStatus::Completed, None, None)
+        .await?;
+    // The turn ended just now. Seven days after the worktree was made, it is as old as the turn.
+    assert!(fx.apply_at(6 * DAY).await?.is_empty());
+    assert_eq!(
+        only(&fx.apply_at(8 * DAY).await?)?.action,
+        CleanupAction::Removed
+    );
+    Ok(())
+}
+
+fn pick() -> Pick {
+    Pick::new(CleanupPolicy::Inactive, "test")
+}
+
+async fn force_remove(
+    fx: &Fixture,
+    id: ot_store::domain::CheckoutId,
+) -> anyhow::Result<WorktreeCleanupEntry> {
+    Ok(fx
+        .reaper
+        .remove_checkout(
+            id,
+            pick(),
+            ReapMode::Apply,
+            UnixMillis::now(),
+            &CancellationToken::new(),
+        )
+        .await?)
+}
+
+#[tokio::test]
+async fn an_unmanaged_worktree_is_never_removed() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(true, true, Some(1))).await?;
+    let wt = fx.worktree("by-hand", false).await?;
+    // The policies never even look at it.
+    assert!(fx.apply_at(400 * DAY).await?.is_empty());
+    // And asked directly, the guard refuses.
+    let entry = force_remove(&fx, wt.id).await?;
+    assert_eq!(entry.action, CleanupAction::Refused);
+    assert!(entry.reason.contains("did not create"), "{}", entry.reason);
+    assert!(Path::new(&wt.path).is_dir());
+    assert!(fx.registered(&wt).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_primary_checkout_is_never_removed() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(true, true, Some(1))).await?;
+    assert!(fx.apply_at(400 * DAY).await?.is_empty());
+    let entry = force_remove(&fx, fx.primary_checkout.id).await?;
+    assert_eq!(entry.action, CleanupAction::Refused);
+    assert!(entry.reason.contains("primary"), "{}", entry.reason);
+    assert!(fx.primary.join(".git").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dirty_worktree_is_refused_and_the_refusal_is_recorded_once() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(1))).await?;
+    let wt = fx.worktree("dirty", true).await?;
+    std::fs::write(Path::new(&wt.path).join("scratch.txt"), "unsaved")?;
+
+    let entries = fx.apply_at(2 * DAY).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.action, CleanupAction::Refused);
+    assert!(entry.reason.contains("uncommitted"), "{}", entry.reason);
+    assert!(Path::new(&wt.path).is_dir());
+
+    // The next hourly pass reaches the same verdict and does not write it again.
+    assert_eq!(
+        only(&fx.apply_at(2 * DAY).await?)?.action,
+        CleanupAction::Refused
+    );
+    assert_eq!(fx.kinds().await?, ["worktree.refused"]);
+
+    // Cleaned up, it goes.
+    std::fs::remove_file(Path::new(&wt.path).join("scratch.txt"))?;
+    assert_eq!(
+        only(&fx.apply_at(2 * DAY).await?)?.action,
+        CleanupAction::Removed
+    );
+    assert_eq!(fx.kinds().await?, ["worktree.refused", "worktree.removed"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_worktree_an_unsettled_run_uses_is_refused() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(1))).await?;
+    let wt = fx.worktree("running", true).await?;
+    let (_, run_id) = fx.run_in(&wt).await?;
+
+    let entries = fx.apply_at(30 * DAY).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.action, CleanupAction::Refused);
+    assert!(entry.reason.contains("plan run"), "{}", entry.reason);
+    assert!(Path::new(&wt.path).is_dir());
+
+    // The same guard holds when only the path names the checkout.
+    fx.store
+        .settle_run(run_id, RunStatus::Completed, None, None, None)
+        .await?;
+    assert_eq!(
+        only(&fx.apply_at(30 * DAY).await?)?.action,
+        CleanupAction::Removed
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_running_chat_turn_refuses_removal() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(1))).await?;
+    let wt = fx.worktree("typing", true).await?;
+    let chat = fx.chat_on(&wt).await?;
+    let turn = fx
+        .store
+        .append_turn(NewChatTurn {
+            chat_id: chat,
+            prompt: "go".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::default(),
+            targets: vec![wt.id],
+            enqueue: false,
+        })
+        .await?;
+    fx.store.start_chat_turn(turn.id).await?;
+
+    let entries = fx.apply_at(30 * DAY).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.action, CleanupAction::Refused);
+    assert!(entry.reason.contains("chat turn"), "{}", entry.reason);
+    assert!(Path::new(&wt.path).is_dir());
+
+    // A queued turn counts as much as a running one.
+    fx.store
+        .finish_chat_turn(turn.id, ot_store::domain::TurnStatus::Completed, None, None)
+        .await?;
+    fx.store
+        .append_turn(NewChatTurn {
+            chat_id: chat,
+            prompt: "again".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::default(),
+            targets: vec![wt.id],
+            enqueue: false,
+        })
+        .await?;
+    assert_eq!(
+        only(&fx.apply_at(30 * DAY).await?)?.action,
+        CleanupAction::Refused
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn dry_run_reports_and_removes_nothing() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(WorktreeSettingsPatch {
+        dry_run: Patch::Set(true),
+        ..on(false, false, Some(1))
+    })
+    .await?;
+    let wt = fx.worktree("rehearsal", true).await?;
+
+    let entries = fx.apply_at(3 * DAY).await?;
+    let entry = only(&entries)?;
+    assert_eq!(entry.action, CleanupAction::WouldRemove);
+    assert!(Path::new(&wt.path).is_dir());
+    assert!(fx.registered(&wt).await?);
+    assert!(branch_exists(&fx.primary, "ot/rehearsal"));
+    assert_eq!(fx.kinds().await?, ["worktree.wouldRemove"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_preview_removes_and_records_nothing() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(1))).await?;
+    let wt = fx.worktree("peek", true).await?;
+    let dirty = fx.worktree("peek-dirty", true).await?;
+    std::fs::write(Path::new(&dirty.path).join("x"), "x")?;
+
+    let entries = fx
+        .reap(ReapMode::Preview, UnixMillis::now().plus_millis(3 * DAY))
+        .await?;
+    assert_eq!(entries.len(), 2);
+    let by_id = |id| entries.iter().find(|e| e.checkout_id == id);
+    assert_eq!(
+        by_id(wt.id).map(|e| e.action),
+        Some(CleanupAction::WouldRemove)
+    );
+    assert_eq!(
+        by_id(dirty.id).map(|e| e.action),
+        Some(CleanupAction::Refused)
+    );
+    assert!(Path::new(&wt.path).is_dir());
+    assert!(fx.kinds().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_folder_that_is_already_gone_is_just_deregistered_and_pruned() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(1))).await?;
+    let wt = fx.worktree("vanished", true).await?;
+    std::fs::remove_dir_all(&wt.path)?;
+    assert!(git(&fx.primary, &["worktree", "list", "--porcelain"])?.contains("vanished"));
+
+    let entries = fx.apply_at(3 * DAY).await?;
+    assert_eq!(only(&entries)?.action, CleanupAction::Removed);
+    assert!(!fx.registered(&wt).await?);
+    assert!(!git(&fx.primary, &["worktree", "list", "--porcelain"])?.contains("vanished"));
+    assert!(branch_exists(&fx.primary, "ot/vanished"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn repository_settings_override_the_global_ones() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(false, false, Some(1))).await?;
+    let wt = fx.worktree("overridden", true).await?;
+    fx.store
+        .set_worktree_settings(
+            SettingsScope::Repository(fx.repository.id),
+            WorktreeSettingsPatch {
+                inactive_days: Patch::Set(InactiveDays::Off),
+                ..WorktreeSettingsPatch::default()
+            },
+        )
+        .await?;
+    assert!(fx.apply_at(30 * DAY).await?.is_empty());
+    assert!(Path::new(&wt.path).is_dir());
+    Ok(())
+}

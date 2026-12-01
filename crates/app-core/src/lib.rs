@@ -39,7 +39,7 @@
 //! | search | [`search::SearchScreen`] | [`SearchView`] |
 //! | projects list / detail / editor | [`projects`], [`project_editor::ProjectEditorScreen`] | [`ProjectsView`], [`ProjectDetailView`], [`ProjectEditorView`] |
 //! | repositories list / detail | [`repositories`] | [`RepositoriesView`], [`RepositoryDetailView`] |
-//! | settings (phone access, devices, pairing a phone) | [`settings::SettingsScreen`] | [`SettingsView`] |
+//! | settings (phone access, devices, pairing a phone, worktrees) | [`settings::SettingsScreen`] | [`SettingsView`] |
 //! | pairing this phone (iOS) | [`pairing::PairScreen`] | [`PairView`] |
 //! | chat sidebar | [`chat_list::ChatListScreen`] | [`ChatListView`] |
 //! | one conversation | [`conversation::ConversationScreen`] | [`ChatView`] |
@@ -94,6 +94,7 @@ pub mod task;
 #[cfg(test)]
 mod testing;
 pub mod text_scale;
+pub mod worktree_settings;
 
 pub use app::{
     App, AppConfig, AppView, ConnectionEvent, ConnectionStatus, ConnectionView, Event, Intent,
@@ -141,3 +142,9 @@ pub use settings::{DeviceRowView, PairingView, PhoneAccessView, SettingsView};
 pub use source::{SourceError, source_from_env};
 pub use task::TaskDetailView;
 pub use text_scale::{TEXT_SCALE_STEPS, TextScale};
+pub use worktree_settings::{
+    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
+    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
+    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+};

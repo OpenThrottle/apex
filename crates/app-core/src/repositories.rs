@@ -481,6 +481,7 @@ mod tests {
             branch: Some("main".to_owned()),
             display_name: "x".to_owned(),
             foreign_skill_injection_enabled: false,
+            managed: false,
             busy,
             created_at: UnixMillis(1),
             updated_at: UnixMillis(1),

@@ -24,7 +24,7 @@
 //! landed is completed without redoing it, and an interrupted task restarts from a clean tree.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,7 +35,8 @@ use ot_agents::{
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     CheckoutKind, NewCheckout, Patch, Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId,
-    RunStatus, SessionId, Task, TaskId, TaskPatch, WorkStatus, parse_commit_footers,
+    RunStatus, SessionId, Task, TaskId, TaskPatch, WorkStatus, WorktreeSettings,
+    parse_commit_footers,
 };
 use ot_store::{Refusal, Store, StoreError};
 use tokio::process::Command;
@@ -63,8 +64,11 @@ const VALIDATION_TAIL: usize = 40;
 /// How the runner is set up. The daemon fills it from its flags; tests point it at temp folders.
 #[derive(Clone, Debug)]
 pub struct RunnerConfig {
-    /// Run worktrees are created here, one folder per plan branch.
+    /// The fallback root for run worktrees, used when the effective settings name no location.
     pub worktrees_root: PathBuf,
+    /// The built-in defaults the stored worktree settings are resolved over (OT plan 4ae66d2c). Its
+    /// location is the root a repository with no stored setting gets.
+    pub worktree_defaults: WorktreeSettings,
     /// The git program.
     pub git: OsString,
     /// Register `ot hook` in each run's worktree; `None` registers nothing.
@@ -83,6 +87,7 @@ impl RunnerConfig {
     #[must_use]
     pub fn new(worktrees_root: PathBuf) -> Self {
         Self {
+            worktree_defaults: WorktreeSettings::built_in(worktrees_root.to_string_lossy()),
             worktrees_root,
             git: "git".into(),
             hooks: None,
@@ -268,7 +273,6 @@ fn squash_message(plan: &Plan, commits: &[worktree::Commit]) -> String {
     message
 }
 
-/// The run's branch: the one it was started with, or `ot/<plan slug>-<plan id prefix>`.
 /// Why a run cannot start, in words the run's output and settled reason show the user. The
 /// ambiguous case names every candidate so the user knows what to pick on the plan.
 fn run_target_reason(refusal: &Refusal) -> String {
@@ -294,20 +298,24 @@ fn run_target_reason(refusal: &Refusal) -> String {
     }
 }
 
-fn branch_name(run: &PlanRun, plan: &Plan) -> String {
-    if let Some(branch) = run
-        .branch
-        .as_deref()
-        .map(str::trim)
-        .filter(|b| !b.is_empty())
-    {
+/// The run's branch: the one it was started with, or `<prefix><plan slug>-<plan id prefix>`.
+fn branch_name(run: &PlanRun, plan: &Plan, prefix: &str) -> String {
+    branch_for(
+        run.branch.as_deref(),
+        &plan.title,
+        &plan.id.to_string(),
+        prefix,
+    )
+}
+
+fn branch_for(explicit: Option<&str>, title: &str, plan_id: &str, prefix: &str) -> String {
+    if let Some(branch) = explicit.map(str::trim).filter(|b| !b.is_empty()) {
         return branch.to_owned();
     }
-    let id = plan.id.to_string();
-    let prefix = id.get(..8).unwrap_or(&id);
-    match slug(&plan.title, 40) {
-        s if s.is_empty() => format!("ot/plan-{prefix}"),
-        s => format!("ot/{s}-{prefix}"),
+    let id8 = plan_id.get(..8).unwrap_or(plan_id);
+    match slug(title, 40) {
+        s if s.is_empty() => format!("{prefix}plan-{id8}"),
+        s => format!("{prefix}{s}-{id8}"),
     }
 }
 
@@ -497,6 +505,30 @@ impl Inner {
         Ok((repository, PathBuf::from(primary.path)))
     }
 
+    /// Worktrees that may already be on the run's branch, most likely first: the run's recorded
+    /// checkout, the registered worktrees of the repository on that branch (so one made under an
+    /// earlier layout or root is still found), and the folder the pre-OT plan 4ae66d2c layout used.
+    async fn existing_worktrees(
+        &self,
+        run: &PlanRun,
+        repository: &Repository,
+        branch: &str,
+    ) -> Result<Vec<PathBuf>, Stop> {
+        let mut found: Vec<PathBuf> = run.checkout.iter().map(PathBuf::from).collect();
+        for checkout in self.store.list_checkouts(Some(repository.id)).await? {
+            if checkout.kind == CheckoutKind::Worktree && checkout.branch.as_deref() == Some(branch)
+            {
+                found.push(PathBuf::from(checkout.path));
+            }
+        }
+        found.push(self.config.worktrees_root.join(format!(
+            "{}-{}",
+            slug(&repository.name, 40),
+            slug(branch, 80)
+        )));
+        Ok(found)
+    }
+
     /// The run's worktree: reused when an earlier attempt made it, else created, registered as a
     /// checkout and recorded on the run. Writes the hook settings either way.
     async fn workspace(
@@ -507,7 +539,12 @@ impl Inner {
         cancel: &CancellationToken,
     ) -> Result<Workspace, Stop> {
         let (repository, primary) = self.repository(plan).await?;
-        let branch = branch_name(run, plan);
+        let settings = self
+            .store
+            .resolve_worktree_settings(Some(repository.id), &self.config.worktree_defaults)
+            .await?
+            .settings;
+        let branch = branch_name(run, plan, &settings.branch_prefix);
         if !worktree::valid_branch(&self.git, &primary, &branch, cancel).await? {
             return Err(Stop::Fail(format!("{branch:?} is not a valid branch name")));
         }
@@ -516,19 +553,33 @@ impl Inner {
             &primary,
             repository.default_branch.as_deref(),
             &config.remote,
+            settings.start_from_remote,
             cancel,
         )
         .await?;
-        let folder = format!("{}-{}", slug(&repository.name, 40), slug(&branch, 80));
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let root = match settings.location.as_deref().map(str::trim) {
+            Some(location) if !location.is_empty() => {
+                worktree::expand_home(location, home.as_deref())
+            }
+            _ => self.config.worktrees_root.clone(),
+        };
+        let path = worktree::layout(
+            &root,
+            repository.remote_url.as_deref(),
+            &repository.name,
+            &branch,
+        )?;
+        let existing = self.existing_worktrees(run, &repository, &branch).await?;
         let (path, created) = worktree::prepare(
             &self.git,
             Placement {
                 primary: &primary,
-                root: &self.config.worktrees_root,
-                folder: &folder,
-                existing: run.checkout.as_deref().map(Path::new),
+                path: &path,
+                existing: &existing,
                 branch: &branch,
                 base: &base,
+                submodules: settings.submodules,
             },
             cancel,
         )
@@ -543,6 +594,7 @@ impl Inner {
                     branch: Some(branch.clone()),
                     display_name: None,
                     foreign_skill_injection_enabled: false,
+                    managed: true,
                 })
                 .await?;
             self.store.set_run_checkout(run.id, &path_text).await?;
@@ -1233,5 +1285,28 @@ mod tests {
         assert_eq!(header("fix", &"x".repeat(300)).chars().count(), MAX_HEADER);
         assert_eq!(commit_type(Some("Implementation")), "feat");
         assert_eq!(commit_type(None), "chore");
+    }
+
+    #[test]
+    fn the_branch_takes_the_effective_prefix() {
+        let id = "9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8";
+        assert_eq!(
+            branch_for(None, "Add the Loop!", id, "ot/"),
+            "ot/add-the-loop-9be2c046"
+        );
+        assert_eq!(
+            branch_for(None, "Add the Loop!", id, ""),
+            "add-the-loop-9be2c046"
+        );
+        assert_eq!(
+            branch_for(None, "Add the Loop!", id, "team/ot/"),
+            "team/ot/add-the-loop-9be2c046"
+        );
+        assert_eq!(branch_for(None, "!!!", id, "ot/"), "ot/plan-9be2c046");
+        assert_eq!(
+            branch_for(Some(" feature/x "), "Add", id, "ot/"),
+            "feature/x"
+        );
+        assert_eq!(branch_for(Some(""), "Add", id, ""), "add-9be2c046");
     }
 }

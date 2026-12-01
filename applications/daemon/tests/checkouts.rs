@@ -19,6 +19,7 @@ fn new_checkout(repository_id: RepositoryId, kind: CheckoutKind, path: &str) -> 
         branch: None,
         display_name: None,
         foreign_skill_injection_enabled: false,
+        managed: false,
     }
 }
 

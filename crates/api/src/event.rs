@@ -1,6 +1,6 @@
 //! Events pushed to subscribers.
 
-use ot_domain::{PlanId, ProjectId, RepositoryId, TaskId, UnixMillis, WorkStatus};
+use ot_domain::{PlanId, ProjectId, RepositoryId, SettingsScope, TaskId, UnixMillis, WorkStatus};
 use serde::{Deserialize, Serialize};
 
 /// A task moved to a new status.
@@ -15,7 +15,7 @@ pub struct TaskStatusChanged {
     pub at: UnixMillis,
 }
 
-/// What changed about a project or repository (ADR-25). A client refreshes the entity named; it
+/// What changed about a project, a repository or the settings (ADR-25, OT plan 4ae66d2c). A client refreshes the entity named; it
 /// is not a diff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "camelCase")]
@@ -28,6 +28,8 @@ pub enum Change {
     /// Registered, edited, archived or unarchived, or its checkouts changed.
     RepositoryChanged(RepositoryId),
     RepositoryDeleted(RepositoryId),
+    /// A scope's worktree settings (OT plan 4ae66d2c) were saved or reset; refetch `settings.worktrees.get`.
+    WorktreeSettingsChanged(SettingsScope),
 }
 
 /// A [`Change`] as recorded in the durable `events` table, in the same transaction as the write.

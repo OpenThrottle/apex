@@ -10,10 +10,12 @@ use ot_client::domain::{
     ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, SearchResults, Task, TaskId,
     TurnEdit, WorkStatus,
 };
+use ot_client::domain::{SettingsScope, WorktreeSettingsPatch};
 use ot_client::{
     Base64Bytes, ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor,
     EntityChanged, IdMatch, OtApiClient, Page, PairingInvite, PhoneAccess, PhoneAccessUpdate,
-    PlanPage, ProjectAvatar, ProjectSummary, TaskStatusChanged, TurnSettings, codes,
+    PlanPage, ProjectAvatar, ProjectSummary, TaskStatusChanged, TurnSettings, WorktreeCleanupEntry,
+    WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 
@@ -30,6 +32,8 @@ pub enum FailureKind {
     Forbidden,
     /// A rule refused a well-formed request (ADR-25); the message already says why in plain words.
     Conflict,
+    /// The daemon refused a value (`INVALID`); the message says which and why.
+    Invalid,
     /// The event cursor is older than the daemon keeps: reload everything.
     CursorTooOld,
     Other,
@@ -203,6 +207,27 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         update: PhoneAccessUpdate,
     ) -> impl Future<Output = Fallible<PhoneAccess>> + Send;
+    /// A scope's worktree settings with where each value comes from (OT plan 4ae66d2c).
+    fn worktree_settings(
+        &self,
+        scope: SettingsScope,
+    ) -> impl Future<Output = Fallible<WorktreeSettingsState>> + Send;
+    /// Change some of a scope's worktree settings; `INVALID` values are refused.
+    fn set_worktree_settings(
+        &self,
+        scope: SettingsScope,
+        patch: WorktreeSettingsPatch,
+    ) -> impl Future<Output = Fallible<WorktreeSettingsState>> + Send;
+    /// Clear a scope's overrides.
+    fn reset_worktree_settings(
+        &self,
+        scope: SettingsScope,
+    ) -> impl Future<Output = Fallible<WorktreeSettingsState>> + Send;
+    /// What worktree cleanup would do now, removing nothing.
+    fn worktree_cleanup_preview(
+        &self,
+        scope: SettingsScope,
+    ) -> impl Future<Output = Fallible<Vec<WorktreeCleanupEntry>>> + Send;
     /// Status changes of every plan, replayed from `since` (an event id) when given.
     fn subscribe_status(
         &self,
@@ -297,6 +322,7 @@ pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
                 codes::NOT_FOUND => FailureKind::NotFound,
                 codes::FORBIDDEN => FailureKind::Forbidden,
                 codes::INVALID if message.contains("cursor") => FailureKind::CursorTooOld,
+                codes::INVALID => FailureKind::Invalid,
                 _ => FailureKind::Other,
             };
             ClientFailure::new(kind, message)
@@ -501,6 +527,40 @@ impl AppClient for ot_client::Client {
 
     async fn set_phone_access(&self, update: PhoneAccessUpdate) -> Fallible<PhoneAccess> {
         OtApiClient::phone_access_set(self, update)
+            .await
+            .map_err(failure)
+    }
+
+    async fn worktree_settings(&self, scope: SettingsScope) -> Fallible<WorktreeSettingsState> {
+        OtApiClient::settings_worktrees_get(self, scope)
+            .await
+            .map_err(failure)
+    }
+
+    async fn set_worktree_settings(
+        &self,
+        scope: SettingsScope,
+        patch: WorktreeSettingsPatch,
+    ) -> Fallible<WorktreeSettingsState> {
+        OtApiClient::settings_worktrees_set(self, scope, patch)
+            .await
+            .map_err(failure)
+    }
+
+    async fn reset_worktree_settings(
+        &self,
+        scope: SettingsScope,
+    ) -> Fallible<WorktreeSettingsState> {
+        OtApiClient::settings_worktrees_reset(self, scope)
+            .await
+            .map_err(failure)
+    }
+
+    async fn worktree_cleanup_preview(
+        &self,
+        scope: SettingsScope,
+    ) -> Fallible<Vec<WorktreeCleanupEntry>> {
+        OtApiClient::worktrees_cleanup_preview(self, scope)
             .await
             .map_err(failure)
     }

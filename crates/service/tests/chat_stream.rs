@@ -55,6 +55,7 @@ impl Rig {
                 branch: None,
                 display_name: None,
                 foreign_skill_injection_enabled: false,
+                managed: false,
             })
             .await?;
         Ok(Self {

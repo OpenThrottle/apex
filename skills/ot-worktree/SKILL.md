@@ -4,8 +4,8 @@ description: Create, heal and destroy git worktrees in any repo — the portable
 compatibility: Requires git, a POSIX sh and bash; curl is optional (OpenThrottle deregistration); jq for hook payloads; Node 22.18+ only to run a repo's `.ts` provision hook. Hook contract in references/contract.md.
 metadata:
   author: openthrottle
-  last-reviewed: '2026-11-22'
-  version: '1.5.0'
+  last-reviewed: '2026-12-01'
+  version: '1.6.0'
 ---
 
 # ot-worktree
@@ -42,8 +42,9 @@ deregistration).
    the worktree itself, then runs a setup command with `cwd=$WORKTREE_PATH`). Provisions the current
    worktree; creates nothing.
 
-Branch name is `${OPENTHROTTLE_WORKTREE_BRANCH_PREFIX:-openthrottle/}<name>`; an existing branch is checked out
-rather than failing.
+Branch name is `<prefix><name>`. The prefix is `OPENTHROTTLE_WORKTREE_BRANCH_PREFIX` when set (empty means
+none), else the apex daemon's prefix for the repo (see [§ The apex daemon](#the-apex-daemon)), else
+`openthrottle/`. An existing branch is checked out rather than failing.
 
 ### What the new branch forks from
 
@@ -80,7 +81,17 @@ A **root** holding every repo's worktrees, with `<org>/<repo>` always organized 
 ```
 
 The root, highest rung wins: `OPENTHROTTLE_WORKTREE_ROOT` in the environment; the same variable in
-the target repo's `.env`; default `~/.openthrottle/worktrees`. There is deliberately no settings file.
+the target repo's `.env`; the apex daemon's location for the repo; default `~/.openthrottle/worktrees`.
+The skill has no settings file of its own.
+
+### The apex daemon
+
+When `ot` is on `PATH` and `otd` answers, create asks it for the repo's effective worktree settings
+(`ot worktree-settings --path <repo> --field location|prefix`, OT plan 4ae66d2c), so a worktree the skill makes
+lands where the daemon's would, with the same prefix (apex's default is `ot/`). The environment
+variables still win, and an unreachable daemon falls back silently to the defaults above.
+`OPENTHROTTLE_WORKTREE_ASK_OTD=0` skips the call. The daemon's cleanup never removes a worktree the
+skill made: it only touches worktrees it created itself.
 
 The org comes from the repo's **git remote**, not its directory name (no remote: just `<repo>`).
 Segments are sanitized to `[A-Za-z0-9._-]` and `.`/`..` are refused. A leading `~` is expanded,

@@ -718,6 +718,7 @@ mod tests {
             branch: Some(format!("b-{name}")),
             display_name: name.to_owned(),
             foreign_skill_injection_enabled: false,
+            managed: false,
             busy: false,
             created_at: UnixMillis(0),
             updated_at: UnixMillis(0),

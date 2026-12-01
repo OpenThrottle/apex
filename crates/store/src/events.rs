@@ -1,7 +1,7 @@
 //! The durable `events` table: replay for subscribers that were away, and pruning.
 
 use ot_api::TaskStatusChanged;
-use ot_api::domain::{PlanId, ProjectId, RepositoryId, UnixMillis};
+use ot_api::domain::{PlanId, ProjectId, RepositoryId, SettingsScope, UnixMillis};
 pub(crate) use ot_api::{Change, EntityChanged};
 use sqlx::SqliteConnection;
 
@@ -18,6 +18,9 @@ const PROJECT_DELETED: &str = "project.deleted";
 const PROJECT_AVATAR_CHANGED: &str = "project.avatarChanged";
 const REPOSITORY_CHANGED: &str = "repository.changed";
 const REPOSITORY_DELETED: &str = "repository.deleted";
+const WORKTREE_SETTINGS_CHANGED: &str = "settings.worktreesChanged";
+/// The `entity_id` of a change to the global scope's settings.
+const GLOBAL_SCOPE: &str = "global";
 
 fn change_parts(change: Change) -> (&'static str, String) {
     match change {
@@ -26,6 +29,12 @@ fn change_parts(change: Change) -> (&'static str, String) {
         Change::ProjectAvatarChanged(id) => (PROJECT_AVATAR_CHANGED, id.to_string()),
         Change::RepositoryChanged(id) => (REPOSITORY_CHANGED, id.to_string()),
         Change::RepositoryDeleted(id) => (REPOSITORY_DELETED, id.to_string()),
+        Change::WorktreeSettingsChanged(SettingsScope::Global) => {
+            (WORKTREE_SETTINGS_CHANGED, GLOBAL_SCOPE.to_owned())
+        }
+        Change::WorktreeSettingsChanged(SettingsScope::Repository(id)) => {
+            (WORKTREE_SETTINGS_CHANGED, id.to_string())
+        }
     }
 }
 
@@ -38,6 +47,12 @@ fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
         PROJECT_AVATAR_CHANGED => Change::ProjectAvatarChanged(project()?),
         REPOSITORY_CHANGED => Change::RepositoryChanged(repository()?),
         REPOSITORY_DELETED => Change::RepositoryDeleted(repository()?),
+        WORKTREE_SETTINGS_CHANGED if id == GLOBAL_SCOPE => {
+            Change::WorktreeSettingsChanged(SettingsScope::Global)
+        }
+        WORKTREE_SETTINGS_CHANGED => {
+            Change::WorktreeSettingsChanged(SettingsScope::Repository(repository()?))
+        }
         other => return Err(StoreError::corrupt(format!("unknown event kind {other}"))),
     })
 }
@@ -135,7 +150,7 @@ impl Store {
         .collect()
     }
 
-    /// Up to `limit` project and repository change events with an id above `after`, oldest first.
+    /// Up to `limit` project, repository and settings change events with an id above `after`, oldest first.
     pub async fn changes_after(
         &self,
         after: i64,
@@ -144,7 +159,7 @@ impl Store {
         sqlx::query!(
             r#"SELECT id AS "id!", kind AS "kind!", entity_id, at AS "at!"
                FROM events
-               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%')
+               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'settings.%')
                ORDER BY id
                LIMIT ?2"#,
             after,

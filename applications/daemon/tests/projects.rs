@@ -305,6 +305,7 @@ async fn repositories_are_edited_archived_and_deleted() -> anyhow::Result<()> {
             branch: None,
             display_name: None,
             foreign_skill_injection_enabled: false,
+            managed: false,
         })
         .await?;
     let history = conflict(client.repository_delete(repo.id).await)?;

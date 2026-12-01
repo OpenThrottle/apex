@@ -12,6 +12,10 @@
 //! appears. Paired devices are listed with a revoke button. Only what the daemon exposes is shown:
 //! it has no model-cache status call, so the only hint of the embedding model is how the last
 //! search was answered.
+//!
+//! The Worktrees section (OT plan 4ae66d2c) is a sub-model of this screen, [`WorktreesSettings`]: Settings
+//! is one long page of sections, so it is one more section of `SettingsView` (its `worktrees`
+//! field) rather than a route of its own. See [`crate::worktree_settings`].
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -21,6 +25,7 @@ use ot_client::{PairingInvite, PhoneAccess, PhoneAccessUpdate};
 
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
+use crate::worktree_settings::{self, WorktreeSettingsView, WorktreesSettings};
 
 /// What can happen to the settings screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +83,8 @@ pub enum Event {
     PhoneAccessChangeFailed {
         message: Option<String>,
     },
+    /// Something in the Worktrees section.
+    Worktrees(worktree_settings::Event),
 }
 
 /// A paired device.
@@ -175,6 +182,8 @@ pub struct SettingsView {
     pub devices_error: Option<String>,
     /// What just happened, e.g. a phone finished pairing.
     pub devices_notice: Option<String>,
+    /// Where worktrees go, how their branches are named and when they are cleaned up.
+    pub worktrees: WorktreeSettingsView,
 }
 
 /// `a, b` or one per line, as a list; empty entries and repeats dropped.
@@ -207,6 +216,7 @@ pub struct SettingsScreen {
     phone_busy: bool,
     phone_error: Option<String>,
     phone_notice: Option<String>,
+    worktrees: WorktreesSettings,
     /// The devices there were when the code was made: a new one means the code was used.
     baseline: BTreeSet<DeviceId>,
     busy: bool,
@@ -233,6 +243,7 @@ impl SettingsScreen {
             phone_busy: false,
             phone_error: None,
             phone_notice: None,
+            worktrees: WorktreesSettings::new(),
             baseline: BTreeSet::new(),
             busy: false,
             poll_generation: 0,
@@ -259,7 +270,21 @@ impl SettingsScreen {
         self.search = mode;
     }
 
+    pub(crate) fn restore_worktrees(&mut self, states: Vec<ot_client::WorktreeSettingsState>) {
+        self.worktrees.restore(states);
+    }
+
+    pub(crate) fn worktrees_snapshot(&self) -> Vec<ot_client::WorktreeSettingsState> {
+        self.worktrees.snapshot()
+    }
+
+    /// The projects and repositories changed: the scope picker lists them.
+    pub(crate) fn set_catalog(&mut self, catalog: &crate::catalog::Catalog) -> Vec<Effect> {
+        self.worktrees.set_catalog(catalog)
+    }
+
     pub(crate) fn set_online(&mut self, online: bool) {
+        self.worktrees.set_online(online);
         self.online = online;
         if !online {
             self.latency = None;
@@ -283,6 +308,7 @@ impl SettingsScreen {
                     if self.pairing_unavailable.is_none() {
                         effects.push(Effect::LoadPhoneAccess);
                     }
+                    effects.extend(self.worktrees.update(worktree_settings::Event::Opened));
                     effects
                 } else {
                     Vec::new()
@@ -431,8 +457,14 @@ impl SettingsScreen {
                 self.phone_busy = false;
                 self.phone_error = message;
                 // What is on screen may be out of date.
-                vec![Effect::LoadPhoneAccess]
+                vec![
+                    Effect::LoadPhoneAccess,
+                    Effect::LoadWorktreeSettings {
+                        scope: ot_client::domain::SettingsScope::Global,
+                    },
+                ]
             }
+            Event::Worktrees(event) => self.worktrees.update(event),
         }
     }
 
@@ -583,6 +615,7 @@ impl SettingsScreen {
             pairing_busy: self.busy,
             devices_error: self.error.clone(),
             devices_notice: self.notice.clone(),
+            worktrees: self.worktrees.view(),
         }
     }
 }
@@ -604,7 +637,10 @@ mod tests {
                     delay: Duration::ZERO,
                     generation: 0
                 },
-                Effect::LoadPhoneAccess
+                Effect::LoadPhoneAccess,
+                Effect::LoadWorktreeSettings {
+                    scope: ot_client::domain::SettingsScope::Global
+                }
             ]
         );
     }
@@ -891,7 +927,15 @@ mod tests {
         let effects = screen.update(Event::PhoneAccessChangeFailed {
             message: Some("not allowed: only a local client may change phone access".to_owned()),
         });
-        assert_eq!(effects, [Effect::LoadPhoneAccess]);
+        assert_eq!(
+            effects,
+            [
+                Effect::LoadPhoneAccess,
+                Effect::LoadWorktreeSettings {
+                    scope: ot_client::domain::SettingsScope::Global
+                }
+            ]
+        );
         let section = view(&screen).phone_access.expect("section");
         assert!(section.enabled && section.can_change && !section.busy);
         assert!(section.error.is_some_and(|e| e.contains("local client")));
@@ -949,6 +993,9 @@ mod tests {
                 Effect::LoadDevices {
                     delay: Duration::ZERO,
                     generation: 0
+                },
+                Effect::LoadWorktreeSettings {
+                    scope: ot_client::domain::SettingsScope::Global
                 }
             ]
         );

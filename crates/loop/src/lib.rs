@@ -14,6 +14,7 @@ mod harvest;
 mod hooks;
 mod output;
 mod prompt;
+mod reaper;
 mod routing;
 mod runner;
 mod search;
@@ -28,12 +29,14 @@ use serde::{Deserialize, Serialize};
 pub use config::{RunConfig, RunConfigError};
 pub use forge::{
     BoxFuture, FakeForge, FakePullRequest, Forge, ForgeError, GhForge, PullRequestRequest,
+    PullRequestState, PullRequestStatus,
 };
 pub use harvest::{HarvestError, HarvestReport, HarvestRunner, LEDGER_HARVEST, LedgerHarvests};
 pub use hooks::{HOOK_EVENTS, HookConfig, RUN_ID_ENV, SOCKET_ENV, hook_event};
 pub use ot_agents::Drivers;
 pub use ot_search::default_model_dir;
 pub use prompt::{PromptInput, build_prompt};
+pub use reaper::{MergeProof, Pick, ReapError, ReapMode, Reaper, ReaperConfig, WORKTREE_REAP};
 pub use runner::{PlanRunner, RunnerConfig};
 pub use search::{SEARCH_INDEX, Search, SearchError, SearchQueue};
 pub use stub::StubPlanRunner;

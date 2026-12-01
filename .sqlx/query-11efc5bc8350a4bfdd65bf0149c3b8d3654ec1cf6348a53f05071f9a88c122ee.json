@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worktree_settings SET\n                 location = ?2, start_from_remote = ?3, submodules = ?4, branch_naming = ?5,\n                 branch_prefix = ?6, delete_with_deleted = ?7, delete_merged = ?8,\n                 inactive_days = ?9, delete_merged_branches = ?10, dry_run = ?11, updated_at = ?12\n             WHERE repository_id IS ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": []
+  },
+  "hash": "11efc5bc8350a4bfdd65bf0149c3b8d3654ec1cf6348a53f05071f9a88c122ee"
+}

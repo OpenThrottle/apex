@@ -25,6 +25,7 @@ use crate::repositories::{self, RepositoryWrite};
 use crate::run_screen::{self, TaskSnapshot};
 use crate::search;
 use crate::settings;
+use crate::worktree_settings as worktrees;
 
 /// Where results go.
 #[derive(Clone, Debug)]
@@ -297,6 +298,65 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
+        }
+        Effect::LoadWorktreeSettings { scope } => {
+            let event = match client.worktree_settings(scope).await {
+                Ok(state) => worktrees::Event::Loaded { state },
+                Err(failure) => {
+                    out.failed(&failure);
+                    worktrees::Event::LoadFailed { scope, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Worktrees(event)));
+        }
+        Effect::SaveWorktreeSettings {
+            scope,
+            patch,
+            field,
+            token,
+        } => {
+            let event = match client.set_worktree_settings(scope, patch).await {
+                Ok(state) => worktrees::Event::Saved { token, state },
+                Err(failure) => {
+                    out.failed(&failure);
+                    worktrees::Event::Failed {
+                        token,
+                        scope,
+                        field,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Worktrees(event)));
+        }
+        Effect::ResetWorktreeSettings { scope, token } => {
+            let event = match client.reset_worktree_settings(scope).await {
+                Ok(state) => worktrees::Event::Saved { token, state },
+                Err(failure) => {
+                    out.failed(&failure);
+                    worktrees::Event::Failed {
+                        token,
+                        scope,
+                        field: None,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Worktrees(event)));
+        }
+        Effect::PreviewWorktreeCleanup { scope, token } => {
+            let event = match client.worktree_cleanup_preview(scope).await {
+                Ok(entries) => worktrees::Event::PreviewLoaded {
+                    token,
+                    scope,
+                    entries,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    worktrees::Event::PreviewFailed { token, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Worktrees(event)));
         }
         Effect::LoadChats { after, generation } => {
             let more = after.is_some();

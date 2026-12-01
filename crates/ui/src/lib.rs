@@ -23,6 +23,7 @@ mod projects;
 mod run;
 mod search;
 mod settings;
+mod settings_rows;
 mod shell;
 mod task;
 mod text_scale;

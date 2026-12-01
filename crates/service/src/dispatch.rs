@@ -2,7 +2,10 @@
 
 use ot_chat::{CHAT_TURN_JOB, ChatRunner};
 use ot_jobs::{Handler, HandlerError, Job};
-use ot_loop::{HarvestRunner, LEDGER_HARVEST, PLAN_RUN, PlanRunner, SEARCH_INDEX, Search};
+use ot_loop::{
+    HarvestRunner, LEDGER_HARVEST, PLAN_RUN, PlanRunner, Reaper, SEARCH_INDEX, Search,
+    WORKTREE_REAP,
+};
 use tokio_util::sync::CancellationToken;
 
 /// Dispatches on [`Job::kind`]. A kind nobody handles fails the job for good.
@@ -11,6 +14,7 @@ pub(crate) struct Dispatch {
     pub(crate) plan_runs: PlanRunner,
     pub(crate) chats: ChatRunner,
     pub(crate) harvests: HarvestRunner,
+    pub(crate) reaper: Reaper,
     pub(crate) search: Search,
 }
 
@@ -20,6 +24,7 @@ impl Handler for Dispatch {
             PLAN_RUN => self.plan_runs.handle(job, cancel).await,
             CHAT_TURN_JOB => self.chats.handle(job, cancel).await,
             LEDGER_HARVEST => self.harvests.handle(job, cancel).await,
+            WORKTREE_REAP => self.reaper.handle(job, cancel).await,
             SEARCH_INDEX => self.search.handle(job, cancel).await,
             other => Err(HandlerError::fatal(format!("unknown job kind {other:?}"))),
         }

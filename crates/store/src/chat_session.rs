@@ -42,6 +42,9 @@ impl Store {
     /// Read what the session drawer needs about a chat in a few small queries.
     pub async fn chat_session_rows(&self, chat_id: ChatId) -> Result<ChatSessionRows, StoreError> {
         let chat = chat_id.to_string();
+        // One read transaction, so every query sees the same snapshot: read apart, a turn that
+        // settles between the cost query and the status query reads as finished with no cost.
+        let mut tx = self.pool.begin().await?;
         let payload = sqlx::query_scalar!(
             r#"SELECT payload AS "payload!" FROM chat_events
                WHERE chat_id = ?1 AND kind = 'finished'
@@ -49,7 +52,7 @@ impl Store {
                ORDER BY id DESC LIMIT 1"#,
             chat,
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
         let usage = match payload {
             Some(payload) => match serde_json::from_str(&payload).map_err(StoreError::corrupt)? {
@@ -71,7 +74,7 @@ impl Store {
                ORDER BY seq DESC LIMIT 1"#,
             chat,
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?
         .flatten();
         let totals = sqlx::query!(
@@ -80,7 +83,7 @@ impl Store {
                FROM chat_turns WHERE chat_id = ?1"#,
             chat,
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
         let latest = sqlx::query!(
             r#"SELECT id AS "id!", status AS "status!" FROM chat_turns
@@ -88,7 +91,7 @@ impl Store {
                ORDER BY seq DESC LIMIT 1"#,
             chat,
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
         let mut rows = ChatSessionRows {
             usage,
@@ -100,6 +103,7 @@ impl Store {
             finished_tool_calls: 0,
         };
         let Some(latest) = latest else {
+            tx.commit().await?;
             return Ok(rows);
         };
         rows.running = latest.status == "RUNNING";
@@ -112,7 +116,7 @@ impl Store {
             chat,
             turn,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
         let mut open: Vec<ChatToolCallRow> = Vec::new();
         for event in events {
@@ -134,6 +138,7 @@ impl Store {
         if rows.running {
             rows.in_flight = open;
         }
+        tx.commit().await?;
         Ok(rows)
     }
 }

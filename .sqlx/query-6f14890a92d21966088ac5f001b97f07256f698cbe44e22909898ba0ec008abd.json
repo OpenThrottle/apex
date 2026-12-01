@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT location, start_from_remote AS \"start_from_remote: bool\", submodules,\n                  branch_naming, branch_prefix,\n                  delete_with_deleted AS \"delete_with_deleted: bool\",\n                  delete_merged AS \"delete_merged: bool\", inactive_days,\n                  delete_merged_branches AS \"delete_merged_branches: bool\",\n                  dry_run AS \"dry_run: bool\"\n           FROM worktree_settings WHERE repository_id IS ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "location",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "location"
+          }
+        }
+      },
+      {
+        "name": "start_from_remote: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "start_from_remote"
+          }
+        }
+      },
+      {
+        "name": "submodules",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "submodules"
+          }
+        }
+      },
+      {
+        "name": "branch_naming",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "branch_naming"
+          }
+        }
+      },
+      {
+        "name": "branch_prefix",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "branch_prefix"
+          }
+        }
+      },
+      {
+        "name": "delete_with_deleted: bool",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "delete_with_deleted"
+          }
+        }
+      },
+      {
+        "name": "delete_merged: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "delete_merged"
+          }
+        }
+      },
+      {
+        "name": "inactive_days",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "inactive_days"
+          }
+        }
+      },
+      {
+        "name": "delete_merged_branches: bool",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "delete_merged_branches"
+          }
+        }
+      },
+      {
+        "name": "dry_run: bool",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worktree_settings",
+            "name": "dry_run"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "6f14890a92d21966088ac5f001b97f07256f698cbe44e22909898ba0ec008abd"
+}

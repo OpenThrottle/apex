@@ -7,6 +7,7 @@ mod daemon;
 mod doctor;
 mod pair;
 mod phone_access;
+mod worktree_settings;
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -57,6 +58,9 @@ enum Command {
         #[command(subcommand)]
         action: phone_access::Action,
     },
+    /// Show the worktree settings that apply to a folder: where new worktrees go and their branch
+    /// prefix (OT plan 4ae66d2c). The `ot-worktree` skill reads them with `--field`.
+    WorktreeSettings(worktree_settings::Args),
     /// List or revoke paired phones.
     Devices {
         #[command(subcommand)]
@@ -128,6 +132,7 @@ fn main() -> anyhow::Result<()> {
         Command::Pair(args) => pair::pair(&args),
         Command::Devices { action } => pair::devices(action),
         Command::PhoneAccess { action } => phone_access::run(action),
+        Command::WorktreeSettings(args) => worktree_settings::run(&args),
         Command::Import {
             from: ImportFrom::V1(args),
         } => import_v1(&args),

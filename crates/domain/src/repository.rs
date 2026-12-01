@@ -97,6 +97,9 @@ pub struct Checkout {
     pub display_name: String,
     /// Whether OpenThrottle's curated skills may be projected into this folder on runs.
     pub foreign_skill_injection_enabled: bool,
+    /// Whether the daemon made this worktree itself (OT plan 4ae66d2c); only managed worktrees are ever
+    /// cleaned up.
+    pub managed: bool,
     /// Derived, never stored: an unsettled plan run works in this checkout.
     pub busy: bool,
     pub created_at: UnixMillis,
@@ -117,6 +120,10 @@ pub struct NewCheckout {
     pub display_name: Option<String>,
     #[serde(default)]
     pub foreign_skill_injection_enabled: bool,
+    /// The daemon made this worktree (the runner sets it); registering a path again never
+    /// downgrades a managed checkout.
+    #[serde(default)]
+    pub managed: bool,
 }
 
 /// What a path resolved to.

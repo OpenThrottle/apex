@@ -47,6 +47,7 @@ struct SettingsScreen: View {
                 // A phone cannot change phone access, so only the desktop shows the section.
                 PhoneAccessSection(phone: phone, send: send)
             }
+            WorktreesSettingsSection(view: view.worktrees, send: send)
             Section("Paired devices") {
                 if let pairing = view.pairing {
                     PairingCode(pairing: pairing) { send(.dismissPairing) }

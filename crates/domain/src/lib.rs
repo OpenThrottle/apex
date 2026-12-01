@@ -22,6 +22,7 @@ mod session;
 mod status;
 mod task;
 mod time;
+mod worktree_settings;
 
 pub use activity::{
     ACTIVITY_PAGE_MAX, Activity, ActivityCommit, ActivityOutput, ActivityPlan, ActivityRun,
@@ -65,3 +66,9 @@ pub use session::WorkSession;
 pub use status::{StatusParseError, WorkStatus};
 pub use task::{NewTask, Requirement, Task, TaskDraft, TaskPatch, requirement_text};
 pub use time::UnixMillis;
+pub use worktree_settings::{
+    BranchNaming, DEFAULT_BRANCH_PREFIX, DEFAULT_WORKTREE_ROOT, InactiveDays,
+    ResolvedWorktreeSettings, SettingSource, SettingsScope, Submodules, WorktreeOverrides,
+    WorktreeSettingSources, WorktreeSettings, WorktreeSettingsError, WorktreeSettingsPatch,
+    check_branch_prefix, check_location, normalize_branch_prefix, resolve_worktree_settings,
+};

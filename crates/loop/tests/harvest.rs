@@ -71,6 +71,7 @@ async fn fixture() -> anyhow::Result<Fixture> {
             branch: Some("main".to_owned()),
             display_name: None,
             foreign_skill_injection_enabled: false,
+            managed: false,
         })
         .await?;
     Ok(Fixture {

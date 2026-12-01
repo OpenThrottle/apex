@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO repository_checkouts\n                 (id, repository_id, kind, path, branch, display_name,\n                  foreign_skill_injection_enabled, managed, created_at, updated_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, ?7), ?8, ?9, ?10, ?10)\n             ON CONFLICT (path) DO UPDATE SET\n                 kind = excluded.kind,\n                 branch = coalesce(excluded.branch, branch),\n                 display_name = coalesce(?6, display_name),\n                 foreign_skill_injection_enabled = excluded.foreign_skill_injection_enabled,\n                 managed = max(managed, excluded.managed),\n                 updated_at = excluded.updated_at\n             WHERE repository_id = excluded.repository_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": []
+  },
+  "hash": "834208044ed8f1e40e25c28c82e653d34828ad5301c83dffc13f6f0e433854d8"
+}

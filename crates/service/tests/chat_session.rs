@@ -59,6 +59,7 @@ impl Rig {
                 branch: Some("main".to_owned()),
                 display_name: Some("app".to_owned()),
                 foreign_skill_injection_enabled: false,
+                managed: false,
             })
             .await?;
         let worktree = service
@@ -70,6 +71,7 @@ impl Rig {
                 branch: Some("feature/x".to_owned()),
                 display_name: Some("wt".to_owned()),
                 foreign_skill_injection_enabled: false,
+                managed: false,
             })
             .await?;
         Ok(Self {

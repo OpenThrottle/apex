@@ -5497,10 +5497,11 @@ public struct SettingsView: Equatable, Hashable {
     public var pairingBusy: Bool
     public var devicesError: String?
     public var devicesNotice: String?
+    public var worktrees: WorktreeSettingsView
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], devicesEmptyMessage: String, pairing: PairingView?, phoneAccess: PhoneAccessView?, canPair: Bool, pairDisabledReason: String?, pairNeedsPhoneAccess: Bool, pairingBusy: Bool, devicesError: String?, devicesNotice: String?) {
+    public init(socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], devicesEmptyMessage: String, pairing: PairingView?, phoneAccess: PhoneAccessView?, canPair: Bool, pairDisabledReason: String?, pairNeedsPhoneAccess: Bool, pairingBusy: Bool, devicesError: String?, devicesNotice: String?, worktrees: WorktreeSettingsView) {
         self.socketPath = socketPath
         self.connectionLabel = connectionLabel
         self.connectionTone = connectionTone
@@ -5521,6 +5522,7 @@ public struct SettingsView: Equatable, Hashable {
         self.pairingBusy = pairingBusy
         self.devicesError = devicesError
         self.devicesNotice = devicesNotice
+        self.worktrees = worktrees
     }
 
     
@@ -5558,7 +5560,8 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
                 pairNeedsPhoneAccess: FfiConverterBool.read(from: &buf), 
                 pairingBusy: FfiConverterBool.read(from: &buf), 
                 devicesError: FfiConverterOptionString.read(from: &buf), 
-                devicesNotice: FfiConverterOptionString.read(from: &buf)
+                devicesNotice: FfiConverterOptionString.read(from: &buf), 
+                worktrees: FfiConverterTypeWorktreeSettingsView.read(from: &buf)
         )
     }
 
@@ -5583,6 +5586,7 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.pairingBusy, into: &buf)
         FfiConverterOptionString.write(value.devicesError, into: &buf)
         FfiConverterOptionString.write(value.devicesNotice, into: &buf)
+        FfiConverterTypeWorktreeSettingsView.write(value.worktrees, into: &buf)
     }
 }
 
@@ -6551,6 +6555,878 @@ public func FfiConverterTypeUsageView_lift(_ buf: RustBuffer) throws -> UsageVie
 }
 
 
+public struct WorktreeAdvancedView: Equatable, Hashable {
+    public var group: WorktreeGroup
+    public var title: String
+    public var expanded: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(group: WorktreeGroup, title: String, expanded: Bool) {
+        self.group = group
+        self.title = title
+        self.expanded = expanded
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreeAdvancedView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeAdvancedView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeAdvancedView {
+        return
+            try WorktreeAdvancedView(
+                group: FfiConverterTypeWorktreeGroup.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                expanded: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreeAdvancedView, into buf: inout [UInt8]) {
+        FfiConverterTypeWorktreeGroup.write(value.group, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterBool.write(value.expanded, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeAdvancedView_lift(_ buf: RustBuffer) throws -> WorktreeAdvancedView {
+    return try FfiConverterTypeWorktreeAdvancedView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeAdvancedView_lower(_ value: WorktreeAdvancedView) -> RustBuffer {
+    return FfiConverterTypeWorktreeAdvancedView.lower(value)
+}
+
+
+public struct WorktreeChoiceOptionView: Equatable, Hashable {
+    public var id: String
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, label: String) {
+        self.id = id
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreeChoiceOptionView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeChoiceOptionView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeChoiceOptionView {
+        return
+            try WorktreeChoiceOptionView(
+                id: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreeChoiceOptionView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeChoiceOptionView_lift(_ buf: RustBuffer) throws -> WorktreeChoiceOptionView {
+    return try FfiConverterTypeWorktreeChoiceOptionView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeChoiceOptionView_lower(_ value: WorktreeChoiceOptionView) -> RustBuffer {
+    return FfiConverterTypeWorktreeChoiceOptionView.lower(value)
+}
+
+
+public struct WorktreeChoiceView: Equatable, Hashable {
+    public var info: WorktreeFieldInfo
+    public var options: [WorktreeChoiceOptionView]
+    public var selected: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(info: WorktreeFieldInfo, options: [WorktreeChoiceOptionView], selected: String) {
+        self.info = info
+        self.options = options
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreeChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeChoiceView {
+        return
+            try WorktreeChoiceView(
+                info: FfiConverterTypeWorktreeFieldInfo.read(from: &buf), 
+                options: FfiConverterSequenceTypeWorktreeChoiceOptionView.read(from: &buf), 
+                selected: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreeChoiceView, into buf: inout [UInt8]) {
+        FfiConverterTypeWorktreeFieldInfo.write(value.info, into: &buf)
+        FfiConverterSequenceTypeWorktreeChoiceOptionView.write(value.options, into: &buf)
+        FfiConverterString.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeChoiceView_lift(_ buf: RustBuffer) throws -> WorktreeChoiceView {
+    return try FfiConverterTypeWorktreeChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeChoiceView_lower(_ value: WorktreeChoiceView) -> RustBuffer {
+    return FfiConverterTypeWorktreeChoiceView.lower(value)
+}
+
+
+public struct WorktreeFieldInfo: Equatable, Hashable {
+    public var field: WorktreeField
+    public var label: String
+    public var description: String
+    public var source: WorktreeSourceKind
+    public var sourceLabel: String
+    public var canReset: Bool
+    public var resetLabel: String
+    public var enabled: Bool
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(field: WorktreeField, label: String, description: String, source: WorktreeSourceKind, sourceLabel: String, canReset: Bool, resetLabel: String, enabled: Bool, error: String?) {
+        self.field = field
+        self.label = label
+        self.description = description
+        self.source = source
+        self.sourceLabel = sourceLabel
+        self.canReset = canReset
+        self.resetLabel = resetLabel
+        self.enabled = enabled
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreeFieldInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeFieldInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeFieldInfo {
+        return
+            try WorktreeFieldInfo(
+                field: FfiConverterTypeWorktreeField.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                description: FfiConverterString.read(from: &buf), 
+                source: FfiConverterTypeWorktreeSourceKind.read(from: &buf), 
+                sourceLabel: FfiConverterString.read(from: &buf), 
+                canReset: FfiConverterBool.read(from: &buf), 
+                resetLabel: FfiConverterString.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreeFieldInfo, into buf: inout [UInt8]) {
+        FfiConverterTypeWorktreeField.write(value.field, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.description, into: &buf)
+        FfiConverterTypeWorktreeSourceKind.write(value.source, into: &buf)
+        FfiConverterString.write(value.sourceLabel, into: &buf)
+        FfiConverterBool.write(value.canReset, into: &buf)
+        FfiConverterString.write(value.resetLabel, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeFieldInfo_lift(_ buf: RustBuffer) throws -> WorktreeFieldInfo {
+    return try FfiConverterTypeWorktreeFieldInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeFieldInfo_lower(_ value: WorktreeFieldInfo) -> RustBuffer {
+    return FfiConverterTypeWorktreeFieldInfo.lower(value)
+}
+
+
+public struct WorktreeInactiveView: Equatable, Hashable {
+    public var info: WorktreeFieldInfo
+    public var on: Bool
+    public var days: UInt32
+    public var offLabel: String
+    public var unitLabel: String
+    public var minDays: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(info: WorktreeFieldInfo, on: Bool, days: UInt32, offLabel: String, unitLabel: String, minDays: UInt32) {
+        self.info = info
+        self.on = on
+        self.days = days
+        self.offLabel = offLabel
+        self.unitLabel = unitLabel
+        self.minDays = minDays
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreeInactiveView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeInactiveView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeInactiveView {
+        return
+            try WorktreeInactiveView(
+                info: FfiConverterTypeWorktreeFieldInfo.read(from: &buf), 
+                on: FfiConverterBool.read(from: &buf), 
+                days: FfiConverterUInt32.read(from: &buf), 
+                offLabel: FfiConverterString.read(from: &buf), 
+                unitLabel: FfiConverterString.read(from: &buf), 
+                minDays: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreeInactiveView, into buf: inout [UInt8]) {
+        FfiConverterTypeWorktreeFieldInfo.write(value.info, into: &buf)
+        FfiConverterBool.write(value.on, into: &buf)
+        FfiConverterUInt32.write(value.days, into: &buf)
+        FfiConverterString.write(value.offLabel, into: &buf)
+        FfiConverterString.write(value.unitLabel, into: &buf)
+        FfiConverterUInt32.write(value.minDays, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeInactiveView_lift(_ buf: RustBuffer) throws -> WorktreeInactiveView {
+    return try FfiConverterTypeWorktreeInactiveView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeInactiveView_lower(_ value: WorktreeInactiveView) -> RustBuffer {
+    return FfiConverterTypeWorktreeInactiveView.lower(value)
+}
+
+
+public struct WorktreePreviewRowView: Equatable, Hashable {
+    public var path: String
+    public var branch: String?
+    public var policyLabel: String
+    public var actionLabel: String
+    public var tone: Tone
+    public var reason: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(path: String, branch: String?, policyLabel: String, actionLabel: String, tone: Tone, reason: String) {
+        self.path = path
+        self.branch = branch
+        self.policyLabel = policyLabel
+        self.actionLabel = actionLabel
+        self.tone = tone
+        self.reason = reason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreePreviewRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreePreviewRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreePreviewRowView {
+        return
+            try WorktreePreviewRowView(
+                path: FfiConverterString.read(from: &buf), 
+                branch: FfiConverterOptionString.read(from: &buf), 
+                policyLabel: FfiConverterString.read(from: &buf), 
+                actionLabel: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                reason: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreePreviewRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterOptionString.write(value.branch, into: &buf)
+        FfiConverterString.write(value.policyLabel, into: &buf)
+        FfiConverterString.write(value.actionLabel, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterString.write(value.reason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreePreviewRowView_lift(_ buf: RustBuffer) throws -> WorktreePreviewRowView {
+    return try FfiConverterTypeWorktreePreviewRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreePreviewRowView_lower(_ value: WorktreePreviewRowView) -> RustBuffer {
+    return FfiConverterTypeWorktreePreviewRowView.lower(value)
+}
+
+
+public struct WorktreePreviewView: Equatable, Hashable {
+    public var buttonLabel: String
+    public var canRun: Bool
+    public var running: Bool
+    public var summary: String?
+    public var rows: [WorktreePreviewRowView]
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(buttonLabel: String, canRun: Bool, running: Bool, summary: String?, rows: [WorktreePreviewRowView], error: String?) {
+        self.buttonLabel = buttonLabel
+        self.canRun = canRun
+        self.running = running
+        self.summary = summary
+        self.rows = rows
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreePreviewView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreePreviewView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreePreviewView {
+        return
+            try WorktreePreviewView(
+                buttonLabel: FfiConverterString.read(from: &buf), 
+                canRun: FfiConverterBool.read(from: &buf), 
+                running: FfiConverterBool.read(from: &buf), 
+                summary: FfiConverterOptionString.read(from: &buf), 
+                rows: FfiConverterSequenceTypeWorktreePreviewRowView.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreePreviewView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.buttonLabel, into: &buf)
+        FfiConverterBool.write(value.canRun, into: &buf)
+        FfiConverterBool.write(value.running, into: &buf)
+        FfiConverterOptionString.write(value.summary, into: &buf)
+        FfiConverterSequenceTypeWorktreePreviewRowView.write(value.rows, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreePreviewView_lift(_ buf: RustBuffer) throws -> WorktreePreviewView {
+    return try FfiConverterTypeWorktreePreviewView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreePreviewView_lower(_ value: WorktreePreviewView) -> RustBuffer {
+    return FfiConverterTypeWorktreePreviewView.lower(value)
+}
+
+
+public struct WorktreeScopeGroupView: Equatable, Hashable {
+    public var heading: String?
+    public var options: [WorktreeScopeOptionView]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(heading: String?, options: [WorktreeScopeOptionView]) {
+        self.heading = heading
+        self.options = options
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreeScopeGroupView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeScopeGroupView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeScopeGroupView {
+        return
+            try WorktreeScopeGroupView(
+                heading: FfiConverterOptionString.read(from: &buf), 
+                options: FfiConverterSequenceTypeWorktreeScopeOptionView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreeScopeGroupView, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.heading, into: &buf)
+        FfiConverterSequenceTypeWorktreeScopeOptionView.write(value.options, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeScopeGroupView_lift(_ buf: RustBuffer) throws -> WorktreeScopeGroupView {
+    return try FfiConverterTypeWorktreeScopeGroupView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeScopeGroupView_lower(_ value: WorktreeScopeGroupView) -> RustBuffer {
+    return FfiConverterTypeWorktreeScopeGroupView.lower(value)
+}
+
+
+public struct WorktreeScopeOptionView: Equatable, Hashable {
+    public var key: String
+    public var repositoryId: String?
+    public var label: String
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, repositoryId: String?, label: String, selected: Bool) {
+        self.key = key
+        self.repositoryId = repositoryId
+        self.label = label
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreeScopeOptionView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeScopeOptionView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeScopeOptionView {
+        return
+            try WorktreeScopeOptionView(
+                key: FfiConverterString.read(from: &buf), 
+                repositoryId: FfiConverterOptionString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreeScopeOptionView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterOptionString.write(value.repositoryId, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeScopeOptionView_lift(_ buf: RustBuffer) throws -> WorktreeScopeOptionView {
+    return try FfiConverterTypeWorktreeScopeOptionView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeScopeOptionView_lower(_ value: WorktreeScopeOptionView) -> RustBuffer {
+    return FfiConverterTypeWorktreeScopeOptionView.lower(value)
+}
+
+
+public struct WorktreeSettingsView: Equatable, Hashable {
+    public var title: String
+    public var scopeLabel: String
+    public var scopeGroups: [WorktreeScopeGroupView]
+    public var scopeSelectedLabel: String
+    public var scopeRepositoryId: String?
+    public var scopeEnabled: Bool
+    public var loaded: Bool
+    public var stale: Bool
+    public var canChange: Bool
+    public var disabledReason: String?
+    public var emptyMessage: String?
+    public var busy: Bool
+    public var error: String?
+    public var creationHeading: String
+    public var location: WorktreeTextView
+    public var startFromRemote: WorktreeToggleView
+    public var creationAdvanced: WorktreeAdvancedView
+    public var submodules: WorktreeChoiceView
+    public var branchesHeading: String
+    public var branchNaming: WorktreeChoiceView
+    public var branchPrefix: WorktreeTextView
+    public var cleanupHeading: String
+    public var cleanupNote: String
+    public var deleteWithDeleted: WorktreeToggleView
+    public var deleteMerged: WorktreeToggleView
+    public var inactive: WorktreeInactiveView
+    public var cleanupAdvanced: WorktreeAdvancedView
+    public var deleteMergedBranches: WorktreeToggleView
+    public var dryRun: WorktreeToggleView
+    public var preview: WorktreePreviewView
+    public var resetScopeLabel: String
+    public var resetScopeDescription: String
+    public var canResetScope: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, scopeLabel: String, scopeGroups: [WorktreeScopeGroupView], scopeSelectedLabel: String, scopeRepositoryId: String?, scopeEnabled: Bool, loaded: Bool, stale: Bool, canChange: Bool, disabledReason: String?, emptyMessage: String?, busy: Bool, error: String?, creationHeading: String, location: WorktreeTextView, startFromRemote: WorktreeToggleView, creationAdvanced: WorktreeAdvancedView, submodules: WorktreeChoiceView, branchesHeading: String, branchNaming: WorktreeChoiceView, branchPrefix: WorktreeTextView, cleanupHeading: String, cleanupNote: String, deleteWithDeleted: WorktreeToggleView, deleteMerged: WorktreeToggleView, inactive: WorktreeInactiveView, cleanupAdvanced: WorktreeAdvancedView, deleteMergedBranches: WorktreeToggleView, dryRun: WorktreeToggleView, preview: WorktreePreviewView, resetScopeLabel: String, resetScopeDescription: String, canResetScope: Bool) {
+        self.title = title
+        self.scopeLabel = scopeLabel
+        self.scopeGroups = scopeGroups
+        self.scopeSelectedLabel = scopeSelectedLabel
+        self.scopeRepositoryId = scopeRepositoryId
+        self.scopeEnabled = scopeEnabled
+        self.loaded = loaded
+        self.stale = stale
+        self.canChange = canChange
+        self.disabledReason = disabledReason
+        self.emptyMessage = emptyMessage
+        self.busy = busy
+        self.error = error
+        self.creationHeading = creationHeading
+        self.location = location
+        self.startFromRemote = startFromRemote
+        self.creationAdvanced = creationAdvanced
+        self.submodules = submodules
+        self.branchesHeading = branchesHeading
+        self.branchNaming = branchNaming
+        self.branchPrefix = branchPrefix
+        self.cleanupHeading = cleanupHeading
+        self.cleanupNote = cleanupNote
+        self.deleteWithDeleted = deleteWithDeleted
+        self.deleteMerged = deleteMerged
+        self.inactive = inactive
+        self.cleanupAdvanced = cleanupAdvanced
+        self.deleteMergedBranches = deleteMergedBranches
+        self.dryRun = dryRun
+        self.preview = preview
+        self.resetScopeLabel = resetScopeLabel
+        self.resetScopeDescription = resetScopeDescription
+        self.canResetScope = canResetScope
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreeSettingsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeSettingsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeSettingsView {
+        return
+            try WorktreeSettingsView(
+                title: FfiConverterString.read(from: &buf), 
+                scopeLabel: FfiConverterString.read(from: &buf), 
+                scopeGroups: FfiConverterSequenceTypeWorktreeScopeGroupView.read(from: &buf), 
+                scopeSelectedLabel: FfiConverterString.read(from: &buf), 
+                scopeRepositoryId: FfiConverterOptionString.read(from: &buf), 
+                scopeEnabled: FfiConverterBool.read(from: &buf), 
+                loaded: FfiConverterBool.read(from: &buf), 
+                stale: FfiConverterBool.read(from: &buf), 
+                canChange: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf), 
+                emptyMessage: FfiConverterOptionString.read(from: &buf), 
+                busy: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                creationHeading: FfiConverterString.read(from: &buf), 
+                location: FfiConverterTypeWorktreeTextView.read(from: &buf), 
+                startFromRemote: FfiConverterTypeWorktreeToggleView.read(from: &buf), 
+                creationAdvanced: FfiConverterTypeWorktreeAdvancedView.read(from: &buf), 
+                submodules: FfiConverterTypeWorktreeChoiceView.read(from: &buf), 
+                branchesHeading: FfiConverterString.read(from: &buf), 
+                branchNaming: FfiConverterTypeWorktreeChoiceView.read(from: &buf), 
+                branchPrefix: FfiConverterTypeWorktreeTextView.read(from: &buf), 
+                cleanupHeading: FfiConverterString.read(from: &buf), 
+                cleanupNote: FfiConverterString.read(from: &buf), 
+                deleteWithDeleted: FfiConverterTypeWorktreeToggleView.read(from: &buf), 
+                deleteMerged: FfiConverterTypeWorktreeToggleView.read(from: &buf), 
+                inactive: FfiConverterTypeWorktreeInactiveView.read(from: &buf), 
+                cleanupAdvanced: FfiConverterTypeWorktreeAdvancedView.read(from: &buf), 
+                deleteMergedBranches: FfiConverterTypeWorktreeToggleView.read(from: &buf), 
+                dryRun: FfiConverterTypeWorktreeToggleView.read(from: &buf), 
+                preview: FfiConverterTypeWorktreePreviewView.read(from: &buf), 
+                resetScopeLabel: FfiConverterString.read(from: &buf), 
+                resetScopeDescription: FfiConverterString.read(from: &buf), 
+                canResetScope: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreeSettingsView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.scopeLabel, into: &buf)
+        FfiConverterSequenceTypeWorktreeScopeGroupView.write(value.scopeGroups, into: &buf)
+        FfiConverterString.write(value.scopeSelectedLabel, into: &buf)
+        FfiConverterOptionString.write(value.scopeRepositoryId, into: &buf)
+        FfiConverterBool.write(value.scopeEnabled, into: &buf)
+        FfiConverterBool.write(value.loaded, into: &buf)
+        FfiConverterBool.write(value.stale, into: &buf)
+        FfiConverterBool.write(value.canChange, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+        FfiConverterOptionString.write(value.emptyMessage, into: &buf)
+        FfiConverterBool.write(value.busy, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterString.write(value.creationHeading, into: &buf)
+        FfiConverterTypeWorktreeTextView.write(value.location, into: &buf)
+        FfiConverterTypeWorktreeToggleView.write(value.startFromRemote, into: &buf)
+        FfiConverterTypeWorktreeAdvancedView.write(value.creationAdvanced, into: &buf)
+        FfiConverterTypeWorktreeChoiceView.write(value.submodules, into: &buf)
+        FfiConverterString.write(value.branchesHeading, into: &buf)
+        FfiConverterTypeWorktreeChoiceView.write(value.branchNaming, into: &buf)
+        FfiConverterTypeWorktreeTextView.write(value.branchPrefix, into: &buf)
+        FfiConverterString.write(value.cleanupHeading, into: &buf)
+        FfiConverterString.write(value.cleanupNote, into: &buf)
+        FfiConverterTypeWorktreeToggleView.write(value.deleteWithDeleted, into: &buf)
+        FfiConverterTypeWorktreeToggleView.write(value.deleteMerged, into: &buf)
+        FfiConverterTypeWorktreeInactiveView.write(value.inactive, into: &buf)
+        FfiConverterTypeWorktreeAdvancedView.write(value.cleanupAdvanced, into: &buf)
+        FfiConverterTypeWorktreeToggleView.write(value.deleteMergedBranches, into: &buf)
+        FfiConverterTypeWorktreeToggleView.write(value.dryRun, into: &buf)
+        FfiConverterTypeWorktreePreviewView.write(value.preview, into: &buf)
+        FfiConverterString.write(value.resetScopeLabel, into: &buf)
+        FfiConverterString.write(value.resetScopeDescription, into: &buf)
+        FfiConverterBool.write(value.canResetScope, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeSettingsView_lift(_ buf: RustBuffer) throws -> WorktreeSettingsView {
+    return try FfiConverterTypeWorktreeSettingsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeSettingsView_lower(_ value: WorktreeSettingsView) -> RustBuffer {
+    return FfiConverterTypeWorktreeSettingsView.lower(value)
+}
+
+
+public struct WorktreeTextView: Equatable, Hashable {
+    public var info: WorktreeFieldInfo
+    public var value: String
+    public var placeholder: String
+    public var rejectedValue: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(info: WorktreeFieldInfo, value: String, placeholder: String, rejectedValue: String?) {
+        self.info = info
+        self.value = value
+        self.placeholder = placeholder
+        self.rejectedValue = rejectedValue
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreeTextView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeTextView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeTextView {
+        return
+            try WorktreeTextView(
+                info: FfiConverterTypeWorktreeFieldInfo.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf), 
+                placeholder: FfiConverterString.read(from: &buf), 
+                rejectedValue: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreeTextView, into buf: inout [UInt8]) {
+        FfiConverterTypeWorktreeFieldInfo.write(value.info, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+        FfiConverterString.write(value.placeholder, into: &buf)
+        FfiConverterOptionString.write(value.rejectedValue, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeTextView_lift(_ buf: RustBuffer) throws -> WorktreeTextView {
+    return try FfiConverterTypeWorktreeTextView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeTextView_lower(_ value: WorktreeTextView) -> RustBuffer {
+    return FfiConverterTypeWorktreeTextView.lower(value)
+}
+
+
+public struct WorktreeToggleView: Equatable, Hashable {
+    public var info: WorktreeFieldInfo
+    public var on: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(info: WorktreeFieldInfo, on: Bool) {
+        self.info = info
+        self.on = on
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreeToggleView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeToggleView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeToggleView {
+        return
+            try WorktreeToggleView(
+                info: FfiConverterTypeWorktreeFieldInfo.read(from: &buf), 
+                on: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreeToggleView, into buf: inout [UInt8]) {
+        FfiConverterTypeWorktreeFieldInfo.write(value.info, into: &buf)
+        FfiConverterBool.write(value.on, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeToggleView_lift(_ buf: RustBuffer) throws -> WorktreeToggleView {
+    return try FfiConverterTypeWorktreeToggleView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeToggleView_lower(_ value: WorktreeToggleView) -> RustBuffer {
+    return FfiConverterTypeWorktreeToggleView.lower(value)
+}
+
+
 
 public enum AvatarState: Equatable, Hashable {
     
@@ -7437,6 +8313,8 @@ public enum Intent: Equatable, Hashable {
     )
     case setPhoneAddresses(bind: String, advertise: String
     )
+    case worktrees(input: WorktreeInput
+    )
     case openChat(chatId: String?
     )
     case selectChat(chatId: String?
@@ -7619,88 +8497,91 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         case 42: return .setPhoneAddresses(bind: try FfiConverterString.read(from: &buf), advertise: try FfiConverterString.read(from: &buf)
         )
         
-        case 43: return .openChat(chatId: try FfiConverterOptionString.read(from: &buf)
+        case 43: return .worktrees(input: try FfiConverterTypeWorktreeInput.read(from: &buf)
         )
         
-        case 44: return .selectChat(chatId: try FfiConverterOptionString.read(from: &buf)
+        case 44: return .openChat(chatId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 45: return .renameChat(chatId: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
+        case 45: return .selectChat(chatId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 46: return .pinChat(chatId: try FfiConverterString.read(from: &buf), pinned: try FfiConverterBool.read(from: &buf)
+        case 46: return .renameChat(chatId: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
         )
         
-        case 47: return .deleteChat(chatId: try FfiConverterString.read(from: &buf)
+        case 47: return .pinChat(chatId: try FfiConverterString.read(from: &buf), pinned: try FfiConverterBool.read(from: &buf)
         )
         
-        case 48: return .undoDeleteChat
-        
-        case 49: return .loadMoreChats
-        
-        case 50: return .stopChat
-        
-        case 51: return .loadEarlierTurns
-        
-        case 52: return .editQueuedTurn(turnId: try FfiConverterString.read(from: &buf), prompt: try FfiConverterString.read(from: &buf)
+        case 48: return .deleteChat(chatId: try FfiConverterString.read(from: &buf)
         )
         
-        case 53: return .removeQueuedTurn(turnId: try FfiConverterString.read(from: &buf)
+        case 49: return .undoDeleteChat
+        
+        case 50: return .loadMoreChats
+        
+        case 51: return .stopChat
+        
+        case 52: return .loadEarlierTurns
+        
+        case 53: return .editQueuedTurn(turnId: try FfiConverterString.read(from: &buf), prompt: try FfiConverterString.read(from: &buf)
         )
         
-        case 54: return .sendQueuedTurnNow(turnId: try FfiConverterString.read(from: &buf)
+        case 54: return .removeQueuedTurn(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 55: return .retryTurn(turnId: try FfiConverterString.read(from: &buf)
+        case 55: return .sendQueuedTurnNow(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 56: return .setChatDraft(text: try FfiConverterString.read(from: &buf)
+        case 56: return .retryTurn(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 57: return .setChatModel(model: try FfiConverterString.read(from: &buf)
+        case 57: return .setChatDraft(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 58: return .setChatEffort(effort: try FfiConverterString.read(from: &buf)
+        case 58: return .setChatModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 59: return .setChatAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 59: return .setChatEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 60: return .toggleChatTarget(checkoutId: try FfiConverterString.read(from: &buf)
+        case 60: return .setChatAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 61: return .setChatPrimaryTarget(checkoutId: try FfiConverterString.read(from: &buf)
+        case 61: return .toggleChatTarget(checkoutId: try FfiConverterString.read(from: &buf)
         )
         
-        case 62: return .setChatRemember(remember: try FfiConverterBool.read(from: &buf)
+        case 62: return .setChatPrimaryTarget(checkoutId: try FfiConverterString.read(from: &buf)
         )
         
-        case 63: return .sendChat
-        
-        case 64: return .toggleChatDrawer
-        
-        case 65: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
+        case 63: return .setChatRemember(remember: try FfiConverterBool.read(from: &buf)
         )
         
-        case 66: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
+        case 64: return .sendChat
+        
+        case 65: return .toggleChatDrawer
+        
+        case 66: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
         )
         
-        case 67: return .openCommander
-        
-        case 68: return .closeCommander
-        
-        case 69: return .toggleCommander
-        
-        case 70: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
+        case 67: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 71: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
+        case 68: return .openCommander
+        
+        case 69: return .closeCommander
+        
+        case 70: return .toggleCommander
+        
+        case 71: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 72: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
+        case 72: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 73: return .activateCommanderSelection
+        case 73: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 74: return .activateCommanderSelection
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -7908,152 +8789,157 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             FfiConverterString.write(advertise, into: &buf)
             
         
-        case let .openChat(chatId):
+        case let .worktrees(input):
             writeInt(&buf, Int32(43))
-            FfiConverterOptionString.write(chatId, into: &buf)
+            FfiConverterTypeWorktreeInput.write(input, into: &buf)
             
         
-        case let .selectChat(chatId):
+        case let .openChat(chatId):
             writeInt(&buf, Int32(44))
             FfiConverterOptionString.write(chatId, into: &buf)
             
         
-        case let .renameChat(chatId,title):
+        case let .selectChat(chatId):
             writeInt(&buf, Int32(45))
+            FfiConverterOptionString.write(chatId, into: &buf)
+            
+        
+        case let .renameChat(chatId,title):
+            writeInt(&buf, Int32(46))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterString.write(title, into: &buf)
             
         
         case let .pinChat(chatId,pinned):
-            writeInt(&buf, Int32(46))
+            writeInt(&buf, Int32(47))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterBool.write(pinned, into: &buf)
             
         
         case let .deleteChat(chatId):
-            writeInt(&buf, Int32(47))
+            writeInt(&buf, Int32(48))
             FfiConverterString.write(chatId, into: &buf)
             
         
         case .undoDeleteChat:
-            writeInt(&buf, Int32(48))
-        
-        
-        case .loadMoreChats:
             writeInt(&buf, Int32(49))
         
         
-        case .stopChat:
+        case .loadMoreChats:
             writeInt(&buf, Int32(50))
         
         
-        case .loadEarlierTurns:
+        case .stopChat:
             writeInt(&buf, Int32(51))
         
         
-        case let .editQueuedTurn(turnId,prompt):
+        case .loadEarlierTurns:
             writeInt(&buf, Int32(52))
+        
+        
+        case let .editQueuedTurn(turnId,prompt):
+            writeInt(&buf, Int32(53))
             FfiConverterString.write(turnId, into: &buf)
             FfiConverterString.write(prompt, into: &buf)
             
         
         case let .removeQueuedTurn(turnId):
-            writeInt(&buf, Int32(53))
-            FfiConverterString.write(turnId, into: &buf)
-            
-        
-        case let .sendQueuedTurnNow(turnId):
             writeInt(&buf, Int32(54))
             FfiConverterString.write(turnId, into: &buf)
             
         
-        case let .retryTurn(turnId):
+        case let .sendQueuedTurnNow(turnId):
             writeInt(&buf, Int32(55))
             FfiConverterString.write(turnId, into: &buf)
             
         
-        case let .setChatDraft(text):
+        case let .retryTurn(turnId):
             writeInt(&buf, Int32(56))
+            FfiConverterString.write(turnId, into: &buf)
+            
+        
+        case let .setChatDraft(text):
+            writeInt(&buf, Int32(57))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .setChatModel(model):
-            writeInt(&buf, Int32(57))
+            writeInt(&buf, Int32(58))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setChatEffort(effort):
-            writeInt(&buf, Int32(58))
+            writeInt(&buf, Int32(59))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setChatAccess(access):
-            writeInt(&buf, Int32(59))
+            writeInt(&buf, Int32(60))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .toggleChatTarget(checkoutId):
-            writeInt(&buf, Int32(60))
-            FfiConverterString.write(checkoutId, into: &buf)
-            
-        
-        case let .setChatPrimaryTarget(checkoutId):
             writeInt(&buf, Int32(61))
             FfiConverterString.write(checkoutId, into: &buf)
             
         
-        case let .setChatRemember(remember):
+        case let .setChatPrimaryTarget(checkoutId):
             writeInt(&buf, Int32(62))
+            FfiConverterString.write(checkoutId, into: &buf)
+            
+        
+        case let .setChatRemember(remember):
+            writeInt(&buf, Int32(63))
             FfiConverterBool.write(remember, into: &buf)
             
         
         case .sendChat:
-            writeInt(&buf, Int32(63))
-        
-        
-        case .toggleChatDrawer:
             writeInt(&buf, Int32(64))
         
         
-        case let .setWidthClass(width):
+        case .toggleChatDrawer:
             writeInt(&buf, Int32(65))
+        
+        
+        case let .setWidthClass(width):
+            writeInt(&buf, Int32(66))
             FfiConverterTypeWidthClass.write(width, into: &buf)
             
         
         case let .setUtcOffset(seconds):
-            writeInt(&buf, Int32(66))
+            writeInt(&buf, Int32(67))
             FfiConverterInt32.write(seconds, into: &buf)
             
         
         case .openCommander:
-            writeInt(&buf, Int32(67))
-        
-        
-        case .closeCommander:
             writeInt(&buf, Int32(68))
         
         
-        case .toggleCommander:
+        case .closeCommander:
             writeInt(&buf, Int32(69))
         
         
-        case let .setCommanderQuery(query):
+        case .toggleCommander:
             writeInt(&buf, Int32(70))
+        
+        
+        case let .setCommanderQuery(query):
+            writeInt(&buf, Int32(71))
             FfiConverterString.write(query, into: &buf)
             
         
         case let .moveCommanderSelection(delta):
-            writeInt(&buf, Int32(71))
+            writeInt(&buf, Int32(72))
             FfiConverterInt32.write(delta, into: &buf)
             
         
         case let .activateCommanderRow(rowId):
-            writeInt(&buf, Int32(72))
+            writeInt(&buf, Int32(73))
             FfiConverterString.write(rowId, into: &buf)
             
         
         case .activateCommanderSelection:
-            writeInt(&buf, Int32(73))
+            writeInt(&buf, Int32(74))
         
         }
     }
@@ -8859,6 +9745,480 @@ public func FfiConverterTypeWidthClass_lift(_ buf: RustBuffer) throws -> WidthCl
 #endif
 @Sendable public func FfiConverterTypeWidthClass_lower(_ value: WidthClass) -> RustBuffer {
     return FfiConverterTypeWidthClass.lower(value)
+}
+
+
+
+
+public enum WorktreeField: Equatable, Hashable {
+    
+    case location
+    case startFromRemote
+    case submodules
+    case branchNaming
+    case branchPrefix
+    case deleteWithDeleted
+    case deleteMerged
+    case inactiveDays
+    case deleteMergedBranches
+    case dryRun
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WorktreeField: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeField: FfiConverterRustBuffer {
+    typealias SwiftType = WorktreeField
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeField {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .location
+        
+        case 2: return .startFromRemote
+        
+        case 3: return .submodules
+        
+        case 4: return .branchNaming
+        
+        case 5: return .branchPrefix
+        
+        case 6: return .deleteWithDeleted
+        
+        case 7: return .deleteMerged
+        
+        case 8: return .inactiveDays
+        
+        case 9: return .deleteMergedBranches
+        
+        case 10: return .dryRun
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WorktreeField, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .location:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .startFromRemote:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .submodules:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .branchNaming:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .branchPrefix:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .deleteWithDeleted:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .deleteMerged:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .inactiveDays:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .deleteMergedBranches:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .dryRun:
+            writeInt(&buf, Int32(10))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeField_lift(_ buf: RustBuffer) throws -> WorktreeField {
+    return try FfiConverterTypeWorktreeField.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeField_lower(_ value: WorktreeField) -> RustBuffer {
+    return FfiConverterTypeWorktreeField.lower(value)
+}
+
+
+
+
+public enum WorktreeGroup: Equatable, Hashable {
+    
+    case creation
+    case cleanup
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WorktreeGroup: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeGroup: FfiConverterRustBuffer {
+    typealias SwiftType = WorktreeGroup
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeGroup {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .creation
+        
+        case 2: return .cleanup
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WorktreeGroup, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .creation:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .cleanup:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeGroup_lift(_ buf: RustBuffer) throws -> WorktreeGroup {
+    return try FfiConverterTypeWorktreeGroup.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeGroup_lower(_ value: WorktreeGroup) -> RustBuffer {
+    return FfiConverterTypeWorktreeGroup.lower(value)
+}
+
+
+
+
+public enum WorktreeInput: Equatable, Hashable {
+    
+    case scopeChanged(repositoryId: String?
+    )
+    case locationCommitted(text: String
+    )
+    case startFromRemoteToggled(on: Bool
+    )
+    case submodulesChosen(value: String
+    )
+    case branchNamingChosen(value: String
+    )
+    case branchPrefixCommitted(text: String
+    )
+    case deleteWithDeletedToggled(on: Bool
+    )
+    case deleteMergedToggled(on: Bool
+    )
+    case inactiveToggled(on: Bool
+    )
+    case inactiveDaysCommitted(days: UInt32
+    )
+    case deleteMergedBranchesToggled(on: Bool
+    )
+    case dryRunToggled(on: Bool
+    )
+    case toggleAdvanced(group: WorktreeGroup
+    )
+    case resetField(field: WorktreeField
+    )
+    case resetScope
+    case previewCleanup
+    case dismissPreview
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WorktreeInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeInput: FfiConverterRustBuffer {
+    typealias SwiftType = WorktreeInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .scopeChanged(repositoryId: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 2: return .locationCommitted(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .startFromRemoteToggled(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 4: return .submodulesChosen(value: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .branchNamingChosen(value: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .branchPrefixCommitted(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 7: return .deleteWithDeletedToggled(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 8: return .deleteMergedToggled(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 9: return .inactiveToggled(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 10: return .inactiveDaysCommitted(days: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 11: return .deleteMergedBranchesToggled(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 12: return .dryRunToggled(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 13: return .toggleAdvanced(group: try FfiConverterTypeWorktreeGroup.read(from: &buf)
+        )
+        
+        case 14: return .resetField(field: try FfiConverterTypeWorktreeField.read(from: &buf)
+        )
+        
+        case 15: return .resetScope
+        
+        case 16: return .previewCleanup
+        
+        case 17: return .dismissPreview
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WorktreeInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .scopeChanged(repositoryId):
+            writeInt(&buf, Int32(1))
+            FfiConverterOptionString.write(repositoryId, into: &buf)
+            
+        
+        case let .locationCommitted(text):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .startFromRemoteToggled(on):
+            writeInt(&buf, Int32(3))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .submodulesChosen(value):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(value, into: &buf)
+            
+        
+        case let .branchNamingChosen(value):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(value, into: &buf)
+            
+        
+        case let .branchPrefixCommitted(text):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .deleteWithDeletedToggled(on):
+            writeInt(&buf, Int32(7))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .deleteMergedToggled(on):
+            writeInt(&buf, Int32(8))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .inactiveToggled(on):
+            writeInt(&buf, Int32(9))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .inactiveDaysCommitted(days):
+            writeInt(&buf, Int32(10))
+            FfiConverterUInt32.write(days, into: &buf)
+            
+        
+        case let .deleteMergedBranchesToggled(on):
+            writeInt(&buf, Int32(11))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .dryRunToggled(on):
+            writeInt(&buf, Int32(12))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .toggleAdvanced(group):
+            writeInt(&buf, Int32(13))
+            FfiConverterTypeWorktreeGroup.write(group, into: &buf)
+            
+        
+        case let .resetField(field):
+            writeInt(&buf, Int32(14))
+            FfiConverterTypeWorktreeField.write(field, into: &buf)
+            
+        
+        case .resetScope:
+            writeInt(&buf, Int32(15))
+        
+        
+        case .previewCleanup:
+            writeInt(&buf, Int32(16))
+        
+        
+        case .dismissPreview:
+            writeInt(&buf, Int32(17))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeInput_lift(_ buf: RustBuffer) throws -> WorktreeInput {
+    return try FfiConverterTypeWorktreeInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeInput_lower(_ value: WorktreeInput) -> RustBuffer {
+    return FfiConverterTypeWorktreeInput.lower(value)
+}
+
+
+
+
+public enum WorktreeSourceKind: Equatable, Hashable {
+    
+    case `default`
+    case inherited
+    case own
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WorktreeSourceKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeSourceKind: FfiConverterRustBuffer {
+    typealias SwiftType = WorktreeSourceKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeSourceKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .`default`
+        
+        case 2: return .inherited
+        
+        case 3: return .own
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WorktreeSourceKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .`default`:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .inherited:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .own:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeSourceKind_lift(_ buf: RustBuffer) throws -> WorktreeSourceKind {
+    return try FfiConverterTypeWorktreeSourceKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeSourceKind_lower(_ value: WorktreeSourceKind) -> RustBuffer {
+    return FfiConverterTypeWorktreeSourceKind.lower(value)
 }
 
 
@@ -10356,6 +11716,106 @@ fileprivate struct FfiConverterSequenceTypeTurnView: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeTurnView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWorktreeChoiceOptionView: FfiConverterRustBuffer {
+    typealias SwiftType = [WorktreeChoiceOptionView]
+
+    public static func write(_ value: [WorktreeChoiceOptionView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWorktreeChoiceOptionView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WorktreeChoiceOptionView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WorktreeChoiceOptionView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWorktreeChoiceOptionView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWorktreePreviewRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [WorktreePreviewRowView]
+
+    public static func write(_ value: [WorktreePreviewRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWorktreePreviewRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WorktreePreviewRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WorktreePreviewRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWorktreePreviewRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWorktreeScopeGroupView: FfiConverterRustBuffer {
+    typealias SwiftType = [WorktreeScopeGroupView]
+
+    public static func write(_ value: [WorktreeScopeGroupView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWorktreeScopeGroupView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WorktreeScopeGroupView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WorktreeScopeGroupView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWorktreeScopeGroupView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWorktreeScopeOptionView: FfiConverterRustBuffer {
+    typealias SwiftType = [WorktreeScopeOptionView]
+
+    public static func write(_ value: [WorktreeScopeOptionView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWorktreeScopeOptionView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WorktreeScopeOptionView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WorktreeScopeOptionView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWorktreeScopeOptionView.read(from: &buf))
         }
         return seq
     }
