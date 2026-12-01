@@ -119,6 +119,11 @@ pub async fn record_scenario(
             },
             session: if index == 0 {
                 Session::New(session)
+            } else if turn.fork {
+                Session::Fork {
+                    from: session.to_string(),
+                    new: Uuid::now_v7(),
+                }
             } else {
                 Session::Resume(session.to_string())
             },

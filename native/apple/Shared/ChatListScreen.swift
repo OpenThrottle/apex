@@ -11,8 +11,6 @@ struct ChatListScreen: View {
     /// Wide layout: rows select a conversation beside the list instead of pushing it.
     var wide = false
 
-    @State private var renamingId: String?
-
     var body: some View {
         VStack(spacing: 0) {
             #if os(macOS)
@@ -22,6 +20,7 @@ struct ChatListScreen: View {
                 Banner(text: banner, tone: .warning)
                     .otPadding([.horizontal, .bottom], .md)
             }
+            if view.archived { archivedHeader }
             content
         }
         .overlay(alignment: .bottom) {
@@ -42,6 +41,22 @@ struct ChatListScreen: View {
             }
         }
         #endif
+    }
+
+    private var archivedHeader: some View {
+        OTHStack(spacing: .sm) {
+            Button { send(.toggleArchivedChats) } label: {
+                Label("Back", systemImage: "chevron.left").labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
+            .help("Back to chats")
+            Text("Archived")
+                .otFont(.body, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.text)
+            Spacer(minLength: 0)
+        }
+        .otPadding(.horizontal, .md)
+        .otPadding(.vertical, .sm)
     }
 
     #if os(macOS)
@@ -75,6 +90,16 @@ struct ChatListScreen: View {
         } else {
             list
         }
+        if !view.archived {
+            Button { send(.toggleArchivedChats) } label: {
+                Label("Archived", systemImage: "archivebox")
+                    .otFont(.body)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(Tokens.Colors.textMuted)
+            .otPadding(.md)
+        }
     }
 
     private var list: some View {
@@ -84,6 +109,16 @@ struct ChatListScreen: View {
             set: { if let id = $0, id != view.selectedId { send(.selectChat(chatId: id)) } }
         )) { sections }
         .listStyle(.sidebar)
+        .focusable()
+        .onKeyPress(phases: .down) { press in
+            // Only a bare letter, and never while a row's rename field is open. The composer and
+            // search fields are outside this list, so they never reach here.
+            guard view.renamingId == nil, press.modifiers.isEmpty,
+                  press.characters.count == 1, press.characters.first?.isLetter == true
+            else { return .ignored }
+            send(.chatShortcut(key: press.characters))
+            return .handled
+        }
         #else
         List { sections }
         .listStyle(.plain)
@@ -97,7 +132,7 @@ struct ChatListScreen: View {
             Section {
                 ForEach(section.rows, id: \.id) { row in
                     ChatRow(
-                        row: row, send: send, wide: wide, renaming: renameBinding(row.id)
+                        row: row, send: send, wide: wide, renaming: view.renamingId == row.id
                     )
                     .tag(row.id)
                 }
@@ -119,16 +154,13 @@ struct ChatListScreen: View {
         }
     }
 
-    private func renameBinding(_ id: String) -> Binding<Bool> {
-        Binding(get: { renamingId == id }, set: { renamingId = $0 ? id : nil })
-    }
 }
 
 private struct ChatRow: View {
     let row: ChatRowView
     let send: (Intent) -> Void
     let wide: Bool
-    @Binding var renaming: Bool
+    let renaming: Bool
 
     @State private var draft = ""
     @FocusState private var focused: Bool
@@ -137,6 +169,8 @@ private struct ChatRow: View {
         #if os(macOS)
         label
             .contextMenu { menu }
+            .overlay(alignment: .trailing) { moreButton }
+            .onHover { hovering = $0 }
         #else
         Button { send(wide ? .selectChat(chatId: row.id) : .openChat(chatId: row.id)) } label: { label }
             .buttonStyle(.plain)
@@ -166,7 +200,7 @@ private struct ChatRow: View {
                     .focused($focused)
                     .onSubmit(commit)
                     #if os(macOS)
-                    .onExitCommand { renaming = false }
+                    .onExitCommand { send(.cancelRenameChat) }
                     #endif
                     .onAppear { draft = row.title; focused = true }
                     .onChange(of: focused) { _, now in if !now && renaming { commit() } }
@@ -183,6 +217,12 @@ private struct ChatRow: View {
                             .otFont(.body, weight: .medium)
                             .foregroundStyle(Tokens.Colors.text)
                             .lineLimit(1)
+                        if row.unread {
+                            Circle()
+                                .fill(Tokens.Colors.toneActive)
+                                .frame(width: 7, height: 7)
+                                .accessibilityLabel("Unread")
+                        }
                     }
                     OTHStack(spacing: .sm) {
                         if row.running {
@@ -214,23 +254,47 @@ private struct ChatRow: View {
 
     private func commit() {
         let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        renaming = false
-        if !title.isEmpty, title != row.title { send(.renameChat(chatId: row.id, title: title)) }
+        if !title.isEmpty, title != row.title {
+            send(.renameChat(chatId: row.id, title: title))
+        } else {
+            send(.cancelRenameChat)
+        }
     }
 
     @ViewBuilder
     private var menu: some View {
-        Button("Rename") { renaming = true }
-            .disabled(!row.canRename)
-        Button(row.pinned ? "Unpin" : "Pin") { send(.pinChat(chatId: row.id, pinned: !row.pinned)) }
-            .disabled(!row.canPin)
-        Divider()
-        Button("Delete", role: .destructive) { send(.deleteChat(chatId: row.id)) }
-            .disabled(!row.canDelete)
+        ForEach(row.actions, id: \.id) { action in
+            if action.destructive { Divider() }
+            Button(role: action.destructive ? .destructive : nil) {
+                send(.chatRowAction(chatId: row.id, action: action.id))
+            } label: {
+                // The letter is shown, not bound: a modifier-less key equivalent on a pull-down
+                // menu can fire from anywhere in the window, composer included. The list's
+                // onKeyPress handler is the only place a shortcut runs.
+                Text(action.label) + Text("   \(action.shortcut)").foregroundStyle(.secondary)
+            }
+            .disabled(!action.enabled)
+        }
     }
+
+    #if os(macOS)
+    /// The "..." button: on hover or selection, the same menu as right-click.
+    @State private var hovering = false
+
+    @ViewBuilder
+    private var moreButton: some View {
+        if !renaming, hovering || row.selected {
+            Menu { menu } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Chat actions")
+        }
+    }
+    #endif
 }
 
-/// The five-second bar after a delete: what happened, and a way back. The model owns the clock.
+/// The five-second bar after a delete, archive or unarchive: what happened, and a way back. The model owns the clock.
 private struct UndoToast: View {
     let undo: UndoView
     let send: (Intent) -> Void

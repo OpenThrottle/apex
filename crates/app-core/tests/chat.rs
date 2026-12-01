@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::Frames;
-use ot_app_core::chat_list::{ChatListView, ChatSectionKind};
+use ot_app_core::chat_list::{ChatListView, ChatSectionKind, RowAction};
 use ot_app_core::conversation::{ChatPhase, ChatView, TurnItemView};
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
@@ -92,7 +92,7 @@ async fn the_sidebar_groups_pages_and_shows_a_running_badge() -> anyhow::Result<
     controller.intent(Intent::LoadMoreChats);
     let view = frames
         .until("the second page", |v| {
-            list(v).is_some_and(|l| l.row_count == 66)
+            list(v).is_some_and(|l| l.row_count == 64)
         })
         .await?;
     assert!(list(&view).is_some_and(|l| !l.has_more));
@@ -210,7 +210,7 @@ async fn sending_in_a_new_chat_creates_it_streams_a_reply_and_stop_ends_a_turn()
         .ok_or_else(|| anyhow::anyhow!("chat"))?
         .composer;
     assert_eq!(composer.driver_name, "Claude Code");
-    let target = composer.targets[0].id.clone();
+    let target = composer.target_groups[0].choices[0].id.clone();
     controller.intent(Intent::ToggleChatTarget {
         checkout_id: target,
     });
@@ -381,6 +381,95 @@ async fn offline_the_chat_screens_keep_their_data_and_refuse_writes() -> anyhow:
         .until("back online and live again", |v| {
             v.connection.online
                 && list(v).is_some_and(|l| !l.stale && l.can_write && l.row_count == 50)
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_unread_and_fork_work_through_the_driver() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon, None);
+    controller.intent(Intent::OpenTab { tab: Tab::Chats });
+    let view = frames
+        .until("the chat list", |v| {
+            list(v).is_some_and(|l| l.row_count == 50)
+        })
+        .await?;
+
+    // The fix chat finished while nobody looked: unread until it is opened.
+    let fix = row_id(&view, "Fix the flaky run screen test")?;
+    let unread = |v: &AppView, id: &str| {
+        list(v).is_some_and(|l| {
+            l.sections
+                .iter()
+                .flat_map(|s| &s.rows)
+                .any(|r| r.id == id && r.unread)
+        })
+    };
+    assert!(unread(&view, &fix));
+    controller.intent(Intent::SelectChat {
+        chat_id: Some(fix.clone()),
+    });
+    frames
+        .until("the chat read", |v| {
+            open_chat(v).is_some_and(|c| !c.turns.is_empty()) && !unread(v, &fix)
+        })
+        .await?;
+
+    // Archive it from the menu, with an undo; it is in the archived view.
+    controller.intent(Intent::ChatShortcut {
+        key: "a".to_owned(),
+    });
+    let view = frames
+        .until("the chat archived with an undo", |v| {
+            list(v).is_some_and(|l| {
+                l.undo
+                    .as_ref()
+                    .is_some_and(|u| u.message.starts_with("Archived"))
+                    && l.sections.iter().flat_map(|s| &s.rows).all(|r| r.id != fix)
+            })
+        })
+        .await?;
+    assert!(list(&view).is_some_and(|l| !l.archived));
+    controller.intent(Intent::ToggleArchivedChats);
+    let view = frames
+        .until("the archived view", |v| {
+            list(v).is_some_and(|l| {
+                l.archived && l.sections.iter().flat_map(|s| &s.rows).any(|r| r.id == fix)
+            })
+        })
+        .await?;
+    assert_eq!(list(&view).map(|l| l.row_count), Some(3));
+
+    // Unarchive from the archived view, then go back to the list.
+    controller.intent(Intent::ChatRowAction {
+        chat_id: fix.clone(),
+        action: RowAction::Unarchive,
+    });
+    frames
+        .until("the archive without it", |v| {
+            list(v).is_some_and(|l| l.archived && l.row_count == 2)
+        })
+        .await?;
+    controller.intent(Intent::ToggleArchivedChats);
+    let view = frames
+        .until("the list with it back", |v| {
+            list(v).is_some_and(|l| {
+                !l.archived && l.sections.iter().flat_map(|s| &s.rows).any(|r| r.id == fix)
+            })
+        })
+        .await?;
+
+    // Fork a chat that has a session: the fork opens.
+    let notes = row_id(&view, "Draft the release notes")?;
+    controller.intent(Intent::ChatRowAction {
+        chat_id: notes,
+        action: RowAction::Fork,
+    });
+    frames
+        .until("the fork open", |v| {
+            open_chat(v).is_some_and(|c| c.title == "Fork of Draft the release notes")
         })
         .await?;
     Ok(())

@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use ot_client::domain::{
     Chat, ChatAccess, ChatEvent, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    CheckoutKind, DriverCapabilities, JobId, ModelOption, RepositoryId, TokenUsage, TurnEdit,
-    TurnStatus, UnixMillis, derive_title,
+    CheckoutKind, DriverCapabilities, JobId, ModelOption, Repository, RepositoryId, TokenUsage,
+    TurnEdit, TurnStatus, UnixMillis, derive_title,
 };
 use ot_client::{
     ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Cursor, Page,
@@ -49,9 +49,9 @@ pub(super) struct ChatState {
     usage: HashMap<ChatId, (TokenUsage, u64)>,
 }
 
-fn sort_key(chat: &Chat) -> (Reverse<bool>, Reverse<i64>, Reverse<ChatId>) {
+fn sort_key(chat: &Chat, archived: bool) -> (Reverse<bool>, Reverse<i64>, Reverse<ChatId>) {
     (
-        Reverse(chat.pinned),
+        Reverse(chat.pinned && !archived),
         Reverse(chat.updated_at.0),
         Reverse(chat.id),
     )
@@ -149,12 +149,29 @@ impl ChatState {
     }
 }
 
+/// The demo repositories the chat composer's checkouts belong to: the ids `seed_projects` uses
+/// for apex, openthrottle and the archived docs-site (so its checkout lands in "Other").
+fn demo_repository_id(repo: u128) -> RepositoryId {
+    RepositoryId::from(super::id(5_000 + repo))
+}
+
 fn checkout(n: u128, repo: u128, kind: CheckoutKind, name: &str, branch: &str) -> Checkout {
+    let folder = match kind {
+        CheckoutKind::Primary => format!("/Users/demo/Development/{name}"),
+        CheckoutKind::Worktree => {
+            let parent = match repo {
+                1 => "apex",
+                2 => "openthrottle",
+                _ => "docs-site",
+            };
+            format!("/Users/demo/.openthrottle/worktrees/{parent}/{name}")
+        }
+    };
     Checkout {
         id: CheckoutId::from(id(100 + n)),
-        repository_id: RepositoryId::from(id(200 + repo)),
+        repository_id: demo_repository_id(repo),
         kind,
-        path: format!("/Users/demo/Development/{name}"),
+        path: folder,
         branch: Some(branch.to_owned()),
         display_name: name.to_owned(),
         foreign_skill_injection_enabled: false,
@@ -196,6 +213,7 @@ fn capabilities() -> DriverCapabilities {
         access_modes: ChatAccess::ALL.to_vec(),
         max_targets: 3,
         target_required: true,
+        fork: true,
     }
 }
 
@@ -210,11 +228,46 @@ impl MemoryDaemon {
         let now = UnixMillis::now().0;
         let (min, hour, day) = (60_000, 3_600_000, 86_400_000);
         let mut state = self.state();
+        // `seed_projects` lists the repositories; make sure they exist when it did not run.
+        for (n, name, remote, archived) in [
+            (1, "apex", "https://github.com/OpenThrottle/apex", false),
+            (
+                2,
+                "openthrottle",
+                "https://github.com/OpenThrottle/openthrottle",
+                false,
+            ),
+            (
+                3,
+                "docs-site",
+                "https://github.com/OpenThrottle/docs-site",
+                true,
+            ),
+        ] {
+            let repository_id = demo_repository_id(n);
+            if !state.repositories.iter().any(|r| r.id == repository_id) {
+                state.repositories.push(Repository {
+                    id: repository_id,
+                    name: name.to_owned(),
+                    remote_url: Some(remote.to_owned()),
+                    default_branch: Some("main".to_owned()),
+                    created_at: UnixMillis(now),
+                    updated_at: UnixMillis(now),
+                    archived_at: archived.then_some(UnixMillis(now)),
+                });
+            }
+        }
         let chat = &mut state.chat;
         chat.checkouts = vec![
             checkout(1, 1, CheckoutKind::Primary, "apex", "main"),
             checkout(2, 1, CheckoutKind::Worktree, "apex-chat", "feat/chat"),
             checkout(3, 2, CheckoutKind::Primary, "openthrottle-web", "main"),
+            checkout(4, 1, CheckoutKind::Worktree, "apex-loop", "feat/loop"),
+            // The same display name in two repositories, told apart by the path.
+            checkout(5, 1, CheckoutKind::Worktree, "feature", "feat/palette"),
+            checkout(6, 2, CheckoutKind::Worktree, "feature", "feat/billing"),
+            // docs-site is archived, so this one falls into the picker's "Other" group.
+            checkout(7, 3, CheckoutKind::Primary, "docs-site", "main"),
         ];
         let apex = chat.checkouts[0].id;
         let worktree = chat.checkouts[1].id;
@@ -237,6 +290,9 @@ impl MemoryDaemon {
                 targets,
                 resume_session_id: None,
                 deleted_at: None,
+                archived_at: None,
+                unread: false,
+                forked_from_chat_id: None,
                 created_at: UnixMillis(now - age),
                 updated_at: UnixMillis(now - age),
             };
@@ -520,6 +576,30 @@ impl MemoryDaemon {
                 vec![apex],
             );
         }
+        // Chats that ran have a session (so they can be forked); one finished while nobody
+        // looked (unread); two are archived.
+        let started: HashSet<ChatId> = chat
+            .turns
+            .iter()
+            .filter(|t| t.job_id.is_some())
+            .map(|t| t.chat_id)
+            .collect();
+        for record in &mut chat.chats {
+            if started.contains(&record.id) {
+                record.resume_session_id = Some(format!("demo-session-{}", record.id));
+            }
+        }
+        for (record, (unread, archived)) in chat.chats.iter_mut().zip([
+            (false, false),
+            (true, false),
+            (false, false),
+            (false, false),
+            (false, true),
+            (false, true),
+        ]) {
+            record.unread = unread;
+            record.archived_at = archived.then_some(UnixMillis(now - day));
+        }
         let ids: Vec<ChatId> = chat.chats.iter().map(|c| c.id).collect();
         // Seeds carry their last activity as `updated_at`; keep the sidebar consistent.
         for chat_id in ids {
@@ -548,6 +628,7 @@ impl MemoryDaemon {
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
+        archived: bool,
     ) -> Fallible<Page<ChatListItem>> {
         let after = after
             .map(|cursor| cursor.decode_chat::<ChatId>())
@@ -559,17 +640,17 @@ impl MemoryDaemon {
             .chat
             .chats
             .iter()
-            .filter(|c| c.deleted_at.is_none())
+            .filter(|c| c.deleted_at.is_none() && c.archived_at.is_some() == archived)
             .filter(|c| {
                 after.is_none_or(|(pinned, at, chat_id)| {
-                    sort_key(c) > (Reverse(pinned), Reverse(at.0), Reverse(chat_id))
+                    sort_key(c, archived) > (Reverse(pinned), Reverse(at.0), Reverse(chat_id))
                 })
             })
             .collect();
-        chats.sort_by_key(|c| sort_key(c));
+        chats.sort_by_key(|c| sort_key(c, archived));
         let next = (chats.len() > limit)
             .then(|| chats[limit - 1])
-            .map(|c| Cursor::for_chat(c.pinned, c.updated_at, c.id));
+            .map(|c| Cursor::for_chat(c.pinned && !archived, c.updated_at, c.id));
         chats.truncate(limit);
         let items = chats
             .into_iter()
@@ -749,6 +830,61 @@ impl MemoryDaemon {
         })
     }
 
+    pub(super) fn chat_archive_now(&self, chat_id: ChatId) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            chat.archived_at = Some(UnixMillis::now());
+            Ok(())
+        })
+    }
+
+    pub(super) fn chat_unarchive_now(&self, chat_id: ChatId) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            chat.archived_at = None;
+            Ok(())
+        })
+    }
+
+    pub(super) fn chat_set_unread_now(&self, chat_id: ChatId, unread: bool) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            chat.unread = unread;
+            Ok(())
+        })
+    }
+
+    /// A new chat with the source's settings and a copy of its turns, as `chat.fork` makes one.
+    pub(super) fn chat_fork_now(&self, chat_id: ChatId) -> Fallible<Chat> {
+        let mut state = self.state();
+        let chat_state = &mut state.chat;
+        let source = chat_state
+            .chats
+            .iter()
+            .find(|c| c.id == chat_id && c.deleted_at.is_none())
+            .cloned()
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "chat not found"))?;
+        if !capabilities().fork || source.resume_session_id.is_none() {
+            return Err(ClientFailure::new(
+                FailureKind::Other,
+                "this chat cannot be forked yet",
+            ));
+        }
+        let now = UnixMillis::now();
+        let fork = Chat {
+            id: ChatId::new_v7(),
+            title: format!("Fork of {}", source.title),
+            title_set_by_user: false,
+            pinned: false,
+            archived_at: None,
+            unread: false,
+            forked_from_chat_id: Some(source.id),
+            created_at: now,
+            updated_at: now,
+            ..source
+        };
+        chat_state.chats.push(fork.clone());
+        chat_state.publish_chat(fork.id);
+        Ok(fork)
+    }
+
     pub(super) fn chat_turns_now(
         &self,
         chat_id: ChatId,
@@ -840,6 +976,9 @@ impl MemoryDaemon {
                         targets,
                         resume_session_id: None,
                         deleted_at: None,
+                        archived_at: None,
+                        unread: false,
+                        forked_from_chat_id: None,
                         created_at: now,
                         updated_at: now,
                     });
@@ -862,6 +1001,9 @@ impl MemoryDaemon {
                 record.targets = targets;
             }
             record.updated_at = now;
+            // A send brings an archived chat back and reads it.
+            record.archived_at = None;
+            record.unread = false;
             let record = record.clone();
             let queued = chat_state.running(record.id);
             let seq = chat_state
@@ -1259,6 +1401,7 @@ impl MemoryDaemon {
             }
             if let Some(c) = chat.chats.iter_mut().find(|c| c.id == chat_id) {
                 c.updated_at = UnixMillis::now();
+                c.unread = true;
             }
             chat.publish_chat(chat_id);
         }

@@ -124,7 +124,16 @@ impl ChatRunner {
                 .await;
             return Ok(());
         };
-        let request = match self.request(&chat, &started).await {
+        let fork_from = match self.store.chat_fork_session(chat.id).await {
+            Ok(fork_from) => fork_from,
+            Err(err) => {
+                let message = format!("could not read the chat's fork: {err}");
+                self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                    .await;
+                return Ok(());
+            }
+        };
+        let request = match self.request(&chat, fork_from, &started).await {
             Ok(request) => request,
             Err(message) => {
                 self.settle(&started, TurnStatus::Failed, Some(&message), None)
@@ -221,7 +230,14 @@ impl ChatRunner {
 
     /// The run to start: the first target is the working directory and the rest extra
     /// directories, resolved from checkout ids; the chat's session resumes when it has one.
-    async fn request(&self, chat: &Chat, turn: &ChatTurn) -> Result<RunRequest, String> {
+    /// A chat forked from another (`fork_from` is the source's session) forks it on its first
+    /// turn, into a session of its own; once that session has started, the turns resume it.
+    async fn request(
+        &self,
+        chat: &Chat,
+        fork_from: Option<String>,
+        turn: &ChatTurn,
+    ) -> Result<RunRequest, String> {
         let mut paths = Vec::with_capacity(turn.targets.len());
         for id in &turn.targets {
             let checkout = self
@@ -236,10 +252,14 @@ impl ChatRunner {
         // The first turn opens the CLI's session under the chat's own id. A later turn with no
         // resume id (the first was interrupted before the CLI reported one) starts afresh under a
         // new id: the CLI may already hold a session for the chat id and refuses to reuse it.
-        let session = match (&chat.resume_session_id, turn.seq) {
+        let session = match (&chat.resume_session_id, fork_from) {
             (Some(id), _) => Session::Resume(id.clone()),
-            (None, 1) => Session::New(chat.id.as_uuid()),
-            (None, _) => Session::New(uuid::Uuid::now_v7()),
+            (None, Some(from)) => Session::Fork {
+                from,
+                new: uuid::Uuid::now_v7(),
+            },
+            (None, None) if turn.seq == 1 => Session::New(chat.id.as_uuid()),
+            (None, None) => Session::New(uuid::Uuid::now_v7()),
         };
         Ok(RunRequest {
             prompt: turn.prompt.clone(),

@@ -358,9 +358,13 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(settings::Event::Worktrees(event)));
         }
-        Effect::LoadChats { after, generation } => {
+        Effect::LoadChats {
+            after,
+            generation,
+            archived,
+        } => {
             let more = after.is_some();
-            let event = match client.chat_list(after, None).await {
+            let event = match client.chat_list(after, None, archived).await {
                 Ok(page) => chat_list::Event::Loaded {
                     generation,
                     more,
@@ -399,6 +403,36 @@ pub(crate) async fn perform<C: AppClient>(
             let result = client.chat_restore(chat_id).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Restored { chat }
+            })));
+        }
+        Effect::ArchiveChat { chat_id } => {
+            let result = client.chat_archive(chat_id).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::Archived { chat }
+            })));
+        }
+        Effect::UnarchiveChat { chat_id } => {
+            let result = client.chat_unarchive(chat_id).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::Unarchived { chat }
+            })));
+        }
+        Effect::MarkChatRead { chat_id } => {
+            let result = client.chat_mark_read(chat_id).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::Updated { chat }
+            })));
+        }
+        Effect::MarkChatUnread { chat_id } => {
+            let result = client.chat_mark_unread(chat_id).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::Updated { chat }
+            })));
+        }
+        Effect::ForkChat { chat_id } => {
+            let result = client.chat_fork(chat_id).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::Forked { chat }
             })));
         }
         Effect::ExpireUndo { token, delay } => {
@@ -487,13 +521,15 @@ pub(crate) async fn perform<C: AppClient>(
             let loaded = async {
                 let capabilities = client.chat_capabilities().await?;
                 let checkouts = client.checkout_list(None).await?;
-                Ok::<_, ClientFailure>((capabilities, checkouts))
+                let repositories = client.repository_list(true).await?;
+                Ok::<_, ClientFailure>((capabilities, checkouts, repositories))
             }
             .await;
             let event = match loaded {
-                Ok((capabilities, checkouts)) => composer::Event::SetupLoaded {
+                Ok((capabilities, checkouts, repositories)) => composer::Event::SetupLoaded {
                     capabilities,
                     checkouts,
+                    repositories,
                 },
                 Err(failure) => {
                     out.failed(&failure);

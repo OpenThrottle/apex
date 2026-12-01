@@ -141,7 +141,7 @@ async fn send_validates_against_the_driver_and_the_registry() -> anyhow::Result<
     assert!(is_code(&blank, codes::INVALID));
 
     // None of those left a chat behind.
-    assert!(client.chat_list(None, None).await?.items.is_empty());
+    assert!(client.chat_list(None, None, None).await?.items.is_empty());
     Ok(())
 }
 
@@ -180,7 +180,7 @@ async fn the_first_send_creates_and_titles_the_chat_and_later_sends_queue() -> a
         second.chat.title, first.chat.title,
         "the title is the first prompt's"
     );
-    let listed = client.chat_list(None, None).await?;
+    let listed = client.chat_list(None, None, None).await?;
     assert_eq!(listed.items.len(), 1);
     assert!(listed.items[0].running);
 
@@ -279,7 +279,7 @@ async fn rename_pin_delete_restore_and_the_sidebar_stream() -> anyhow::Result<()
     let otd = start(dir.path()).await?;
     let client = otd.unix().await?;
     let target = checkout(&client, dir.path()).await?;
-    let mut list = client.chat_subscribe_list().await?;
+    let mut list = client.chat_subscribe_list(None).await?;
 
     let a = client
         .chat_create(
@@ -314,7 +314,7 @@ async fn rename_pin_delete_restore_and_the_sidebar_stream() -> anyhow::Result<()
     for expect in [a.id, a.id, b.id] {
         assert_eq!(next_list(&mut list).await?.0, expect);
     }
-    let page = client.chat_list(None, None).await?;
+    let page = client.chat_list(None, None, None).await?;
     assert_eq!(
         page.items
             .iter()
@@ -331,7 +331,7 @@ async fn rename_pin_delete_restore_and_the_sidebar_stream() -> anyhow::Result<()
     );
     client.chat_restore(b.id).await?;
     let ids: Vec<_> = client
-        .chat_list(None, None)
+        .chat_list(None, None, None)
         .await?
         .items
         .iter()
@@ -340,9 +340,9 @@ async fn rename_pin_delete_restore_and_the_sidebar_stream() -> anyhow::Result<()
     assert_eq!(ids, [a.id, b.id]);
 
     // Keyset paging.
-    let first = client.chat_list(None, Some(1)).await?;
+    let first = client.chat_list(None, Some(1), None).await?;
     assert_eq!(first.items.len(), 1);
-    let second = client.chat_list(first.next, Some(1)).await?;
+    let second = client.chat_list(first.next, Some(1), None).await?;
     assert_eq!(second.items[0].chat.id, b.id);
     assert!(second.next.is_none());
     Ok(())
@@ -540,5 +540,463 @@ async fn a_real_claude_chat_resumes_across_turns_and_a_restart() -> anyhow::Resu
         Some(session.as_str()),
         "the session changed"
     );
+    Ok(())
+}
+
+/// The next sidebar item for `id` that satisfies `matches`, skipping everything else.
+async fn list_item_where(
+    sub: &mut Subscription<ot_client::domain::ChatListItem>,
+    id: ot_client::domain::ChatId,
+    matches: impl Fn(&ot_client::domain::ChatListItem) -> bool,
+) -> anyhow::Result<ot_client::domain::ChatListItem> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let item = tokio::time::timeout_at(deadline, sub.next())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("subscription ended"))??;
+        if item.chat.id == id && matches(&item) {
+            return Ok(item);
+        }
+    }
+}
+
+async fn list_ids(
+    client: &Client,
+    archived: bool,
+) -> anyhow::Result<Vec<ot_client::domain::ChatId>> {
+    Ok(client
+        .chat_list(None, None, Some(archived))
+        .await?
+        .items
+        .iter()
+        .map(|i| i.chat.id)
+        .collect())
+}
+
+async fn new_chat(
+    client: &Client,
+    title: &str,
+    target: CheckoutId,
+) -> anyhow::Result<ot_client::domain::Chat> {
+    Ok(client
+        .chat_create(
+            Some(title.to_owned()),
+            None,
+            None,
+            None,
+            None,
+            Some(vec![target]),
+        )
+        .await?)
+}
+
+#[tokio::test]
+async fn archived_chats_have_their_own_list_and_leave_the_default_one() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = start(dir.path()).await?;
+    let client = otd.unix().await?;
+    let target = checkout(&client, dir.path()).await?;
+    let mut list = client.chat_subscribe_list(None).await?;
+    let mut archived_view = client.chat_subscribe_list(Some(true)).await?;
+
+    let a = new_chat(&client, "a", target).await?;
+    let b = new_chat(&client, "b", target).await?;
+    let c = new_chat(&client, "c", target).await?;
+
+    let archived_a = client.chat_archive(a.id).await?;
+    client.chat_archive(b.id).await?;
+    assert!(archived_a.archived_at.is_some());
+    assert_eq!(
+        archived_a.updated_at, a.updated_at,
+        "archiving keeps its place in time"
+    );
+    // The default list drops them; the archived one is by recency, newest first.
+    assert_eq!(list_ids(&client, false).await?, [c.id]);
+    assert_eq!(list_ids(&client, true).await?, [b.id, a.id]);
+    // Both views hear that a chat entered the archive, and the item says so.
+    for sub in [&mut list, &mut archived_view] {
+        let item = list_item_where(sub, a.id, |i| i.chat.archived_at.is_some()).await?;
+        assert!(item.chat.deleted_at.is_none());
+    }
+
+    // Pin is ignored in the archive.
+    client.chat_pin(a.id, true).await?;
+    assert_eq!(list_ids(&client, true).await?, [b.id, a.id]);
+    assert_eq!(list_ids(&client, false).await?, [c.id]);
+
+    // Keyset paging over the archive.
+    let first = client.chat_list(None, Some(1), Some(true)).await?;
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].chat.id, b.id);
+    let second = client.chat_list(first.next, Some(1), Some(true)).await?;
+    assert_eq!(second.items[0].chat.id, a.id);
+    assert!(second.next.is_none());
+
+    // Soft delete and restore work on an archived chat, which stays archived.
+    client.chat_delete(b.id).await?;
+    assert_eq!(list_ids(&client, true).await?, [a.id]);
+    client.chat_restore(b.id).await?;
+    assert_eq!(list_ids(&client, true).await?, [b.id, a.id]);
+    assert_eq!(list_ids(&client, false).await?, [c.id]);
+
+    // Unarchive: back in the default list (pinned first), gone from the archive.
+    let back = client.chat_unarchive(a.id).await?;
+    assert!(back.archived_at.is_none());
+    assert_eq!(back.updated_at, a.updated_at);
+    assert_eq!(list_ids(&client, false).await?, [a.id, c.id]);
+    assert_eq!(list_ids(&client, true).await?, [b.id]);
+    for sub in [&mut list, &mut archived_view] {
+        list_item_where(sub, a.id, |i| i.chat.archived_at.is_none() && i.chat.pinned).await?;
+    }
+    assert!(is_code(
+        &client
+            .chat_archive(ot_client::domain::ChatId::new_v7())
+            .await,
+        codes::NOT_FOUND
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_running_chat_can_be_archived_and_a_new_turn_unarchives_it() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = start(dir.path()).await?;
+    let client = otd.unix().await?;
+    let target = checkout(&client, dir.path()).await?;
+    let mut list = client.chat_subscribe_list(None).await?;
+
+    let sent = client
+        .chat_send(None, "first".to_owned(), None, on(target))
+        .await?;
+    let id = sent.chat.id;
+    wait_for_statuses(&client, id, &[TurnStatus::Running]).await?;
+    let running = client
+        .chat_get(id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("gone"))?;
+    assert!(running.running);
+
+    let archived = client.chat_archive(id).await?;
+    assert!(archived.archived_at.is_some());
+    assert_eq!(archived.updated_at, running.chat.updated_at);
+    let item = list_item_where(&mut list, id, |i| i.chat.archived_at.is_some()).await?;
+    assert!(item.running, "the archived item still says it is running");
+    assert_eq!(list_ids(&client, true).await?, [id]);
+
+    // A follow-up (queued behind the running turn) brings it back, in the same call.
+    let follow = client
+        .chat_send(Some(id), "second".to_owned(), None, on(target))
+        .await?;
+    assert!(follow.queued);
+    assert!(follow.chat.archived_at.is_none());
+    list_item_where(&mut list, id, |i| i.chat.archived_at.is_none()).await?;
+    assert!(list_ids(&client, true).await?.is_empty());
+    assert_eq!(list_ids(&client, false).await?, [id]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unread_is_set_when_a_turn_settles_and_cleared_by_send_and_mark_read() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let otd = start(dir.path()).await?;
+    let client = otd.unix().await?;
+    let target = checkout(&client, dir.path()).await?;
+    let mut list = client.chat_subscribe_list(None).await?;
+
+    let sent = client
+        .chat_send(None, "go".to_owned(), None, on(target))
+        .await?;
+    let id = sent.chat.id;
+    assert!(!sent.chat.unread);
+    wait_for_statuses(&client, id, &[TurnStatus::Running]).await?;
+    assert!(
+        !client
+            .chat_get(id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("gone"))?
+            .chat
+            .unread,
+        "a running turn is not unread"
+    );
+
+    // Any way a turn ends sets it, cancelled included.
+    client.chat_cancel(id).await?;
+    wait_for_statuses(&client, id, &[TurnStatus::Cancelled]).await?;
+    let settled = list_item_where(&mut list, id, |i| i.chat.unread).await?;
+    assert!(!settled.running);
+    let settled = client
+        .chat_get(id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("gone"))?
+        .chat;
+    assert!(settled.unread);
+
+    // markRead and markUnread set the flag by hand and leave `updatedAt` alone.
+    let read = client.chat_mark_read(id).await?;
+    assert!(!read.unread);
+    assert_eq!(read.updated_at, settled.updated_at);
+    list_item_where(&mut list, id, |i| !i.chat.unread).await?;
+    let unread = client.chat_mark_unread(id).await?;
+    assert!(unread.unread);
+    assert_eq!(unread.updated_at, settled.updated_at);
+    list_item_where(&mut list, id, |i| i.chat.unread).await?;
+
+    // Sending is looking: it clears the flag.
+    let again = client
+        .chat_send(Some(id), "again".to_owned(), None, on(target))
+        .await?;
+    assert!(!again.chat.unread);
+    list_item_where(&mut list, id, |i| !i.chat.unread).await?;
+    assert!(is_code(
+        &client
+            .chat_mark_read(ot_client::domain::ChatId::new_v7())
+            .await,
+        codes::NOT_FOUND
+    ));
+    Ok(())
+}
+
+/// The stdout of a recorded session as the CLI would print it.
+fn recorded_stdout(name: &str) -> anyhow::Result<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/replays/claude")
+        .join(format!("{name}.ndjson"));
+    let mut out = String::new();
+    for line in std::fs::read_to_string(path)?.lines() {
+        let frame: serde_json::Value = serde_json::from_str(line)?;
+        if frame["channel"] == "stdout"
+            && let Some(data) = frame["data"].as_str()
+        {
+            out.push_str(data.trim_end());
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+/// Start `otd` with a stand-in `claude` that logs its arguments to `argv.log` and replays a
+/// recorded session: `simple-turn` for a new or resumed turn, `fork.turn-2` for a forked one.
+async fn start_scripted(dir: &std::path::Path) -> anyhow::Result<Daemon> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(dir.join("plain.out"), recorded_stdout("simple-turn")?)?;
+    std::fs::write(dir.join("forked.out"), recorded_stdout("fork.turn-2")?)?;
+    let fake = dir.join("fake-claude");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$*\" in\n  *--fork-session*) cat '{forked}' ;;\n  *) cat '{plain}' ;;\nesac\n",
+            log = dir.join("argv.log").display(),
+            forked = dir.join("forked.out").display(),
+            plain = dir.join("plain.out").display(),
+        ),
+    )?;
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
+    Daemon::start_with_env(dir, FAST, &[], &[("OT_CLAUDE_BIN", fake.as_path())]).await
+}
+
+fn argv_log(dir: &std::path::Path) -> anyhow::Result<Vec<String>> {
+    Ok(std::fs::read_to_string(dir.join("argv.log"))?
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+const PLAIN_SESSION: &str = "00000000-0000-4000-8000-000000000001";
+const FORKED_SESSION: &str = "00000000-0000-4000-8000-00000000000f";
+
+async fn wait_for_resume(
+    client: &Client,
+    chat: ot_client::domain::ChatId,
+    session: &str,
+) -> anyhow::Result<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let item = client.chat_get(chat).await?;
+        if item.is_some_and(|i| i.chat.resume_session_id.as_deref() == Some(session)) {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() > deadline {
+            anyhow::bail!("the chat never resumed {session}");
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_fork_copies_the_thread_and_its_first_turn_forks_the_session() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = start_scripted(dir.path()).await?;
+    let client = otd.unix().await?;
+    let target = checkout(&client, dir.path()).await?;
+    let mut list = client.chat_subscribe_list(None).await?;
+
+    // Nothing to fork before a session exists.
+    let fresh = new_chat(&client, "fresh", target).await?;
+    assert!(is_code(&client.chat_fork(fresh.id).await, codes::INVALID));
+    assert!(is_code(
+        &client.chat_fork(ot_client::domain::ChatId::new_v7()).await,
+        codes::NOT_FOUND
+    ));
+
+    let sent = client
+        .chat_send(None, "Remember the word heron".to_owned(), None, on(target))
+        .await?;
+    let source = sent.chat.id;
+    wait_for_statuses(&client, source, &[TurnStatus::Completed]).await?;
+    wait_for_resume(&client, source, PLAIN_SESSION).await?;
+    // A settled turn leaves the chat unread, whatever its outcome.
+    assert!(
+        client
+            .chat_get(source)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("gone"))?
+            .chat
+            .unread
+    );
+    let source_chat = client
+        .chat_get(source)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("gone"))?
+        .chat;
+    let source_page = client.chat_turns(source, None, None).await?;
+
+    let fork = client.chat_fork(source).await?;
+    assert_ne!(fork.id, source);
+    assert_eq!(fork.title, "Fork of Remember the word heron");
+    assert!(fork.title_set_by_user);
+    assert_eq!(fork.forked_from_chat_id, Some(source));
+    assert_eq!(
+        (
+            &fork.driver,
+            &fork.model,
+            &fork.effort,
+            fork.access,
+            &fork.targets
+        ),
+        (
+            &source_chat.driver,
+            &source_chat.model,
+            &source_chat.effort,
+            source_chat.access,
+            &source_chat.targets
+        )
+    );
+    assert!(fork.resume_session_id.is_none());
+    assert!(fork.archived_at.is_none() && !fork.unread && !fork.pinned);
+    // The list stream announces it as a new chat.
+    list_item_where(&mut list, fork.id, |i| {
+        i.chat.forked_from_chat_id == Some(source)
+    })
+    .await?;
+
+    // The thread reads the same: same turns and events in the same order, under new ids.
+    let copy = client.chat_turns(fork.id, None, None).await?;
+    assert_eq!(copy.turns.len(), source_page.turns.len());
+    for (new, old) in copy.turns.iter().zip(&source_page.turns) {
+        assert_ne!(new.turn.id, old.turn.id);
+        assert_eq!(new.turn.chat_id, fork.id);
+        assert_eq!(
+            (
+                &new.turn.prompt,
+                new.turn.seq,
+                new.turn.status,
+                new.turn.cost_usd
+            ),
+            (
+                &old.turn.prompt,
+                old.turn.seq,
+                old.turn.status,
+                old.turn.cost_usd
+            )
+        );
+        assert!(new.turn.job_id.is_none());
+        let kinds = |t: &ot_client::ChatTurnEvents| {
+            t.events.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(new), kinds(old));
+        assert!(!new.events.is_empty());
+        assert!(new.events.windows(2).all(|w| w[0].id < w[1].id));
+        for event in &new.events {
+            assert_eq!(event.chat_id, fork.id);
+            assert_eq!(event.turn_id, Some(new.turn.id));
+        }
+        // A turn change carries the turn itself: it is rewritten too.
+        let updated = new
+            .events
+            .iter()
+            .find(|e| e.kind == "turnUpdated")
+            .ok_or_else(|| anyhow::anyhow!("no turnUpdated"))?;
+        assert_eq!(
+            updated.payload["turn"]["id"],
+            serde_json::json!(new.turn.id)
+        );
+        assert_eq!(
+            updated.payload["turn"]["chatId"],
+            serde_json::json!(fork.id)
+        );
+    }
+    assert_eq!(text_of(&copy.turns[0]), text_of(&source_page.turns[0]));
+    // The source is untouched.
+    let after = client
+        .chat_get(source)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("gone"))?
+        .chat;
+    assert_eq!(after, source_chat);
+
+    // The fork's first turn forks the source's session; the CLI reports its own.
+    client
+        .chat_send(Some(fork.id), "And now?".to_owned(), None, on(target))
+        .await?;
+    wait_for_statuses(
+        &client,
+        fork.id,
+        &[TurnStatus::Completed, TurnStatus::Completed],
+    )
+    .await?;
+    wait_for_resume(&client, fork.id, FORKED_SESSION).await?;
+    let log = argv_log(dir.path())?;
+    let forked_run = log
+        .last()
+        .ok_or_else(|| anyhow::anyhow!("claude never ran"))?;
+    assert!(
+        forked_run.contains(&format!(
+            "--resume {PLAIN_SESSION} --fork-session --session-id "
+        )),
+        "{forked_run}"
+    );
+    // The source's own next turn still resumes the source.
+    assert_eq!(
+        client
+            .chat_get(source)
+            .await?
+            .and_then(|i| i.chat.resume_session_id)
+            .as_deref(),
+        Some(PLAIN_SESSION)
+    );
+
+    // From then on the fork resumes its own session, with no fork flag.
+    client
+        .chat_send(Some(fork.id), "Once more".to_owned(), None, on(target))
+        .await?;
+    wait_for_statuses(
+        &client,
+        fork.id,
+        &[
+            TurnStatus::Completed,
+            TurnStatus::Completed,
+            TurnStatus::Completed,
+        ],
+    )
+    .await?;
+    let third = argv_log(dir.path())?
+        .pop()
+        .ok_or_else(|| anyhow::anyhow!("claude never ran"))?;
+    assert!(
+        third.contains(&format!("--resume {FORKED_SESSION} ")),
+        "{third}"
+    );
+    assert!(!third.contains("--fork-session"), "{third}");
     Ok(())
 }

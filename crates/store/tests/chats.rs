@@ -65,28 +65,34 @@ async fn paging_is_pinned_first_then_newest_with_a_stable_cursor() -> anyhow::Re
     // Deleted chats are left out.
     store.delete_chat(ids[2]).await?;
 
-    let first = store.page_chats(None, 2).await?;
+    let first = store.page_chats(None, 2, false).await?;
     let first_ids: Vec<_> = first.items.iter().map(|c| c.id).collect();
     assert_eq!(first_ids, vec![ids[0], ids[4]]);
-    let second = store.page_chats(first.next, 2).await?;
+    let second = store.page_chats(first.next, 2, false).await?;
     let second_ids: Vec<_> = second.items.iter().map(|c| c.id).collect();
     assert_eq!(second_ids, vec![ids[3], ids[1]]);
     assert!(second.next.is_none());
 
     // Exactly a page long has no next page.
-    let exact = store.page_chats(None, 4).await?;
+    let exact = store.page_chats(None, 4, false).await?;
     assert_eq!(exact.items.len(), 4);
     assert!(exact.next.is_none());
 
     // A chat that runs a turn between page loads moves to the top of the unpinned chats: the
     // pages after the cursor neither repeat it nor shift, and a fresh first page leads with it.
-    let moved = store.page_chats(first.next, 1).await?;
+    let moved = store.page_chats(first.next, 1, false).await?;
     assert_eq!(moved.items[0].id, ids[3]);
     tick().await;
     let t = store.append_turn(turn(ids[1], "go", true)).await?;
     store.start_chat_turn(t.id).await?;
-    assert!(store.page_chats(moved.next, 5).await?.items.is_empty());
-    let fresh = store.page_chats(None, 2).await?;
+    assert!(
+        store
+            .page_chats(moved.next, 5, false)
+            .await?
+            .items
+            .is_empty()
+    );
+    let fresh = store.page_chats(None, 2, false).await?;
     assert_eq!(
         fresh.items.iter().map(|c| c.id).collect::<Vec<_>>(),
         vec![ids[0], ids[1]]
@@ -101,12 +107,12 @@ async fn soft_delete_and_restore_round_trip() -> anyhow::Result<()> {
 
     let deleted = store.delete_chat(chat.id).await?;
     assert!(deleted.deleted_at.is_some());
-    assert!(store.page_chats(None, 10).await?.items.is_empty());
+    assert!(store.page_chats(None, 10, false).await?.items.is_empty());
     assert!(store.get_chat(chat.id).await?.is_some());
 
     let restored = store.restore_chat(chat.id).await?;
     assert_eq!(restored, chat);
-    assert_eq!(store.page_chats(None, 10).await?.items, vec![chat]);
+    assert_eq!(store.page_chats(None, 10, false).await?.items, vec![chat]);
 
     assert!(matches!(
         store.delete_chat(ChatId::new_v7()).await,

@@ -384,14 +384,18 @@ impl<K: Connector> Shared<K> {
                     old.abort();
                 }
             }
-            Effect::SubscribeChatList { generation, delay } => {
+            Effect::SubscribeChatList {
+                generation,
+                delay,
+                archived,
+            } => {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();
                 let handle = tokio::spawn(async move {
                     if !delay.is_zero() {
                         tokio::time::sleep(delay).await;
                     }
-                    match client.subscribe_chat_list().await {
+                    match client.subscribe_chat_list(archived).await {
                         Err(failure) => {
                             if failure.is_unreachable() {
                                 out.send(Event::Connection(ConnectionEvent::Lost {

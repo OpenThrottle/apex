@@ -1289,13 +1289,14 @@ impl OtApiServer for Service {
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
+        archived: Option<bool>,
     ) -> RpcResult<Page<ChatListItem>> {
         let after = after
             .map(|cursor| cursor.decode_chat::<ChatId>())
             .transpose()?;
         let rows = self
             .store
-            .page_chats(after, chat_page_limit(limit))
+            .page_chats(after, chat_page_limit(limit), archived.unwrap_or(false))
             .await
             .map_err(store_error)?;
         let ids: Vec<ChatId> = rows.items.iter().map(|chat| chat.id).collect();
@@ -1380,6 +1381,40 @@ impl OtApiServer for Service {
 
     async fn chat_restore(&self, id: ChatId) -> RpcResult<Chat> {
         self.store.restore_chat(id).await.map_err(store_error)
+    }
+
+    async fn chat_archive(&self, id: ChatId) -> RpcResult<Chat> {
+        self.store.archive_chat(id).await.map_err(store_error)
+    }
+
+    async fn chat_unarchive(&self, id: ChatId) -> RpcResult<Chat> {
+        self.store.unarchive_chat(id).await.map_err(store_error)
+    }
+
+    async fn chat_mark_read(&self, id: ChatId) -> RpcResult<Chat> {
+        self.store
+            .set_chat_unread(id, false)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_mark_unread(&self, id: ChatId) -> RpcResult<Chat> {
+        self.store
+            .set_chat_unread(id, true)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_fork(&self, chat_id: ChatId) -> RpcResult<Chat> {
+        let source = self.require_chat(chat_id).await?;
+        let caps = self.driver_caps(&source.driver)?;
+        if !caps.fork {
+            return invalid(&format!("{} cannot fork a chat", caps.name));
+        }
+        if source.resume_session_id.is_none() {
+            return invalid("the chat has no session to fork yet; send a prompt first");
+        }
+        self.store.fork_chat(chat_id).await.map_err(store_error)
     }
 
     async fn chat_turns(
@@ -1502,7 +1537,8 @@ impl OtApiServer for Service {
                 .await
                 .map_err(store_error)?
         } else {
-            chat
+            // The send also unarchived the chat and marked it read: return it as it stands now.
+            self.require_chat(chat.id).await?
         };
         Ok(ChatSent {
             queued: turn.job_id.is_none(),
@@ -1671,7 +1707,12 @@ impl OtApiServer for Service {
         }
     }
 
-    async fn chat_subscribe_list(&self, pending: PendingSubscriptionSink) -> SubscriptionResult {
+    async fn chat_subscribe_list(
+        &self,
+        pending: PendingSubscriptionSink,
+        // Every change reaches both views: see the method's documentation.
+        _archived: Option<bool>,
+    ) -> SubscriptionResult {
         let mut rx = self.store.subscribe_chat_list();
         let sink = pending.accept().await?;
         loop {

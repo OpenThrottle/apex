@@ -1732,9 +1732,10 @@ impl AppClient for MemoryDaemon {
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
+        archived: bool,
     ) -> Fallible<Page<ChatListItem>> {
         self.reach()?;
-        self.chat_page(after, limit)
+        self.chat_page(after, limit, archived)
     }
 
     async fn chat_get(&self, id: ChatId) -> Fallible<Option<ChatListItem>> {
@@ -1760,6 +1761,31 @@ impl AppClient for MemoryDaemon {
     async fn chat_restore(&self, id: ChatId) -> Fallible<Chat> {
         self.reach()?;
         self.chat_restore_now(id)
+    }
+
+    async fn chat_archive(&self, id: ChatId) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_archive_now(id)
+    }
+
+    async fn chat_unarchive(&self, id: ChatId) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_unarchive_now(id)
+    }
+
+    async fn chat_mark_read(&self, id: ChatId) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_set_unread_now(id, false)
+    }
+
+    async fn chat_mark_unread(&self, id: ChatId) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_set_unread_now(id, true)
+    }
+
+    async fn chat_fork(&self, chat_id: ChatId) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_fork_now(chat_id)
     }
 
     async fn chat_turns(
@@ -1813,7 +1839,7 @@ impl AppClient for MemoryDaemon {
         self.subscribe_chat_now(chat_id, since)
     }
 
-    async fn subscribe_chat_list(&self) -> Fallible<ChatListStream> {
+    async fn subscribe_chat_list(&self, _archived: bool) -> Fallible<ChatListStream> {
         self.reach()?;
         Ok(self.subscribe_chat_list_now())
     }

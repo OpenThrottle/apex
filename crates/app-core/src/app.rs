@@ -219,8 +219,23 @@ pub enum Intent {
     DeleteChat {
         chat_id: String,
     },
+    /// The toast's Undo: bring back what the last delete, archive or unarchive did.
     UndoDeleteChat,
     LoadMoreChats,
+    /// Switch the list between the chats and the archived chats (the view's `archived` says which).
+    ToggleArchivedChats,
+    /// Run a row's menu entry (`ChatRowView::actions`).
+    ChatRowAction {
+        chat_id: String,
+        action: chat_list::RowAction,
+    },
+    /// A letter typed while the list has focus and no text field is editing: acts on the selected
+    /// row. Case-insensitive; only the first character counts.
+    ChatShortcut {
+        key: String,
+    },
+    /// A row's title field opened or closed without saving (`RenameChat` saves).
+    CancelRenameChat,
     /// Stop the running turn of the conversation on screen.
     StopChat,
     LoadEarlierTurns,
@@ -257,6 +272,14 @@ pub enum Intent {
     /// Make a selected target the working directory (first).
     SetChatPrimaryTarget {
         checkout_id: String,
+    },
+    /// The target picker's search text.
+    SetChatTargetFilter {
+        text: String,
+    },
+    /// Open or close a repository's group in the target picker; `None` is the "Other" group.
+    ToggleChatTargetGroup {
+        repository_id: Option<String>,
     },
     /// Keep elevated access in the next app session.
     SetChatRemember {
@@ -724,9 +747,26 @@ impl App {
                 effects
             }
             Event::Settings(event) => self.settings.update(event),
-            Event::ChatList(event) => self.chat_list.update(event),
+            Event::ChatList(event) => {
+                let forked = match &event {
+                    chat_list::Event::Forked { chat } => Some(chat.id),
+                    _ => None,
+                };
+                let mut effects = self.chat_list.update(event);
+                if let Some(chat_id) = forked {
+                    // Show the fork: pushed over the list on a narrow layout.
+                    let push = self.width == WidthClass::Narrow;
+                    effects.extend(self.open_chat(Some(chat_id.to_string()), push));
+                }
+                effects
+            }
             Event::Conversation(event) => self.conversation_event(event),
-            Event::Composer(event) => self.composer.update(event),
+            Event::Composer(event) => {
+                let effects = self.composer.update(event);
+                self.chat_list
+                    .set_capabilities(self.composer.capabilities());
+                effects
+            }
             Event::Commander(event) => self.commander_event(event),
             Event::ChatSendFinished { token, result } => self.chat_send_finished(token, result),
             Event::Catalog(event) => {
@@ -834,8 +874,21 @@ impl App {
             }
         };
         self.resolve_reload_plans(&mut effects);
+        effects.extend(self.chat_list.set_open_chat(self.open_chat_id()));
         effects.dedup();
         effects
+    }
+
+    /// The conversation being looked at: always on its own screen, and beside the list only on a
+    /// wide layout. Looking at an unread chat reads it.
+    fn open_chat_id(&self) -> Option<ChatId> {
+        let chat_id = self.selected_chat()?;
+        let showing = match self.stack.last() {
+            Some(Route::Chat) => true,
+            Some(Route::Chats) => self.width == WidthClass::Wide,
+            _ => false,
+        };
+        showing.then_some(chat_id)
     }
 
     /// Turn a screen's [`Effect::ReloadPlans`] into the list's own first-page load, in its place:
@@ -1592,6 +1645,21 @@ impl App {
                 Err(_) => Vec::new(),
             },
             Intent::UndoDeleteChat => self.chat_list.update(chat_list::Event::UndoTapped),
+            Intent::ToggleArchivedChats => self.chat_list.update(chat_list::Event::ArchivedToggled),
+            Intent::ChatRowAction { chat_id, action } => match chat_id.parse() {
+                Ok(chat_id) => self
+                    .chat_list
+                    .update(chat_list::Event::ActionTapped { chat_id, action }),
+                Err(_) => Vec::new(),
+            },
+            Intent::ChatShortcut { key } => match key.chars().next() {
+                Some(key) => self.chat_list.update(chat_list::Event::ShortcutPressed {
+                    key,
+                    selected: self.selected_chat(),
+                }),
+                None => Vec::new(),
+            },
+            Intent::CancelRenameChat => self.chat_list.update(chat_list::Event::RenameCancelled),
             Intent::LoadMoreChats => self.chat_list.update(chat_list::Event::LoadMore),
             Intent::SetUtcOffset { seconds } => self
                 .chat_list
@@ -1640,6 +1708,20 @@ impl App {
             Intent::SetChatPrimaryTarget { checkout_id } => {
                 match checkout_id.parse::<CheckoutId>() {
                     Ok(id) => self.composer.update(composer::Event::TargetMadeFirst(id)),
+                    Err(_) => Vec::new(),
+                }
+            }
+            Intent::SetChatTargetFilter { text } => self
+                .composer
+                .update(composer::Event::TargetFilterChanged(text)),
+            Intent::ToggleChatTargetGroup { repository_id } => {
+                match repository_id
+                    .map(|id| id.parse::<RepositoryId>())
+                    .transpose()
+                {
+                    Ok(key) => self
+                        .composer
+                        .update(composer::Event::TargetGroupToggled(key)),
                     Err(_) => Vec::new(),
                 }
             }
@@ -2982,8 +3064,10 @@ mod tests {
                 access_modes: ot_client::domain::ChatAccess::ALL.to_vec(),
                 max_targets: 3,
                 target_required: true,
+                fork: false,
             }],
             checkouts,
+            repositories: Vec::new(),
         }));
         intent(
             &mut app,

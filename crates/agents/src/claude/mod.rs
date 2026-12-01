@@ -46,6 +46,13 @@ impl ClaudeDriver {
         match &request.session {
             Session::New(id) => args.extend(["--session-id".to_owned(), id.to_string()]),
             Session::Resume(id) => args.extend(["--resume".to_owned(), id.clone()]),
+            Session::Fork { from, new } => args.extend([
+                "--resume".to_owned(),
+                from.clone(),
+                "--fork-session".to_owned(),
+                "--session-id".to_owned(),
+                new.to_string(),
+            ]),
         }
         if let Some(model) = &request.model {
             args.extend(["--model".to_owned(), model.clone()]);
@@ -110,6 +117,7 @@ impl AgentDriver for ClaudeDriver {
             access_modes: ChatAccess::ALL.to_vec(),
             max_targets: MAX_TARGETS,
             target_required: true,
+            fork: true,
         }
     }
 
@@ -391,6 +399,34 @@ mod tests {
     }
 
     #[test]
+    fn a_fork_resumes_the_source_into_a_new_session_id() {
+        let new = Uuid::from_u128(7);
+        let request = RunRequest {
+            session: Session::Fork {
+                from: "src".to_owned(),
+                new,
+            },
+            ..RunRequest::new("hi", Uuid::nil())
+        };
+        let args = args(&request);
+        assert_eq!(pairs(&args, "--resume"), ["src"]);
+        assert_eq!(pairs(&args, "--session-id"), [new.to_string()]);
+        assert!(args.contains(&"--fork-session".to_owned()));
+        // The three flags stay together, ahead of the prompt.
+        let resume = args.iter().position(|a| a == "--resume").expect("resume");
+        assert_eq!(
+            args[resume..resume + 5],
+            [
+                "--resume",
+                "src",
+                "--fork-session",
+                "--session-id",
+                &new.to_string()
+            ]
+        );
+    }
+
+    #[test]
     fn every_access_mode_has_its_permission_flag() {
         let flag = |access: ChatAccess| {
             pairs(
@@ -454,6 +490,7 @@ mod tests {
         assert_eq!(caps.access_modes, ChatAccess::ALL);
         assert_eq!(caps.max_targets, 4);
         assert!(caps.target_required);
+        assert!(caps.fork);
     }
 
     #[test]

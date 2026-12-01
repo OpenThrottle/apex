@@ -52,6 +52,9 @@ struct ChatRow {
     targets: String,
     resume_session_id: Option<String>,
     deleted_at: Option<i64>,
+    archived_at: Option<i64>,
+    unread: bool,
+    forked_from_chat_id: Option<String>,
     created_at: i64,
     updated_at: i64,
 }
@@ -80,6 +83,13 @@ impl TryFrom<ChatRow> for Chat {
             targets: parse_targets(&row.targets)?,
             resume_session_id: row.resume_session_id,
             deleted_at: row.deleted_at.map(UnixMillis),
+            archived_at: row.archived_at.map(UnixMillis),
+            unread: row.unread,
+            forked_from_chat_id: row
+                .forked_from_chat_id
+                .map(|id| id.parse())
+                .transpose()
+                .map_err(StoreError::corrupt)?,
             created_at: UnixMillis(row.created_at),
             updated_at: UnixMillis(row.updated_at),
         })
@@ -216,6 +226,7 @@ async fn get_chat_in(conn: &mut SqliteConnection, id: &str) -> Result<Option<Cha
         r#"SELECT id AS "id!", title AS "title!", title_set_by_user AS "title_set_by_user!: bool",
                   pinned AS "pinned!: bool", driver AS "driver!", model, effort,
                   access AS "access!", targets AS "targets!", resume_session_id, deleted_at,
+                  archived_at, unread AS "unread!: bool", forked_from_chat_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
@@ -393,13 +404,16 @@ impl Store {
     }
 
     /// One page of the sidebar: pinned first, then `updated_at` newest first, then id, leaving out
-    /// soft-deleted chats. Keyset paging from `after` (the previous page's `next`), at most
-    /// `limit` long. A chat that moves between page loads can repeat or be skipped only if it was
-    /// pinned or ran a turn meanwhile, which is the order the user sees changing.
+    /// soft-deleted and archived chats. With `archived`, the page of archived chats instead,
+    /// `updated_at` newest first then id, pin ignored (their keys carry `pinned = false`). Keyset
+    /// paging from `after` (the previous page's `next`), at most `limit` long. A chat that moves
+    /// between page loads can repeat or be skipped only if it was pinned or ran a turn meanwhile,
+    /// which is the order the user sees changing.
     pub async fn page_chats(
         &self,
         after: Option<ChatPageKey>,
         limit: u32,
+        archived: bool,
     ) -> Result<ChatPageRows, StoreError> {
         // No key starts before every row: pinned is 0 or 1 and no id sorts above "~".
         let (after_pinned, after_at, after_id) = after
@@ -409,32 +423,57 @@ impl Store {
         // One row more than asked for says whether there is a next page.
         let fetch = i64::from(limit) + 1;
         let limit = usize::try_from(limit).map_err(StoreError::corrupt)?;
-        let mut items = sqlx::query_as!(
-            ChatRow,
-            r#"SELECT id AS "id!", title AS "title!",
-                      title_set_by_user AS "title_set_by_user!: bool",
-                      pinned AS "pinned!: bool", driver AS "driver!", model, effort,
-                      access AS "access!", targets AS "targets!", resume_session_id, deleted_at,
-                      created_at AS "created_at!", updated_at AS "updated_at!"
-               FROM chats
-               WHERE deleted_at IS NULL AND (pinned, updated_at, id) < (?1, ?2, ?3)
-               ORDER BY pinned DESC, updated_at DESC, id DESC
-               LIMIT ?4"#,
-            after_pinned,
-            after_at,
-            after_id,
-            fetch,
-        )
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(Chat::try_from)
-        .collect::<Result<Vec<_>, _>>()?;
+        let rows = if archived {
+            sqlx::query_as!(
+                ChatRow,
+                r#"SELECT id AS "id!", title AS "title!",
+                          title_set_by_user AS "title_set_by_user!: bool",
+                          pinned AS "pinned!: bool", driver AS "driver!", model, effort,
+                          access AS "access!", targets AS "targets!", resume_session_id, deleted_at,
+                          archived_at, unread AS "unread!: bool", forked_from_chat_id,
+                          created_at AS "created_at!", updated_at AS "updated_at!"
+                   FROM chats
+                   WHERE deleted_at IS NULL AND archived_at IS NOT NULL
+                     AND (updated_at, id) < (?1, ?2)
+                   ORDER BY updated_at DESC, id DESC
+                   LIMIT ?3"#,
+                after_at,
+                after_id,
+                fetch,
+            )
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query_as!(
+                ChatRow,
+                r#"SELECT id AS "id!", title AS "title!",
+                          title_set_by_user AS "title_set_by_user!: bool",
+                          pinned AS "pinned!: bool", driver AS "driver!", model, effort,
+                          access AS "access!", targets AS "targets!", resume_session_id, deleted_at,
+                          archived_at, unread AS "unread!: bool", forked_from_chat_id,
+                          created_at AS "created_at!", updated_at AS "updated_at!"
+                   FROM chats
+                   WHERE deleted_at IS NULL AND archived_at IS NULL
+                     AND (pinned, updated_at, id) < (?1, ?2, ?3)
+                   ORDER BY pinned DESC, updated_at DESC, id DESC
+                   LIMIT ?4"#,
+                after_pinned,
+                after_at,
+                after_id,
+                fetch,
+            )
+            .fetch_all(&self.pool)
+            .await?
+        };
+        let mut items = rows
+            .into_iter()
+            .map(Chat::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
         let next = if items.len() > limit {
             items.truncate(limit);
             items
                 .last()
-                .map(|chat| (chat.pinned, chat.updated_at, chat.id))
+                .map(|chat| (chat.pinned && !archived, chat.updated_at, chat.id))
         } else {
             None
         };
@@ -526,7 +565,206 @@ impl Store {
         Ok(chat)
     }
 
-    /// Record the driver's session id the next turn resumes. Leaves `updated_at` alone.
+    /// Archive a chat (a no-op when it already is). Leaves `updated_at` alone. A running chat may
+    /// be archived.
+    pub async fn archive_chat(&self, id: ChatId) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let now = UnixMillis::now().0;
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!(
+            "UPDATE chats SET archived_at = COALESCE(archived_at, ?2) WHERE id = ?1",
+            id,
+            now,
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Bring an archived chat back to the default list. Leaves `updated_at` alone.
+    pub async fn unarchive_chat(&self, id: ChatId) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!("UPDATE chats SET archived_at = NULL WHERE id = ?1", id)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Set or clear the chat's unread flag. Leaves `updated_at` alone.
+    pub async fn set_chat_unread(&self, id: ChatId, unread: bool) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!("UPDATE chats SET unread = ?2 WHERE id = ?1", id, unread)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// The driver session a forked chat's first turn forks from, until that turn's session has
+    /// started. `None` for any other chat.
+    pub async fn chat_fork_session(&self, id: ChatId) -> Result<Option<String>, StoreError> {
+        let id = id.to_string();
+        Ok(
+            sqlx::query_scalar!("SELECT fork_session_id FROM chats WHERE id = ?1", id)
+                .fetch_optional(&self.pool)
+                .await?
+                .flatten(),
+        )
+    }
+
+    /// Fork a chat: a new chat with the source's driver, model, effort, access and targets, titled
+    /// `Fork of <title>`, that copies the source's settled turns and their stored events (new
+    /// ids, same order) and holds the source's driver session as `fork_session_id` for its first
+    /// turn to fork. Refused (`Invalid`) when the source has no `resume_session_id`. Turns that
+    /// are `QUEUED` or `RUNNING` are not copied.
+    pub async fn fork_chat(&self, source: ChatId) -> Result<Chat, StoreError> {
+        let source_id = source.to_string();
+        let mut tx = self.begin().await?;
+        let src = get_chat_in(&mut tx, &source_id)
+            .await?
+            .ok_or(StoreError::NotFound("chat"))?;
+        let Some(session) = src.resume_session_id.clone() else {
+            return Err(StoreError::Invalid(
+                "the chat has no session to fork yet".to_owned(),
+            ));
+        };
+        let new_id = ChatId::new_v7();
+        let new_key = new_id.to_string();
+        let title = format!("Fork of {}", src.title);
+        let access = src.access.as_str();
+        let targets = targets_json(&src.targets)?;
+        let now = UnixMillis::now().0;
+        sqlx::query!(
+            "INSERT INTO chats (id, title, title_set_by_user, driver, model, effort, access,
+                                targets, forked_from_chat_id, fork_session_id, created_at,
+                                updated_at)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            new_key,
+            title,
+            src.driver,
+            src.model,
+            src.effort,
+            access,
+            targets,
+            source_id,
+            session,
+            now,
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        // Settled turns, copied under new ids with no job (the source's jobs stay its own).
+        let mut turn_ids: Vec<(String, String)> = Vec::new();
+        let old_turns = sqlx::query_as!(
+            TurnRow,
+            r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!",
+                      model, effort, access AS "access!", targets AS "targets!",
+                      status AS "status!", job_id, outcome, cost_usd,
+                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at
+               FROM chat_turns
+               WHERE chat_id = ?1 AND status NOT IN ('QUEUED', 'RUNNING')
+               ORDER BY seq"#,
+            source_id,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for turn in old_turns {
+            let new_turn = ChatTurnId::new_v7().to_string();
+            sqlx::query!(
+                "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,
+                                         status, outcome, cost_usd, created_at, started_at,
+                                         finished_at, cancel_requested_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                new_turn,
+                new_key,
+                turn.seq,
+                turn.prompt,
+                turn.model,
+                turn.effort,
+                turn.access,
+                turn.targets,
+                turn.status,
+                turn.outcome,
+                turn.cost_usd,
+                turn.created_at,
+                turn.started_at,
+                turn.finished_at,
+                turn.cancel_requested_at,
+            )
+            .execute(&mut *tx)
+            .await?;
+            turn_ids.push((turn.id, new_turn));
+        }
+        // Their events, in the source's order, so the copies' ids sort the same way.
+        let old_events = sqlx::query_as!(
+            EventRow,
+            r#"SELECT id AS "id!", chat_id AS "chat_id!", turn_id, kind AS "kind!",
+                      payload AS "payload!", at AS "at!"
+               FROM chat_events
+               WHERE chat_id = ?1 AND turn_id IS NOT NULL
+               ORDER BY id"#,
+            source_id,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for event in old_events {
+            let Some(old_turn) = event.turn_id.as_deref() else {
+                continue;
+            };
+            let Some((_, new_turn)) = turn_ids.iter().find(|(old, _)| old == old_turn) else {
+                continue;
+            };
+            let mut payload: serde_json::Value =
+                serde_json::from_str(&event.payload).map_err(StoreError::corrupt)?;
+            if let Some(turn) = payload
+                .get_mut("turn")
+                .and_then(|turn| turn.as_object_mut())
+            {
+                turn.insert("id".to_owned(), new_turn.clone().into());
+                turn.insert("chatId".to_owned(), new_key.clone().into());
+                if turn.contains_key("jobId") {
+                    turn.insert("jobId".to_owned(), serde_json::Value::Null);
+                }
+            }
+            if let Some(slot) = payload.get_mut("turnId") {
+                *slot = new_turn.clone().into();
+            }
+            let payload = payload.to_string();
+            sqlx::query!(
+                "INSERT INTO chat_events (chat_id, turn_id, kind, payload, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                new_key,
+                new_turn,
+                event.kind,
+                payload,
+                event.at,
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        let chat = get_chat_in(&mut tx, &new_key)
+            .await?
+            .ok_or(StoreError::NotFound("chat"))?;
+        tx.commit().await?;
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Record the driver's session id the next turn resumes, and end a fork's wait: the session
+    /// it forked from is no longer needed. Leaves `updated_at` alone.
     pub async fn set_chat_resume_session(
         &self,
         id: ChatId,
@@ -534,7 +772,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         let id = id.to_string();
         let changed = sqlx::query!(
-            "UPDATE chats SET resume_session_id = ?2 WHERE id = ?1",
+            "UPDATE chats SET resume_session_id = ?2, fork_session_id = NULL WHERE id = ?1",
             id,
             session_id,
         )
@@ -570,6 +808,13 @@ impl Store {
         let mut tx = self.begin().await?;
         let busy = chat_running_in(&mut tx, &chat_id).await?;
         let turn = append_turn_in(&mut tx, &new, !busy).await?;
+        // A new user turn brings an archived chat back and counts as looking at it.
+        sqlx::query!(
+            "UPDATE chats SET archived_at = NULL, unread = 0 WHERE id = ?1",
+            chat_id,
+        )
+        .execute(&mut *tx)
+        .await?;
         let event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
         tx.commit().await?;
         self.chat_hub.publish_event(event);
@@ -745,6 +990,11 @@ impl Store {
             )));
         }
         let turn = settle_turn_in(&mut tx, &turn, status, outcome, cost_usd).await?;
+        // Whatever the way it ended, there is something new to look at.
+        let chat_key = turn.chat_id.to_string();
+        sqlx::query!("UPDATE chats SET unread = 1 WHERE id = ?1", chat_key)
+            .execute(&mut *tx)
+            .await?;
         let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
         self.chat_hub.clear_turn(turn.chat_id, turn.id);

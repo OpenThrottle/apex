@@ -14,6 +14,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 const SESSION: &str = "00000000-0000-4000-8000-000000000001";
+/// The forked session of `fork.turn-2`, as the sanitizer numbered it.
+const FORKED_SESSION: &str = "00000000-0000-4000-8000-00000000000f";
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/replays/claude")
@@ -179,6 +181,13 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 session: Session::Resume(SESSION.to_owned()),
                 ..request(&prompt)
             },
+            "fork.turn-2" => RunRequest {
+                session: Session::Fork {
+                    from: SESSION.to_owned(),
+                    new: Uuid::parse_str(FORKED_SESSION)?,
+                },
+                ..request(&prompt)
+            },
             "system-prompt" => RunRequest {
                 append_system_prompt: Some("You are terse. Always answer in uppercase.".to_owned()),
                 ..request(&prompt)
@@ -291,6 +300,13 @@ fn scenarios_decode_to_the_right_events() -> anyhow::Result<()> {
 
     let resumed = decode(&recording("resume.turn-2")?);
     assert_eq!(finished(&resumed).and_then(|f| f.1), Some("heron"));
+
+    // A fork starts a session of its own, and still remembers the source's conversation.
+    let forked = decode(&recording("fork.turn-2")?);
+    assert!(
+        matches!(&forked[0], AgentEvent::SessionStarted { session_id, .. } if session_id == FORKED_SESSION)
+    );
+    assert_eq!(finished(&forked).and_then(|f| f.1), Some("heron"));
 
     let interrupted = decode(&recording("interrupt")?);
     assert_eq!(

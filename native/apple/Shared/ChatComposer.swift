@@ -138,14 +138,9 @@ struct ChatComposer: View {
     }
 
     private var targetsButton: some View {
-        let selected = composer.targets.filter(\.selected)
-            .sorted { ($0.position ?? .max) < ($1.position ?? .max) }
-        let title = switch selected.count {
-        case 0: "Choose target"
-        case 1: selected[0].label
-        default: "\(selected[0].label) +\(selected.count - 1)"
-        }
-        let missing = selected.isEmpty && composer.targetRequired
+        let title = composer.targetSummary
+        let missing = composer.targetRequired
+            && !composer.targetGroups.contains { $0.selectedCount > 0 }
         return Button { showTargets.toggle() } label: {
             OTHStack(spacing: .sm) {
                 Image(systemName: "folder")
@@ -159,7 +154,7 @@ struct ChatComposer: View {
         .disabled(!composer.canEdit)
         .help("Where the agent works")
         .popover(isPresented: $showTargets, arrowEdge: .top) {
-            TargetsPopover(composer: composer, send: send)
+            TargetsPopover(composer: composer, send: send, close: { showTargets = false })
         }
     }
 }
@@ -187,9 +182,32 @@ private struct ChoiceMenu: View {
     }
 }
 
+/// The target picker: a search box over collapsible repository groups of checkouts. Up/down move a
+/// highlight over the visible rows, space toggles it (while the search box is empty), typing goes to
+/// the search box and Esc closes the popover.
 private struct TargetsPopover: View {
     let composer: ComposerView
     let send: (Intent) -> Void
+    let close: () -> Void
+
+    @State private var filter: String
+    @State private var highlighted: String?
+    @FocusState private var searchFocused: Bool
+
+    init(composer: ComposerView, send: @escaping (Intent) -> Void, close: @escaping () -> Void) {
+        self.composer = composer
+        self.send = send
+        self.close = close
+        _filter = State(initialValue: composer.targetFilter)
+    }
+
+    private var visibleRows: [TargetChoiceView] {
+        composer.targetGroups.filter(\.expanded).flatMap(\.choices)
+    }
+
+    private var selectedCount: Int {
+        composer.targetGroups.reduce(0) { $0 + Int($1.selectedCount) }
+    }
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
@@ -197,46 +215,146 @@ private struct TargetsPopover: View {
             Text("Up to \(composer.maxTargets). The first is where the agent starts.")
                 .otFont(.caption)
                 .foregroundStyle(Tokens.Colors.textMuted)
-            ForEach(composer.targets, id: \.id) { target in
-                OTHStack(alignment: .top, spacing: .sm) {
-                    Toggle(isOn: Binding(
-                        get: { target.selected },
-                        set: { _ in send(.toggleChatTarget(checkoutId: target.id)) }
-                    )) {
-                        OTVStack(alignment: .leading, spacing: .xxs) {
-                            OTHStack(spacing: .sm) {
-                                Text(target.label).otFont(.body)
-                                if target.isPrimaryCheckout {
-                                    SoftPill(text: "Main checkout", tone: .neutral)
-                                }
-                            }
-                            Text(target.detail)
-                                .otFont(.caption)
-                                .foregroundStyle(Tokens.Colors.textMuted)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            if !target.canToggle, let reason = target.disabledReason {
-                                Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.toneWarning)
+            searchField
+            ScrollViewReader { proxy in
+                ScrollView {
+                    OTLazyVStack(alignment: .leading, spacing: .xs) {
+                        ForEach(composer.targetGroups, id: \.repositoryId) { group in
+                            groupHeader(group)
+                            if group.expanded {
+                                ForEach(group.choices, id: \.id) { row($0) }
                             }
                         }
-                    }
-                    .disabled(!target.canToggle)
-                    OTSpacer(minLength: .sm)
-                    if target.selected, let position = target.position {
-                        if position == 1 {
-                            if composer.targets.filter(\.selected).count > 1 {
-                                SoftPill(text: "Primary", tone: .active)
-                            }
-                        } else {
-                            Button("Make primary") { send(.setChatPrimaryTarget(checkoutId: target.id)) }
-                                .buttonStyle(.borderless)
+                        if composer.targetGroups.isEmpty {
+                            Text("No matching folders")
                                 .otFont(.caption)
+                                .foregroundStyle(Tokens.Colors.textMuted)
+                                .otPadding(.sm)
                         }
                     }
                 }
+                .onChange(of: highlighted) { _, id in
+                    if let id { proxy.scrollTo(id) }
+                }
             }
+            .frame(maxHeight: 360)
         }
         .otPadding(.md)
-        .frame(minWidth: 300, maxWidth: 380)
+        .frame(width: 400)
+        .onAppear { searchFocused = true }
+        .onChange(of: composer.targetFilter) { _, new in
+            if new != filter { filter = new }
+        }
+        .onKeyPress(.downArrow) { move(1); return .handled }
+        .onKeyPress(.upArrow) { move(-1); return .handled }
+        .onKeyPress(.space) {
+            guard filter.isEmpty, let row = visibleRows.first(where: { $0.id == highlighted }) else {
+                return .ignored
+            }
+            if row.canToggle || row.selected { send(.toggleChatTarget(checkoutId: row.id)) }
+            return .handled
+        }
+        .onKeyPress(.escape) { close(); return .handled }
+    }
+
+    private var searchField: some View {
+        OTHStack(spacing: .sm) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Tokens.Colors.textMuted)
+            TextField("Search folders", text: $filter)
+                .textFieldStyle(.plain)
+                .otFont(.body)
+                .focused($searchFocused)
+                .onChange(of: filter) { _, new in send(.setChatTargetFilter(text: new)) }
+            if !filter.isEmpty {
+                Button { filter = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+            }
+        }
+        .otPadding(.sm)
+        .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.border))
+    }
+
+    private func move(_ delta: Int) {
+        let rows = visibleRows
+        guard !rows.isEmpty else { return }
+        guard let at = rows.firstIndex(where: { $0.id == highlighted }) else {
+            highlighted = (delta > 0 ? rows.first : rows.last)?.id
+            return
+        }
+        highlighted = rows[min(max(at + delta, 0), rows.count - 1)].id
+    }
+
+    private func groupHeader(_ group: TargetGroupView) -> some View {
+        Button { send(.toggleChatTargetGroup(repositoryId: group.repositoryId)) } label: {
+            OTHStack(spacing: .sm) {
+                Image(systemName: group.expanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 10)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                Text(group.name).otFont(.body, weight: .semibold)
+                if let remote = group.remoteLabel {
+                    Text(remote)
+                        .otFont(.caption)
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                OTSpacer(minLength: .sm)
+                Text("\(group.selectedCount)/\(group.choices.count)")
+                    .otFont(.caption)
+                    .foregroundStyle(group.selectedCount > 0 ? Tokens.Colors.toneActive : Tokens.Colors.textMuted)
+            }
+            .otPadding(.vertical, .xs)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func row(_ target: TargetChoiceView) -> some View {
+        OTHStack(alignment: .top, spacing: .sm) {
+            Toggle(isOn: Binding(
+                get: { target.selected },
+                set: { _ in send(.toggleChatTarget(checkoutId: target.id)) }
+            )) {
+                OTVStack(alignment: .leading, spacing: .xxs) {
+                    OTHStack(spacing: .sm) {
+                        Text(target.label).otFont(.body).lineLimit(1)
+                        if let branch = target.branch {
+                            SoftPill(text: branch, tone: .neutral)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        if target.position == 1 {
+                            SoftPill(text: "Starts here", tone: .active)
+                        }
+                    }
+                    Text(target.pathLabel)
+                        .otFont(.caption)
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if !target.canToggle, !target.selected, let reason = target.disabledReason {
+                        Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.toneWarning)
+                    }
+                }
+            }
+            .disabled(!target.canToggle && !target.selected)
+            OTSpacer(minLength: .sm)
+            if target.selected, let position = target.position, position > 1 {
+                Button("Make first") { send(.setChatPrimaryTarget(checkoutId: target.id)) }
+                    .buttonStyle(.borderless)
+                    .otFont(.caption)
+            }
+        }
+        .otPadding(.vertical, points: 3)
+        .otPadding(.horizontal, .sm)
+        .background(
+            highlighted == target.id ? Tokens.Colors.toneActive.opacity(0.12) : .clear,
+            in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
+        )
+        .help(target.path)
+        .id(target.id)
     }
 }

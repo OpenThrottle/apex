@@ -156,11 +156,15 @@ pub enum Effect {
     LoadChats {
         after: Option<Cursor>,
         generation: u64,
+        /// The archived chats, not the chat list.
+        archived: bool,
     },
     /// After `delay`, follow the sidebar (`chat.subscribeList`), replacing any earlier follow.
     SubscribeChatList {
         generation: u64,
         delay: Duration,
+        /// The view the sidebar shows (the stream sends every change either way).
+        archived: bool,
     },
     RenameChat {
         chat_id: ChatId,
@@ -174,6 +178,22 @@ pub enum Effect {
         chat_id: ChatId,
     },
     RestoreChat {
+        chat_id: ChatId,
+    },
+    ArchiveChat {
+        chat_id: ChatId,
+    },
+    UnarchiveChat {
+        chat_id: ChatId,
+    },
+    MarkChatRead {
+        chat_id: ChatId,
+    },
+    MarkChatUnread {
+        chat_id: ChatId,
+    },
+    /// Fork a chat: the new chat comes back as `chat_list::Event::Forked`.
+    ForkChat {
         chat_id: ChatId,
     },
     /// After `delay`, report that the undo window `token` is over.
