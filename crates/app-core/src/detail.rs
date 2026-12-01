@@ -2,6 +2,7 @@
 //! cancel the active one.
 
 use ot_client::domain::{Plan, PlanId, PlanRun, Task, TaskId, WorkStatus, requirement_text};
+use ot_markdown::Document;
 use serde::{Deserialize, Serialize};
 
 use crate::client::ClientFailure;
@@ -63,7 +64,11 @@ pub struct TaskDetailRowView {
     pub status_label: String,
     pub tone: Tone,
     pub is_active: bool,
+    /// The description as written, for copying and editing.
     pub description: Option<String>,
+    /// The description as plain text, without its Markdown, for a clamped preview in the row.
+    /// The task detail screen renders it in full (`TaskDetailView::description_doc`).
+    pub description_excerpt: Option<String>,
     pub category: Option<String>,
     /// Concurrency layer, when the plan has one.
     pub wave: Option<i64>,
@@ -94,7 +99,10 @@ pub struct PlanDetailView {
     pub title: String,
     pub status_label: String,
     pub tone: Tone,
+    /// The description as written, for copying and editing.
     pub description: Option<String>,
+    /// The description parsed as Markdown, for display. `None` when there is nothing to show.
+    pub description_doc: Option<Document>,
     pub summary: Option<String>,
     pub author: String,
     pub category: String,
@@ -131,6 +139,10 @@ pub struct PlanDetailScreen {
     plan: Option<Plan>,
     tasks: Vec<Task>,
     runs: Vec<PlanRun>,
+    /// Descriptions parsed once, when the plan or its tasks arrive, never in `view()`.
+    plan_doc: Option<Document>,
+    /// Parallel to `tasks`.
+    task_docs: Vec<Option<ParsedDescription>>,
     loading: bool,
     from_cache: bool,
     not_found: bool,
@@ -148,6 +160,8 @@ impl PlanDetailScreen {
             plan: None,
             tasks: Vec::new(),
             runs: Vec::new(),
+            plan_doc: None,
+            task_docs: Vec::new(),
             loading: false,
             from_cache: false,
             not_found: false,
@@ -198,10 +212,33 @@ impl PlanDetailScreen {
     }
 
     pub(crate) fn restore(&mut self, snapshot: DetailSnapshot) {
-        self.plan = Some(snapshot.plan);
-        self.tasks = snapshot.tasks;
+        self.set_plan(snapshot.plan);
+        self.set_tasks(snapshot.tasks);
         self.runs = snapshot.runs;
         self.from_cache = true;
+    }
+
+    fn set_plan(&mut self, plan: Plan) {
+        self.plan_doc = description_doc(plan.description.as_deref());
+        self.plan = Some(plan);
+    }
+
+    fn set_tasks(&mut self, tasks: Vec<Task>) {
+        self.task_docs = tasks
+            .iter()
+            .map(|t| {
+                description_doc(t.description.as_deref()).map(|doc| ParsedDescription {
+                    excerpt: excerpt(&doc),
+                    doc,
+                })
+            })
+            .collect();
+        self.tasks = tasks;
+    }
+
+    /// The parsed description of the task at `index` in run order.
+    pub(crate) fn task_description_doc(&self, index: usize) -> Option<&Document> {
+        self.task_docs.get(index)?.as_ref().map(|p| &p.doc)
     }
 
     pub(crate) fn snapshot(&self) -> Option<DetailSnapshot> {
@@ -250,10 +287,10 @@ impl PlanDetailScreen {
                 self.from_cache = false;
                 self.error = None;
                 self.not_found = plan.is_none();
-                if plan.is_some() {
-                    self.plan = plan;
+                if let Some(plan) = plan {
+                    self.set_plan(plan);
                 }
-                self.tasks = tasks;
+                self.set_tasks(tasks);
                 self.runs = runs;
                 vec![Effect::Persist]
             }
@@ -381,6 +418,7 @@ impl PlanDetailScreen {
             status_label: status.map_or_else(String::new, |s| work_label(s).to_owned()),
             tone: status.map_or(Tone::Neutral, Tone::of_work),
             description: plan.and_then(|p| p.description.clone()),
+            description_doc: self.plan_doc.clone(),
             summary: plan.and_then(|p| p.summary.clone()),
             author: plan.map_or_else(String::new, |p| p.author.clone()),
             category: plan.map_or_else(String::new, |p| p.category.clone()),
@@ -393,13 +431,15 @@ impl PlanDetailScreen {
             tasks: self
                 .tasks
                 .iter()
-                .map(|t| TaskDetailRowView {
+                .zip(&self.task_docs)
+                .map(|(t, parsed)| TaskDetailRowView {
                     id: t.id.to_string(),
                     title: t.title.clone(),
                     status_label: work_label(t.status).to_owned(),
                     tone: Tone::of_work(t.status),
                     is_active: t.status == WorkStatus::InProgress,
                     description: t.description.clone(),
+                    description_excerpt: parsed.as_ref().map(|p| p.excerpt.clone()),
                     category: t.category.clone(),
                     wave: t.wave,
                     requirements: t
@@ -447,9 +487,46 @@ impl PlanDetailScreen {
     }
 }
 
+/// A task's description, parsed once when the task arrives.
+#[derive(Debug)]
+struct ParsedDescription {
+    doc: Document,
+    excerpt: String,
+}
+
+/// A description parsed for display: `None` when it is missing or renders as nothing.
+fn description_doc(description: Option<&str>) -> Option<Document> {
+    description
+        .map(ot_markdown::parse)
+        .filter(|doc| !doc.is_empty())
+}
+
+/// The longest excerpt a row gets; rows clamp to a few lines, so more is never shown.
+const EXCERPT_CHARS: usize = 280;
+
+/// A document as one line of plain text, for a row's preview.
+fn excerpt(doc: &Document) -> String {
+    let text = ot_markdown::to_plain_text(doc);
+    let (mut out, mut chars) = (String::new(), 0);
+    for word in text.split_whitespace() {
+        let len = word.chars().count();
+        if chars + len + 1 > EXCERPT_CHARS {
+            out.push('…');
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+        chars += len + 1;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use ot_client::domain::{RunStatus, UnixMillis};
+    use ot_markdown::{Block, Inline};
 
     use super::*;
     use crate::testing::{plan, run, task};
@@ -623,5 +700,61 @@ mod tests {
             screen.view().banner.as_deref(),
             Some("That plan no longer exists")
         );
+    }
+
+    #[test]
+    fn descriptions_are_parsed_once_and_kept_as_written() {
+        let mut plan = plan("Docs", WorkStatus::Pending, 1);
+        plan.description = Some("# Goal\n\n**Ship** it.".to_owned());
+        let mut first = task(plan.id, 1, WorkStatus::Pending);
+        first.description = Some("- [x] done".to_owned());
+        let mut blank = task(plan.id, 2, WorkStatus::Pending);
+        blank.description = Some("  \n".to_owned());
+        let mut screen = PlanDetailScreen::new(plan.id);
+        screen.set_online(true);
+        screen.update(Event::Loaded {
+            plan_id: plan.id,
+            plan: Some(plan.clone()),
+            tasks: vec![first, blank, task(plan.id, 3, WorkStatus::Pending)],
+            runs: Vec::new(),
+        });
+        let view = screen.view();
+        assert_eq!(view.description.as_deref(), Some("# Goal\n\n**Ship** it."));
+        let doc = view
+            .description_doc
+            .expect("the plan's description is parsed");
+        assert!(matches!(doc.blocks[0], Block::Heading { level: 1, .. }));
+        assert!(matches!(
+            &doc.blocks[1],
+            Block::Paragraph { content } if matches!(content[0], Inline::Strong { .. })
+        ));
+        let task_doc = screen.task_description_doc(0).expect("parsed");
+        assert!(matches!(
+            &task_doc.blocks[0],
+            Block::List { items, .. } if items[0].checked == Some(true)
+        ));
+        assert_eq!(view.tasks[0].description_excerpt.as_deref(), Some("done"));
+        assert_eq!(
+            view.tasks[1].description_excerpt, None,
+            "a blank description"
+        );
+        assert_eq!(screen.task_description_doc(2), None, "no description");
+
+        // A status change keeps each task's parsed description with its task.
+        screen.update(Event::TaskStatus {
+            plan_id: plan.id,
+            task_id: screen.tasks[0].id,
+            status: WorkStatus::Completed,
+        });
+        assert!(screen.task_description_doc(0).is_some());
+
+        // Restoring from the offline cache parses too.
+        let mut restored = PlanDetailScreen::new(plan.id);
+        restored.restore(screen.snapshot().expect("a snapshot"));
+        assert_eq!(
+            restored.view().description_doc,
+            screen.view().description_doc
+        );
+        assert_eq!(restored.view().tasks, screen.view().tasks);
     }
 }

@@ -94,6 +94,49 @@ const BENCH_TITLES: &[&str] = &[
     "ot-mcp in Rust with tool parity",
 ];
 
+/// The first demo plan's description uses every Markdown construct the apps render, so both UIs
+/// can be checked against it (ADR-23).
+const SCREENS_DESCRIPTION: &str = r#"The plans list, plan detail, live run view, search and settings, **shared by both UIs**.
+
+## Goal
+
+Every screen is a typed `app-core` model first; the two view layers *render it and decide
+nothing*. See [ADR-22](https://github.com/OpenThrottle/apex/blob/main/docs/decisions/0022-swiftui-and-dioxus-both-kept.md)
+and https://dioxuslabs.com for the cross-platform side. ~~One framework~~ Two frameworks.
+
+### Checklist
+
+- [x] Shared screen models in `app-core`
+- [ ] SwiftUI screens
+- [ ] Dioxus screens
+  - plain nested item
+  - another, with a [link](https://example.com)
+
+1. Load the plan
+2. Render the tree
+3. Ship
+
+> Views never re-derive anything.
+> They render the view they are given.
+
+| Screen | SwiftUI | Dioxus |
+| :--- | :-: | --: |
+| Plans | done | done |
+| Detail | **in progress** | `pending` |
+
+```rust
+fn view(&self) -> PlanDetailView {
+    // flatten the state; decide nothing in the view
+}
+```
+
+---
+
+Raw HTML such as <b>this</b> stays literal, and an image becomes a link:
+![the app icon](https://example.com/icon.png)
+Line one ends with a hard break  
+and line two follows it."#;
+
 struct SeedPlan {
     title: &'static str,
     description: &'static str,
@@ -107,7 +150,7 @@ struct SeedPlan {
 const SEEDS: &[SeedPlan] = &[
     SeedPlan {
         title: "App screens on macOS and iOS",
-        description: "The plans list, plan detail, live run view, search and settings, shared by both UIs.",
+        description: SCREENS_DESCRIPTION,
         status: WorkStatus::InProgress,
         category: "feature",
         tasks: &[
@@ -285,7 +328,9 @@ impl MemoryDaemon {
                     id: TaskId::from(id(n)),
                     plan_id,
                     title: (*task_title).to_owned(),
-                    description: Some(format!("{task_title}. Done when its checks pass.")),
+                    description: Some(format!(
+                        "**{task_title}**. Done when `cargo xtask ci` passes.\n\n- [ ] Code\n- [ ] Tests"
+                    )),
                     category: Some(category.to_owned()),
                     status: *task_status,
                     summary: None,
@@ -611,8 +656,13 @@ fn demo_line(n: u64) -> String {
     )
 }
 
+/// The first 160 characters of a description, without its Markdown.
 fn snippet(text: &str) -> String {
-    text.chars().take(160).collect()
+    ot_markdown::to_plain_text(&ot_markdown::parse(text))
+        .replace('\n', " ")
+        .chars()
+        .take(160)
+        .collect()
 }
 
 impl AppClient for MemoryDaemon {

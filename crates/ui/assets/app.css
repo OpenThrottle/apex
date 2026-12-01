@@ -167,3 +167,31 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .qr { align-self: center; width: 220px; height: 220px; border-radius: var(--ot-radius-md); overflow: hidden; background: white; }
 .qr svg { width: 100%; height: 100%; display: block; }
 .input.code { font-family: var(--ot-font-mono, ui-monospace, monospace); font-size: var(--ot-font-size-caption); resize: none; width: 100%; box-sizing: border-box; }
+
+/* Markdown (ot-markdown's tree, drawn by markdown.rs). Block spacing comes from gaps, not margins. */
+.md { display: flex; flex-direction: column; gap: var(--ot-space-sm); min-width: 0; overflow-wrap: anywhere; }
+.md > *, .md blockquote > *, .md li > *, .md .task-body > * { margin: 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { font-weight: 600; line-height: 1.25; margin-top: var(--ot-space-xs); }
+.md h1 { font-size: var(--ot-font-size-title); }
+.md h2 { font-size: 17px; }
+.md h3 { font-size: 15px; }
+.md h4, .md h5, .md h6 { font-size: var(--ot-font-size-body); }
+.md h6 { color: var(--ot-color-text-muted); }
+.md ul, .md ol { padding-left: 1.5em; display: flex; flex-direction: column; gap: var(--ot-space-xs); }
+.md ol.loose, .md ul.loose { gap: var(--ot-space-sm); }
+.md li { display: list-item; }
+.md li > * + * { margin-top: var(--ot-space-xs); }
+.md li.task { list-style: none; display: flex; flex-direction: row; align-items: baseline; gap: var(--ot-space-sm); margin-left: -1.5em; }
+.md li.task input { margin: 0; flex: none; pointer-events: none; }
+.md .task-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--ot-space-xs); }
+.md blockquote { margin: 0; padding: 0 var(--ot-space-md); border-left: 3px solid var(--ot-color-quote-rule); color: var(--ot-color-text-muted); display: flex; flex-direction: column; gap: var(--ot-space-sm); }
+.md code { font: var(--ot-font-size-mono) ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--ot-color-code-background); border-radius: 4px; padding: 1px 4px; }
+.md pre { background: var(--ot-color-code-background); border-radius: var(--ot-radius-sm); padding: var(--ot-space-sm) var(--ot-space-md); overflow-x: auto; }
+.md pre code { background: none; padding: 0; white-space: pre; }
+.md hr { border: 0; border-top: 1px solid var(--ot-color-border); width: 100%; }
+.md a { color: var(--ot-color-tone-active); text-decoration: none; }
+.md a:hover { text-decoration: underline; }
+.md-table { overflow-x: auto; }
+.md table { border-collapse: collapse; }
+.md th, .md td { border: 1px solid var(--ot-color-border); padding: var(--ot-space-xs) var(--ot-space-sm); vertical-align: top; }
+.md th { background: var(--ot-color-surface); font-weight: 600; }

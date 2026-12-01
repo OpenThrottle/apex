@@ -26,6 +26,8 @@ use crate::workspace;
 /// `api ← client ← app-core ← ui ← app`, `ffi ← {app-core, client}`.
 pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-domain", &[]),
+    // Markdown parsing (ADR-23): a leaf, so app-core, ui, ffi, search and cli can all use it.
+    ("ot-markdown", &[]),
     ("ot-api", &["ot-domain"]),
     ("ot-store", &["ot-api"]),
     ("ot-jobs", &["ot-api"]),
@@ -41,7 +43,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-service", &["ot-loop"]),
     ("otd", &["ot-service"]),
     ("ot-client", &["ot-api"]),
-    ("ot-app-core", &["ot-client"]),
+    ("ot-app-core", &["ot-client", "ot-markdown"]),
     ("ot-design-tokens", &[]),
     ("ot-ui", &["ot-app-core", "ot-design-tokens"]),
     ("ot-app", &["ot-ui"]),

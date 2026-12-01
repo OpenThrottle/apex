@@ -25,7 +25,10 @@ pub struct TaskDetailView {
     pub is_active: bool,
     /// e.g. "Task 2 of 5"; empty until the task is found.
     pub position: String,
+    /// The description as written, for copying and editing.
     pub description: Option<String>,
+    /// The description parsed as Markdown, for display. `None` when there is nothing to show.
+    pub description_doc: Option<ot_markdown::Document>,
     /// What the work came to, once there is something to say.
     pub summary: Option<String>,
     pub category: Option<String>,
@@ -92,6 +95,7 @@ pub fn view(detail: &PlanDetailScreen, task_id: TaskId) -> TaskDetailView {
             format!("Task {} of {}", i + 1, tasks.len())
         }),
         description: task.and_then(|t| t.description.clone()),
+        description_doc: index.and_then(|i| detail.task_description_doc(i)).cloned(),
         summary: task.and_then(|t| t.summary.clone()),
         category: task.and_then(|t| t.category.clone()),
         assignee: task.and_then(|t| t.assignee.clone()),
@@ -172,6 +176,10 @@ mod tests {
         assert_eq!(shown.tone, Tone::Active);
         assert_eq!(shown.position, "Task 2 of 3");
         assert_eq!(shown.description.as_deref(), Some("Build it"));
+        assert!(
+            shown.description_doc.is_some(),
+            "the description arrives parsed"
+        );
         assert_eq!(shown.summary.as_deref(), Some("Half done"));
         assert_eq!(shown.category.as_deref(), Some("feature"));
         assert_eq!(shown.assignee.as_deref(), Some("visormatt"));

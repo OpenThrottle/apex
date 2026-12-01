@@ -30,6 +30,11 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
 - `ffi`: UniFFI bindings over `app-core` and `client` for Swift. After changing it, run
   `cargo xtask codegen` and commit `native/generated/`; CI fails on drift.
 
+**Shared leaf** (no internal dependencies; a crate that needs it adds it to its `LAYERS` row):
+
+- `markdown`: Markdown parsed into an owned, framework-free tree (`parse`, `to_plain_text`,
+  `is_safe_link`) that both UIs render natively (ADR-23). pulldown-cmark stays private to it.
+
 A new crate needs a row in `LAYERS` (`xtask/src/boundaries.rs`), a `[workspace.dependencies]` entry,
 `[lints] workspace = true`, and the `ot-` package prefix.
 
@@ -54,7 +59,12 @@ A UI (Dioxus through `ot-ui`, SwiftUI through `ot-ffi`'s `AppHandle`):
    `SetPhoneAddresses`) carrying the string ids the views carry.
 
 Buttons follow the view's `can_*` flag and show the sibling `*_disabled_reason`; every view has `stale`
-(cached, or the daemon is unreachable). Do not re-derive any of it in a view. New screen logic goes in
+(cached, or the daemon is unreachable). Do not re-derive any of it in a view.
+
+Markdown arrives parsed. A plan's and each task's `description_doc` (`ot_app_core::markdown::Document`,
+the `ot-markdown` tree; `Document` over UniFFI) sits beside the raw `description`, which stays for
+copying and editing. Render the tree with the platform's own views, open a link only when
+`markdown::is_safe_link` (Swift: `markdownIsSafeLink`) says so, and never parse in a view. New screen logic goes in
 `app-core` with a headless test (the fake is `memory::MemoryDaemon`, reachable and unreachable on demand);
 a new view field is added to the matching `#[uniffi::remote]` record in `crates/ffi` in the same change,
 then `cargo xtask codegen`.

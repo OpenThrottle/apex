@@ -14,6 +14,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
+use ot_app_core::markdown::{
+    Block, ColumnAlignment, Document, Inline, ListItem, TableCell, TableRow,
+};
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
     AppView, ConnectionStatus, ConnectionView, Credentials, DeviceRowView, FilterChipView, Intent,
@@ -44,6 +47,109 @@ pub enum Tone {
     Success,
     Warning,
     Danger,
+}
+
+// The ot-markdown tree (ADR-23). It is recursive through `Vec` (a quote holds blocks, a span holds
+// inlines), which needs no boxing: a Swift array is already indirect, and ot-markdown caps the
+// nesting depth, so lowering and rendering it can never recurse without bound. Index-based children
+// were the alternative; they would make every renderer resolve indices for no gain.
+
+#[uniffi::remote(Record)]
+pub struct Document {
+    pub blocks: Vec<Block>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Block {
+    Heading {
+        level: u8,
+        content: Vec<Inline>,
+    },
+    Paragraph {
+        content: Vec<Inline>,
+    },
+    List {
+        start: Option<u64>,
+        tight: bool,
+        items: Vec<ListItem>,
+    },
+    Quote {
+        blocks: Vec<Block>,
+    },
+    Code {
+        language: Option<String>,
+        text: String,
+    },
+    Table {
+        alignments: Vec<ColumnAlignment>,
+        header: TableRow,
+        rows: Vec<TableRow>,
+    },
+    Rule,
+}
+
+#[uniffi::remote(Record)]
+pub struct ListItem {
+    pub checked: Option<bool>,
+    pub blocks: Vec<Block>,
+}
+
+#[uniffi::remote(Record)]
+pub struct TableRow {
+    pub cells: Vec<TableCell>,
+}
+
+#[uniffi::remote(Record)]
+pub struct TableCell {
+    pub content: Vec<Inline>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ColumnAlignment {
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Inline {
+    Text {
+        text: String,
+    },
+    Emphasis {
+        content: Vec<Inline>,
+    },
+    Strong {
+        content: Vec<Inline>,
+    },
+    Strikethrough {
+        content: Vec<Inline>,
+    },
+    Code {
+        text: String,
+    },
+    Link {
+        url: String,
+        title: Option<String>,
+        content: Vec<Inline>,
+    },
+    SoftBreak,
+    HardBreak,
+}
+
+/// Parses Markdown into the tree the views carry, for previews and the Swift smoke test. Views get
+/// their descriptions already parsed; never parse in a view.
+#[uniffi::export]
+pub fn markdown_parse(markdown: String) -> Document {
+    ot_app_core::markdown::parse(&markdown)
+}
+
+/// Whether a Markdown link may be opened (`http`, `https`, `mailto`). The SwiftUI renderer calls
+/// this so it agrees with the Dioxus one on what is clickable.
+#[uniffi::export]
+pub fn markdown_is_safe_link(url: String) -> bool {
+    ot_app_core::markdown::is_safe_link(&url)
 }
 
 #[uniffi::remote(Enum)]
@@ -163,6 +269,7 @@ pub struct TaskDetailRowView {
     pub tone: Tone,
     pub is_active: bool,
     pub description: Option<String>,
+    pub description_excerpt: Option<String>,
     pub category: Option<String>,
     pub wave: Option<i64>,
     pub requirements: Vec<String>,
@@ -190,6 +297,7 @@ pub struct PlanDetailView {
     pub status_label: String,
     pub tone: Tone,
     pub description: Option<String>,
+    pub description_doc: Option<Document>,
     pub summary: Option<String>,
     pub author: String,
     pub category: String,
@@ -223,6 +331,7 @@ pub struct TaskDetailView {
     pub is_active: bool,
     pub position: String,
     pub description: Option<String>,
+    pub description_doc: Option<Document>,
     pub summary: Option<String>,
     pub category: Option<String>,
     pub assignee: Option<String>,

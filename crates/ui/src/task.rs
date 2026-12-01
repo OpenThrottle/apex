@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 use ot_app_core::{Intent, TaskDetailView};
 
 use crate::common::{Empty, Field, Pill, date_time, send};
+use crate::markdown::Markdown;
 use crate::shell::ScreenBanner;
 
 #[component]
@@ -32,8 +33,8 @@ pub fn TaskScreen(view: TaskDetailView) -> Element {
                 if !view.position.is_empty() {
                     div { class: "subtitle", "{view.position}" }
                 }
-                if let Some(description) = &view.description {
-                    p { class: "para pre", "{description}" }
+                if let Some(doc) = &view.description_doc {
+                    Markdown { doc: doc.clone() }
                 }
                 div { class: "fields",
                     if let Some(category) = &view.category {

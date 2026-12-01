@@ -1,0 +1,554 @@
+{
+  "blocks": [
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "Initialise "
+        },
+        {
+          "type": "strong",
+          "content": [
+            {
+              "type": "code",
+              "text": "OpenThrottle/apex"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": " (private and empty as of 2026-11-30; it has no default branch yet, so the first commit creates "
+        },
+        {
+          "type": "code",
+          "text": "main"
+        },
+        {
+          "type": "text",
+          "text": ") with the layout in the plan description, still empty of features."
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "start": null,
+      "tight": true,
+      "items": [
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Licence:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " Apache-2.0 "
+                },
+                {
+                  "type": "code",
+                  "text": "LICENSE.md"
+                },
+                {
+                  "type": "text",
+                  "text": " plus "
+                },
+                {
+                  "type": "code",
+                  "text": "LICENSE-EULA.md"
+                },
+                {
+                  "type": "text",
+                  "text": ", copied from v1 (ADR-07)."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Decision records:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " commit task 1's 21 ADRs as "
+                },
+                {
+                  "type": "code",
+                  "text": "docs/decisions/NNNN-<slug>.md"
+                },
+                {
+                  "type": "text",
+                  "text": ", one file per ADR."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Workspace files:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " the Cargo workspace ("
+                },
+                {
+                  "type": "code",
+                  "text": "[workspace.dependencies]"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "[workspace.lints]"
+                },
+                {
+                  "type": "text",
+                  "text": " with clippy "
+                },
+                {
+                  "type": "code",
+                  "text": "deny"
+                },
+                {
+                  "type": "text",
+                  "text": "), "
+                },
+                {
+                  "type": "code",
+                  "text": "rust-toolchain.toml"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": ".cargo/config.toml"
+                },
+                {
+                  "type": "text",
+                  "text": " (mold, sccache, xtask alias), "
+                },
+                {
+                  "type": "code",
+                  "text": "deny.toml"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "rustfmt.toml"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "clippy.toml"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Crates:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " an empty crate for every folder in the layout, so the dependency graph exists from the start. "
+                },
+                {
+                  "type": "code",
+                  "text": "applications/cli"
+                },
+                {
+                  "type": "text",
+                  "text": " gets a stub "
+                },
+                {
+                  "type": "code",
+                  "text": "ot hook <event>"
+                },
+                {
+                  "type": "text",
+                  "text": " subcommand (ADR-05), and an "
+                },
+                {
+                  "type": "code",
+                  "text": "ot doctor"
+                },
+                {
+                  "type": "text",
+                  "text": " stub (ADR-21)."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "code",
+                      "text": "xtask"
+                    },
+                    {
+                      "type": "text",
+                      "text": " commands:"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list",
+              "start": null,
+              "tight": true,
+              "items": [
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "code",
+                          "text": "check-boundaries"
+                        },
+                        {
+                          "type": "text",
+                          "text": ": the dependency rules, from "
+                        },
+                        {
+                          "type": "code",
+                          "text": "cargo metadata"
+                        },
+                        {
+                          "type": "text",
+                          "text": ", plus a ban on any UI framework ("
+                        },
+                        {
+                          "type": "code",
+                          "text": "dioxus"
+                        },
+                        {
+                          "type": "text",
+                          "text": ") in "
+                        },
+                        {
+                          "type": "code",
+                          "text": "app-core"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "code",
+                          "text": "affected"
+                        },
+                        {
+                          "type": "text",
+                          "text": ": changed files → crates"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "code",
+                          "text": "codegen"
+                        },
+                        {
+                          "type": "text",
+                          "text": ": UniFFI Swift bindings, committed and gated for drift"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "CI (ADR-11; private repo, so mind macOS cost):"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list",
+              "start": null,
+              "tight": true,
+              "items": [
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Linux, on every PR: fmt, clippy, nextest, cargo-deny, check-boundaries, all scoped by "
+                        },
+                        {
+                          "type": "code",
+                          "text": "affected"
+                        },
+                        {
+                          "type": "text",
+                          "text": ", with a Rust cache."
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "macOS, only on PRs touching "
+                        },
+                        {
+                          "type": "code",
+                          "text": "crates/{app-core,client,ffi,ui}"
+                        },
+                        {
+                          "type": "text",
+                          "text": " or "
+                        },
+                        {
+                          "type": "code",
+                          "text": "native/"
+                        },
+                        {
+                          "type": "text",
+                          "text": ", plus nightly on "
+                        },
+                        {
+                          "type": "code",
+                          "text": "main"
+                        },
+                        {
+                          "type": "text",
+                          "text": ": the UniFFI Swift smoke build."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Agent assets:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " carry over a root "
+                },
+                {
+                  "type": "code",
+                  "text": "AGENTS.md"
+                },
+                {
+                  "type": "text",
+                  "text": " plus "
+                },
+                {
+                  "type": "code",
+                  "text": "applications/"
+                },
+                {
+                  "type": "text",
+                  "text": " and "
+                },
+                {
+                  "type": "code",
+                  "text": "crates/"
+                },
+                {
+                  "type": "text",
+                  "text": " tier files, "
+                },
+                {
+                  "type": "code",
+                  "text": "CLAUDE.md"
+                },
+                {
+                  "type": "text",
+                  "text": ", the relevant "
+                },
+                {
+                  "type": "code",
+                  "text": "skills/"
+                },
+                {
+                  "type": "text",
+                  "text": ", the agent-config parity file, the attribution guard, commitlint (conventional commits), and the Plan-Id / Task-Id footer convention."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Linking:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " register the apex checkout in v1 OT and set this plan's "
+                },
+                {
+                  "type": "code",
+                  "text": "runConfigJson.workspace.repositoryId"
+                },
+                {
+                  "type": "text",
+                  "text": ". Read it back with "
+                },
+                {
+                  "type": "code",
+                  "text": "get_plan"
+                },
+                {
+                  "type": "text",
+                  "text": " and merge, because the field replaces the whole value."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "Done when CI is green on an empty workspace and a deliberate boundary violation fails "
+        },
+        {
+          "type": "code",
+          "text": "check-boundaries"
+        },
+        {
+          "type": "text",
+          "text": "."
+        }
+      ]
+    }
+  ]
+}

@@ -11,8 +11,10 @@ struct PlanDetailScreen: View {
             VStack(alignment: .leading, spacing: Tokens.Space.lg) {
                 header
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
-                if let text = view.description ?? view.summary {
-                    Text(text).font(.otBody).foregroundStyle(Tokens.Colors.text)
+                if let doc = view.descriptionDoc {
+                    MarkdownView(doc: doc)
+                } else if let summary = view.summary {
+                    Text(summary).font(.otBody).foregroundStyle(Tokens.Colors.text)
                 }
                 fields
                 tasks
@@ -171,8 +173,8 @@ private struct TaskDetailRow: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Tokens.Colors.textMuted)
             }
-            if let description = task.description {
-                Text(description)
+            if let excerpt = task.descriptionExcerpt {
+                Text(excerpt)
                     .font(.otCaption)
                     .foregroundStyle(Tokens.Colors.textMuted)
                     .lineLimit(3)

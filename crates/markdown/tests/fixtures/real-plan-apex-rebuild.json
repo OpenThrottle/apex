@@ -1,0 +1,1650 @@
+{
+  "blocks": [
+    {
+      "type": "heading",
+      "level": 2,
+      "content": [
+        {
+          "type": "text",
+          "text": "Goal"
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "Rebuild OpenThrottle from scratch in a "
+        },
+        {
+          "type": "strong",
+          "content": [
+            {
+              "type": "text",
+              "text": "new Rust monorepo, "
+            },
+            {
+              "type": "code",
+              "text": "OpenThrottle/apex"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": " (private), using today's repo as a strong reference rather than porting it. The priorities, in order:"
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "start": 1,
+      "tight": true,
+      "items": [
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Native applications"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " (no Electron, no Node on the user's machine)"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Speed"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " (runtime and the dev/agent compile loop)"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Strong typing throughout"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " (UI → API → service → SQL)"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "Today's stack, for scale: about 170k lines of NestJS server code, 190k lines of React UI, 661 GraphQL operations over 540 types, 30 BullMQ queues, Redis in 19 files, and 216 Postgres migrations."
+        }
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "content": [
+        {
+          "type": "text",
+          "text": "Decisions"
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "All 21 foundational decisions were locked in task 1 (grilled 2026-11-29) and committed as ADRs in apex "
+        },
+        {
+          "type": "code",
+          "text": "docs/decisions/"
+        },
+        {
+          "type": "text",
+          "text": ". The spike review (task 7, 2026-11-30) confirmed them, with the changes marked below. In short:"
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "strong",
+          "content": [
+            {
+              "type": "text",
+              "text": "Process model."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "start": null,
+      "tight": true,
+      "items": [
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "code",
+                  "text": "otd"
+                },
+                {
+                  "type": "text",
+                  "text": " is a Rust daemon that owns one SQLite file, the job runner and the agent runs."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "It runs as a macOS "
+                },
+                {
+                  "type": "code",
+                  "text": "SMAppService"
+                },
+                {
+                  "type": "text",
+                  "text": " login item, so it outlives the app window."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Every UI is a thin client."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Local-only and single-user, with no sync engine. The schema is one file per user, so hosting later is one file per tenant."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Data lives in "
+                },
+                {
+                  "type": "code",
+                  "text": "~/.openthrottle/apex/"
+                },
+                {
+                  "type": "text",
+                  "text": ", sharing v1's model cache."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "strong",
+          "content": [
+            {
+              "type": "text",
+              "text": "Storage."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "start": null,
+      "tight": true,
+      "items": [
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "SQLite in WAL mode, through "
+                },
+                {
+                  "type": "code",
+                  "text": "sqlx"
+                },
+                {
+                  "type": "text",
+                  "text": " compile-checked queries. Offline query data is committed in "
+                },
+                {
+                  "type": "code",
+                  "text": ".sqlx/"
+                },
+                {
+                  "type": "text",
+                  "text": " ("
+                },
+                {
+                  "type": "code",
+                  "text": "cargo xtask sqlx-prepare"
+                },
+                {
+                  "type": "text",
+                  "text": ")."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "FTS5 and sqlite-vec for search. Local nomic-embed-text-v1.5 runs in-process through "
+                },
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "tract"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " (pure Rust, no ONNX Runtime). "
+                },
+                {
+                  "type": "emphasis",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Spike review:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " its vectors match v1's stored ones (median cosine 0.992), so v1's embeddings are imported, not recomputed."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "A "
+                },
+                {
+                  "type": "code",
+                  "text": "jobs"
+                },
+                {
+                  "type": "text",
+                  "text": " table with leases replaces BullMQ, and an in-process broadcast channel replaces Redis. "
+                },
+                {
+                  "type": "emphasis",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Spike review:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " events also get a durable table with a cursor, so a reconnecting client misses nothing."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "IDs are TEXT UUIDs: v1's are kept on import, new rows get UUIDv7."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "strong",
+          "content": [
+            {
+              "type": "text",
+              "text": "Types are the contract; no GraphQL."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "start": null,
+      "tight": true,
+      "items": [
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The "
+                },
+                {
+                  "type": "code",
+                  "text": "api"
+                },
+                {
+                  "type": "text",
+                  "text": " crate defines a typed JSON-RPC 2.0 API ("
+                },
+                {
+                  "type": "code",
+                  "text": "jsonrpsee"
+                },
+                {
+                  "type": "text",
+                  "text": "). Locally it is served over a Unix socket and for the phone over TCP+TLS, as WebSocket on both so subscriptions work everywhere."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Rust clients share the crate; Swift uses it through UniFFI."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "strong",
+          "content": [
+            {
+              "type": "text",
+              "text": "Security."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "start": null,
+      "tight": true,
+      "items": [
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The phone pairs by QR code and gets a per-device token."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The daemon's certificate is self-signed and pinned."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Remote access works only through Tailscale or another private network."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "strong",
+          "content": [
+            {
+              "type": "text",
+              "text": "Runtime."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "start": null,
+      "tight": true,
+      "items": [
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Everything is Rust: the MCP server ("
+                },
+                {
+                  "type": "code",
+                  "text": "rmcp"
+                },
+                {
+                  "type": "text",
+                  "text": "), the agent drivers and the OT Loop."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Agent CLIs run from a typed argv, never a shell string; drivers turn their output into CLI-neutral events."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Hooks are subcommands of "
+                },
+                {
+                  "type": "code",
+                  "text": "ot"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Only Claude Code is required at cutover."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "code",
+                  "text": "tracing"
+                },
+                {
+                  "type": "text",
+                  "text": " writes local logs, nothing is sent as telemetry, and "
+                },
+                {
+                  "type": "code",
+                  "text": "ot doctor"
+                },
+                {
+                  "type": "text",
+                  "text": " reports health."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "strong",
+          "content": [
+            {
+              "type": "text",
+              "text": "UI: macOS and iOS polished in the first release."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "start": null,
+      "tight": true,
+      "items": [
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "emphasis",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Spike review:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " "
+                },
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "both Dioxus and SwiftUI are kept for now."
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " Every core screen is built in both on one "
+                },
+                {
+                  "type": "code",
+                  "text": "app-core"
+                },
+                {
+                  "type": "text",
+                  "text": ", and a decision task picks one afterwards, recorded as a new ADR superseding ADR-08. The UI spike leaned SwiftUI: it started in 283 ms against 482 ms, used 96 MB against 217 MB, and pulled in 183 crates against 422."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Linux and Windows desktop: compile in CI only if Dioxus is picked (ADR-02 is revisited at the decision). Android comes later."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Either way, the four keep-the-door-open rules hold, and the UI spike proved all four:"
+                }
+              ]
+            },
+            {
+              "type": "list",
+              "start": 1,
+              "tight": true,
+              "items": [
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "code",
+                          "text": "app-core"
+                        },
+                        {
+                          "type": "text",
+                          "text": " has no UI-framework dependency, enforced by the build"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "screens are typed event → state + effects models, tested headless"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "the UniFFI Swift build runs from day one"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "design tokens are data ("
+                        },
+                        {
+                          "type": "code",
+                          "text": "crates/design-tokens/tokens.toml"
+                        },
+                        {
+                          "type": "text",
+                          "text": ", generated into CSS and Swift)"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The iOS app keeps a read-only cache marked stale while the daemon is offline."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "strong",
+          "content": [
+            {
+              "type": "text",
+              "text": "Repo layout."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "start": null,
+      "tight": true,
+      "items": [
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Top level: "
+                },
+                {
+                  "type": "code",
+                  "text": "applications/"
+                },
+                {
+                  "type": "text",
+                  "text": " (daemon, app, mcp, cli), "
+                },
+                {
+                  "type": "code",
+                  "text": "crates/"
+                },
+                {
+                  "type": "text",
+                  "text": " (domain, api, store, jobs, search, agents, loop, service, client, app-core, ui, design-tokens, ffi), "
+                },
+                {
+                  "type": "code",
+                  "text": "databases/openthrottle/migrations"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "native/"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "tests/"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "fixtures/replays/"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "xtask/"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "skills/"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": ".agents/"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "docs/"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Dependency direction: "
+                },
+                {
+                  "type": "code",
+                  "text": "domain ← api ← {store, jobs, search, agents} ← loop ← service ← daemon"
+                },
+                {
+                  "type": "text",
+                  "text": "; "
+                },
+                {
+                  "type": "code",
+                  "text": "api ← client ← app-core ← ui ← app"
+                },
+                {
+                  "type": "text",
+                  "text": "; "
+                },
+                {
+                  "type": "code",
+                  "text": "ffi ← {app-core, client}"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "code",
+                  "text": "xtask check-boundaries"
+                },
+                {
+                  "type": "text",
+                  "text": " enforces it."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "strong",
+          "content": [
+            {
+              "type": "text",
+              "text": "Tooling and CI."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "start": null,
+      "tight": true,
+      "items": [
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "A Cargo workspace with workspace dependencies and lints (clippy deny), plus a pinned toolchain, cargo-deny, nextest, mold, sccache and xtask. No Nx or pnpm."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Because apex is private (macOS minutes cost about 10×): Linux CI runs on every PR. Apple-target checks run only on paths touching "
+                },
+                {
+                  "type": "code",
+                  "text": "app-core"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "client"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "ffi"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "ui"
+                },
+                {
+                  "type": "text",
+                  "text": " or "
+                },
+                {
+                  "type": "code",
+                  "text": "native/"
+                },
+                {
+                  "type": "text",
+                  "text": ", plus nightly. Pushes are batched once per plan."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "CI is paused until the workspace works locally; "
+                },
+                {
+                  "type": "code",
+                  "text": "cargo xtask ci"
+                },
+                {
+                  "type": "text",
+                  "text": " is the only gate meanwhile."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "strong",
+          "content": [
+            {
+              "type": "text",
+              "text": "Distribution."
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": " macOS as a notarized Developer ID DMG; iOS through TestFlight; no App Store yet."
+        }
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "content": [
+        {
+          "type": "text",
+          "text": "Carry over from v1 as reference"
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "text",
+          "text": "The domain model, "
+        },
+        {
+          "type": "code",
+          "text": "schema.gql"
+        },
+        {
+          "type": "text",
+          "text": " as the feature inventory, the migrations as the data-model spec, tests as behaviour specs, agent replay fixtures, skills, tiered AGENTS.md files, the attribution guard, and Plan-Id / Task-Id footers."
+        }
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "content": [
+        {
+          "type": "text",
+          "text": "Scope of v1 of the rebuild"
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "strong",
+          "content": [
+            {
+              "type": "text",
+              "text": "In:"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": " plans, tasks, runs, work sessions, the ledger, notes, search, repositories and worktrees, skills injection, the OT Loop, MCP, the macOS and iOS apps, and a re-runnable v1 importer."
+        }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        {
+          "type": "strong",
+          "content": [
+            {
+              "type": "text",
+              "text": "Out:"
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "text": " CMS, social, showroom, website, evals, admin, chat, IDE, scheduled jobs, projects, notifications, rollout flags, billing and multi-user permissions. Chat and scheduled jobs come first after cutover."
+        }
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "content": [
+        {
+          "type": "text",
+          "text": "Risks"
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "start": null,
+      "tight": true,
+      "items": [
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Second-system effect:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " hold the scope above."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Rust compile times:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " small crates, mold, sccache, "
+                },
+                {
+                  "type": "code",
+                  "text": "cargo check"
+                },
+                {
+                  "type": "text",
+                  "text": " as the fast gate. "
+                },
+                {
+                  "type": "emphasis",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Measured:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " a cold check takes 18 s; editing one crate and re-checking the whole workspace takes 0.5–1.1 s. tract's cold release build takes about 3.5 min."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Bootstrapping:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " the first milestone is v2 running its own plans."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "UI framework:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " decided after the core screens exist in both frameworks."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "macOS CI cost on a private repo:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " path filters plus nightly."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "strong",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Embedder footprint:"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " about 357 MB resident and a 26 MB binary; load it lazily."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "heading",
+      "level": 2,
+      "content": [
+        {
+          "type": "text",
+          "text": "Status of the tasks"
+        }
+      ]
+    },
+    {
+      "type": "list",
+      "start": null,
+      "tight": true,
+      "items": [
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Tasks 1–6 are COMPLETED: the decisions, the apex skeleton, the CI pause, and the four spikes. Every spike found GO; their findings are in each task's summary."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Task 7, the spike review on 2026-11-30, made four decisions:"
+                }
+              ]
+            },
+            {
+              "type": "list",
+              "start": null,
+              "tight": true,
+              "items": [
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "strong",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Go"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " on Rust, SQLite, jsonrpsee and local embeddings."
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "strong",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Keep both UI frameworks"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " for now."
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "strong",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Keep the build phase in this plan."
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "strong",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Ran the search comparison against v1's corpus:"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " vector top-5 agreement 4.95 of 5, hybrid 3.75 of 5."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "checked": null,
+          "blocks": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "The build phase, by wave:"
+                }
+              ]
+            },
+            {
+              "type": "list",
+              "start": null,
+              "tight": true,
+              "items": [
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "strong",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Wave 2:"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " daemon robustness; durable events and three-state patches; the core domain; notes, repositories and checkouts; the agent fixture recorder."
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "strong",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Wave 3:"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " the work ledger; the OT Loop runner; search in the daemon; the app screens in both frameworks."
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "strong",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Wave 4:"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " the importer; "
+                        },
+                        {
+                          "type": "code",
+                          "text": "ot-mcp"
+                        },
+                        {
+                          "type": "text",
+                          "text": "; the UI-framework decision; daemon lifecycle and distribution; phone pairing."
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "checked": null,
+                  "blocks": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "strong",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Wave 5:"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "text": " the dogfood cutover."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

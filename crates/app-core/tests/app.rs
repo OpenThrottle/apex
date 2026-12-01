@@ -624,3 +624,60 @@ async fn pairing_needs_phone_access_and_settings_offers_the_switch() -> anyhow::
     assert!(offline.phone_access.as_ref().is_some_and(|p| !p.can_change));
     Ok(())
 }
+
+#[tokio::test]
+async fn plan_detail_carries_descriptions_parsed_as_markdown() -> anyhow::Result<()> {
+    use ot_app_core::markdown::{Block, Document};
+
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, options(None));
+    let view = frames
+        .until("plans", |v| plans(v).is_some_and(|p| p.total > 0))
+        .await?;
+    let screens = plan_id_titled(
+        plans(&view).ok_or_else(|| anyhow::anyhow!("plans"))?,
+        "App screens on macOS and iOS",
+    )?;
+    controller.intent(Intent::OpenPlan { plan_id: screens });
+    let view = frames
+        .until("the detail with its description", |v| {
+            detail(v).is_some_and(|d| d.description_doc.is_some() && !d.tasks.is_empty())
+        })
+        .await?;
+    let detail = detail(&view).ok_or_else(|| anyhow::anyhow!("detail"))?;
+
+    // The demo description exercises every block type, so both UIs can be checked against it.
+    let doc: &Document = detail
+        .description_doc
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("doc"))?;
+    let has = |want: fn(&Block) -> bool| doc.blocks.iter().any(want);
+    assert!(has(|b| matches!(b, Block::Heading { .. })));
+    assert!(has(|b| matches!(b, Block::Paragraph { .. })));
+    assert!(has(|b| matches!(b, Block::List { start: None, .. })));
+    assert!(has(|b| matches!(b, Block::List { start: Some(1), .. })));
+    assert!(has(|b| matches!(b, Block::Quote { .. })));
+    assert!(has(
+        |b| matches!(b, Block::Code { language: Some(l), .. } if l == "rust")
+    ));
+    assert!(has(|b| matches!(b, Block::Table { .. })));
+    assert!(has(|b| matches!(b, Block::Rule)));
+    assert!(
+        detail
+            .description
+            .as_deref()
+            .is_some_and(|d| d.contains("## Goal"))
+    );
+
+    let task = &detail.tasks[0];
+    assert!(
+        task.description
+            .as_deref()
+            .is_some_and(|d| d.starts_with("**"))
+    );
+    // A row previews its task's description as plain text, without the Markdown.
+    let excerpt = task.description_excerpt.as_deref().unwrap_or_default();
+    assert!(excerpt.starts_with("Shared screen models in app-core. Done when cargo xtask ci"));
+    assert!(!excerpt.contains("**") && !excerpt.contains('`'));
+    Ok(())
+}

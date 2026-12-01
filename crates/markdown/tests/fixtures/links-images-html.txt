@@ -1,0 +1,8 @@
+An inline link, an autolink https://docs.rs, a bare URL https://github.com/OpenThrottle/apex/pull/5. and one in parens (https://a.example/x_(y)).
+An image and https://example.com/empty.png.
+Generic Vec<T> in code, but Vec<T> and <b>bold</b> in text stay literal.
+<div class="note">
+  A raw HTML block.
+</div>
+unsafe and relative keep their URLs.
+https://in.code/not-linked and https://already.linked.

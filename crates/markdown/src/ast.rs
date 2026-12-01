@@ -1,0 +1,113 @@
+//! The owned Markdown tree. Plain data: no lifetimes, no parser types, no UI framework types, so it
+//! crosses the FFI and the wire unchanged.
+
+use serde::{Deserialize, Serialize};
+
+/// A parsed Markdown document: a sequence of blocks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Document {
+    pub blocks: Vec<Block>,
+}
+
+impl Document {
+    /// True when the document has nothing to render.
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+}
+
+/// A block-level element.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Block {
+    /// `# Title`. `level` is always 1 to 6.
+    Heading {
+        level: u8,
+        content: Vec<Inline>,
+    },
+    Paragraph {
+        content: Vec<Inline>,
+    },
+    /// A bullet list when `start` is `None`, otherwise an ordered list numbered from `start`.
+    /// A tight list has no blank lines between its items, so renderers can space it closer.
+    List {
+        start: Option<u64>,
+        tight: bool,
+        items: Vec<ListItem>,
+    },
+    Quote {
+        blocks: Vec<Block>,
+    },
+    /// A fenced or indented code block. `language` is the first word of the fence's info string.
+    Code {
+        language: Option<String>,
+        text: String,
+    },
+    Table {
+        alignments: Vec<ColumnAlignment>,
+        header: TableRow,
+        rows: Vec<TableRow>,
+    },
+    /// A thematic break (`---`).
+    Rule,
+}
+
+/// One list item. `checked` is `Some` for a task-list item (`- [ ]` or `- [x]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListItem {
+    pub checked: Option<bool>,
+    pub blocks: Vec<Block>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableRow {
+    pub cells: Vec<TableCell>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableCell {
+    pub content: Vec<Inline>,
+}
+
+/// A table column's alignment, from its delimiter row (`:--`, `:-:`, `--:`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnAlignment {
+    #[default]
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+/// An inline element.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Inline {
+    Text {
+        text: String,
+    },
+    Emphasis {
+        content: Vec<Inline>,
+    },
+    Strong {
+        content: Vec<Inline>,
+    },
+    Strikethrough {
+        content: Vec<Inline>,
+    },
+    Code {
+        text: String,
+    },
+    /// A link, an autolink, a linkified bare URL, or an image (images render as links). `url` is
+    /// kept as written: check [`crate::is_safe_link`] before opening it.
+    Link {
+        url: String,
+        title: Option<String>,
+        content: Vec<Inline>,
+    },
+    /// A line break in the source that renders as a space.
+    SoftBreak,
+    /// A line break that renders as one.
+    HardBreak,
+}

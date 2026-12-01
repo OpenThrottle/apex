@@ -366,6 +366,16 @@ void uniffi_ot_ffi_fn_func_mark_first_frame(RustCallStatus *_Nonnull out_status
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_MARKDOWN_IS_SAFE_LINK
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_MARKDOWN_IS_SAFE_LINK
+int8_t uniffi_ot_ffi_fn_func_markdown_is_safe_link(RustBuffer url, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_MARKDOWN_PARSE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_MARKDOWN_PARSE
+RustBuffer uniffi_ot_ffi_fn_func_markdown_parse(RustBuffer markdown, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_FFI_OT_FFI_RUSTBUFFER_ALLOC
 #define UNIFFI_FFIDEF_FFI_OT_FFI_RUSTBUFFER_ALLOC
 RustBuffer ffi_ot_ffi_rustbuffer_alloc(uint64_t size, RustCallStatus *_Nonnull out_status
@@ -635,6 +645,18 @@ uint16_t uniffi_ot_ffi_checksum_func_core_version(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MARK_FIRST_FRAME
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MARK_FIRST_FRAME
 uint16_t uniffi_ot_ffi_checksum_func_mark_first_frame(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MARKDOWN_IS_SAFE_LINK
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MARKDOWN_IS_SAFE_LINK
+uint16_t uniffi_ot_ffi_checksum_func_markdown_is_safe_link(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MARKDOWN_PARSE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MARKDOWN_PARSE
+uint16_t uniffi_ot_ffi_checksum_func_markdown_parse(void
     
 );
 #endif
