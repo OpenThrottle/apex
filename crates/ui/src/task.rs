@@ -20,7 +20,11 @@ pub fn TaskScreen(view: TaskDetailView) -> Element {
         }
     };
     rsx! {
-        div { class: "screen",
+        div {
+            class: "screen",
+            "data-task-keys": "",
+            "data-step-previous": "{view.previous_task_id.is_some()}",
+            "data-step-next": "{view.next_task_id.is_some()}",
             ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
             section { class: "card pad",
                 div { class: "subtitle", "{view.plan_title}" }
