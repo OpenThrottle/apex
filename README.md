@@ -5,7 +5,8 @@ one SQLite file, with native macOS and iOS apps, a CLI (`ot`) and an MCP server 
 clients over a typed JSON-RPC API.
 
 **Status:** skeleton. The workspace, guardrails and CI exist; features arrive through OT plan
-`9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8`. The decisions are in [docs/decisions/](docs/decisions/README.md).
+`9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8`. The foundational decisions are in
+[docs/decisions/](docs/decisions/README.md); later ones live in the OT plans they were made for.
 
 ## Getting started
 
