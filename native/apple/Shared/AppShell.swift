@@ -15,6 +15,7 @@ struct AppShell: View {
             #if os(macOS)
             MacShell(model: model)
                 .onAppear { model.send(.setWidthClass(width: .wide)) }
+                .modifier(HistoryKeys(model: model))
             #else
             PhoneShell(model: model)
                 .onChange(of: sizeClass, initial: true) { _, size in
@@ -28,10 +29,74 @@ struct AppShell: View {
                         .frame(width: 0, height: 0)
                         .accessibilityHidden(true)
                 }
+                // ⌘← / ⌘→ from a hardware keyboard walk the history. A key command yields to the
+                // system's text editing by default (`wantsPriorityOverSystemBehavior` is off), so
+                // in a focused text field they still move the caret.
+                .background {
+                    HStack(spacing: 0) {
+                        Button("Back") { model.send(.historyBack) }
+                            .keyboardShortcut(.leftArrow, modifiers: .command)
+                            .disabled(!(model.view?.canGoHistoryBack ?? false))
+                        Button("Forward") { model.send(.historyForward) }
+                            .keyboardShortcut(.rightArrow, modifiers: .command)
+                            .disabled(!(model.view?.canGoForward ?? false))
+                    }
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+                }
             #endif
         }
     }
 }
+
+#if os(macOS)
+/// ⌘← / ⌘→ walk the navigation history (app-core's `historyBack` / `historyForward`), like a
+/// browser. They are not menu key equivalents, which would take them from text fields, where they
+/// move the caret: a local key monitor sees them first and lets them through whenever text has
+/// focus (an `NSText`, which every field editor and text view is) or the history has nowhere to go.
+private struct HistoryKeys: ViewModifier {
+    let model: AppModel
+    @State private var monitor: Any?
+
+    private static let leftArrow: UInt16 = 123
+    private static let rightArrow: UInt16 = 124
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                guard monitor == nil else { return }
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                    MainActor.assumeIsolated { handle(event) ? nil : event }
+                }
+            }
+            .onDisappear {
+                if let monitor { NSEvent.removeMonitor(monitor) }
+                monitor = nil
+            }
+    }
+
+    /// Whether `event` moved through the history (and is used up).
+    @MainActor
+    private func handle(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard modifiers == .command,
+              event.keyCode == Self.leftArrow || event.keyCode == Self.rightArrow,
+              !(event.window?.firstResponder is NSText),
+              let view = model.view
+        else { return false }
+        if event.keyCode == Self.leftArrow, view.canGoHistoryBack {
+            model.send(.historyBack)
+            return true
+        }
+        if event.keyCode == Self.rightArrow, view.canGoForward {
+            model.send(.historyForward)
+            return true
+        }
+        return false
+    }
+}
+#endif
 
 extension Tab {
     var label: String {

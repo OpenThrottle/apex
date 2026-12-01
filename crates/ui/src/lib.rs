@@ -15,6 +15,7 @@ mod common;
 mod composer;
 mod detail;
 mod drawer;
+mod history;
 mod markdown;
 mod pairing;
 mod phone;
@@ -35,6 +36,7 @@ use std::sync::{Arc, OnceLock};
 
 pub use commander::toggle_commander;
 use dioxus::prelude::*;
+pub use history::{HistoryState, history_back, history_forward, use_history_state};
 use ot_app_core::AppView;
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
@@ -88,6 +90,8 @@ pub struct OptionsSpec {
 #[component]
 pub fn App(launch: Launch) -> Element {
     let mut view = use_signal(|| None::<AppView>);
+    // A launcher's menu follows the history, when it asked to (`use_history_state`).
+    let history = try_use_context::<Signal<history::HistoryState>>();
     let controller: Controller = use_hook(|| {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let _guard = runtime().enter();
@@ -121,6 +125,12 @@ pub fn App(launch: Launch) -> Element {
         });
         spawn(async move {
             while let Some(next) = rx.recv().await {
+                if let Some(mut history) = history {
+                    let now = history::HistoryState::of(&next);
+                    if *history.peek() != now {
+                        history.set(now);
+                    }
+                }
                 view.set(Some(next));
             }
         });

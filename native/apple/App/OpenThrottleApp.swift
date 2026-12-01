@@ -36,6 +36,15 @@ struct OpenThrottleApp: App {
                     .disabled(model.view?.tab != .chats)
             }
             CommandMenu("Go") {
+                // ⌘[ and ⌘], never ⌘← / ⌘→: a menu key equivalent would take those from text
+                // fields, where they move the caret. The shell handles the arrows (`HistoryKeys`).
+                Button("Back") { model.send(.historyBack) }
+                    .keyboardShortcut("[", modifiers: .command)
+                    .disabled(!(model.view?.canGoHistoryBack ?? false))
+                Button("Forward") { model.send(.historyForward) }
+                    .keyboardShortcut("]", modifiers: .command)
+                    .disabled(!(model.view?.canGoForward ?? false))
+                Divider()
                 Button("Open Commander…") { model.send(.toggleCommander) }
                     .keyboardShortcut("k", modifiers: .command)
             }

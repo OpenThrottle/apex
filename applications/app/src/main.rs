@@ -156,6 +156,7 @@ fn main() {
 fn Root() -> Element {
     let launch: Launch = use_context();
     let scale = ot_ui::use_text_scale(Some(prefs_path()));
+    let history = ot_ui::use_history_state();
     #[cfg(all(
         feature = "desktop",
         any(target_os = "macos", target_os = "windows", target_os = "linux")
@@ -164,16 +165,23 @@ fn Root() -> Element {
         dioxus::desktop::use_muda_event_handler(move |event| {
             if let Some(step) = menu::zoom_for(event) {
                 ot_ui::zoom(scale, step);
+            } else if let Some(back) = menu::history_for(event) {
+                if back {
+                    ot_ui::history_back();
+                } else {
+                    ot_ui::history_forward();
+                }
             } else if menu::is_commander(event) {
                 ot_ui::toggle_commander();
             }
         });
         use_effect(move || menu::sync_items(scale()));
+        use_effect(move || menu::sync_history(history()));
     }
     #[cfg(not(all(
         feature = "desktop",
         any(target_os = "macos", target_os = "windows", target_os = "linux")
     )))]
-    let _ = scale;
+    let _ = (scale, history);
     rsx! { App { launch } }
 }
