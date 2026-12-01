@@ -275,6 +275,20 @@ mod tests {
     }
 
     #[test]
+    fn every_usage_provider_has_a_chart_colour() -> Result<(), TokenError> {
+        let tokens = Tokens::load()?;
+        for name in ["chart-claude", "chart-codex", "chart-other"] {
+            assert!(tokens.color.contains_key(name), "{name}");
+        }
+        assert!(
+            tokens
+                .to_swift()
+                .contains("static let chartClaude = Color(")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_bad_colour_is_refused() {
         let bad = SOURCE.replacen("#FFFFFF", "white", 1);
         assert!(matches!(Tokens::parse(&bad), Err(TokenError::BadColor(..))));

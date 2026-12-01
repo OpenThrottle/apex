@@ -29,6 +29,7 @@ mod schedules;
 mod search;
 mod sessions;
 mod tasks;
+mod usage;
 mod worktree_reap;
 mod worktree_settings;
 

@@ -10,7 +10,7 @@ use std::time::Duration;
 use ot_client::domain::{
     AgentStatus, ChatAccess, ChatId, ChatTurnId, Checkout, CheckoutId, Destination,
     DriverCapabilities, IntervalUnit, MisfirePolicy, PlanId, PlanRun, ProjectId, Repository,
-    RepositoryId, RunId, ScheduleId, TaskId, Weekday,
+    RepositoryId, RunId, ScheduleId, TaskId, UsageRange, Weekday,
 };
 use ot_client::{
     Change, ChatSent, EntityChanged, ProjectSummary, ScheduleListItem, TaskStatusChanged,
@@ -47,6 +47,7 @@ use crate::scheduled::{self, ScheduleSetup, ScheduleWritten, ScheduledScreen, Sc
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::settings::{self, SettingsScreen, SettingsView};
 use crate::task::{self, TaskDetailView};
+use crate::usage::{self, UsageBreakdown, UsageMetric, UsageScreen, UsageScreenView};
 use crate::worktree_settings::{self, WorktreeInput};
 
 mod schedules;
@@ -62,6 +63,7 @@ pub enum Tab {
     Projects,
     Repositories,
     Search,
+    Usage,
     Settings,
 }
 
@@ -120,6 +122,24 @@ pub enum Intent {
     OpenRepository {
         repository_id: String,
     },
+    /// On the usage screen: the window to summarise (fetches).
+    SetUsageRange {
+        range: UsageRange,
+    },
+    /// On the usage screen: one provider's usage (`None`: every provider's). Fetches.
+    SetUsageProvider {
+        provider: Option<String>,
+    },
+    /// On the usage screen: chart cost or tokens. Redraws from what is loaded.
+    SetUsageMetric {
+        metric: UsageMetric,
+    },
+    /// On the usage screen: the table by model or by day. Redraws from what is loaded.
+    SetUsageBreakdown {
+        breakdown: UsageBreakdown,
+    },
+    /// On the usage screen: scan the agents' transcripts now, then reload.
+    RefreshUsage,
     /// On the repositories list: show or hide archived repositories.
     SetShowArchivedRepositories {
         show: bool,
@@ -495,6 +515,7 @@ pub enum Event {
     Detail(detail::Event),
     Run(run_screen::Event),
     Search(search::Event),
+    Usage(usage::Event),
     Settings(settings::Event),
     ChatList(chat_list::Event),
     Conversation(conversation::Event),
@@ -647,6 +668,7 @@ enum Route {
     Repositories,
     Repository(RepositoryId),
     Search,
+    Usage,
     Settings,
     /// The chat list; on a wide layout it also shows the selected conversation.
     Chats,
@@ -672,6 +694,7 @@ impl Route {
             Self::Projects | Self::Project(_) | Self::ProjectEditor => Tab::Projects,
             Self::Repositories | Self::Repository(_) => Tab::Repositories,
             Self::Search => Tab::Search,
+            Self::Usage => Tab::Usage,
             Self::Settings => Tab::Settings,
             Self::Chats | Self::Chat => Tab::Chats,
             Self::Scheduled | Self::Schedule(_) | Self::ScheduleEditor => Tab::Scheduled,
@@ -741,6 +764,9 @@ pub enum ScreenView {
     Search {
         view: SearchView,
     },
+    Usage {
+        view: UsageScreenView,
+    },
     Settings {
         view: SettingsView,
     },
@@ -802,6 +828,7 @@ pub struct App {
     detail: Option<PlanDetailScreen>,
     run: Option<RunScreen>,
     search: SearchScreen,
+    usage: UsageScreen,
     settings: SettingsScreen,
     /// Totals over the dictation log, for the settings debug line.
     dictation_usage: DictationUsage,
@@ -883,6 +910,7 @@ impl App {
         ));
         Self {
             search: SearchScreen::new(config.debounce),
+            usage: UsageScreen::new(),
             cursor: cache.usable_cursor(now_ms),
             chat_list,
             conversation: None,
@@ -979,6 +1007,7 @@ impl App {
             run.set_online(online);
         }
         self.search.set_online(online);
+        self.usage.set_online(online);
         self.commander.set_online(online);
         self.settings.set_online(online);
         self.chat_list.set_online(online);
@@ -1042,6 +1071,7 @@ impl App {
                 self.settings.set_search_mode(self.search.last_mode());
                 effects
             }
+            Event::Usage(event) => self.usage.update(event),
             Event::Settings(event) => self.settings.update(event),
             Event::ChatList(event) => {
                 let forked = match &event {
@@ -1326,6 +1356,9 @@ impl App {
             effects.push(Effect::LoadScheduleSetup);
         }
         effects.extend(self.search.update(search::Event::Refresh));
+        if in_stack(&self.stack, |route| *route == Route::Usage) {
+            effects.extend(self.usage.update(usage::Event::Refresh));
+        }
         effects.extend(self.commander_event(commander::Event::Refresh));
         if self.stack.last() == Some(&Route::Settings) {
             effects.extend(self.settings.update(settings::Event::Refresh));
@@ -1805,6 +1838,7 @@ impl App {
                     Tab::Projects => Route::Projects,
                     Tab::Repositories => Route::Repositories,
                     Tab::Search => Route::Search,
+                    Tab::Usage => Route::Usage,
                     Tab::Settings => Route::Settings,
                     Tab::Chats => Route::Chats,
                     Tab::Scheduled => Route::Scheduled,
@@ -1926,6 +1960,7 @@ impl App {
                     effects
                 }
                 Some(Route::Search) => self.search.update(search::Event::Refresh),
+                Some(Route::Usage) => self.usage.update(usage::Event::Refresh),
                 Some(Route::Settings) => self.settings.update(settings::Event::Refresh),
                 Some(Route::Chats) => self.chat_list.update(chat_list::Event::Refresh),
                 Some(Route::Scheduled) => self.scheduled.update(scheduled::Event::Refresh),
@@ -1946,6 +1981,15 @@ impl App {
                     .map_or_else(Vec::new, |c| c.update(conversation::Event::Refresh)),
                 None => Vec::new(),
             },
+            Intent::SetUsageRange { range } => self.usage.update(usage::Event::SetRange(range)),
+            Intent::SetUsageProvider { provider } => {
+                self.usage.update(usage::Event::SetProvider(provider))
+            }
+            Intent::SetUsageMetric { metric } => self.usage.update(usage::Event::SetMetric(metric)),
+            Intent::SetUsageBreakdown { breakdown } => {
+                self.usage.update(usage::Event::SetBreakdown(breakdown))
+            }
+            Intent::RefreshUsage => self.usage.update(usage::Event::Rescan),
             Intent::SetPlanFilter { filter } => self.plans.update(plans::Event::SetFilter(filter)),
             Intent::SetPlanProjectFilter { project_id } => {
                 let project = match project_id.map(|text| text.parse::<ProjectId>()) {
@@ -2543,6 +2587,7 @@ impl App {
                 }
             }
             Some(Route::Search) => Vec::new(),
+            Some(Route::Usage) => self.usage.update(usage::Event::Opened),
             Some(Route::Settings) => self.settings.update(settings::Event::Opened),
             Some(Route::Chats) => {
                 let mut effects = self.chat_list.update(chat_list::Event::Opened);
@@ -2754,6 +2799,12 @@ impl App {
                 },
                 "Search".to_owned(),
             ),
+            Route::Usage => (
+                ScreenView::Usage {
+                    view: self.usage.view(),
+                },
+                "Usage".to_owned(),
+            ),
             Route::Settings => (
                 ScreenView::Settings {
                     view: self.settings.view((
@@ -2953,6 +3004,7 @@ mod tests {
             ScreenView::Repositories { .. } => "repositories",
             ScreenView::RepositoryDetail { .. } => "repository",
             ScreenView::Search { .. } => "search",
+            ScreenView::Usage { .. } => "usage",
             ScreenView::Settings { .. } => "settings",
             ScreenView::ChatList { .. } => "chats",
             ScreenView::Chat { .. } => "chat",

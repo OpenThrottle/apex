@@ -13,7 +13,7 @@ use ot_api::domain::{
     ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId,
     RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
     ScheduleSpec, SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId,
-    TaskPatch, TurnEdit, TurnStatus, UnixMillis, WorkArtifact, WorkSession, WorkStatus,
+    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
     WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
@@ -22,9 +22,9 @@ use ot_api::{
     PairedDevice, PairedDevices, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage,
     ProjectAvatar, ProjectSummary, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem,
     SchedulePreview, ScheduleRunStarted, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, WorktreeCleanupEntry,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, id_resolve_limit, plan_page_limit,
-    schedule_runs_limit,
+    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, UsageSummary,
+    WorktreeCleanupEntry, WorktreeSettingsState, chat_page_limit, chat_turns_limit,
+    id_resolve_limit, plan_page_limit, schedule_runs_limit,
 };
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
 use ot_store::{ChatStreamItem, Refusal as StoreRefusal, StoreError};
@@ -1300,6 +1300,24 @@ impl OtApiServer for Service {
             .query(query.trim(), limit, &sources.unwrap_or_default())
             .await
             .map_err(search_error)
+    }
+
+    async fn usage_summary(
+        &self,
+        range: UsageRange,
+        provider: Option<String>,
+    ) -> RpcResult<UsageSummary> {
+        let provider = provider.filter(|provider| !blank(provider));
+        self.usage_summary(range, provider)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn usage_refresh(&self) -> RpcResult<bool> {
+        self.usage_refresh().await.map_err(|err| {
+            tracing::error!(%err, "could not queue a usage scan");
+            ApiError::Internal(err.to_string()).into()
+        })
     }
 
     async fn chat_capabilities(&self) -> RpcResult<Vec<DriverCapabilities>> {

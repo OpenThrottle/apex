@@ -39,6 +39,7 @@
 //! | search | [`search::SearchScreen`] | [`SearchView`] |
 //! | projects list / detail / editor | [`projects`], [`project_editor::ProjectEditorScreen`] | [`ProjectsView`], [`ProjectDetailView`], [`ProjectEditorView`] |
 //! | repositories list / detail | [`repositories`] | [`RepositoriesView`], [`RepositoryDetailView`] |
+//! | usage (agent cost and tokens) | [`usage::UsageScreen`] | [`UsageScreenView`] |
 //! | settings (phone access, devices, pairing a phone, worktrees) | [`settings::SettingsScreen`] | [`SettingsView`] |
 //! | pairing this phone (iOS) | [`pairing::PairScreen`] | [`PairView`] |
 //! | scheduled runs: list / detail / editor | [`scheduled::ScheduledScreen`], [`schedule_detail::ScheduleDetailScreen`], [`schedule_editor::ScheduleEditorScreen`] | [`ScheduledView`], [`ScheduleDetailView`], [`ScheduleEditorView`] |
@@ -103,6 +104,7 @@ pub mod task;
 #[cfg(test)]
 mod testing;
 pub mod text_scale;
+pub mod usage;
 pub mod worktree_settings;
 
 pub use agents::{AgentRowView, DriverChoiceView};
@@ -138,8 +140,9 @@ pub use drawer::{
     TokenRow,
 };
 pub use effect::Effect;
-pub use ot_client::domain;
 /// The Markdown tree the views carry (`description_doc`), and `is_safe_link` for opening links.
+pub use ot_charts as charts;
+pub use ot_client::domain;
 pub use ot_markdown as markdown;
 pub use pairing::{Credentials, PairScreen, PairView};
 pub use plans::{FilterChipView, PlanFilter, PlanRowView, PlansSnapshot, PlansView};
@@ -164,6 +167,11 @@ pub use settings::{DeviceRowView, PairingView, PhoneAccessView, SettingsView};
 pub use source::{SourceError, source_from_env};
 pub use task::TaskDetailView;
 pub use text_scale::{TEXT_SCALE_STEPS, TextScale};
+pub use usage::{
+    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
+    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
+    UsageTileView,
+};
 pub use worktree_settings::{
     WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
     WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,

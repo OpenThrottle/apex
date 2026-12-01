@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO usage_scan_cursors (path, provider, size, mtime, read_offset, context,\n                 scanned_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\n             ON CONFLICT (path) DO UPDATE SET provider = excluded.provider,\n                 size = excluded.size, mtime = excluded.mtime,\n                 read_offset = excluded.read_offset, context = excluded.context,\n                 scanned_at = excluded.scanned_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "a057cfdd90619601dd9658cb5cbe61bb073ba9ef3b8c9e460c64d1025bfa2276"
+}

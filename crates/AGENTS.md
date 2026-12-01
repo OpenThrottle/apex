@@ -2,7 +2,7 @@
 
 Libraries. Keep each crate small and single-purpose: compile times are the agent loop.
 
-**Backend** (`domain ← api ← {store, jobs, search, agents} ← {loop, chat} ← service`):
+**Backend** (`domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← service`):
 
 - `domain`: plain types and rules. No I/O, no async runtime, no database.
 - `api`: the JSON-RPC method traits (`jsonrpsee`) and wire types. The contract every client shares.
@@ -30,6 +30,10 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
 - `loop`: the OT Loop, orchestrating plan runs over `jobs` and `agents`.
 - `chat`: chat turns (ADR-24): the `chat_turn` job over `store`, `jobs` and `agents`, a sibling of `loop`
   that never depends on it. Streams deltas live, stores complete events as `ChatAgentEvent`s.
+- `usage`: agent usage (plan ed3dae8b): a `TranscriptReader` per agent CLI (Claude Code, Codex) over its
+  local transcripts, the list-price table (`pricing.toml`), and the incremental `usage_scan` job (a
+  cursor per file, deduped on provider and message id). Only usage fields are stored. A sibling of
+  `loop` and `chat`; never depends on either.
 - `service`: implements the `api` traits for `otd`.
 
 **Clients** (`api ← client ← app-core ← ui`):
@@ -52,6 +56,10 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
 
 - `markdown`: Markdown parsed into an owned, framework-free tree (`parse`, `to_plain_text`,
   `is_safe_link`) that both UIs render natively (ADR-23). pulldown-cmark stays private to it.
+- `charts`: framework-free chart models (plan ed3dae8b): `TimeSeriesChart` (nice-number y ticks,
+  sparse x labels, monotone-smoothed paths as `PathCommand`s in a unit viewport), `ProportionBar`,
+  and the `compact_tokens` / `usd` formatters. `app-core` builds them; Dioxus draws SVG and SwiftUI
+  draws `Path` from the same commands, so the charts match. No chart library on either side.
 
 - `git`: running git (`Git`, a typed argv, never a shell) and creating a worktree (`slug`, `valid_branch`,
   `base_ref`, `prepare`). Shared by `loop` and `chat` (`git ← {loop, chat}`); loop-only git steps (commit footers,

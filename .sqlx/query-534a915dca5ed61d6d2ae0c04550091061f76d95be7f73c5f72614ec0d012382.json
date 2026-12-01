@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT path, provider, size, mtime, read_offset, context, scanned_at\n             FROM usage_scan_cursors WHERE provider = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "path",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_scan_cursors",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "provider",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_scan_cursors",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "name": "size",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_scan_cursors",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "name": "mtime",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_scan_cursors",
+            "name": "mtime"
+          }
+        }
+      },
+      {
+        "name": "read_offset",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_scan_cursors",
+            "name": "read_offset"
+          }
+        }
+      },
+      {
+        "name": "context",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage_scan_cursors",
+            "name": "context"
+          }
+        }
+      },
+      {
+        "name": "scanned_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "usage_scan_cursors",
+            "name": "scanned_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "534a915dca5ed61d6d2ae0c04550091061f76d95be7f73c5f72614ec0d012382"
+}

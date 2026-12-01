@@ -13,14 +13,14 @@ use ot_client::domain::{
     PlanId, PlanListItem, PlanPatch, PlanRun, Project, ProjectId, ProjectPatch, Repository,
     RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
     ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId,
-    TurnEdit, UnixMillis, WorkStatus, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
-    project_color_for, resolve_worktree_settings,
+    TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus, WorktreeOverrides, WorktreeSettings,
+    WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
     Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict, Cursor, EntityChanged,
     IdMatch, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
     ScheduleListItem, SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings,
-    WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit, plan_page_limit,
+    UsageSummary, WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -33,6 +33,7 @@ use crate::common::conflict_message;
 
 mod chat;
 mod scheduling;
+mod usage;
 
 /// The simulated run of the demo's benchmark plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +108,11 @@ struct State {
     worktree_writes: usize,
     chat: chat::ChatState,
     schedule: scheduling::ScheduleState,
+    /// Agent usage, one entry per model call (plan ed3dae8b).
+    usage: Vec<UsageEntry>,
+    usage_scanned_at: Option<UnixMillis>,
+    usage_refreshes: usize,
+    usage_summaries: usize,
 }
 
 #[derive(Debug)]
@@ -339,6 +345,10 @@ impl MemoryDaemon {
                     worktree_writes: 0,
                     chat: chat::ChatState::default(),
                     schedule: scheduling::ScheduleState::default(),
+                    usage: Vec::new(),
+                    usage_scanned_at: None,
+                    usage_refreshes: 0,
+                    usage_summaries: 0,
                 }),
                 reachable: AtomicBool::new(true),
                 plan_pages: AtomicUsize::new(0),
@@ -359,6 +369,12 @@ impl MemoryDaemon {
         daemon.seed(&demo);
         daemon.seed_chats();
         daemon.seed_schedules();
+        {
+            let now = UnixMillis::now();
+            let mut state = daemon.state();
+            state.usage = usage::demo_entries(now);
+            state.usage_scanned_at = Some(now);
+        }
         if demo.autostart {
             daemon.start_simulated_run(daemon.bench_plan_id(), None, None);
         }
@@ -542,6 +558,25 @@ impl MemoryDaemon {
     }
 
     // ----- switches for demos and tests -----
+
+    /// Replace the agent usage with `entries`.
+    pub fn set_usage(&self, entries: Vec<UsageEntry>) {
+        let mut state = self.state();
+        state.usage = entries;
+        state.usage_scanned_at = Some(UnixMillis::now());
+    }
+
+    /// How many `usage.summary` calls were answered.
+    #[must_use]
+    pub fn usage_summaries(&self) -> usize {
+        self.state().usage_summaries
+    }
+
+    /// How many `usage.refresh` calls were answered.
+    #[must_use]
+    pub fn usage_refreshes(&self) -> usize {
+        self.state().usage_refreshes
+    }
 
     /// Make every call fail as unreachable (or work again), and end live event streams when
     /// turning it off.
@@ -1760,6 +1795,31 @@ impl AppClient for MemoryDaemon {
         }
         state.watchers.push(tx);
         Ok(rx)
+    }
+
+    async fn usage_summary(
+        &self,
+        range: UsageRange,
+        provider: Option<String>,
+    ) -> Fallible<UsageSummary> {
+        self.reach()?;
+        let mut state = self.state();
+        state.usage_summaries += 1;
+        Ok(usage::summarize(
+            &state.usage,
+            range,
+            provider,
+            UnixMillis::now(),
+            state.usage_scanned_at,
+        ))
+    }
+
+    async fn usage_refresh(&self) -> Fallible<bool> {
+        self.reach()?;
+        let mut state = self.state();
+        state.usage_refreshes += 1;
+        state.usage_scanned_at = Some(UnixMillis::now());
+        Ok(true)
     }
 
     async fn chat_capabilities(&self) -> Fallible<Vec<DriverCapabilities>> {

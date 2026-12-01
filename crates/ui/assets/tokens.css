@@ -2,6 +2,9 @@
 
 :root {
   --ot-color-border: #E3E3E8;
+  --ot-color-chart-claude: #C2570C;
+  --ot-color-chart-codex: #0E7C86;
+  --ot-color-chart-other: #6B54B8;
   --ot-color-code-background: #EEEEF1;
   --ot-color-log-background: #F7F7F9;
   --ot-color-quote-rule: #C7C7CC;
@@ -40,6 +43,9 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --ot-color-border: #3A3A3C;
+    --ot-color-chart-claude: #F08A4B;
+    --ot-color-chart-codex: #4CC3CE;
+    --ot-color-chart-other: #A593E8;
     --ot-color-code-background: #232326;
     --ot-color-log-background: #141416;
     --ot-color-quote-rule: #48484A;

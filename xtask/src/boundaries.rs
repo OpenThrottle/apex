@@ -28,6 +28,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-domain", &[]),
     // Markdown parsing (ADR-23): a leaf, so app-core, ui, ffi, search and cli can all use it.
     ("ot-markdown", &[]),
+    // Chart geometry (plan ed3dae8b): a leaf like ot-markdown; app-core builds, both UIs draw.
+    ("ot-charts", &[]),
     // The command palette's catalogue, scoring and ranking (plan e563d222): pure client-side logic.
     ("ot-commander", &["ot-domain"]),
     // Schedule rules (plan 9be2c046): the next fire of a schedule spec and its validation. Pure.
@@ -48,10 +50,15 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ),
     // Chat turns (ADR-24): a sibling of ot-loop, never on it.
     ("ot-chat", &["ot-store", "ot-jobs", "ot-agents", "ot-git"]),
-    ("ot-service", &["ot-loop", "ot-chat"]),
+    // Agent usage from local transcripts (plan ed3dae8b): a sibling of ot-loop and ot-chat.
+    ("ot-usage", &["ot-store", "ot-jobs", "ot-agents"]),
+    ("ot-service", &["ot-loop", "ot-chat", "ot-usage"]),
     ("otd", &["ot-service"]),
     ("ot-client", &["ot-api"]),
-    ("ot-app-core", &["ot-client", "ot-commander", "ot-markdown"]),
+    (
+        "ot-app-core",
+        &["ot-client", "ot-commander", "ot-markdown", "ot-charts"],
+    ),
     ("ot-design-tokens", &[]),
     ("ot-ui", &["ot-app-core", "ot-design-tokens"]),
     ("ot-app", &["ot-ui"]),

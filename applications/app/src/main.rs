@@ -9,8 +9,10 @@
 //!   on the daemon's machine (phone access must be on there): the credentials are saved and the
 //!   code is not needed again. `OT_DEVICE_NAME` names this machine. Anything else shows demo
 //!   data, and always does on iOS for now. See `docs/remote-access.md`.
-//! - `OT_APP_START_TAB=plans|chats|scheduled|projects|repositories|search|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
+//! - `OT_APP_START_TAB=plans|chats|scheduled|projects|repositories|search|usage|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
 //!   for its live run) and `OT_APP_QUERY=<text>` open that first (screenshots, demos).
+//! - `OT_APP_USAGE_PROVIDER=<provider>` filters the Usage tab to one provider, such as `codex`
+//!   (screenshots, demos).
 //! - `OT_APP_OPEN_CHAT=<chat id>` (or `new`) also opens a chat beside the chat list (screenshots,
 //!   demos; the demo's seeded ids run `00000000-0000-7000-8000-0000000103e9` upward).
 //! - `OT_APP_OPEN_SCHEDULE=<id>` opens a schedule and `OT_APP_OPEN_SCHEDULE_EDITOR=<id>|new` its editor
@@ -83,6 +85,7 @@ fn start_intents() -> Vec<Intent> {
             "settings" => Tab::Settings,
             "chats" => Tab::Chats,
             "scheduled" => Tab::Scheduled,
+            "usage" => Tab::Usage,
             _ => Tab::Plans,
         };
         intents.push(Intent::OpenTab { tab });
@@ -101,6 +104,11 @@ fn start_intents() -> Vec<Intent> {
     if let Some(chat) = var("OT_APP_OPEN_CHAT") {
         intents.push(Intent::SelectChat {
             chat_id: (chat != "new").then_some(chat),
+        });
+    }
+    if let Some(provider) = var("OT_APP_USAGE_PROVIDER") {
+        intents.push(Intent::SetUsageProvider {
+            provider: Some(provider),
         });
     }
     if let Some(schedule_id) = var("OT_APP_OPEN_SCHEDULE") {

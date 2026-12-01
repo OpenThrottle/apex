@@ -29,6 +29,8 @@ ot-design-tokens = { path = "crates/design-tokens" }
 ot-markdown = { path = "crates/markdown" }
 ot-commander = { path = "crates/commander" }
 ot-schedule = { path = "crates/schedule" }
+ot-charts = { path = "crates/charts" }
+ot-usage = { path = "crates/usage" }
 
 # Third-party crates. Members take them with `<name>.workspace = true`; never pin a version in a member.
 anyhow = "1.0.105"

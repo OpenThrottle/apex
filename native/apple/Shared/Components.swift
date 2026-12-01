@@ -122,6 +122,7 @@ extension ScreenView {
         case let .repositories(view): view.stale
         case let .repositoryDetail(view): view.stale
         case let .search(view): view.stale
+        case let .usage(view): view.stale
         case .settings: false
         case let .chatList(view, _): view.stale
         case let .chat(_, list): list.stale
