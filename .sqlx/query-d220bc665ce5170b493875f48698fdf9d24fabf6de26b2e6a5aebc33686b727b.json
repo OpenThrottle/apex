@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE work_sessions SET model = ?2 WHERE id = ?1 AND model IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d220bc665ce5170b493875f48698fdf9d24fabf6de26b2e6a5aebc33686b727b"
+}

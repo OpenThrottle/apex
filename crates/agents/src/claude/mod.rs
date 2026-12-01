@@ -13,21 +13,28 @@ use self::events::{
     System, Tagged, parse_line, shape_error,
 };
 use crate::{
-    AgentDriver, AgentEvent, CommandSpec, Decoder, HostEnv, Open, Outcome, PermissionMode,
+    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, HostEnv, Open, Outcome, PermissionMode,
     RunRequest, Session, UsageLimit,
+};
+
+/// The `claude` on PATH, or `$OT_CLAUDE_BIN`.
+pub const BINARY: Binary = Binary {
+    name: "claude",
+    override_env: "OT_CLAUDE_BIN",
+    version_args: &["--version"],
 };
 
 /// Claude Code, run non-interactively with `--print --output-format stream-json`.
 #[derive(Clone, Debug)]
 pub struct ClaudeDriver {
-    /// The executable: `claude` off PATH unless overridden.
+    /// The executable: `claude` off PATH unless overridden ([`BINARY`]).
     pub program: OsString,
 }
 
 impl Default for ClaudeDriver {
     fn default() -> Self {
         Self {
-            program: std::env::var_os("OT_CLAUDE_BIN").unwrap_or_else(|| "claude".into()),
+            program: BINARY.program(),
         }
     }
 }
@@ -121,7 +128,12 @@ impl AgentDriver for ClaudeDriver {
         }
     }
 
+    fn binary(&self) -> Option<Binary> {
+        Some(BINARY)
+    }
+
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        let request = &request.adapted(&self.traits());
         if let Some(effort) = &request.effort
             && !EFFORTS.contains(&effort.as_str())
         {
@@ -138,6 +150,10 @@ impl AgentDriver for ClaudeDriver {
             cwd: request.cwd.clone(),
             env: Vec::new(),
         })
+    }
+
+    fn account_source(&self) -> crate::AccountSource {
+        crate::AccountSource::ClaudeAuthStatus
     }
 
     /// An API-key login and an operator-isolated config dir; a subscription login is found
@@ -491,6 +507,19 @@ mod tests {
         assert_eq!(caps.max_targets, 4);
         assert!(caps.target_required);
         assert!(caps.fork);
+    }
+
+    #[test]
+    fn claude_takes_its_session_id_and_a_system_prompt_flag() {
+        let driver = ClaudeDriver::default();
+        assert_eq!(driver.binary(), Some(BINARY));
+        assert_eq!(BINARY.name, "claude");
+        assert_eq!(BINARY.override_env, "OT_CLAUDE_BIN");
+        let traits = driver.traits();
+        assert_eq!(traits, crate::DriverTraits::default());
+        assert_eq!(traits.session_ids, crate::SessionIds::Requested);
+        assert_eq!(traits.system_prompt, crate::SystemPrompt::Flag);
+        assert!(!traits.cwd_as_add_dir && traits.close_stdin);
     }
 
     #[test]

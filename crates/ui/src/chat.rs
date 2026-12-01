@@ -128,13 +128,16 @@ fn Turn(turn: TurnView) -> Element {
                     }
                 }
             }
-            if show_status || turn.usage.is_some() {
+            if show_status || turn.usage.is_some() || turn.billed_account.is_some() {
                 div { class: "turn-footer",
                     if show_status {
                         Pill { label: turn.status_label.clone(), tone: turn.tone }
                     }
                     if let Some(usage) = &turn.usage {
                         span { class: "caption", "{usage.label}" }
+                    }
+                    if let Some(account) = &turn.billed_account {
+                        span { class: "caption", title: "Billed to {account}", "{account}" }
                     }
                 }
             }

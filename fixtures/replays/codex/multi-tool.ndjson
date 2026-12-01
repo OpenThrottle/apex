@@ -1,0 +1,11 @@
+{"backend":"codex","cliVersion":"codex-cli 0.172.0","model":null,"recordedAt":"2026-12-01T11:29:44.936Z","scenario":"multi-tool","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["exec","--json","--skip-git-repo-check","--dangerously-bypass-approvals-and-sandbox","--","List the files in the current directory with a shell command, then read notes.md. Reply with only the number of files."],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"thread_id\":\"00000000-0000-4000-8000-000000000001\",\"type\":\"thread.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"type\":\"turn.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"item\":{\"id\":\"item_2\",\"text\":\"I’ll list the current directory, then read `notes.md`.\",\"type\":\"agent_message\"},\"type\":\"item.completed\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"item\":{\"aggregated_output\":\"\",\"command\":\"/bin/zsh -lc 'ls -la && cat notes.md'\",\"exit_code\":null,\"id\":\"item_3\",\"status\":\"in_progress\",\"type\":\"command_execution\"},\"type\":\"item.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"item\":{\"aggregated_output\":\"total 8\\ndrwxr-xr-x@     3 <USER>  staff       96 Dec  1 03:29 .\\ndrwx------@ 65535 <USER>  staff  3533792 Dec  1 03:29 ..\\n-rw-r--r--@     1 <USER>  staff       87 Dec  1 03:29 notes.md\\n# Replay fixture notes\\n\\nThis file exists so a tool-use scenario has something to read.\\n\",\"command\":\"/bin/zsh -lc 'ls -la && cat notes.md'\",\"exit_code\":0,\"id\":\"item_3\",\"status\":\"completed\",\"type\":\"command_execution\"},\"type\":\"item.completed\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"item\":{\"id\":\"item_4\",\"text\":\"1\",\"type\":\"agent_message\"},\"type\":\"item.completed\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"type\":\"turn.completed\",\"usage\":{\"cache_write_input_tokens\":0,\"cached_input_tokens\":21504,\"input_tokens\":28643,\"output_tokens\":64,\"reasoning_output_tokens\":0}}","type":"inbound"}
+{"channel":"stderr","data":"Reading additional input from stdin...\n","type":"inbound"}
+{"code":0,"signal":null,"type":"exit"}

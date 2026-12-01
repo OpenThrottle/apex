@@ -17,9 +17,20 @@ pub const SESSION_PLACEHOLDER: &str = "00000000-0000-4000-8000-000000000001";
 
 const PLACEHOLDER_PREFIX: &str = "00000000-0000-4000-8000-";
 
-/// JSON keys whose values are account or host configuration (the `init` event lists the host's
-/// installed agents, skills, plugins, MCP servers and every tool they expose), replaced wholesale
-/// wherever they appear. v1's `DEFAULT_REDACT_KEYS` plus its Claude additions.
+/// JSON keys that carry account configuration in every CLI recorded: v1's `DEFAULT_REDACT_KEYS`.
+/// A driver's own keys ([`Sanitizer::with_redact_keys`]) extend them.
+pub const DEFAULT_REDACT_KEYS: &[&str] = &[
+    "account",
+    "apiKeySource",
+    "email",
+    "organization",
+    "organizationName",
+    "plugins",
+];
+
+/// Claude's keys, and what [`Sanitizer::new`] redacts: the `init` event lists the host's
+/// installed agents, skills, plugins, MCP servers and every tool they expose; all of it is replaced
+/// wholesale wherever the key appears. v1's `DEFAULT_REDACT_KEYS` plus its Claude additions.
 pub const REDACT_KEYS: &[&str] = &[
     "account",
     "agents",
@@ -61,8 +72,8 @@ static CLAUDE_TMP: LazyLock<Regex> = LazyLock::new(|| {
         .expect("claude tmp pattern")
 });
 
-/// Secrets that must never reach a fixture: Anthropic and OpenAI keys, GitHub tokens, bearer
-/// headers and JWTs.
+/// Secrets and account ids that must never reach a fixture: Anthropic, OpenAI and Google keys and
+/// tokens, OpenAI account ids, GitHub tokens, bearer headers and JWTs.
 #[allow(clippy::expect_used)]
 static TOKENS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
@@ -71,11 +82,49 @@ static TOKENS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"gh[pousr]_[A-Za-z0-9]{20,}",
         r"Bearer\s+[A-Za-z0-9._~+/-]+=*",
         r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+        // Google: an API key, and an OAuth access or refresh token.
+        r"AIza[A-Za-z0-9_-]{30,}",
+        r"ya29\.[A-Za-z0-9_-]{20,}",
+        r"1//[A-Za-z0-9_-]{30,}",
+        // OpenAI account, user and organization ids (Codex's login), not UUID-shaped.
+        r"\b(?:user|org|acct)[-_][A-Za-z0-9]{16,}",
     ]
     .iter()
     .map(|p| Regex::new(p).expect("token pattern"))
     .collect()
 });
+
+/// Replaces the recording host's login name.
+pub const USER_TOKEN: &str = "<USER>";
+
+/// The recording host's login names (`$USER`, `$LOGNAME`), leaving out the ones too short or too
+/// generic to tell from ordinary words (`user` is also the `user@example.com` placeholder).
+#[must_use]
+pub fn login_names() -> Vec<String> {
+    let mut names: Vec<String> = ["USER", "LOGNAME"]
+        .iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| name.len() >= 3 && !["user", "root"].contains(&name.to_lowercase().as_str()))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// A pattern matching any of `names` as a whole word (`ls -la` prints the owner between spaces,
+/// and a path has it between slashes). `None` for no names.
+#[must_use]
+pub fn login_pattern(names: &[String]) -> Option<Regex> {
+    if names.is_empty() {
+        return None;
+    }
+    let alternatives: Vec<String> = names.iter().map(|n| regex::escape(n)).collect();
+    Regex::new(&format!(r"\b(?:{})\b", alternatives.join("|"))).ok()
+}
+
+/// [`login_pattern`] of this host's [`login_names`], built once.
+static LOGIN: LazyLock<Option<Regex>> = LazyLock::new(|| login_pattern(&login_names()));
 
 /// One absolute path to replace with a stable token.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,6 +185,9 @@ pub fn host_paths_with(cwd: &Path, extras: &[PathBuf]) -> Vec<PathToken> {
 pub struct Sanitizer {
     paths: Vec<PathToken>,
     uuids: HashMap<String, String>,
+    redact_keys: &'static [&'static str],
+    /// The host's login name as a whole word, replaced with [`USER_TOKEN`].
+    login: Option<Regex>,
 }
 
 impl Sanitizer {
@@ -147,7 +199,24 @@ impl Sanitizer {
         Self {
             paths,
             uuids: HashMap::new(),
+            redact_keys: REDACT_KEYS,
+            login: LOGIN.clone(),
         }
+    }
+
+    /// Scrub these login names instead of this host's (for tests).
+    #[must_use]
+    pub fn with_login_names(mut self, names: &[String]) -> Self {
+        self.login = login_pattern(names);
+        self
+    }
+
+    /// Redact these JSON keys instead of Claude's [`REDACT_KEYS`]: a driver's own list, usually
+    /// [`DEFAULT_REDACT_KEYS`] and what its CLI adds.
+    #[must_use]
+    pub fn with_redact_keys(mut self, keys: &'static [&'static str]) -> Self {
+        self.redact_keys = keys;
+        self
     }
 
     /// The paths this sanitizer tokenizes: what a leak check must not find.
@@ -176,7 +245,10 @@ impl Sanitizer {
         for pattern in TOKENS.iter() {
             out = pattern.replace_all(&out, REDACTED).into_owned();
         }
-        let out = EMAIL.replace_all(&out, REDACTED_EMAIL).into_owned();
+        let mut out = EMAIL.replace_all(&out, REDACTED_EMAIL).into_owned();
+        if let Some(login) = &self.login {
+            out = login.replace_all(&out, USER_TOKEN).into_owned();
+        }
         // `replace_all` takes a closure over `&Captures`; collect first to keep `self` free.
         let found: Vec<(usize, usize, String)> = UUID
             .find_iter(&out)
@@ -200,7 +272,7 @@ impl Sanitizer {
             Value::Object(map) => Value::Object(
                 map.into_iter()
                     .map(|(key, v)| {
-                        let v = if REDACT_KEYS.contains(&key.as_str()) {
+                        let v = if self.redact_keys.contains(&key.as_str()) {
                             Value::String(REDACTED.to_owned())
                         } else {
                             self.value(v)
@@ -223,16 +295,33 @@ impl Sanitizer {
     }
 }
 
-/// Line indexes of each tool-input stream: the `input_json_delta` fragments of one content block,
-/// in order. A fragment boundary can fall anywhere, so a path in the tool input can be split
+/// Line indexes of each streamed text that arrives in fragments: Claude's `input_json_delta`
+/// fragments of one content block, and agy's `text_delta`s of one `agent_response` step, in order.
+/// A fragment boundary can fall anywhere, so a path in the tool input or the answer can be split
 /// across lines and no per-line rule sees it whole.
 fn input_fragment_groups(lines: &[String]) -> Vec<Vec<usize>> {
     let mut open: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    let mut open_steps: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     let mut done: Vec<Vec<usize>> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if v["event"] == "step_update" {
+            let step = &v["step_update"];
+            if step["step_type"] == "agent_response"
+                && step["text_delta"].is_string()
+                && let Some(index) = step["step_index"].as_u64()
+            {
+                open_steps.entry(index).or_default().push(i);
+                if step["state"] != "ACTIVE"
+                    && let Some(group) = open_steps.remove(&index)
+                {
+                    done.push(group);
+                }
+            }
+            continue;
+        }
         if v["type"] != "stream_event" {
             continue;
         }
@@ -256,21 +345,28 @@ fn input_fragment_groups(lines: &[String]) -> Vec<Vec<usize>> {
         }
     }
     done.extend(open.into_values());
+    done.extend(open_steps.into_values());
     done
+}
+
+/// The JSON pointer to the streamed text of a fragment line, whichever CLI wrote it.
+fn fragment_slot(value: &Value) -> &'static str {
+    if value["event"] == "step_update" {
+        "/step_update/text_delta"
+    } else {
+        "/event/delta/partial_json"
+    }
 }
 
 fn fragment(line: &str) -> String {
     serde_json::from_str::<Value>(line)
         .ok()
-        .and_then(|v| {
-            v["event"]["delta"]["partial_json"]
-                .as_str()
-                .map(str::to_owned)
-        })
+        .and_then(|v| v.pointer(fragment_slot(&v))?.as_str().map(str::to_owned))
         .unwrap_or_default()
 }
 
-/// Each tool call's input as streamed, fragments joined: what a leak check must also read.
+/// Each tool call's input (or agy answer) as streamed, fragments joined: what a leak check must
+/// also read.
 #[must_use]
 pub fn tool_inputs(lines: &[String]) -> Vec<String> {
     input_fragment_groups(lines)
@@ -293,9 +389,10 @@ impl Sanitizer {
                 continue;
             }
             for (n, &i) in group.iter().enumerate() {
-                if let Ok(mut v) = serde_json::from_str::<Value>(&out[i]) {
-                    v["event"]["delta"]["partial_json"] =
-                        Value::String(if n == 0 { clean.clone() } else { String::new() });
+                if let Ok(mut v) = serde_json::from_str::<Value>(&out[i])
+                    && let Some(slot) = v.pointer_mut(fragment_slot(&v))
+                {
+                    *slot = Value::String(if n == 0 { clean.clone() } else { String::new() });
                     out[i] = v.to_string();
                 }
             }
@@ -317,14 +414,43 @@ pub fn is_host_only_line(line: &str) -> bool {
     })
 }
 
+/// Codex reports a problem in the host user's `~/.codex/config.toml` as an `item.completed` error
+/// item on every turn, quoting that file's settings (its MCP servers among them). Host-only, like
+/// Claude's hook events (v1's `isCodexHostConfigWarning`).
+#[must_use]
+pub fn is_codex_host_config_warning(line: &str) -> bool {
+    serde_json::from_str::<Value>(line).is_ok_and(|v| {
+        v["type"] == "item.completed"
+            && v["item"]["type"] == "error"
+            && v["item"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("config.toml"))
+    })
+}
+
 /// What a sanitized recording still leaks: a forbidden literal, an email other than the
 /// placeholder, or a token-shaped secret. Empty means clean.
 #[must_use]
 pub fn find_leaks<'a>(text: &str, forbidden: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    find_leaks_for(text, forbidden, LOGIN.as_ref())
+}
+
+/// [`find_leaks`] against an explicit login-name pattern ([`login_pattern`]) instead of this host's.
+#[must_use]
+pub fn find_leaks_for<'a>(
+    text: &str,
+    forbidden: impl IntoIterator<Item = &'a str>,
+    login: Option<&Regex>,
+) -> Vec<String> {
     let mut leaks = Vec::new();
     for value in forbidden {
         if value.len() > 1 && text.contains(value) {
             leaks.push(format!("forbidden value: {value}"));
+        }
+    }
+    if let Some(login) = login {
+        for name in login.find_iter(text) {
+            leaks.push(format!("login name: {}", name.as_str()));
         }
     }
     for email in EMAIL.find_iter(text) {
@@ -333,8 +459,10 @@ pub fn find_leaks<'a>(text: &str, forbidden: impl IntoIterator<Item = &'a str>) 
         }
     }
     for marker in ["/var/folders", "-var-folders-", "/Users/"] {
-        if text.contains(marker) {
-            leaks.push(format!("host path: {marker}"));
+        if let Some(at) = text.find(marker) {
+            // A little of what follows, to see which path it was.
+            let around: String = text[at..].chars().take(90).collect();
+            leaks.push(format!("host path: {marker} ({around})"));
         }
     }
     for pattern in TOKENS.iter() {
@@ -486,6 +614,38 @@ mod tests {
         assert_eq!(Sanitizer::new(vec![]).stdout_lines(&out), out);
     }
 
+    fn agy_delta(step: u64, state: &str, text: &str) -> String {
+        serde_json::json!({
+            "event": "step_update",
+            "step_update": {"state": state, "step_index": step, "step_type": "agent_response", "text_delta": text}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_path_split_across_agy_answer_deltas_is_sanitized() {
+        let mut s = Sanitizer::new(vec![PathToken {
+            path: "/private/var/folders/dq/t8fhq_8s0/T".into(),
+            token: "<TMP>",
+        }]);
+        let lines = vec![
+            agy_delta(1, "ACTIVE", "Wrote [out.txt](file:///priv"),
+            agy_delta(1, "ACTIVE", "ate/var/folders/dq/t8f"),
+            agy_delta(1, "ACTIVE", "hq_8s0/T/out.txt) ok"),
+            agy_delta(1, "DONE", "\n"),
+            agy_delta(2, "ACTIVE", "clean"),
+        ];
+        let out = s.stdout_lines(&lines);
+        assert_eq!(out.len(), lines.len(), "fragment count is kept");
+        let answers = tool_inputs(&out);
+        assert_eq!(answers[0], "Wrote [out.txt](file://<TMP>/out.txt) ok\n");
+        assert_eq!(out[4], lines[4], "a clean step is untouched");
+        assert!(!out.join("\n").contains("var/folders"));
+        assert!(!find_leaks(&tool_inputs(&lines).join("\n"), []).is_empty());
+        assert!(find_leaks(&answers.join("\n"), []).is_empty());
+        assert_eq!(Sanitizer::new(vec![]).stdout_lines(&out), out);
+    }
+
     #[test]
     fn the_claude_scratch_folder_name_is_tokenized() {
         let text = "/private/tmp/claude-501/-private-var-folders-dq-t8fhq-8s0-T-ot-record-cwd-20Herd/00000000-0000-4000-8000-000000000001/scratchpad";
@@ -515,10 +675,127 @@ mod tests {
     }
 
     #[test]
+    fn the_login_name_is_replaced_as_a_whole_word_and_checked() {
+        let names = vec!["alice".to_owned()];
+        let mut s = sanitizer().with_login_names(&names);
+        let listing = "drwx------  3 alice  staff    96 Dec  1 02:43 .\n-rw-r--r--  1 alice  staff    80 Dec  1 02:43 notes.md\nalicex malice alice-b";
+        assert_eq!(
+            s.text(listing),
+            "drwx------  3 <USER>  staff    96 Dec  1 02:43 .\n-rw-r--r--  1 <USER>  staff    80 Dec  1 02:43 notes.md\nalicex malice <USER>-b"
+        );
+        // The leak check refuses what still has it.
+        let pattern = login_pattern(&names);
+        let leaks = find_leaks_for(listing, [HOME], pattern.as_ref());
+        assert_eq!(leaks.len(), 3, "{leaks:?}");
+        assert!(leaks.iter().all(|l| l.starts_with("login name")));
+        assert!(find_leaks_for(&s.text(listing), [HOME], pattern.as_ref()).is_empty());
+        assert!(login_pattern(&[]).is_none());
+        // Too generic to be a name.
+        assert!(login_names().iter().all(|n| n.len() >= 3 && n != "root"));
+    }
+
+    #[test]
     fn host_paths_cover_the_cwd_and_its_private_spelling() {
         let paths = host_paths(Path::new("/private/var/folders/x/T/ot-cwd"));
         let spelled: Vec<&str> = paths.iter().map(|p| p.path.as_str()).collect();
         assert!(spelled.contains(&"/private/var/folders/x/T/ot-cwd"));
         assert!(spelled.contains(&"/var/folders/x/T/ot-cwd"));
+    }
+
+    const CODEX_HOME: &str = "/Users/alice/.codex";
+    const GEMINI_HOME: &str = "/Users/alice/.gemini";
+
+    fn codex_sanitizer() -> Sanitizer {
+        Sanitizer::new(vec![
+            PathToken {
+                path: HOME.into(),
+                token: "<HOME>",
+            },
+            PathToken {
+                path: CODEX_HOME.into(),
+                token: "<CODEX_HOME>",
+            },
+        ])
+        .with_redact_keys(&["account", "account_id", "email"])
+    }
+
+    #[test]
+    fn codex_home_thread_and_account_ids_are_scrubbed() {
+        let mut s = codex_sanitizer();
+        let thread = "019a5d3c-7e1b-7c4f-9a2d-3b8e6f1a0c55";
+        let lines = [
+            format!(r#"{{"type":"thread.started","thread_id":"{thread}"}}"#),
+            format!(
+                r#"{{"type":"item.completed","item":{{"type":"error","message":"bad {CODEX_HOME}/config.toml for owner@corp.io"}},"account_id":"acct_Abcdefghijklmnop12"}}"#
+            ),
+            r#"{"type":"x","note":"user-AbCdEfGhIjKlMnOpQrSt1234 and org-AbCdEfGhIjKlMnOpQrSt1234"}"#
+                .to_owned(),
+        ];
+        let out = s.stdout_lines(&lines);
+        assert_eq!(
+            out[0],
+            format!(r#"{{"thread_id":"{SESSION_PLACEHOLDER}","type":"thread.started"}}"#)
+        );
+        let second: Value = serde_json::from_str(&out[1]).unwrap_or_default();
+        assert_eq!(second["account_id"], REDACTED);
+        assert_eq!(
+            second["item"]["message"],
+            "bad <CODEX_HOME>/config.toml for user@example.com"
+        );
+        assert_eq!(out[2], r#"{"note":"<REDACTED> and <REDACTED>","type":"x"}"#);
+        let all = out.join("\n");
+        assert!(find_leaks(&all, s.forbidden()).is_empty(), "{all}");
+        // The unsanitized stream is refused.
+        let raw = lines.join("\n");
+        let leaks = find_leaks(&raw, s.forbidden());
+        assert!(leaks.iter().any(|l| l.contains(CODEX_HOME)), "{leaks:?}");
+        assert!(leaks.iter().any(|l| l.starts_with("email")), "{leaks:?}");
+        assert!(leaks.iter().any(|l| l.starts_with("token")), "{leaks:?}");
+    }
+
+    #[test]
+    fn the_gemini_home_conversation_and_google_email_are_scrubbed() {
+        let mut s = Sanitizer::new(vec![
+            PathToken {
+                path: HOME.into(),
+                token: "<HOME>",
+            },
+            PathToken {
+                path: GEMINI_HOME.into(),
+                token: "<GEMINI_HOME>",
+            },
+        ])
+        .with_redact_keys(DEFAULT_REDACT_KEYS);
+        let conversation = "5b0c1d2e-3f40-4152-8364-758697a8b9c0";
+        let line = format!(
+            r#"{{"event":"init","conversation_id":"{conversation}","init":{{"cwd":"{GEMINI_HOME}/antigravity/scratch","user":"jane.doe@gmail.com","email":"jane.doe@gmail.com","key":"AIzaSyA-bcdefghijklmnopqrstuvwxyz012345","tools":["run_command"]}}}}"#
+        );
+        let out = s.stdout_line(&line);
+        let value: Value = serde_json::from_str(&out).unwrap_or_default();
+        assert_eq!(value["conversation_id"], SESSION_PLACEHOLDER);
+        assert_eq!(value["init"]["cwd"], "<GEMINI_HOME>/antigravity/scratch");
+        assert_eq!(value["init"]["user"], REDACTED_EMAIL);
+        assert_eq!(value["init"]["email"], REDACTED);
+        assert_eq!(value["init"]["key"], REDACTED);
+        assert_eq!(
+            value["init"]["tools"],
+            serde_json::json!(["run_command"]),
+            "agy's tool list is protocol, kept"
+        );
+        assert!(find_leaks(&out, s.forbidden()).is_empty(), "{out}");
+        let leaks = find_leaks(&line, s.forbidden());
+        assert!(leaks.iter().any(|l| l.contains(GEMINI_HOME)), "{leaks:?}");
+        assert!(leaks.iter().any(|l| l.contains("jane.doe@gmail.com")));
+    }
+
+    #[test]
+    fn a_codex_config_warning_is_host_only() {
+        assert!(is_codex_host_config_warning(
+            r#"{"type":"item.completed","item":{"type":"error","message":"Error loading config.toml: x"}}"#
+        ));
+        assert!(!is_codex_host_config_warning(
+            r#"{"type":"item.completed","item":{"type":"error","message":"rate limited"}}"#
+        ));
+        assert!(!is_codex_host_config_warning(r#"{"type":"turn.started"}"#));
     }
 }

@@ -30,7 +30,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ot_agents::{
-    AgentDriver, AgentEvent, Drivers, HostEnv, Outcome, RunRequest, Session, child_env,
+    AccountResolver, AgentDriver, AgentEvent, Drivers, HostEnv, Outcome, RunRequest, Session,
+    child_env,
 };
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
@@ -44,6 +45,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::availability::{DriverCheck, RegistryCheck};
 use crate::config::RunConfig;
 use crate::forge::{Forge, ForgeError, PullRequestRequest};
 use crate::git::{Git, GitError};
@@ -109,6 +111,10 @@ struct Inner {
     store: Store,
     config: RunnerConfig,
     drivers: Drivers,
+    /// Whether a run's driver can run, asked before the run gets a worktree.
+    availability: Arc<dyn DriverCheck>,
+    /// Which account a task session bills, resolved as it begins.
+    accounts: AccountResolver,
     forge: Arc<dyn Forge>,
     stub: StubPlanRunner,
     git: Git,
@@ -150,11 +156,31 @@ enum TaskEnd {
     Cancelled,
 }
 
+/// What one turn asks of the driver.
+#[derive(Clone, Copy, Debug)]
+struct Ask<'a> {
+    model: Option<&'a str>,
+    effort: Option<&'a str>,
+}
+
+/// The model choice for a task.
+#[derive(Debug, Default)]
+struct Choice {
+    /// What the driver is asked to run; `None` leaves it to the CLI.
+    model: Option<String>,
+    /// What the session records; `None` waits for the model the CLI reports.
+    recorded: Option<String>,
+    /// The routed effort, used only when the plan pins none.
+    effort: Option<String>,
+}
+
 /// One agent turn's result.
 struct Turn {
     outcome: Outcome,
     result: Option<String>,
     session_id: Option<String>,
+    /// The model the CLI reported when the session started, if it said.
+    model: Option<String>,
     /// The run was asked to cancel while the agent worked; the agent was killed.
     cancelled: bool,
 }
@@ -329,16 +355,42 @@ impl PlanRunner {
     ) -> Self {
         let stub = StubPlanRunner::new(store.clone(), config.stub_step);
         let git = Git::new(config.git.clone());
+        let accounts = AccountResolver::drivers(drivers.clone());
+        let availability = Arc::new(RegistryCheck(drivers.clone()));
         Self {
             inner: Arc::new(Inner {
                 store,
                 config,
                 drivers,
+                availability,
+                accounts,
                 forge,
                 stub,
                 git,
             }),
         }
+    }
+}
+
+impl PlanRunner {
+    /// Resolve the account a task session bills through `accounts` instead of the drivers' own
+    /// probes (tests give a stub).
+    #[must_use]
+    pub fn with_account_resolver(mut self, accounts: AccountResolver) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.accounts = accounts;
+        }
+        self
+    }
+
+    /// Decide whether a run's driver can run with `check` instead of the registry's status
+    /// (tests give a stub).
+    #[must_use]
+    pub fn with_driver_check(mut self, check: Arc<dyn DriverCheck>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.availability = check;
+        }
+        self
     }
 }
 
@@ -361,6 +413,11 @@ impl Inner {
             .ok_or_else(|| Stop::Fail("the plan no longer exists".to_owned()))?;
         let config = RunConfig::from_plan(plan.run_config.as_ref())
             .map_err(|err| Stop::Fail(err.to_string()))?;
+        // Before the worktree: a driver that cannot run fails the run now, with the fix.
+        self.availability
+            .check(&run.driver)
+            .await
+            .map_err(Stop::Fail)?;
         let driver = self
             .drivers
             .get(&run.driver)
@@ -663,10 +720,21 @@ impl Inner {
         self.store
             .update_task(task.id, TaskPatch::status(WorkStatus::InProgress))
             .await?;
-        let (model, recorded) = Self::model_for(ctx, task);
+        let Choice {
+            model,
+            recorded,
+            effort,
+        } = Self::model_for(ctx, task);
+        // A probe that cannot tell leaves the account unset: it never fails the task.
+        let account = self.accounts.resolve(&ctx.run.driver).await;
         let session = self
             .store
-            .begin_task_session(ctx.plan.id, task.id, recorded.as_deref())
+            .begin_task_session_with_account(
+                ctx.plan.id,
+                task.id,
+                recorded.as_deref(),
+                account.identity(),
+            )
             .await?;
         let messages = self
             .store
@@ -701,10 +769,24 @@ impl Inner {
         }
 
         let start = ctx.ws.head(git, cancel).await?;
-        let model = model.as_deref();
+        let ask = Ask {
+            model: model.as_deref(),
+            effort: ctx.config.effort.as_deref().or(effort.as_deref()),
+        };
         let mut turn = self
-            .turn(ctx, task.id, Session::New(Uuid::now_v7()), prompt, model)
+            .turn(ctx, task.id, Session::New(Uuid::now_v7()), prompt, ask)
             .await?;
+        if recorded.is_none()
+            && let Some(reported) = turn
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+        {
+            // Nothing was routed, so the session takes the model the CLI says it ran; a CLI
+            // that says nothing leaves it unrecorded rather than guessed.
+            self.store.set_session_model(session.id, reported).await?;
+        }
         let mut fix_used = false;
         let mut validation_fix_used = false;
         let summary = loop {
@@ -746,7 +828,7 @@ impl Inner {
                     .clone()
                     .map_or_else(|| Session::New(Uuid::now_v7()), Session::Resume);
                 turn = self
-                    .turn(ctx, task.id, session, validation_fix_prompt(&reason), model)
+                    .turn(ctx, task.id, session, validation_fix_prompt(&reason), ask)
                     .await?;
                 continue;
             }
@@ -783,7 +865,7 @@ impl Inner {
                         .clone()
                         .map_or_else(|| Session::New(Uuid::now_v7()), Session::Resume);
                     turn = self
-                        .turn(ctx, task.id, session, commit_fix_prompt(&output), model)
+                        .turn(ctx, task.id, session, commit_fix_prompt(&output), ask)
                         .await?;
                 }
                 Committed::Refused(output) => {
@@ -809,19 +891,27 @@ impl Inner {
         Ok(TaskEnd::Completed)
     }
 
-    /// The model a task runs on, as (what the driver is asked for, what the session records).
-    /// A model pinned in the plan's run config wins, then the run's own, then the routing policy
-    /// by the task's category (for the Claude driver, whose aliases it speaks).
-    fn model_for(ctx: &Ctx<'_>, task: &Task) -> (Option<String>, Option<String>) {
+    /// The model a task runs on: what the driver is asked for, what the session records, and the
+    /// effort the routing asks for. A model pinned in the plan's run config wins, then the run's
+    /// own, then the routing policy by the task's category, for a driver that has a tier entry.
+    /// A pinned model brings no routed effort, and a plan-pinned effort beats a routed one
+    /// ([`Ctx::config`]'s, applied in [`Self::turn`]).
+    fn model_for(ctx: &Ctx<'_>, task: &Task) -> Choice {
         if let Some(model) = ctx.config.model.as_ref().or(ctx.run.model.as_ref()) {
-            return (Some(model.clone()), Some(model.clone()));
+            return Choice {
+                model: Some(model.clone()),
+                recorded: Some(model.clone()),
+                effort: None,
+            };
         }
-        if ctx.driver.id() == "claude"
-            && let Some(route) = routing::route(task.category.as_deref())
-        {
-            return (Some(route.agent_model), Some(route.record_as));
+        if let Some(route) = routing::route(ctx.driver.id(), task.category.as_deref()) {
+            return Choice {
+                model: Some(route.agent_model),
+                recorded: Some(route.record_as),
+                effort: route.effort,
+            };
         }
-        (None, None)
+        Choice::default()
     }
 
     /// A cancel arrived mid-turn: stash the task's work (`ot-loop <id> cancelled`) and put the
@@ -954,14 +1044,14 @@ impl Inner {
         task_id: TaskId,
         session: Session,
         prompt: String,
-        model: Option<&str>,
+        ask: Ask<'_>,
     ) -> Result<Turn, Stop> {
         let request = RunRequest {
             prompt,
             session,
-            model: model.map(str::to_owned),
+            model: ask.model.map(str::to_owned),
             permission: ctx.config.permission,
-            effort: ctx.config.effort.clone(),
+            effort: ask.effort.map(str::to_owned),
             append_system_prompt: None,
             cwd: Some(ctx.ws.path.clone()),
             add_dirs: Vec::new(),
@@ -974,6 +1064,7 @@ impl Inner {
                     outcome: Outcome::Error { message: why },
                     result: None,
                     session_id: None,
+                    model: None,
                     cancelled: false,
                 });
             }
@@ -987,10 +1078,17 @@ impl Inner {
             let mut lines = Lines::default();
             let mut finished = None;
             let mut session_id = None;
+            let mut reported_model = None;
             while let Some(event) = rx.recv().await {
                 ctx.out.lines(Some(task_id), lines.push(&event)).await;
                 match event {
-                    AgentEvent::SessionStarted { session_id: id, .. } => session_id = Some(id),
+                    AgentEvent::SessionStarted {
+                        session_id: id,
+                        model,
+                    } => {
+                        session_id = Some(id);
+                        reported_model = model;
+                    }
                     AgentEvent::Finished {
                         outcome, result, ..
                     } => finished = Some((outcome, result)),
@@ -998,9 +1096,9 @@ impl Inner {
                 }
             }
             ctx.out.lines(Some(task_id), lines.flush()).await;
-            (finished, session_id)
+            (finished, session_id, reported_model)
         };
-        let (exit, (finished, session_id)) = tokio::select! {
+        let (exit, (finished, session_id, model)) = tokio::select! {
             joined = async { tokio::join!(process, consume) } => joined,
             () = ctx.cancel.cancelled() => return Err(Stop::LeaseLost),
             watched = self.watch_cancel(ctx) => {
@@ -1010,6 +1108,7 @@ impl Inner {
                         outcome: Outcome::Error { message: "cancelled".to_owned() },
                         result: None,
                         session_id: None,
+                        model: None,
                         cancelled: true,
                     })
                 } else {
@@ -1036,6 +1135,7 @@ impl Inner {
             outcome,
             result,
             session_id,
+            model,
             cancelled: false,
         })
     }

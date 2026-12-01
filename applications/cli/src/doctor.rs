@@ -3,7 +3,10 @@
 use std::path::Path;
 
 use clap::Parser;
-use ot_client::DaemonInfo;
+use ot_client::domain::{
+    AgentAccount, AgentStatus, CredentialKind, LoginStatus, UnattributedReason,
+};
+use ot_client::{DaemonInfo, OtApiClient};
 use serde_json::json;
 
 use crate::daemon::{Where, probe};
@@ -13,7 +16,8 @@ pub(crate) struct Args {
     #[command(flatten)]
     at: Where,
     /// Machine-readable output: one JSON object with `ok`, `problems`, `warnings`, `socket` and
-    /// `daemon` (the daemon's `system.info`, or null).
+    /// `daemon` (the daemon's `system.info`, or null) and `agents` (`agents.list`: empty when the
+    /// daemon is unreachable).
     #[arg(long)]
     json: bool,
 }
@@ -72,6 +76,49 @@ fn findings(info: Option<&DaemonInfo>, socket: &Path) -> Findings {
     found
 }
 
+/// The daemon's agents (`agents.list`); empty when it cannot say. Never a failure of the check.
+async fn agents(socket: &Path) -> Vec<AgentStatus> {
+    let call = async {
+        let client = ot_client::connect_unix(socket).await.ok()?;
+        client.agents_list().await.ok()
+    };
+    // A probe may wait on a slow CLI (up to its own timeouts), so give it longer than a health call.
+    tokio::time::timeout(AGENTS_WAIT, call)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+const AGENTS_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// One line per agent: `claude  2.1.0  logged in (subscription, max)`, or the fix.
+fn agent_line(agent: &AgentStatus) -> String {
+    let name = &agent.id;
+    if !agent.installed {
+        return format!("{name:<12}{}", agent.install_fix());
+    }
+    let version = agent.version.as_deref().unwrap_or("version unknown");
+    let state = match (&agent.account, agent.login) {
+        (AgentAccount::Identified(who), _) => {
+            let kind = match who.credential_kind {
+                CredentialKind::Subscription => "subscription",
+                CredentialKind::ApiKey => "API key from the environment",
+                CredentialKind::Unknown => "unknown credential",
+            };
+            let plan = who.plan.as_deref().map(|plan| format!(", {plan}"));
+            format!("logged in ({kind}{})", plan.unwrap_or_default())
+        }
+        (_, LoginStatus::Unauthenticated) => AgentStatus::login_fix(name).to_owned(),
+        (AgentAccount::Unattributed { reason }, _) => match reason {
+            UnattributedReason::ProbeFailed => "login status unknown: the check failed".to_owned(),
+            UnattributedReason::Unsupported => "login status unknown: not supported".to_owned(),
+            UnattributedReason::NotLoggedIn => AgentStatus::login_fix(name).to_owned(),
+        },
+    };
+    format!("{name:<12}{version}  {state}")
+}
+
 /// The permission bits of the socket file, if it can be read.
 fn socket_mode(socket: &Path) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt;
@@ -86,6 +133,10 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     let info = runtime.block_on(probe(&socket));
+    let agents = match info {
+        Some(_) => runtime.block_on(agents(&socket)),
+        None => Vec::new(),
+    };
     let found = findings(info.as_ref(), &socket);
     let ok = found.problems.is_empty();
 
@@ -96,10 +147,11 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
             "warnings": found.warnings,
             "socket": socket.display().to_string(),
             "daemon": info,
+            "agents": agents,
         });
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        print_report(&socket, info.as_ref(), &found);
+        print_report(&socket, info.as_ref(), &agents, &found);
     }
     if ok {
         Ok(())
@@ -108,7 +160,12 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
     }
 }
 
-fn print_report(socket: &Path, info: Option<&DaemonInfo>, found: &Findings) {
+fn print_report(
+    socket: &Path,
+    info: Option<&DaemonInfo>,
+    agents: &[AgentStatus],
+    found: &Findings,
+) {
     println!("ot doctor");
     match info {
         Some(info) => {
@@ -193,6 +250,12 @@ fn print_report(socket: &Path, info: Option<&DaemonInfo>, found: &Findings) {
             }
         }
     }
+    if !agents.is_empty() {
+        println!("  agents:");
+        for agent in agents {
+            println!("    {}", agent_line(agent));
+        }
+    }
     for warning in &found.warnings {
         println!("warning: {warning}");
     }
@@ -228,5 +291,72 @@ fn bytes(n: u64) -> String {
         format!("{:.1} GB", n / 1e9)
     } else {
         format!("{:.1} MB", n / 1e6)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_client::domain::AgentAccountIdentity;
+
+    use super::*;
+
+    fn agent(id: &str, installed: bool, account: AgentAccount) -> AgentStatus {
+        AgentStatus {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            installed,
+            path: installed.then(|| format!("/bin/{id}")),
+            version: installed.then(|| "1.2.3".to_owned()),
+            login: account.login(),
+            account,
+            override_env: Some(format!("OT_{}_BIN", id.to_uppercase())),
+        }
+    }
+
+    #[test]
+    fn a_missing_cli_says_how_to_install_and_the_override() {
+        let line = agent_line(&agent(
+            "codex",
+            false,
+            AgentAccount::unattributed(UnattributedReason::ProbeFailed),
+        ));
+        assert!(
+            line.contains("not installed") && line.contains("OT_CODEX_BIN"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_logged_out_cli_says_which_command_logs_in() {
+        for (id, fix) in [
+            ("codex", "run `codex login`"),
+            ("claude", "run `claude auth login`"),
+            ("antigravity", "run `agy` and sign in"),
+        ] {
+            let line = agent_line(&agent(
+                id,
+                true,
+                AgentAccount::unattributed(UnattributedReason::NotLoggedIn),
+            ));
+            assert!(line.contains(&format!("not logged in: {fix}")), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_logged_in_cli_shows_the_credential_kind_and_plan() {
+        let who = AgentAccountIdentity {
+            provider: "claude".to_owned(),
+            external_account_id: "o:e".to_owned(),
+            credential_kind: CredentialKind::Subscription,
+            email: None,
+            org_id: None,
+            org_name: None,
+            plan: Some("max".to_owned()),
+        };
+        let line = agent_line(&agent("claude", true, AgentAccount::Identified(who)));
+        assert!(
+            line.contains("logged in (subscription, max)") && line.contains("1.2.3"),
+            "{line}"
+        );
     }
 }

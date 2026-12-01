@@ -8,6 +8,7 @@
 //! stdout line by line, sanitizes everything ([`sanitize`]) and refuses to write a recording that
 //! still leaks a path, an email or a token. Nothing is written unless every turn passes.
 
+pub mod profile;
 pub mod sanitize;
 pub mod scenario;
 
@@ -21,14 +22,14 @@ use tokio::process::Command;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use self::sanitize::{Sanitizer, find_leaks, host_paths, host_paths_with, is_host_only_line};
+use self::profile::{Profile, profile};
+use self::sanitize::{Sanitizer, find_leaks, host_paths, host_paths_with};
 pub use self::scenario::{Scenario, Turn, scenarios};
-use crate::{AgentDriver, CommandSpec, RunRequest, Session};
+use crate::{AgentDriver, AgentEvent, CommandSpec, RunRequest, Session, SessionIds};
 
-/// The model scenarios record with, unless they pin their own.
-pub const MODEL: &str = "sonnet";
-/// How long after the first streamed text an interrupt scenario sends SIGTERM.
-const INTERRUPT_AFTER: Duration = Duration::from_secs(2);
+/// How long after the streaming marker an interrupt scenario sends SIGTERM, unless the CLI's
+/// profile says otherwise.
+pub const INTERRUPT_AFTER: Duration = Duration::from_secs(2);
 /// How long a CLI gets to end after SIGTERM, or to run at all, before it is killed.
 const GRACE: Duration = Duration::from_secs(15);
 const RUN_LIMIT: Duration = Duration::from_secs(300);
@@ -39,6 +40,8 @@ pub enum RecordError {
     Io(#[from] std::io::Error),
     #[error("{0}: {1}")]
     Scenario(String, String),
+    #[error("no recording profile for driver {0:?}")]
+    UnknownDriver(String),
 }
 
 /// What one run of the CLI produced, raw.
@@ -65,6 +68,8 @@ pub async fn record_scenario(
     out_dir: &Path,
 ) -> Result<Vec<PathBuf>, RecordError> {
     let fail = |msg: String| RecordError::Scenario(scenario.slug.to_owned(), msg);
+    let profile =
+        profile(driver.id()).ok_or_else(|| RecordError::UnknownDriver(driver.id().to_owned()))?;
     let cwd = tempfile::Builder::new()
         .prefix("ot-record-cwd-")
         .tempdir()?;
@@ -89,27 +94,24 @@ pub async fn record_scenario(
         extras.push(dir);
     }
     let extra_paths: Vec<PathBuf> = extras.iter().map(|d| d.path().to_path_buf()).collect();
-    if driver.id() == "claude" {
-        // The recording host may set `permissions.defaultMode` (`auto`, say) in its user settings,
-        // which would turn a default-posture run into something else. Project settings win over
-        // user settings, so pin the CLI's own default.
-        let dir = cwd.path().join(".claude");
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(
-            dir.join("settings.json"),
-            "{\"permissions\":{\"defaultMode\":\"default\"}}\n",
-        )?;
-    }
-    let mut sanitizer = Sanitizer::new(host_paths_with(cwd.path(), &extra_paths));
-    let model = scenario.model.unwrap_or(MODEL);
+    (profile.setup)(cwd.path())?;
+    let mut paths = host_paths_with(cwd.path(), &extra_paths);
+    paths.extend((profile.config_home)());
+    let mut sanitizer = Sanitizer::new(paths).with_redact_keys(profile.redact_keys);
+    let model = scenario.model.or(profile.default_model);
     let session = Uuid::now_v7();
     let mut pending: Vec<(PathBuf, String)> = Vec::new();
+    // A CLI that assigns its own conversation id (Codex, agy) is resumed by the one it reported.
+    let mut assigned: Option<String> = None;
 
     for (index, turn) in scenario.turns.iter().enumerate() {
         let request = RunRequest {
-            model: Some(model.to_owned()),
+            model: model.map(str::to_owned),
             permission: turn.permission,
-            effort: turn.effort.map(str::to_owned),
+            effort: turn.effort.map(|e| {
+                // The scenarios' `max` is each CLI's top effort.
+                if e == "max" { profile.top_effort } else { e }.to_owned()
+            }),
             append_system_prompt: turn.append_system_prompt.map(str::to_owned),
             cwd: Some(cwd.path().to_path_buf()),
             add_dirs: if turn.add_dirs {
@@ -117,15 +119,18 @@ pub async fn record_scenario(
             } else {
                 Vec::new()
             },
-            session: if index == 0 {
-                Session::New(session)
-            } else if turn.fork {
-                Session::Fork {
-                    from: session.to_string(),
-                    new: Uuid::now_v7(),
+            session: {
+                let id = assigned.clone().unwrap_or_else(|| session.to_string());
+                if index == 0 {
+                    Session::New(session)
+                } else if turn.fork {
+                    Session::Fork {
+                        from: id,
+                        new: Uuid::now_v7(),
+                    }
+                } else {
+                    Session::Resume(id)
                 }
-            } else {
-                Session::Resume(session.to_string())
             },
             ..RunRequest::new(turn.prompt, session)
         };
@@ -135,7 +140,12 @@ pub async fn record_scenario(
         let version = cli_version(&spec.program).await?;
         let stem = scenario.stem(index);
         let recorded_at = rfc3339_millis(std::time::SystemTime::now());
-        let capture = capture(&spec, turn.interrupt).await?;
+        let capture = capture(
+            &spec,
+            turn.interrupt
+                .then_some((profile.streaming_marker, profile.interrupt_after)),
+        )
+        .await?;
 
         if !scenario.expect_failure && capture.code != Some(0) {
             return Err(fail(format!(
@@ -147,8 +157,17 @@ pub async fn record_scenario(
         if scenario.expect_failure && capture.code == Some(0) {
             return Err(fail(format!("{stem}: expected a failure but it exited 0")));
         }
+        if index == 0 && driver.traits().session_ids == SessionIds::Assigned {
+            assigned = reported_session(driver, &capture.stdout);
+            if assigned.is_none() && scenario.turns.len() > 1 {
+                return Err(fail(format!(
+                    "{stem}: the CLI reported no session id to resume"
+                )));
+            }
+        }
         let text = fixture_text(
             &mut sanitizer,
+            &profile,
             &Header {
                 backend: driver.id(),
                 cli_version: &version,
@@ -188,6 +207,18 @@ pub async fn record_scenario(
     Ok(pending.into_iter().map(|(path, _)| path).collect())
 }
 
+/// The session id the CLI reported, as the driver's decoder reads it.
+fn reported_session(driver: &dyn AgentDriver, stdout: &[String]) -> Option<String> {
+    let mut decoder = driver.decoder();
+    stdout
+        .iter()
+        .flat_map(|line| decoder.decode(line))
+        .find_map(|event| match event {
+            AgentEvent::SessionStarted { session_id, .. } => Some(session_id),
+            _ => None,
+        })
+}
+
 /// The leak check over the recording text and over each tool input reassembled from its streamed
 /// fragments (a leak split across fragments is invisible in the text).
 fn leaks_in(text: &str, sanitizer: &Sanitizer) -> Vec<String> {
@@ -205,10 +236,12 @@ fn leaks_in(text: &str, sanitizer: &Sanitizer) -> Vec<String> {
     leaks
 }
 
-/// Re-sanitize every recording in `dir` in place, with no CLI run: for when the sanitizer learns a
+/// Re-sanitize every recording in `dir` (the recordings of driver `driver_id`) in place, with no CLI run: for when the sanitizer learns a
 /// new rule. Already-clean content comes out unchanged. Returns each file and whether it changed;
 /// a file that still leaks afterwards is an error and is not written.
-pub fn resanitize_dir(dir: &Path) -> Result<Vec<(PathBuf, bool)>, RecordError> {
+pub fn resanitize_dir(driver_id: &str, dir: &Path) -> Result<Vec<(PathBuf, bool)>, RecordError> {
+    let profile =
+        profile(driver_id).ok_or_else(|| RecordError::UnknownDriver(driver_id.to_owned()))?;
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)?
         .map(|e| e.map(|e| e.path()))
         .collect::<Result<_, _>>()?;
@@ -219,7 +252,9 @@ pub fn resanitize_dir(dir: &Path) -> Result<Vec<(PathBuf, bool)>, RecordError> {
         let name = path.display().to_string();
         let original = std::fs::read_to_string(&path)?;
         // One sanitizer per file: UUIDs already placeholders stay as they are.
-        let mut sanitizer = Sanitizer::new(host_paths(Path::new("/")));
+        let mut paths = host_paths(Path::new("/"));
+        paths.extend((profile.config_home)());
+        let mut sanitizer = Sanitizer::new(paths).with_redact_keys(profile.redact_keys);
         let mut frames: Vec<Value> = original
             .lines()
             .filter(|l| !l.trim().is_empty())
@@ -280,14 +315,19 @@ pub fn resanitize_dir(dir: &Path) -> Result<Vec<(PathBuf, bool)>, RecordError> {
 struct Header<'a> {
     backend: &'a str,
     cli_version: &'a str,
-    model: &'a str,
+    model: Option<&'a str>,
     recorded_at: &'a str,
     scenario: &'a str,
 }
 
 /// The recording: header, argv, one inbound frame per stdout line, stderr, exit. Frame keys come
 /// out alphabetical (serde_json's map), as in v1's.
-fn fixture_text(sanitizer: &mut Sanitizer, header: &Header<'_>, capture: &Capture) -> String {
+fn fixture_text(
+    sanitizer: &mut Sanitizer,
+    profile: &Profile,
+    header: &Header<'_>,
+    capture: &Capture,
+) -> String {
     // The argv first, so a caller-chosen session id is the first UUID seen: placeholder `…01`.
     let argv: Vec<String> = capture.argv.iter().map(|a| sanitizer.text(a)).collect();
     let mut frames: Vec<Value> = vec![
@@ -306,7 +346,7 @@ fn fixture_text(sanitizer: &mut Sanitizer, header: &Header<'_>, capture: &Captur
     let kept: Vec<&String> = capture
         .stdout
         .iter()
-        .filter(|l| !is_host_only_line(l))
+        .filter(|l| !(profile.host_only)(l))
         .collect();
     for line in sanitizer.stdout_lines(&kept) {
         frames.push(json!({"channel": "stdout", "data": line, "type": "inbound"}));
@@ -322,9 +362,12 @@ fn fixture_text(sanitizer: &mut Sanitizer, header: &Header<'_>, capture: &Captur
     frames.iter().map(|f| format!("{f}\n")).collect()
 }
 
-/// Run `spec` and keep its output. With `interrupt`, send SIGTERM [`INTERRUPT_AFTER`] after the
-/// first streamed text delta. Dropped, the child is killed.
-async fn capture(spec: &CommandSpec, interrupt: bool) -> Result<Capture, RecordError> {
+/// Run `spec` and keep its output. With `interrupt_on`, send SIGTERM a profile-chosen time after the
+/// first stdout line containing it (the `Duration` given). Dropped, the child is killed.
+async fn capture(
+    spec: &CommandSpec,
+    interrupt_on: Option<(&str, Duration)>,
+) -> Result<Capture, RecordError> {
     let mut command = Command::new(&spec.program);
     command
         .args(&spec.args)
@@ -360,8 +403,11 @@ async fn capture(spec: &CommandSpec, interrupt: bool) -> Result<Capture, RecordE
         tokio::select! {
             line = lines.next_line() => match line? {
                 Some(line) => {
-                    if interrupt && term_at.is_none() && line.contains("\"text_delta\"") {
-                        term_at = Some(Instant::now() + INTERRUPT_AFTER);
+                    if term_at.is_none()
+                        && let Some((marker, after)) = interrupt_on
+                        && line.contains(marker)
+                    {
+                        term_at = Some(Instant::now() + after);
                     }
                     kept.push(line);
                 }
@@ -546,6 +592,140 @@ echo "warn: sk-ant-api03-abcdefghijkl" >&2
         let out = dir.path().join("out");
         assert!(record_scenario(&driver, &scenario, &out).await.is_err());
         assert!(!out.exists());
+        Ok(())
+    }
+
+    fn executable(path: &Path, text: &str) -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, text)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+
+    fn scenario(slug: &str) -> anyhow::Result<Scenario> {
+        scenarios()
+            .into_iter()
+            .find(|s| s.slug == slug)
+            .ok_or_else(|| anyhow::anyhow!("no scenario {slug}"))
+    }
+
+    /// A stand-in `codex`: assigns a thread id, quotes `CODEX_HOME` and an email, and a resume
+    /// turn echoes the thread it was given.
+    const FAKE_CODEX: &str = r#"#!/bin/sh
+case "$1" in --version) echo "codex-cli 9.9.9"; exit 0;; esac
+thread=019a5d3c-7e1b-7c4f-9a2d-3b8e6f1a0c55
+if [ "$2" = resume ]; then
+  for a in "$@"; do case "$a" in 019a*) given="$a";; esac; done
+  echo "{\"type\":\"thread.started\",\"thread_id\":\"$given\"}"
+else
+  echo "{\"type\":\"thread.started\",\"thread_id\":\"$thread\"}"
+fi
+echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"error\",\"message\":\"Error loading config.toml\"}}"
+echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"$HOME/.codex $LEAK\"}}"
+echo "{\"type\":\"turn.completed\",\"usage\":{},\"account_id\":\"acct_Abcdefghijklmnop12\"}"
+"#;
+
+    #[tokio::test]
+    async fn a_scripted_codex_is_recorded_resumed_by_its_own_thread_and_sanitized()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let script = dir.path().join("fake-codex");
+        executable(&script, FAKE_CODEX)?;
+        let driver = crate::codex::CodexDriver {
+            program: script.into_os_string(),
+        };
+        let out = dir.path().join("out");
+        let files = record_scenario(&driver, &scenario("resume")?, &out).await?;
+        assert_eq!(files.len(), 2);
+
+        let turn1 = Recording::load(&files[0])?;
+        let turn2 = Recording::load(&files[1])?;
+        assert_eq!(turn1.header.backend, "codex");
+        assert_eq!(turn1.header.model, None, "the CLI's own model");
+        assert_eq!(turn1.header.cli_version, "codex-cli 9.9.9");
+        assert!(!turn1.argv.contains(&"--model".to_owned()));
+        assert_eq!(turn1.argv[..2], ["exec", "--json"]);
+        assert_eq!(turn2.argv[..2], ["exec", "resume"]);
+        assert!(
+            turn2
+                .argv
+                .contains(&sanitize::SESSION_PLACEHOLDER.to_owned())
+        );
+        assert_eq!(turn1.stdout.len(), 3, "the config.toml warning is dropped");
+        assert!(turn1.stdout[0].contains(sanitize::SESSION_PLACEHOLDER));
+        assert!(turn2.stdout[0].contains(sanitize::SESSION_PLACEHOLDER));
+        let text = std::fs::read_to_string(&files[0])?;
+        assert!(
+            !text.contains("acct_") && !text.contains("019a5d3c"),
+            "{text}"
+        );
+        assert!(
+            text.contains("<CODEX_HOME>") || text.contains("<HOME>"),
+            "{text}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_codex_recording_that_leaks_is_refused_and_nothing_is_written() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        // A home the sanitizer was never told about: no rule scrubs it, so the leak check must.
+        let script = dir.path().join("leaky-codex");
+        executable(&script, &FAKE_CODEX.replace("$LEAK", "/Users/zed/secret"))?;
+        let driver = crate::codex::CodexDriver {
+            program: script.into_os_string(),
+        };
+        let out = dir.path().join("out");
+        let error = record_scenario(&driver, &scenario("simple-turn")?, &out)
+            .await
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            error.contains("sanitizer missed") && error.contains("/Users/"),
+            "{error}"
+        );
+        assert!(!out.exists());
+        Ok(())
+    }
+
+    const FAKE_AGY: &str = r#"#!/bin/sh
+case "$1" in --version) echo "1.5.20"; exit 0;; esac
+echo "{\"event\":\"init\",\"conversation_id\":\"5b0c1d2e-3f40-4152-8364-758697a8b9c0\",\"init\":{\"cwd\":\"$PWD\",\"home\":\"$HOME/.gemini/antigravity\",\"user\":\"jane.doe@gmail.com\"}}"
+echo "{\"event\":\"result\",\"result\":{\"status\":\"DONE\",\"response\":\"pong\"}}"
+"#;
+
+    #[tokio::test]
+    async fn a_scripted_agy_is_recorded_with_its_gemini_home_and_account_scrubbed()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let script = dir.path().join("fake-agy");
+        executable(&script, FAKE_AGY)?;
+        let driver = crate::antigravity::AntigravityDriver {
+            program: script.into_os_string(),
+        };
+        let out = dir.path().join("out");
+        let files = record_scenario(&driver, &scenario("system-prompt")?, &out).await?;
+        let recording = Recording::load(&files[0])?;
+        assert_eq!(recording.header.backend, "antigravity");
+        assert_eq!(recording.argv[0], "-p");
+        assert!(
+            recording.argv[1].starts_with("You are terse."),
+            "no system-prompt flag: it is a prefix"
+        );
+        assert!(
+            recording.argv.contains(&"<CWD>".to_owned()),
+            "{:?}",
+            recording.argv
+        );
+        let text = std::fs::read_to_string(&files[0])?;
+        assert!(
+            !text.contains("jane.doe") && !text.contains("/.gemini/"),
+            "{text}"
+        );
+        assert!(text.contains("user@example.com") && text.contains("<GEMINI_HOME>/antigravity"));
+        assert!(recording.stdout[0].contains(sanitize::SESSION_PLACEHOLDER));
         Ok(())
     }
 }

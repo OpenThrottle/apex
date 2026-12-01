@@ -1,0 +1,333 @@
+//! What the daemon knows about each installed agent CLI: is it there, is it logged in, and which
+//! account would a run bill. Bring your own subscription: nothing here ever holds a credential, only
+//! the non-secret identity a CLI reports about itself.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{AgentAccountId, UnixMillis};
+
+/// What a run of an agent CLI would be billed to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialKind {
+    /// A login to a paid plan (Claude Max, ChatGPT, a Google account).
+    Subscription,
+    /// An API key in the environment. Its presence decides this; it beats a login.
+    ApiKey,
+    Unknown,
+}
+
+impl CredentialKind {
+    /// The stored and wire form (`subscription`, `api_key`, `unknown`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Subscription => "subscription",
+            Self::ApiKey => "api_key",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// The `external_account_id` of an API-key account: a key has no identity OT may read.
+pub const API_KEY_ACCOUNT_ID: &str = "api_key";
+
+/// One account a run bills, shaped as an `agent_accounts` row: unique on
+/// (`provider`, `external_account_id`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAccountIdentity {
+    /// The driver id (`claude`, `codex`, `antigravity`).
+    pub provider: String,
+    /// Stable per account: `<orgId>:<email>` for Claude, the account id for Codex, the active
+    /// email for Antigravity, [`API_KEY_ACCOUNT_ID`] for an API key.
+    pub external_account_id: String,
+    pub credential_kind: CredentialKind,
+    pub email: Option<String>,
+    pub org_id: Option<String>,
+    pub org_name: Option<String>,
+    /// The subscription plan (`pro`, `max`, `team`), when the CLI reports it.
+    pub plan: Option<String>,
+}
+
+/// A stored account: an `agent_accounts` row. What a chat turn or a plan-run task session was
+/// billed to, as the apps read it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAccountRecord {
+    pub id: AgentAccountId,
+    pub provider: String,
+    pub external_account_id: String,
+    pub credential_kind: CredentialKind,
+    pub email: Option<String>,
+    pub org_id: Option<String>,
+    pub org_name: Option<String>,
+    pub plan: Option<String>,
+    pub first_seen_at: UnixMillis,
+    pub last_seen_at: UnixMillis,
+}
+
+impl AgentAccountRecord {
+    /// The account as one line for a thread or run: `Claude Max: you@org`,
+    /// `Codex (ChatGPT Plus): you@org`, or `API key` for a key (which has no identity to show).
+    /// The plan and the email or organisation are left out when the CLI never reported them.
+    #[must_use]
+    pub fn label(&self) -> String {
+        if self.credential_kind == CredentialKind::ApiKey {
+            return "API key".to_owned();
+        }
+        let product = provider_name(&self.provider);
+        let plan = self
+            .plan
+            .as_deref()
+            .map(str::trim)
+            .filter(|plan| !plan.is_empty())
+            .map(capitalized);
+        let head = match (self.provider.as_str(), plan) {
+            ("claude", Some(plan)) => format!("{product} {plan}"),
+            ("codex", Some(plan)) => format!("{product} (ChatGPT {plan})"),
+            (_, Some(plan)) => format!("{product} ({plan})"),
+            (_, None) => product,
+        };
+        let who = [self.email.as_deref(), self.org_name.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|text| !text.is_empty());
+        match who {
+            Some(who) => format!("{head}: {who}"),
+            None => head,
+        }
+    }
+}
+
+fn provider_name(provider: &str) -> String {
+    match provider {
+        "claude" => "Claude".to_owned(),
+        "codex" => "Codex".to_owned(),
+        "antigravity" => "Antigravity".to_owned(),
+        other => capitalized(other),
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// Why no account is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnattributedReason {
+    NotLoggedIn,
+    /// The probe could not run or its output was unreadable (including a CLI that is not
+    /// installed).
+    ProbeFailed,
+    /// The driver has no way to tell.
+    Unsupported,
+}
+
+/// The account a run would bill, or why it is unknown.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentAccount {
+    Identified(AgentAccountIdentity),
+    Unattributed { reason: UnattributedReason },
+}
+
+impl AgentAccount {
+    #[must_use]
+    pub const fn unattributed(reason: UnattributedReason) -> Self {
+        Self::Unattributed { reason }
+    }
+
+    #[must_use]
+    pub const fn identity(&self) -> Option<&AgentAccountIdentity> {
+        match self {
+            Self::Identified(identity) => Some(identity),
+            Self::Unattributed { .. } => None,
+        }
+    }
+
+    /// The login status this account implies: an identified account is logged in (or has a key),
+    /// `not_logged_in` is not, and anything else is unknown.
+    #[must_use]
+    pub const fn login(&self) -> LoginStatus {
+        match self {
+            Self::Identified(_) => LoginStatus::Authenticated,
+            Self::Unattributed {
+                reason: UnattributedReason::NotLoggedIn,
+            } => LoginStatus::Unauthenticated,
+            Self::Unattributed { .. } => LoginStatus::Unknown,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginStatus {
+    Authenticated,
+    Unauthenticated,
+    Unknown,
+}
+
+/// One registered agent driver, as `agents.list` reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStatus {
+    /// The driver id, such as `codex`.
+    pub id: String,
+    /// What to show, such as `Codex`.
+    pub name: String,
+    pub installed: bool,
+    /// Where the CLI was found.
+    pub path: Option<String>,
+    /// The first line of its `--version`.
+    pub version: Option<String>,
+    pub login: LoginStatus,
+    pub account: AgentAccount,
+    /// The variable that names the executable to run instead (`OT_CODEX_BIN`), for a fix line.
+    pub override_env: Option<String>,
+}
+
+impl AgentStatus {
+    /// What to do about an agent that is not installed.
+    #[must_use]
+    pub fn install_fix(&self) -> String {
+        let how = match self.id.as_str() {
+            "claude" => "install Claude Code (https://claude.ai/install.sh)",
+            "codex" => "install Codex (`npm i -g @openai/codex` or `brew install codex`)",
+            "antigravity" => "install Antigravity (`agy`)",
+            _ => "install it",
+        };
+        match &self.override_env {
+            Some(var) => format!("not installed: {how}, or set {var} to its path"),
+            None => format!("not installed: {how}"),
+        }
+    }
+
+    /// What to do about an agent that is installed but not logged in.
+    #[must_use]
+    pub fn login_fix(id: &str) -> &'static str {
+        match id {
+            "claude" => "not logged in: run `claude auth login` (or `claude /login`)",
+            "codex" => "not logged in: run `codex login`",
+            "antigravity" => "not logged in: run `agy` and sign in",
+            _ => "not logged in: sign in with its CLI",
+        }
+    }
+
+    /// Why a run on this agent cannot start, in the words `ot doctor` uses for the fix: only a
+    /// missing CLI or a confirmed logout blocks. A login status that could not be read
+    /// (`unknown`) never does, since a failed probe must not fail a run.
+    #[must_use]
+    pub fn blocker(&self) -> Option<String> {
+        if !self.installed {
+            return Some(format!("{} is {}", self.id, self.install_fix()));
+        }
+        (self.login == LoginStatus::Unauthenticated)
+            .then(|| format!("{} is {}", self.id, Self::login_fix(&self.id)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(provider: &str, kind: CredentialKind) -> AgentAccountRecord {
+        AgentAccountRecord {
+            id: AgentAccountId::new_v7(),
+            provider: provider.to_owned(),
+            external_account_id: "x".to_owned(),
+            credential_kind: kind,
+            email: None,
+            org_id: None,
+            org_name: None,
+            plan: None,
+            first_seen_at: UnixMillis(1),
+            last_seen_at: UnixMillis(2),
+        }
+    }
+
+    #[test]
+    fn labels_name_the_plan_and_who_pays() {
+        let claude = AgentAccountRecord {
+            email: Some("you@org.com".to_owned()),
+            plan: Some("max".to_owned()),
+            ..record("claude", CredentialKind::Subscription)
+        };
+        assert_eq!(claude.label(), "Claude Max: you@org.com");
+        let codex = AgentAccountRecord {
+            email: Some("you@org.com".to_owned()),
+            plan: Some("plus".to_owned()),
+            ..record("codex", CredentialKind::Subscription)
+        };
+        assert_eq!(codex.label(), "Codex (ChatGPT Plus): you@org.com");
+    }
+
+    #[test]
+    fn labels_fall_back_to_what_is_known() {
+        assert_eq!(
+            record("codex", CredentialKind::Subscription).label(),
+            "Codex"
+        );
+        let team = AgentAccountRecord {
+            org_name: Some("Example Org".to_owned()),
+            plan: Some("team".to_owned()),
+            ..record("claude", CredentialKind::Subscription)
+        };
+        assert_eq!(team.label(), "Claude Team: Example Org");
+        let google = AgentAccountRecord {
+            email: Some("me@example.com".to_owned()),
+            ..record("antigravity", CredentialKind::Subscription)
+        };
+        assert_eq!(google.label(), "Antigravity: me@example.com");
+    }
+
+    #[test]
+    fn a_key_is_labelled_as_one_whatever_else_is_known() {
+        let key = AgentAccountRecord {
+            email: Some("you@org.com".to_owned()),
+            ..record("claude", CredentialKind::ApiKey)
+        };
+        assert_eq!(key.label(), "API key");
+    }
+
+    fn status(installed: bool, login: LoginStatus) -> AgentStatus {
+        AgentStatus {
+            id: "codex".to_owned(),
+            name: "Codex".to_owned(),
+            installed,
+            path: None,
+            version: None,
+            login,
+            account: AgentAccount::unattributed(UnattributedReason::ProbeFailed),
+            override_env: Some("OT_CODEX_BIN".to_owned()),
+        }
+    }
+
+    #[test]
+    fn only_a_missing_cli_or_a_confirmed_logout_blocks_a_run() {
+        let missing = status(false, LoginStatus::Unknown)
+            .blocker()
+            .unwrap_or_default();
+        assert!(
+            missing.starts_with("codex is not installed: install Codex"),
+            "{missing}"
+        );
+        assert!(
+            missing.ends_with("or set OT_CODEX_BIN to its path"),
+            "{missing}"
+        );
+        assert_eq!(
+            status(true, LoginStatus::Unauthenticated)
+                .blocker()
+                .as_deref(),
+            Some("codex is not logged in: run `codex login`")
+        );
+        assert_eq!(status(true, LoginStatus::Unknown).blocker(), None);
+        assert_eq!(status(true, LoginStatus::Authenticated).blocker(), None);
+    }
+}

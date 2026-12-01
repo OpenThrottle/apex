@@ -1512,3 +1512,85 @@ async fn project_and_repository_changes_by_others_refresh_the_open_screens() -> 
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn settings_lists_the_agents_and_a_plan_runs_on_the_driver_picked_for_it()
+-> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, options(None));
+
+    controller.intent(Intent::OpenTab { tab: Tab::Settings });
+    let view = frames
+        .until("the agents", |v| {
+            settings(v).is_some_and(|s| s.agents.len() == 3)
+        })
+        .await?;
+    let agents = &settings(&view)
+        .ok_or_else(|| anyhow::anyhow!("settings"))?
+        .agents;
+    assert_eq!(agents[0].status_label, "Ready");
+    assert_eq!(
+        agents[0].account.as_deref(),
+        Some("Claude Max: you@example.com")
+    );
+    assert_eq!(agents[2].status_label, "Not installed");
+    assert!(agents[2].fix.is_some());
+    controller.intent(Intent::RefreshAgents);
+    frames
+        .until("refreshed", |v| {
+            settings(v).is_some_and(|s| s.agents_loaded && !s.agents_refreshing)
+        })
+        .await?;
+
+    controller.intent(Intent::OpenTab { tab: Tab::Plans });
+    let list = frames
+        .until("the plans list", |v| {
+            plans(v).is_some_and(|p| p.total >= 6 && !p.stale)
+        })
+        .await?;
+    let list = plans(&list).ok_or_else(|| anyhow::anyhow!("plans"))?;
+    let bench = plan_id_titled(list, "Rust-native rebuild: spikes")?;
+    controller.intent(Intent::OpenPlan { plan_id: bench });
+    frames
+        .until("the run configuration", |v| {
+            detail(v).is_some_and(|d| d.run_config.loaded && d.run_config.drivers.len() == 3)
+        })
+        .await?;
+    controller.intent(Intent::SetPlanRunDriver {
+        driver: "codex".to_owned(),
+    });
+    frames
+        .until("codex picked", |v| {
+            detail(v).is_some_and(|d| d.run_config.driver_id == "codex" && d.run_config.can_edit)
+        })
+        .await?;
+    controller.intent(Intent::SetPlanRunModel {
+        model: Some("gpt-5.6-terra".to_owned()),
+    });
+    frames
+        .until("the model picked", |v| {
+            detail(v).is_some_and(|d| {
+                d.run_config
+                    .models
+                    .iter()
+                    .any(|m| m.selected && m.id == "gpt-5.6-terra")
+            })
+        })
+        .await?;
+    controller.intent(Intent::StartRun);
+    let view = frames
+        .until("the live run on codex", |v| {
+            run(v).is_some_and(|r| r.is_running)
+        })
+        .await?;
+    let started = run(&view).ok_or_else(|| anyhow::anyhow!("run"))?;
+    assert!(
+        started
+            .run_detail
+            .as_deref()
+            .is_some_and(|d| d.starts_with("codex · gpt-5.6-terra")),
+        "the run started on the picked driver and model: {:?}",
+        started.run_detail
+    );
+    Ok(())
+}

@@ -190,3 +190,9 @@ pub fn new_task(plan_id: PlanId, title: &str) -> NewTask {
 pub fn is_code<T: std::fmt::Debug>(result: &Result<T, ot_client::ClientError>, code: i32) -> bool {
     matches!(result, Err(ot_client::ClientError::Call(e)) if e.code() == code)
 }
+
+/// The first lines of a fake agent CLI script: answer the daemon's account probe (`--version`,
+/// then `auth status`) at once and leave the login unknown, so a probe neither waits on the fake
+/// nor counts as one of its runs, and an unknown login never blocks a run.
+pub const FAKE_CLI_PROBE: &str =
+    "case \"$1\" in --version) echo '0.0.0 (fake)'; exit 0;; auth) exit 1;; esac\n";

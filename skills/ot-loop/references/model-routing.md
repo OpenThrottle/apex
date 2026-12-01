@@ -38,6 +38,10 @@ Advisory rules (prose):
 - **Split mixed batches by difficulty.** Never route a whole batch at its hardest item's tier.
 - **Finish a finite mechanical tail in the main loop** rather than re-spawning for it.
 
+## Per-driver models
+
+Each tier's top-level `agentModel` and `recordAs` are Claude's, and the interactive loop reads only those. A tier's optional `drivers.<id>` block (`codex`, `antigravity`) gives the same tier for another agent CLI the headless runner can drive: `agentModel` is what the CLI is passed, `recordAs` the model id recorded on the session, and an optional `effort` is passed as the run's effort. A plan-pinned `effort` or `model` in its run config still wins. A driver with no block runs on its CLI's own model, and the runner records the model the CLI reports (nothing if it reports none). Both codex and antigravity keep one model across tiers and raise effort for `escalate` (high) and `review` (xhigh); the `default` tier sets no effort.
+
 ## Headless runners
 
-The OT Loop job routes each task by this same policy (loaded from the OT root), falling back to the run's model when its driver does not list the tier's, and records whichever model it passed. A run whose config pins a model keeps that model for every task, and each task should still declare it via `begin_task_session`.
+The OT Loop job routes each task by this same policy (compiled in), using the run's driver's block, and records the model it passed. A driver with no block is not routed. A run whose config pins a model keeps that model for every task, and each task should still declare it via `begin_task_session`.

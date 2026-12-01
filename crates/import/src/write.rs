@@ -13,8 +13,8 @@ use anyhow::Context;
 use ot_search::{Chunk, DIMS, Entity, Index};
 use ot_store::Store;
 use ot_store::domain::{
-    ChatAccess, ChatId, ChatTurn, ChatTurnId, SearchSource, TagDimension, TagSource, TurnStatus,
-    UnixMillis, check_tag, project_color_for,
+    AgentAccountId, AgentAccountRecord, ChatAccess, ChatId, ChatTurn, ChatTurnId, SearchSource,
+    TagDimension, TagSource, TurnStatus, UnixMillis, check_tag, project_color_for,
 };
 use sqlx::SqliteConnection;
 
@@ -41,6 +41,8 @@ struct Known {
     /// Task id to its plan id.
     tasks: HashMap<String, String>,
     runs: HashSet<String>,
+    /// v1 agent account id to the v2 account (v1's own id, unless v2 already had that login).
+    accounts: HashMap<String, AgentAccountRecord>,
 }
 
 /// Import `snapshot` into `store`. Phase one (everything but the search index) is one
@@ -94,7 +96,10 @@ pub async fn import(store: &Store, snapshot: &Snapshot) -> anyhow::Result<Summar
     summary
         .tables
         .push(messages(&mut tx, snapshot, &known).await?);
-    let (conversations, conversation_messages) = chats(&mut tx, snapshot).await?;
+    summary
+        .tables
+        .push(agent_accounts(&mut tx, snapshot, &mut known).await?);
+    let (conversations, conversation_messages) = chats(&mut tx, snapshot, &known).await?;
     summary.tables.push(conversations);
     summary.tables.push(conversation_messages);
     tx.commit().await.context("committing the import")?;
@@ -920,6 +925,115 @@ async fn messages(
     Ok(table)
 }
 
+/// v1 `agent_accounts` onto `agent_accounts`, upserted by v1 id (v1 wins for an imported row).
+///
+/// - v2's table is unique on (provider, external account id), where v1's is unique per user as
+///   well. A v1 row whose login v2 already holds under another id (a v2-created row, or another
+///   v1 user's row imported just before) is merged into that row, which is kept as it is; the
+///   chat turns that name the v1 id follow it.
+/// - A credential kind v2 does not know becomes `unknown`.
+async fn agent_accounts(
+    conn: &mut SqliteConnection,
+    snapshot: &Snapshot,
+    known: &mut Known,
+) -> anyhow::Result<TableSummary> {
+    let mut table = TableSummary::new("agent_accounts", snapshot.agent_accounts.len());
+    for account in &snapshot.agent_accounts {
+        let Ok(id) = account.id.parse::<AgentAccountId>() else {
+            table.skip("id is not a UUID");
+            continue;
+        };
+        let id = id.to_string();
+        let kind = match account.credential_kind.as_str() {
+            kind @ ("subscription" | "api_key") => kind,
+            _ => "unknown",
+        };
+        let same_login: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM agent_accounts WHERE provider = ?1 AND external_account_id = ?2",
+        )
+        .bind(&account.provider)
+        .bind(&account.external_account_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some(other) = same_login.filter(|other| *other != id) {
+            let kept = sqlx::query(
+                "SELECT id, provider, external_account_id, credential_kind, email, org_id,
+                        org_name, plan, first_seen_at, last_seen_at
+                 FROM agent_accounts WHERE id = ?1",
+            )
+            .bind(&other)
+            .fetch_one(&mut *conn)
+            .await?;
+            known
+                .accounts
+                .insert(account.id.clone(), account_record(&kept)?);
+            table.merged += 1;
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO agent_accounts (id, provider, external_account_id, credential_kind, email,
+                 org_id, org_name, plan, first_seen_at, last_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT (id) DO UPDATE SET provider = excluded.provider,
+                 external_account_id = excluded.external_account_id,
+                 credential_kind = excluded.credential_kind, email = excluded.email,
+                 org_id = excluded.org_id, org_name = excluded.org_name, plan = excluded.plan,
+                 first_seen_at = excluded.first_seen_at, last_seen_at = excluded.last_seen_at",
+        )
+        .bind(&id)
+        .bind(&account.provider)
+        .bind(&account.external_account_id)
+        .bind(kind)
+        .bind(&account.email)
+        .bind(&account.org_id)
+        .bind(&account.org_name)
+        .bind(&account.plan)
+        .bind(account.first_seen_at)
+        .bind(account.last_seen_at.max(account.first_seen_at))
+        .execute(&mut *conn)
+        .await
+        .with_context(|| format!("agent account {}", account.id))?;
+        let row = sqlx::query(
+            "SELECT id, provider, external_account_id, credential_kind, email, org_id, org_name,
+                    plan, first_seen_at, last_seen_at FROM agent_accounts WHERE id = ?1",
+        )
+        .bind(&id)
+        .fetch_one(&mut *conn)
+        .await?;
+        known
+            .accounts
+            .insert(account.id.clone(), account_record(&row)?);
+        table.imported += 1;
+    }
+    table.detail = Some(format!(
+        "{} chat turns billed to one of them",
+        snapshot
+            .account_links
+            .iter()
+            .filter(|link| known.accounts.contains_key(&link.agent_account_id))
+            .count()
+    ));
+    Ok(table)
+}
+
+/// A stored `agent_accounts` row as the domain record.
+fn account_record(row: &sqlx::sqlite::SqliteRow) -> anyhow::Result<AgentAccountRecord> {
+    use sqlx::Row as _;
+    let kind: String = row.try_get("credential_kind")?;
+    Ok(AgentAccountRecord {
+        id: row.try_get::<String, _>("id")?.parse()?,
+        provider: row.try_get("provider")?,
+        external_account_id: row.try_get("external_account_id")?,
+        credential_kind: serde_json::from_value(serde_json::Value::String(kind))?,
+        email: row.try_get("email")?,
+        org_id: row.try_get("org_id")?,
+        org_name: row.try_get("org_name")?,
+        plan: row.try_get("plan")?,
+        first_seen_at: UnixMillis(row.try_get("first_seen_at")?),
+        last_seen_at: UnixMillis(row.try_get("last_seen_at")?),
+    })
+}
+
 /// v1 conversations and their messages onto `chats`, `chat_turns` and `chat_events`.
 ///
 /// - A conversation keeps its v1 id. Title, pin, model and times are copied; `status = deleted`
@@ -928,7 +1042,10 @@ async fn messages(
 ///   derived from the first prompt. Access is `supervised`, effort is unset, and `targets` is
 ///   empty: v1's repository links do not name a checkout reliably.
 /// - The driver is the backend whose `<name>SessionId` the metadata holds, else v1's provider,
-///   else `claude`; `claudeSessionId` becomes `resume_session_id`.
+///   else `claude`, never relabelled. `claudeSessionId`, `codexSessionId` (Codex's `thread_id`) and
+///   `antigravitySessionId` (the agy conversation id) become `resume_session_id` for their own
+///   driver; a chat from a driver apex lacks (cursor, grok, opencode) keeps its driver id with no
+///   resume id, and the app shows it read-only.
 /// - Each `user` message and the `assistant` messages after it make one turn, whose id is the user
 ///   message's v1 id, `seq` its order, status `COMPLETED` (`FAILED` when a reply records an error,
 ///   `INTERRUPTED` when no reply was recorded). Its events are `turnAdded`, the reply's events
@@ -940,7 +1057,14 @@ async fn messages(
 async fn chats(
     conn: &mut SqliteConnection,
     snapshot: &Snapshot,
+    known: &Known,
 ) -> anyhow::Result<(TableSummary, TableSummary)> {
+    // The account a v1 assistant message was billed to (the newest link wins).
+    let billed: HashMap<&str, &str> = snapshot
+        .account_links
+        .iter()
+        .map(|link| (link.message_id.as_str(), link.agent_account_id.as_str()))
+        .collect();
     let mut chats = TableSummary::new("agent_conversations", snapshot.conversations.len());
     let mut messages = TableSummary::new(
         "agent_conversation_messages",
@@ -1050,6 +1174,12 @@ async fn chats(
                 }
                 replies.push((message.created_at, mapped.events));
             }
+            // The turn bills the account of its first reply that v1 stamped one on.
+            let account = rows
+                .replies
+                .iter()
+                .find_map(|message| billed.get(message.id.as_str()))
+                .and_then(|v1_id| known.accounts.get(*v1_id));
             let finished = rows.replies.last().map(|message| message.created_at);
             let status = match (&failure, finished) {
                 (Some(_), _) => TurnStatus::Failed,
@@ -1077,13 +1207,16 @@ async fn chats(
                 started_at: Some(UnixMillis(rows.user.created_at)),
                 finished_at: finished.map(UnixMillis),
                 cancel_requested_at: None,
+                agent_account: account.cloned(),
             };
             let at = rows.user.created_at;
             let finished_at = finished.unwrap_or(at);
             sqlx::query(
                 "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,
-                     status, job_id, outcome, cost_usd, created_at, started_at, finished_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'supervised', '[]', ?6, NULL, ?7, ?8, ?9, ?10, ?11)",
+                     status, job_id, outcome, cost_usd, created_at, started_at, finished_at,
+                     agent_account_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'supervised', '[]', ?6, NULL, ?7, ?8, ?9, ?10, ?11,
+                     ?12)",
             )
             .bind(turn.id.to_string())
             .bind(&conversation.id)
@@ -1096,6 +1229,7 @@ async fn chats(
             .bind(at)
             .bind(at)
             .bind(finished)
+            .bind(account.map(|account| account.id.to_string()))
             .execute(&mut *conn)
             .await
             .with_context(|| format!("chat turn {}", rows.user.id))?;
@@ -1109,6 +1243,7 @@ async fn chats(
                 cost_usd: None,
                 started_at: None,
                 finished_at: None,
+                agent_account: None,
                 ..turn.clone()
             };
             let turn_key = turn.id.to_string();

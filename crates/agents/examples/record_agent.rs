@@ -1,23 +1,28 @@
 //! Records agent scenarios with the real CLI into `fixtures/replays/<backend>/`.
 //!
 //! ```text
-//! cargo run -p ot-agents --example record_agent -- [--out DIR] <scenario>...   # or `all`
+//! cargo run -p ot-agents --example record_agent -- [--out DIR] <driver> <scenario>...   # or `all`
 //! ```
 //!
-//! `--resanitize` instead re-applies the sanitizer to the recordings already in `--out`, in place,
-//! with no CLI run.
+//! `<driver>` is `claude`, `codex` or `antigravity`; recordings go to `fixtures/replays/<driver>/`
+//! unless `--out` says otherwise. `--resanitize` instead re-applies the sanitizer to the
+//! recordings already in the output directory, in place, with no CLI run.
 //!
-//! Runs the installed `claude` (or `$OT_CLAUDE_BIN`) and spends usage: one run per turn, no
-//! retries. Scenarios: see `ot_agents::record::scenarios`. Each runs in a fresh temp directory.
+//! Runs the driver's installed CLI (`claude`, `codex` or `agy`, or the `OT_*_BIN` override) and
+//! spends usage: one run per turn, no retries. Scenarios: see `ot_agents::record::scenarios`.
+//! Each runs in a fresh temp directory.
 
 use std::path::PathBuf;
 
+use ot_agents::AgentDriver;
+use ot_agents::antigravity::AntigravityDriver;
 use ot_agents::claude::ClaudeDriver;
+use ot_agents::codex::CodexDriver;
 use ot_agents::record::{record_scenario, resanitize_dir, scenarios};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let mut out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/replays/claude");
+    let mut out: Option<PathBuf> = None;
     let mut wanted: Vec<String> = Vec::new();
     let mut resanitize = false;
     let mut args = std::env::args().skip(1);
@@ -25,16 +30,33 @@ async fn main() -> anyhow::Result<()> {
         if arg == "--resanitize" {
             resanitize = true;
         } else if arg == "--out" {
-            out = args
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("--out needs a directory"))?
-                .into();
+            out = Some(
+                args.next()
+                    .ok_or_else(|| anyhow::anyhow!("--out needs a directory"))?
+                    .into(),
+            );
         } else {
             wanted.push(arg);
         }
     }
+    anyhow::ensure!(
+        !wanted.is_empty(),
+        "usage: record_agent [--out DIR] [--resanitize] <claude|codex|antigravity> <scenario>...|all"
+    );
+    let driver_id = wanted.remove(0);
+    let driver: Box<dyn AgentDriver> = match driver_id.as_str() {
+        "claude" => Box::new(ClaudeDriver::default()),
+        "codex" => Box::new(CodexDriver::default()),
+        "antigravity" => Box::new(AntigravityDriver::default()),
+        other => anyhow::bail!("no driver {other:?}; use claude, codex or antigravity"),
+    };
+    let out = out.unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/replays")
+            .join(&driver_id)
+    });
     if resanitize {
-        for (path, changed) in resanitize_dir(&out)? {
+        for (path, changed) in resanitize_dir(&driver_id, &out)? {
             eprintln!(
                 "{} {}",
                 if changed { "changed  " } else { "unchanged" },
@@ -60,11 +82,10 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    let driver = ClaudeDriver::default();
     let mut failed = false;
     for scenario in chosen {
         eprintln!("recording {} ({})", scenario.slug, scenario.description);
-        match record_scenario(&driver, scenario, &out).await {
+        match record_scenario(driver.as_ref(), scenario, &out).await {
             Ok(files) => {
                 for file in files {
                     eprintln!("  wrote {}", file.display());

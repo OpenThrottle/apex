@@ -5,15 +5,15 @@ use std::path::Path;
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
-    Activity, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities, IdQuery, JobId, LastActivity,
-    MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewNote, NewPlan,
-    NewProject, NewRepository, NewTask, Note, NoteId, NotePatch, OutputChunk, Plan, PlanDraft,
-    PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, Repository,
-    RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunSkill, RunStatus, SearchResults,
-    SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit,
-    TurnStatus, UnixMillis, WorkArtifact, WorkSession, WorkStatus, WorktreeSettingsPatch,
-    activity_window, derive_title,
+    Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn,
+    ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities, IdQuery,
+    JobId, LastActivity, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn,
+    NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewTask, Note, NoteId, NotePatch,
+    OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId,
+    ProjectPatch, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunSkill,
+    RunStatus, SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId,
+    TaskPatch, TurnEdit, TurnStatus, UnixMillis, WorkArtifact, WorkSession, WorkStatus,
+    WorktreeSettingsPatch, activity_window, derive_title,
 };
 use ot_api::{
     ApiError, Base64Bytes, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
@@ -244,6 +244,23 @@ impl Service {
             .into_iter()
             .find(|caps| caps.id == driver)
             .ok_or_else(|| ApiError::Invalid(format!("unknown driver {driver:?}")).into())
+    }
+
+    /// The capabilities of an existing chat's driver. A chat whose driver is not registered in this
+    /// build (cursor, grok or opencode, imported from v1) is read-only: nothing is sent on it, and
+    /// never on another driver in its place.
+    fn chat_driver_caps(&self, chat: &Chat) -> RpcResult<DriverCapabilities> {
+        self.drivers
+            .capabilities()
+            .into_iter()
+            .find(|caps| caps.id == chat.driver)
+            .ok_or_else(|| {
+                ApiError::Invalid(format!(
+                    "the {:?} driver is not available in this version, so this chat is read-only",
+                    chat.driver
+                ))
+                .into()
+            })
     }
 
     /// Check settings against what the driver lists, and that every target is a registered
@@ -790,7 +807,7 @@ impl OtApiServer for Service {
         if model.as_deref().is_some_and(blank) || branch.as_deref().is_some_and(blank) {
             return invalid("a run's model and branch cannot be blank");
         }
-        let driver = driver.unwrap_or_else(|| "claude".to_owned());
+        let driver = driver.unwrap_or_else(|| ot_loop::DEFAULT_DRIVER.to_owned());
         if blank(&driver) {
             return invalid("a run needs a driver");
         }
@@ -1285,6 +1302,10 @@ impl OtApiServer for Service {
         Ok(self.drivers.capabilities())
     }
 
+    async fn agents_list(&self) -> RpcResult<Vec<AgentStatus>> {
+        Ok(self.drivers.statuses().await)
+    }
+
     async fn chat_list(
         &self,
         after: Option<Cursor>,
@@ -1475,7 +1496,10 @@ impl OtApiServer for Service {
             || driver.unwrap_or_else(|| DEFAULT_CHAT_DRIVER.to_owned()),
             |chat| chat.driver.clone(),
         );
-        let caps = self.driver_caps(&driver)?;
+        let caps = match &existing {
+            Some(chat) => self.chat_driver_caps(chat)?,
+            None => self.driver_caps(&driver)?,
+        };
         let settings = self
             .resolve_chat_settings(&caps, given, existing.as_ref())
             .await?;
@@ -1571,7 +1595,7 @@ impl OtApiServer for Service {
             return invalid("a prompt needs words");
         }
         let chat = self.require_chat(turn.chat_id).await?;
-        let caps = self.driver_caps(&chat.driver)?;
+        let caps = self.chat_driver_caps(&chat)?;
         // Check the turn as it will be, so a partial edit cannot leave it invalid.
         let merged = ChatSettings {
             model: edit.model.clone().unwrap_or_else(|| turn.model.clone()),

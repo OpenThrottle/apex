@@ -40,7 +40,8 @@
 //! repository links and each plan's project), plans, plan tags (`plan_tags`:
 //! tag, dimension and source; v1's confidence is dropped), tasks, plan runs, work
 //! sessions, plan output, shipped ledger artifacts (landed commits and merged pull requests),
-//! plan messages, notes, chat conversations (with their turns and events), and the plan and task
+//! plan messages, notes, agent accounts (and the account each chat turn was billed to, from v1's
+//! `agent_token_usage`), chat conversations (with their turns and events), and the plan and task
 //! embeddings. Per-user, project-ordering (`project_sort_order`), task-tag, tag-vocabulary and
 //! tag-rule, hook and scheduling data, chat groups and attachments are out of scope for v2. Each
 //! table's mapping is documented on its

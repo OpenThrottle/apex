@@ -18,6 +18,7 @@ struct PlanDetailScreen: View {
                 }
                 fields
                 if let edit = view.projectEdit { ProjectPicker(edit: edit, send: send) }
+                RunConfigSection(config: view.runConfig, send: send)
                 tasks
                 runs
             }
@@ -332,5 +333,94 @@ private struct ProjectPicker: View {
         .buttonStyle(.plain)
         .disabled(edit.saving)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Which agent runs the plan, on which model and effort. The models and efforts are the chosen
+/// driver's; a driver that cannot run is disabled with its fix under the choices.
+private struct RunConfigSection: View {
+    let config: RunConfigView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .sm) {
+            SectionHeader(text: "Run configuration")
+            Card {
+                VStack(spacing: 0) {
+                    row("Agent") { driverMenu }
+                    row("Model") {
+                        choiceMenu(config.models) { send(.setPlanRunModel(model: $0.isEmpty ? nil : $0)) }
+                    }
+                    row("Effort", last: true) {
+                        choiceMenu(config.efforts) { send(.setPlanRunEffort(effort: $0.isEmpty ? nil : $0)) }
+                    }
+                }
+            }
+            if let warning = config.driverWarning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .otFont(.caption).foregroundStyle(Tokens.Colors.toneDanger)
+            } else if !config.canEdit, let reason = config.disabledReason {
+                Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+        }
+    }
+
+    private func row<Content: View>(
+        _ label: String, last: Bool = false, @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center) {
+                Text(label).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+                OTSpacer(minLength: .lg)
+                content()
+            }
+            .otPadding(.vertical, .sm)
+            .otPadding(.horizontal, .md)
+            if !last { Divider().overlay(Tokens.Colors.border) }
+        }
+    }
+
+    private var driverMenu: some View {
+        let current = config.drivers.first(where: \.selected)
+        return Menu {
+            ForEach(config.drivers, id: \.id) { driver in
+                Button {
+                    send(.setPlanRunDriver(driver: driver.id))
+                } label: {
+                    if driver.selected {
+                        Label(driver.name, systemImage: "checkmark")
+                    } else {
+                        Text(driver.name)
+                    }
+                }
+                .disabled(!driver.canSelect)
+            }
+            if config.drivers.contains(where: { $0.disabledReason != nil }) {
+                Divider()
+                ForEach(config.drivers.filter { $0.disabledReason != nil }, id: \.id) { driver in
+                    Text(driver.disabledReason ?? "")
+                }
+            }
+        } label: {
+            Text(current?.name ?? config.driverId).otFont(.body)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(!config.canEdit)
+    }
+
+    private func choiceMenu(_ choices: [ChoiceView], select: @escaping (String) -> Void) -> some View {
+        let current = choices.first(where: \.selected)
+        return Menu {
+            Picker("", selection: Binding(get: { current?.id ?? "" }, set: select)) {
+                ForEach(choices, id: \.id) { Text($0.label).tag($0.id) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Text(current?.label ?? "Automatic").otFont(.body)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(!config.canEdit)
     }
 }

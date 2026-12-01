@@ -37,6 +37,11 @@ struct RunScreen: View {
             if let detail = view.runDetail {
                 Text(detail).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
+            if let account = view.billedAccount {
+                Label("Billed to \(account)", systemImage: "person.crop.circle")
+                    .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                    .textSelection(.enabled)
+            }
             OTHStack(alignment: .top, spacing: .md) {
                 OTVStack(alignment: .leading, spacing: .xs) {
                     Button("Run plan") { send(.startRun) }

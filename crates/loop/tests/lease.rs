@@ -8,12 +8,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use ot_agents::claude::ClaudeDecoder;
-use ot_agents::{AgentDriver, CommandSpec, Decoder, DriverCapabilities, RunRequest};
+use ot_agents::{
+    AccountResolver, AgentDriver, CommandSpec, Decoder, DriverCapabilities, RunRequest,
+};
 use ot_jobs::{Handler, Jobs};
 use ot_loop::{Drivers, FakeForge, PlanRunner, PlanRuns, RunnerConfig, StartOptions};
 use ot_store::Store;
 use ot_store::domain::{
-    CheckoutKind, NewCheckout, NewPlan, NewRepository, NewTask, RunStatus, WorkStatus,
+    AgentAccount, AgentAccountIdentity, CheckoutKind, CredentialKind, NewCheckout, NewPlan,
+    NewRepository, NewTask, RunStatus, WorkStatus,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -154,7 +157,18 @@ async fn a_lost_lease_kills_the_agent() -> anyhow::Result<()> {
             }),
         ),
         Arc::new(FakeForge::default()),
-    );
+    )
+    .with_account_resolver(AccountResolver::fixed(AgentAccount::Identified(
+        AgentAccountIdentity {
+            provider: "sleeper".to_owned(),
+            external_account_id: "org-1:you@org.com".to_owned(),
+            credential_kind: CredentialKind::Subscription,
+            email: Some("you@org.com".to_owned()),
+            org_id: Some("org-1".to_owned()),
+            org_name: None,
+            plan: Some("max".to_owned()),
+        },
+    )));
     let cancel = CancellationToken::new();
     let handle = tokio::spawn({
         let cancel = cancel.clone();
@@ -172,6 +186,23 @@ async fn a_lost_lease_kills_the_agent() -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     assert!(alive(&pid)?, "the agent is running");
+
+    // The task session was stamped with the account the driver resolved, and the run shows it.
+    let sessions = store.list_sessions(plan.id).await?;
+    let [session] = sessions.as_slice() else {
+        anyhow::bail!("expected one session, got {sessions:?}");
+    };
+    let billed = session
+        .agent_account
+        .as_ref()
+        .context("the session has no account")?;
+    assert_eq!(billed.external_account_id, "org-1:you@org.com");
+    assert_eq!(billed.label(), "Sleeper (Max): you@org.com");
+    let listed = store.list_runs(plan.id).await?;
+    assert_eq!(
+        listed.first().and_then(|r| r.agent_account.as_ref()),
+        Some(billed)
+    );
 
     cancel.cancel();
     let result = tokio::time::timeout(Duration::from_secs(5), handle).await??;

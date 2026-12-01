@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, plan_id, task_id, model, started_at, ended_at\n         FROM work_sessions WHERE id = ?1",
+  "query": "SELECT id, plan_id, task_id, model, started_at, ended_at, agent_account_id\n             FROM work_sessions WHERE plan_id = ?1 ORDER BY started_at, id",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,17 @@
             "name": "ended_at"
           }
         }
+      },
+      {
+        "name": "agent_account_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_sessions",
+            "name": "agent_account_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -79,8 +90,9 @@
       false,
       true,
       false,
+      true,
       true
     ]
   },
-  "hash": "a8d170de0b99abd9c26e61177467ffe31c83fd568a0a769724d3ddc0ac9a94a4"
+  "hash": "b7eabde5f8ffef1cb7a3b6e6481492f02eea965128f89a5bb2db2491e044a6cb"
 }

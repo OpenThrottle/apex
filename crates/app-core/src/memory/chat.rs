@@ -8,9 +8,10 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ot_client::domain::{
-    Chat, ChatAccess, ChatEvent, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    CheckoutKind, DriverCapabilities, JobId, ModelOption, Repository, RepositoryId, TokenUsage,
-    TurnEdit, TurnStatus, UnixMillis, derive_title,
+    AgentAccount, AgentAccountIdentity, AgentStatus, Chat, ChatAccess, ChatEvent, ChatId,
+    ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CredentialKind,
+    DriverCapabilities, JobId, LoginStatus, ModelOption, Repository, RepositoryId, TokenUsage,
+    TurnEdit, TurnStatus, UnattributedReason, UnixMillis, derive_title,
 };
 use ot_client::{
     ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Cursor, Page,
@@ -182,6 +183,30 @@ fn checkout(n: u128, repo: u128, kind: CheckoutKind, name: &str, branch: &str) -
     }
 }
 
+/// A second and third driver for the demo's driver picker.
+fn other_capabilities(id: &str, name: &str, models: &[(&str, &str)]) -> DriverCapabilities {
+    DriverCapabilities {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        models: models
+            .iter()
+            .enumerate()
+            .map(|(at, (id, name))| ModelOption {
+                id: (*id).to_owned(),
+                name: (*name).to_owned(),
+                is_default: at == 0,
+                context_window: None,
+            })
+            .collect(),
+        efforts: ["low", "medium", "high"].map(str::to_owned).to_vec(),
+        default_effort: "medium".to_owned(),
+        access_modes: ChatAccess::ALL.to_vec(),
+        max_targets: 4,
+        target_required: true,
+        fork: false,
+    }
+}
+
 fn capabilities() -> DriverCapabilities {
     DriverCapabilities {
         id: "claude".to_owned(),
@@ -325,6 +350,7 @@ impl MemoryDaemon {
                 started_at: (!waiting).then_some(UnixMillis(now - age)),
                 finished_at: status.is_settled().then_some(UnixMillis(now - age + min)),
                 cancel_requested_at: None,
+                agent_account: (!waiting).then(super::demo_account),
             };
             chat.turns.push(turn.clone());
             turn
@@ -617,7 +643,73 @@ impl MemoryDaemon {
     }
 
     pub(super) fn chat_capabilities_now(&self) -> Vec<DriverCapabilities> {
-        vec![capabilities()]
+        vec![
+            capabilities(),
+            other_capabilities(
+                "codex",
+                "Codex",
+                &[
+                    ("gpt-6-luna", "GPT-6-Luna"),
+                    ("gpt-5.6-terra", "GPT-5.6-Terra"),
+                ],
+            ),
+            other_capabilities(
+                "antigravity",
+                "Antigravity",
+                &[
+                    ("gemini-3-pro", "Gemini 3 Pro"),
+                    ("gemini-3-flash", "Gemini 3 Flash"),
+                ],
+            ),
+        ]
+    }
+
+    /// The demo's agent CLIs: Claude and Codex are installed and signed in, Antigravity is not
+    /// installed, so every state of the pickers and of settings has data.
+    pub(super) fn agents_now(&self) -> Vec<AgentStatus> {
+        let identity = |provider: &str, plan: &str| {
+            AgentAccount::Identified(AgentAccountIdentity {
+                provider: provider.to_owned(),
+                external_account_id: "demo-org:you@example.com".to_owned(),
+                credential_kind: CredentialKind::Subscription,
+                email: Some("you@example.com".to_owned()),
+                org_id: None,
+                org_name: None,
+                plan: Some(plan.to_owned()),
+            })
+        };
+        vec![
+            AgentStatus {
+                id: "claude".to_owned(),
+                name: "Claude Code".to_owned(),
+                installed: true,
+                path: Some("/usr/local/bin/claude".to_owned()),
+                version: Some("2.1.0 (Claude Code)".to_owned()),
+                login: LoginStatus::Authenticated,
+                account: identity("claude", "max"),
+                override_env: Some("OT_CLAUDE_BIN".to_owned()),
+            },
+            AgentStatus {
+                id: "codex".to_owned(),
+                name: "Codex".to_owned(),
+                installed: true,
+                path: Some("/opt/homebrew/bin/codex".to_owned()),
+                version: Some("codex-cli 0.172.0".to_owned()),
+                login: LoginStatus::Authenticated,
+                account: identity("codex", "plus"),
+                override_env: Some("OT_CODEX_BIN".to_owned()),
+            },
+            AgentStatus {
+                id: "antigravity".to_owned(),
+                name: "Antigravity".to_owned(),
+                installed: false,
+                path: None,
+                version: None,
+                login: LoginStatus::Unknown,
+                account: AgentAccount::unattributed(UnattributedReason::ProbeFailed),
+                override_env: Some("OT_AGY_BIN".to_owned()),
+            },
+        ]
     }
 
     pub(super) fn checkouts_now(&self) -> Vec<Checkout> {
@@ -1035,6 +1127,7 @@ impl MemoryDaemon {
                 started_at: (!queued).then_some(now),
                 finished_at: None,
                 cancel_requested_at: None,
+                agent_account: (!queued).then(super::demo_account),
             };
             chat_state.turns.push(turn.clone());
             chat_state.append(

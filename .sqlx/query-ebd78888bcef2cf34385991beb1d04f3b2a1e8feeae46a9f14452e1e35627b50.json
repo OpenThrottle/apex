@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", chat_id AS \"chat_id!\", seq AS \"seq!\", prompt AS \"prompt!\",\n                      model, effort, access AS \"access!\", targets AS \"targets!\",\n                      status AS \"status!\", job_id, outcome, cost_usd,\n                      created_at AS \"created_at!\", started_at, finished_at, cancel_requested_at\n               FROM chat_turns\n               WHERE chat_id = ?1 AND status NOT IN ('QUEUED', 'RUNNING')\n               ORDER BY seq",
+  "query": "SELECT id AS \"id!\", chat_id AS \"chat_id!\", seq AS \"seq!\", prompt AS \"prompt!\",\n                      model, effort, access AS \"access!\", targets AS \"targets!\",\n                      status AS \"status!\", job_id, outcome, cost_usd,\n                      created_at AS \"created_at!\", started_at, finished_at, cancel_requested_at,\n                      agent_account_id\n               FROM chat_turns\n               WHERE chat_id = ?1\n                 AND (status = 'RUNNING' OR (status = 'QUEUED' AND job_id IS NOT NULL))\n               ORDER BY seq\n               LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -178,6 +178,17 @@
             "name": "cancel_requested_at"
           }
         }
+      },
+      {
+        "name": "agent_account_id",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "agent_account_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -199,8 +210,9 @@
       false,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "5c54d80f927ded23b95c0b760f83728f153c268a5db7369d4d950482aaa08fb8"
+  "hash": "ebd78888bcef2cf34385991beb1d04f3b2a1e8feeae46a9f14452e1e35627b50"
 }

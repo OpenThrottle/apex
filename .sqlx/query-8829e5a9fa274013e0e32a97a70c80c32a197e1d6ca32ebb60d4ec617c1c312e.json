@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO work_sessions (id, plan_id, task_id, model, started_at, agent_account_id)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "8829e5a9fa274013e0e32a97a70c80c32a197e1d6ca32ebb60d4ec617c1c312e"
+}

@@ -270,6 +270,8 @@ fn snapshot() -> Snapshot {
         }],
         conversations: vec![],
         conversation_messages: vec![],
+        agent_accounts: vec![],
+        account_links: vec![],
         plan_embeddings: vec![v1::Embedding {
             entity_id: id(1),
             content: "Ship the widget".to_owned(),
@@ -381,6 +383,73 @@ async fn chat_counts(store: &Store) -> anyhow::Result<(i64, i64, i64)> {
         one("SELECT count(*) FROM chat_turns").await?,
         one("SELECT count(*) FROM chat_events").await?,
     ))
+}
+
+/// Each v1 backend's chat keeps its driver; resume ids survive for the drivers apex has.
+#[tokio::test]
+async fn each_backend_keeps_its_driver_and_only_registered_ones_resume() -> Result {
+    let (_dir, store) = open().await?;
+    // (chat, provider, metadata, expected driver, expected resume id)
+    let cases: [(u32, &str, &str, &str, Option<&str>); 6] = [
+        (
+            2_001,
+            "openai",
+            r#"{"claudeSessionId":"c-1"}"#,
+            "claude",
+            Some("c-1"),
+        ),
+        (
+            2_002,
+            "openai",
+            r#"{"codexSessionId":"thread-1"}"#,
+            "codex",
+            Some("thread-1"),
+        ),
+        (
+            2_003,
+            "openai",
+            r#"{"antigravitySessionId":"conv-1"}"#,
+            "antigravity",
+            Some("conv-1"),
+        ),
+        (
+            2_004,
+            "openai",
+            r#"{"cursorSessionId":"cur-1"}"#,
+            "cursor",
+            None,
+        ),
+        (2_005, "grok", r"{}", "grok", None),
+        (
+            2_006,
+            "opencode",
+            r#"{"opencodeSessionId":"o-1"}"#,
+            "opencode",
+            None,
+        ),
+    ];
+    let mut snapshot = Snapshot::default();
+    for (n, provider, metadata, _, _) in cases {
+        let mut chat = conversation(n, Some("c"), "active", false);
+        chat.model_provider = Some(provider.to_owned());
+        chat.metadata = Some(metadata.to_owned());
+        snapshot.conversations.push(chat);
+    }
+    import(&store, &snapshot).await?;
+    for (n, _, _, driver, resume) in cases {
+        let row = sqlx::query("SELECT driver, resume_session_id FROM chats WHERE id = ?1")
+            .bind(id(n))
+            .fetch_one(store.pool())
+            .await?;
+        assert_eq!(row.try_get::<String, _>("driver")?, driver, "chat {n}");
+        assert_eq!(
+            row.try_get::<Option<String>, _>("resume_session_id")?
+                .as_deref(),
+            resume,
+            "chat {n}"
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -499,6 +568,159 @@ async fn v1_conversations_become_chats_with_turns_and_events_and_re_import_is_id
     let again = import(&store, &chat_snapshot()).await?;
     assert_accounted(&again);
     assert_eq!(chat_counts(&store).await?, counts);
+    Ok(())
+}
+
+fn agent_account(n: u32, provider: &str, external: &str, kind: &str) -> v1::AgentAccount {
+    v1::AgentAccount {
+        id: id(n),
+        provider: provider.to_owned(),
+        external_account_id: external.to_owned(),
+        credential_kind: kind.to_owned(),
+        email: Some("you@org.com".to_owned()),
+        org_id: Some("org-1".to_owned()),
+        org_name: Some("Org".to_owned()),
+        plan: Some("max".to_owned()),
+        first_seen_at: 1_000,
+        last_seen_at: 2_000,
+    }
+}
+
+fn billed(message: u32, account: u32) -> v1::AccountLink {
+    v1::AccountLink {
+        message_id: id(message),
+        agent_account_id: id(account),
+    }
+}
+
+#[tokio::test]
+async fn v1_agent_accounts_land_with_their_ids_and_chat_turns_keep_their_account() -> Result {
+    let (_dir, store) = open().await?;
+    // The same codex key already exists in v2 under another id.
+    let v2_codex = store
+        .upsert_agent_account(&ot_store::domain::AgentAccountIdentity {
+            provider: "codex".to_owned(),
+            external_account_id: "api_key".to_owned(),
+            credential_kind: ot_store::domain::CredentialKind::ApiKey,
+            email: None,
+            org_id: None,
+            org_name: None,
+            plan: None,
+        })
+        .await?;
+    let mut snapshot = chat_snapshot();
+    snapshot.agent_accounts = vec![
+        agent_account(2_000, "claude", "org-1:you@org.com", "subscription"),
+        // Another v1 user's row for the same login, and the v2 codex key.
+        agent_account(2_001, "claude", "org-1:you@org.com", "subscription"),
+        agent_account(2_002, "codex", "api_key", "api_key"),
+        v1::AgentAccount {
+            id: "not-a-uuid".to_owned(),
+            ..agent_account(0, "claude", "x", "unknown")
+        },
+        agent_account(2_004, "antigravity", "me@example.com", "something-new"),
+    ];
+    snapshot.account_links = vec![
+        // The first turn of the tool chat, on the first claude row.
+        billed(1_102, 2_000),
+        // The second turn names no usage row: v1 never stamped it.
+        // The pinned chat's reply names the duplicate, which follows the kept row.
+        billed(1_111, 2_001),
+        // A usage row for an account that is not imported leaves the turn unattributed.
+        billed(1_121, 2_003),
+    ];
+    let summary = import(&store, &snapshot).await?;
+    assert_accounted(&summary);
+    let table = summary.table("agent_accounts").expect("a row");
+    assert_eq!(
+        (
+            table.v1,
+            table.imported,
+            table.merged,
+            table.skipped_total()
+        ),
+        (5, 2, 2, 1)
+    );
+
+    let kept: (String, String, Option<String>, Option<String>, i64, i64) = sqlx::query_as(
+        "SELECT id, credential_kind, email, plan, first_seen_at, last_seen_at
+         FROM agent_accounts WHERE id = ?1",
+    )
+    .bind(id(2_000))
+    .fetch_one(store.pool())
+    .await?;
+    assert_eq!(kept.1, "subscription");
+    assert_eq!(kept.2.as_deref(), Some("you@org.com"));
+    assert_eq!(kept.3.as_deref(), Some("max"));
+    assert_eq!((kept.4, kept.5), (1_000, 2_000));
+    let unknown: String =
+        sqlx::query_scalar("SELECT credential_kind FROM agent_accounts WHERE id = ?1")
+            .bind(id(2_004))
+            .fetch_one(store.pool())
+            .await?;
+    assert_eq!(unknown, "unknown", "a kind v2 does not know");
+    assert_eq!(
+        store.list_agent_accounts().await?.len(),
+        3,
+        "two v1 rows and the v2 key; the duplicates merged"
+    );
+
+    let account_of = |turn: u32| {
+        let store = store.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT agent_account_id FROM chat_turns WHERE id = ?1",
+            )
+            .bind(id(turn))
+            .fetch_one(store.pool())
+            .await
+        }
+    };
+    assert_eq!(account_of(1_101).await?, Some(id(2_000)));
+    assert_eq!(account_of(1_103).await?, None);
+    assert_eq!(account_of(1_110).await?, Some(id(2_000)));
+    assert_eq!(account_of(1_120).await?, None);
+    // The turn events the apps replay carry the account.
+    let updated: String = sqlx::query_scalar(
+        "SELECT payload FROM chat_events WHERE turn_id = ?1 AND kind = 'turnUpdated'",
+    )
+    .bind(id(1_101))
+    .fetch_one(store.pool())
+    .await?;
+    let turn: ot_store::domain::ChatTurn = serde_json::from_value(
+        serde_json::from_str::<serde_json::Value>(&updated)?["turn"].clone(),
+    )?;
+    assert_eq!(
+        turn.agent_account.map(|a| a.label()).as_deref(),
+        Some("Claude Max: you@org.com")
+    );
+    // The turn read back through the store has it too.
+    let read = store
+        .get_chat_turn(id(1_101).parse()?)
+        .await?
+        .expect("turn");
+    assert_eq!(
+        read.agent_account.map(|a| a.id.to_string()),
+        Some(id(2_000))
+    );
+    // The v2 key was left as it was.
+    assert_eq!(
+        store.get_agent_account(v2_codex.id).await?,
+        Some(v2_codex.clone())
+    );
+
+    // v1 wins for an imported row; re-running adds nothing.
+    let mut changed = snapshot.clone();
+    changed.agent_accounts[0].plan = Some("team".to_owned());
+    let again = import(&store, &changed).await?;
+    assert_accounted(&again);
+    assert_eq!(store.list_agent_accounts().await?.len(), 3);
+    let plan: Option<String> = sqlx::query_scalar("SELECT plan FROM agent_accounts WHERE id = ?1")
+        .bind(id(2_000))
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(plan.as_deref(), Some("team"));
+    assert_eq!(account_of(1_101).await?, Some(id(2_000)));
     Ok(())
 }
 

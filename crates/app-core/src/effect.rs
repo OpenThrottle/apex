@@ -15,6 +15,7 @@ use crate::plans::PlanFilter;
 use crate::project_editor::{AvatarChange, ProjectSave};
 use crate::projects::ProjectWrite;
 use crate::repositories::RepositoryWrite;
+use crate::run_config::RunSettings;
 use crate::worktree_settings::WorktreeField;
 
 /// Every effect any screen can ask for.
@@ -75,9 +76,20 @@ pub enum Effect {
     LoadRun {
         plan_id: PlanId,
     },
+    /// Queue a run. The effect reads the plan's run configuration for the driver and model, so
+    /// every screen that starts a run starts it the same way.
     StartRun {
         plan_id: PlanId,
     },
+    /// Write the driver, model and effort of the plan's runs into its `run_config`, keeping its
+    /// other keys. Reports `detail::Event::PlanUpdated`.
+    SavePlanRunConfig {
+        plan_id: PlanId,
+        settings: RunSettings,
+    },
+    /// Read `agents.list` and `chat.capabilities` (settings' refresh, the plan's run
+    /// configuration). Reports `Event::Agents`.
+    LoadAgents,
     CancelRun {
         plan_id: PlanId,
         run_id: RunId,

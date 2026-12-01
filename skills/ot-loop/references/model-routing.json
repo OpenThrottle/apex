@@ -28,22 +28,68 @@
     "the run; it names the version CLAUDE.md lists as current. When CLAUDE.md's 'current version'",
     "column changes, update the three `recordAs` values in the same PR."
   ],
+  "_drivers": [
+    "The top-level `agentModel`/`recordAs` of a tier are Claude's (the interactive skill reads only",
+    "those). A tier's `drivers.<id>` block gives the same tier for another agent CLI the headless",
+    "loop can run: `agentModel` is what the CLI is passed (`--model`), `recordAs` the model id",
+    "recorded on the work session, and an optional `effort` is passed as the run's effort unless the",
+    "plan's run config pins one. A driver with no block (or no tier entry) runs on its CLI's own model.",
+    "codex has three models and nothing in this repo ranks their cost, so its tiers keep the CLI's",
+    "default model (gpt-6-luna) and vary effort instead: `default` leaves effort to the CLI, `escalate`",
+    "is high, `review` is xhigh. antigravity lists one model (gemini-4-hydrogen), so its tiers vary",
+    "effort the same way. Use the base model id: an id that names its effort (-high) conflicts with",
+    "--effort. Ids and efforts are checked against each driver's capabilities in ot-loop's tests."
+  ],
   "tiers": {
     "default": {
       "agentModel": "sonnet",
       "recordAs": "claude-sonnet-5-5",
-      "why": "Cheapest model that clears the bar for clear-spec work. The default is deliberately the cheap tier: escalation must be an explicit decision, never what happens when nothing matched."
+      "why": "Cheapest model that clears the bar for clear-spec work. The default is deliberately the cheap tier: escalation must be an explicit decision, never what happens when nothing matched.",
+      "drivers": {
+        "codex": {
+          "agentModel": "gpt-6-luna",
+          "recordAs": "gpt-6-luna"
+        },
+        "antigravity": {
+          "agentModel": "gemini-4-hydrogen",
+          "recordAs": "gemini-4-hydrogen"
+        }
+      }
     },
     "escalate": {
       "agentModel": "opus",
       "recordAs": "claude-opus-5-5",
-      "why": "Intelligence 7 and taste 8 for work whose spec is genuinely open — the task has to decide something, not implement something already decided."
+      "why": "Intelligence 7 and taste 8 for work whose spec is genuinely open — the task has to decide something, not implement something already decided.",
+      "drivers": {
+        "codex": {
+          "agentModel": "gpt-6-luna",
+          "recordAs": "gpt-6-luna",
+          "effort": "high"
+        },
+        "antigravity": {
+          "agentModel": "gemini-4-hydrogen",
+          "recordAs": "gemini-4-hydrogen",
+          "effort": "high"
+        }
+      }
     },
     "review": {
       "agentModel": "fable",
       "recordAs": "claude-fable-5-2",
       "neverAutoRouted": true,
-      "why": "CLAUDE.md names fable or opus for reviews of plans and implementations, but fable is the most expensive model, so no category maps here. Review-type categories (`audit`, `review`) route to `escalate` (opus). Reaching this tier requires a deliberate per-task decision by the orchestrator or the human, and never applies to a batch."
+      "why": "CLAUDE.md names fable or opus for reviews of plans and implementations, but fable is the most expensive model, so no category maps here. Review-type categories (`audit`, `review`) route to `escalate` (opus). Reaching this tier requires a deliberate per-task decision by the orchestrator or the human, and never applies to a batch.",
+      "drivers": {
+        "codex": {
+          "agentModel": "gpt-6-luna",
+          "recordAs": "gpt-6-luna",
+          "effort": "xhigh"
+        },
+        "antigravity": {
+          "agentModel": "gemini-4-hydrogen",
+          "recordAs": "gemini-4-hydrogen",
+          "effort": "xhigh"
+        }
+      }
     }
   },
   "guardrails": {

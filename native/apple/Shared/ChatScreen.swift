@@ -169,11 +169,17 @@ private struct TurnBlock: View {
     @ViewBuilder
     private var footer: some View {
         let showStatus = turn.isRunning || turn.tone == .danger || turn.tone == .warning
-        if showStatus || turn.usage != nil {
+        if showStatus || turn.usage != nil || turn.billedAccount != nil {
             OTHStack(spacing: .sm) {
                 if showStatus { SoftPill(text: turn.statusLabel, tone: turn.tone) }
                 if let usage = turn.usage {
                     Text(usage.label).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+                if let account = turn.billedAccount {
+                    Label(account, systemImage: "person.crop.circle")
+                        .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                        .lineLimit(1)
+                        .help("Billed to \(account)")
                 }
             }
         }

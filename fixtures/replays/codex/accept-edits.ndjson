@@ -1,0 +1,10 @@
+{"backend":"codex","cliVersion":"codex-cli 0.172.0","model":null,"recordedAt":"2026-12-01T11:07:29.170Z","scenario":"accept-edits","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["exec","--json","--skip-git-repo-check","--sandbox","workspace-write","-c","approval_policy=\"never\"","--","Use your file-writing tool to create out.txt containing exactly: hello. Then reply with: done."],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"thread_id\":\"00000000-0000-4000-8000-000000000001\",\"type\":\"thread.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"type\":\"turn.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"item\":{\"aggregated_output\":\"\",\"command\":\"/bin/zsh -lc 'printf hello > out.txt'\",\"exit_code\":null,\"id\":\"item_2\",\"status\":\"in_progress\",\"type\":\"command_execution\"},\"type\":\"item.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"item\":{\"aggregated_output\":\"<HOME>/.rvm/scripts/rvm:29: operation not permitted: ps\\n\",\"command\":\"/bin/zsh -lc 'printf hello > out.txt'\",\"exit_code\":0,\"id\":\"item_2\",\"status\":\"completed\",\"type\":\"command_execution\"},\"type\":\"item.completed\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"item\":{\"id\":\"item_3\",\"text\":\"done.\",\"type\":\"agent_message\"},\"type\":\"item.completed\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"type\":\"turn.completed\",\"usage\":{\"cache_write_input_tokens\":0,\"cached_input_tokens\":25216,\"input_tokens\":29306,\"output_tokens\":51,\"reasoning_output_tokens\":0}}","type":"inbound"}
+{"channel":"stderr","data":"Reading additional input from stdin...\n","type":"inbound"}
+{"code":0,"signal":null,"type":"exit"}

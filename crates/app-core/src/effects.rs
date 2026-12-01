@@ -8,6 +8,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use ot_client::domain::TurnEdit;
 
+use crate::agents;
 use crate::app::{ConnectionEvent, Event};
 use crate::avatars::{self, AvatarCache, AvatarImage};
 use crate::catalog;
@@ -22,6 +23,7 @@ use crate::plans;
 use crate::project_editor::{self, AvatarChange, ProjectSave};
 use crate::projects::{self, ProjectWrite};
 use crate::repositories::{self, RepositoryWrite};
+use crate::run_config;
 use crate::run_screen::{self, TaskSnapshot};
 use crate::search;
 use crate::settings;
@@ -128,7 +130,16 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Run(event));
         }
         Effect::StartRun { plan_id } => {
-            let event = match client.run_start(plan_id).await {
+            // The plan's run configuration names the driver and model; a plan that cannot be read
+            // does not start on the wrong driver.
+            let started = async {
+                let plan = client.plan_get(plan_id).await?;
+                let (model, driver) =
+                    run_config::start_options(plan.as_ref().and_then(|p| p.run_config.as_ref()));
+                client.run_start(plan_id, model, driver).await
+            }
+            .await;
+            let event = match started {
                 Ok(run) => Event::RunStarted { plan_id, run },
                 Err(failure) => {
                     out.failed(&failure);
@@ -136,6 +147,48 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(event);
+        }
+        Effect::SavePlanRunConfig { plan_id, settings } => {
+            let saved = async {
+                let plan = client.plan_get(plan_id).await?.ok_or_else(|| {
+                    ClientFailure::new(FailureKind::NotFound, "That plan no longer exists")
+                })?;
+                let patch = PlanPatch {
+                    run_config: Patch::Set(settings.merged_into(plan.run_config.as_ref())),
+                    ..PlanPatch::default()
+                };
+                client.plan_update(plan_id, patch).await
+            }
+            .await;
+            let event = match saved {
+                Ok(plan) => detail::Event::PlanUpdated { plan },
+                Err(failure) => {
+                    out.failed(&failure);
+                    detail::Event::PlanUpdateFailed { failure }
+                }
+            };
+            out.send(Event::Detail(event));
+        }
+        Effect::LoadAgents => {
+            let loaded = async {
+                let agents = client.agents_list().await?;
+                let capabilities = client.chat_capabilities().await?;
+                Ok::<_, ClientFailure>((agents, capabilities))
+            }
+            .await;
+            let event = match loaded {
+                Ok((agents, capabilities)) => agents::Event::Loaded {
+                    agents,
+                    capabilities,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    agents::Event::Failed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Agents(event));
         }
         Effect::CancelRun { plan_id, run_id } => {
             let event = match client.run_request_cancel(run_id).await {
@@ -525,6 +578,13 @@ pub(crate) async fn perform<C: AppClient>(
                 Ok::<_, ClientFailure>((capabilities, checkouts, repositories))
             }
             .await;
+            // Which CLIs can run is a nicety here: a daemon that cannot say leaves every driver
+            // selectable.
+            if loaded.is_ok()
+                && let Ok(agents) = client.agents_list().await
+            {
+                out.send(Event::Composer(composer::Event::AgentsLoaded(agents)));
+            }
             let event = match loaded {
                 Ok((capabilities, checkouts, repositories)) => composer::Event::SetupLoaded {
                     capabilities,

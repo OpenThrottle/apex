@@ -61,6 +61,7 @@
 //! Everything about the daemon goes through [`client::AppClient`], which the real client and
 //! [`memory::MemoryDaemon`] (the demo source, and the fake for tests) implement.
 
+pub mod agents;
 pub mod app;
 pub mod avatars;
 pub mod badge;
@@ -86,6 +87,7 @@ mod probe;
 pub mod project_editor;
 pub mod projects;
 pub mod repositories;
+pub mod run_config;
 pub mod run_screen;
 pub mod search;
 pub mod settings;
@@ -96,6 +98,7 @@ mod testing;
 pub mod text_scale;
 pub mod worktree_settings;
 
+pub use agents::{AgentRowView, DriverChoiceView};
 pub use app::{
     App, AppConfig, AppView, ConnectionEvent, ConnectionStatus, ConnectionView, Event, Intent,
     ScreenView, Tab,
@@ -118,7 +121,8 @@ pub use conversation::{
     UsageView,
 };
 pub use detail::{
-    PlanDetailView, PlanProjectEditView, ProjectChoiceView, RunRowView, TaskDetailRowView,
+    PlanDetailView, PlanProjectEditView, ProjectChoiceView, RunConfigView, RunRowView,
+    TaskDetailRowView,
 };
 pub use drawer::{
     ActivityView, ContextView, CostView, DrawerView, EnvironmentRow, InFlightView, SessionView,

@@ -30,17 +30,24 @@ pub struct Exit {
     pub code: Option<i32>,
 }
 
-/// Run `spec` with `driver`'s decoder, sending every event to `events`. The process gets an allowlisted environment ([`child_env`]). Stdin is closed, so a CLI
-/// that tries to prompt fails instead of hanging. Dropping the returned future kills the process.
+/// Run `spec` with `driver`'s decoder, sending every event to `events`. The process gets an
+/// allowlisted environment ([`child_env`]). Stdin is closed when the driver says so
+/// ([`crate::DriverTraits::close_stdin`], every driver so far), so a CLI that tries to prompt fails
+/// instead of hanging. Dropping the returned future kills the process.
 pub async fn run(
     driver: &dyn AgentDriver,
     spec: CommandSpec,
     events: mpsc::UnboundedSender<AgentEvent>,
 ) -> Result<Exit, RunError> {
+    let close_stdin = driver.traits().close_stdin;
     let mut command = Command::new(&spec.program);
     command
         .args(&spec.args)
-        .stdin(Stdio::null())
+        .stdin(if close_stdin {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -57,6 +64,8 @@ pub async fn run(
         program: spec.program.to_string_lossy().into_owned(),
         source,
     })?;
+    // An open stdin is held, never written, until the process ends.
+    let _stdin = child.stdin.take();
     let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(RunError::Io(std::io::Error::other(
             "no stdout or stderr pipe",

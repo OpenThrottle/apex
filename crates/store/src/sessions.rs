@@ -1,8 +1,9 @@
 //! The `work_sessions` table.
 
-use ot_api::domain::{PlanId, SessionId, TaskId, UnixMillis, WorkSession};
+use ot_api::domain::{AgentAccountIdentity, PlanId, SessionId, TaskId, UnixMillis, WorkSession};
 use sqlx::SqliteConnection;
 
+use crate::agent_accounts::{AccountCache, upsert_agent_account_in};
 use crate::tasks::ensure_task_in_plan;
 use crate::{Store, StoreError};
 
@@ -14,6 +15,7 @@ struct SessionRow {
     model: Option<String>,
     started_at: i64,
     ended_at: Option<i64>,
+    agent_account_id: Option<String>,
 }
 
 impl TryFrom<SessionRow> for WorkSession {
@@ -27,24 +29,43 @@ impl TryFrom<SessionRow> for WorkSession {
             model: row.model,
             started_at: UnixMillis(row.started_at),
             ended_at: row.ended_at.map(UnixMillis),
+            // Filled in by `sessions_in`, which looks the account up.
+            agent_account: None,
         })
     }
+}
+
+/// Session rows as sessions, each with its billed account looked up (once per account).
+async fn sessions_in(
+    conn: &mut SqliteConnection,
+    rows: Vec<SessionRow>,
+) -> Result<Vec<WorkSession>, StoreError> {
+    let mut accounts = AccountCache::default();
+    let mut sessions = Vec::with_capacity(rows.len());
+    for row in rows {
+        let account_id = row.agent_account_id.clone();
+        let mut session = WorkSession::try_from(row)?;
+        if let Some(id) = account_id {
+            session.agent_account = accounts.get(conn, &id).await?;
+        }
+        sessions.push(session);
+    }
+    Ok(sessions)
 }
 
 async fn get_session_in(
     conn: &mut SqliteConnection,
     id: &str,
 ) -> Result<Option<WorkSession>, StoreError> {
-    sqlx::query_as!(
+    let rows = sqlx::query_as!(
         SessionRow,
-        "SELECT id, plan_id, task_id, model, started_at, ended_at
+        "SELECT id, plan_id, task_id, model, started_at, ended_at, agent_account_id
          FROM work_sessions WHERE id = ?1",
         id,
     )
-    .fetch_optional(conn)
-    .await?
-    .map(WorkSession::try_from)
-    .transpose()
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(sessions_in(conn, rows).await?.pop())
 }
 
 impl Store {
@@ -55,6 +76,19 @@ impl Store {
         plan_id: PlanId,
         task_id: TaskId,
         model: Option<&str>,
+    ) -> Result<WorkSession, StoreError> {
+        self.begin_task_session_with_account(plan_id, task_id, model, None)
+            .await
+    }
+
+    /// [`Store::begin_task_session`], stamping the session with the account it bills: `account` is
+    /// upserted into `agent_accounts` in the same transaction. `None` leaves it unattributed.
+    pub async fn begin_task_session_with_account(
+        &self,
+        plan_id: PlanId,
+        task_id: TaskId,
+        model: Option<&str>,
+        account: Option<&AgentAccountIdentity>,
     ) -> Result<WorkSession, StoreError> {
         let id = SessionId::new_v7().to_string();
         let (plan_id, task_id) = (plan_id.to_string(), task_id.to_string());
@@ -68,14 +102,24 @@ impl Store {
         )
         .execute(&mut *tx)
         .await?;
+        let account_id = match account {
+            Some(identity) => Some(
+                upsert_agent_account_in(&mut tx, identity)
+                    .await?
+                    .id
+                    .to_string(),
+            ),
+            None => None,
+        };
         sqlx::query!(
-            "INSERT INTO work_sessions (id, plan_id, task_id, model, started_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO work_sessions (id, plan_id, task_id, model, started_at, agent_account_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             id,
             plan_id,
             task_id,
             model,
             now,
+            account_id,
         )
         .execute(&mut *tx)
         .await?;
@@ -103,19 +147,32 @@ impl Store {
             .ok_or(StoreError::NotFound("session"))
     }
 
+    /// Record the model a session ran on, when none was declared as it began. One that has a
+    /// model keeps it.
+    pub async fn set_session_model(&self, id: SessionId, model: &str) -> Result<(), StoreError> {
+        let id = id.to_string();
+        sqlx::query!(
+            "UPDATE work_sessions SET model = ?2 WHERE id = ?1 AND model IS NULL",
+            id,
+            model,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// A plan's sessions, oldest first.
     pub async fn list_sessions(&self, plan_id: PlanId) -> Result<Vec<WorkSession>, StoreError> {
         let plan_id = plan_id.to_string();
-        sqlx::query_as!(
+        let rows = sqlx::query_as!(
             SessionRow,
-            "SELECT id, plan_id, task_id, model, started_at, ended_at
+            "SELECT id, plan_id, task_id, model, started_at, ended_at, agent_account_id
              FROM work_sessions WHERE plan_id = ?1 ORDER BY started_at, id",
             plan_id,
         )
         .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(WorkSession::try_from)
-        .collect()
+        .await?;
+        let mut conn = self.pool.acquire().await?;
+        sessions_in(&mut conn, rows).await
     }
 }

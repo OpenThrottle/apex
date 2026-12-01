@@ -4,6 +4,7 @@ use ot_api::domain::normalize_path;
 use ot_api::domain::{JobId, PlanId, PlanRun, RunId, RunSkill, RunStatus, UnixMillis};
 use sqlx::SqliteConnection;
 
+use crate::agent_accounts::latest_session_account_in;
 use crate::ledger::record_run_artifacts_in;
 use crate::repositories::resolve_checkout_in;
 use crate::{Store, StoreError};
@@ -59,6 +60,8 @@ impl TryFrom<RunRow> for PlanRun {
                 .job_id
                 .map(|id| id.parse::<JobId>().map_err(StoreError::corrupt))
                 .transpose()?,
+            // Filled in by `with_account`.
+            agent_account: None,
         })
     }
 }
@@ -76,8 +79,23 @@ pub struct NewRun {
     pub job_id: Option<JobId>,
 }
 
+/// `run` with the account its task sessions billed.
+async fn with_account(
+    conn: &mut SqliteConnection,
+    mut run: PlanRun,
+) -> Result<PlanRun, StoreError> {
+    run.agent_account = latest_session_account_in(
+        conn,
+        &run.plan_id.to_string(),
+        run.created_at.0,
+        run.settled_at.map(|at| at.0),
+    )
+    .await?;
+    Ok(run)
+}
+
 async fn get_run_in(conn: &mut SqliteConnection, id: &str) -> Result<Option<PlanRun>, StoreError> {
-    sqlx::query_as!(
+    let row = sqlx::query_as!(
         RunRow,
         "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,
                 cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,
@@ -85,10 +103,12 @@ async fn get_run_in(conn: &mut SqliteConnection, id: &str) -> Result<Option<Plan
          FROM plan_runs WHERE id = ?1",
         id,
     )
-    .fetch_optional(conn)
-    .await?
-    .map(PlanRun::try_from)
-    .transpose()
+    .fetch_optional(&mut *conn)
+    .await?;
+    match row {
+        Some(row) => Ok(Some(with_account(conn, PlanRun::try_from(row)?).await?)),
+        None => Ok(None),
+    }
 }
 
 async fn run_skills_in(
@@ -192,7 +212,7 @@ impl Store {
     /// A plan's runs, newest first.
     pub async fn list_runs(&self, plan_id: PlanId) -> Result<Vec<PlanRun>, StoreError> {
         let plan_id = plan_id.to_string();
-        sqlx::query_as!(
+        let rows = sqlx::query_as!(
             RunRow,
             "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,
                     cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,
@@ -201,10 +221,13 @@ impl Store {
             plan_id,
         )
         .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(PlanRun::try_from)
-        .collect()
+        .await?;
+        let mut conn = self.pool.acquire().await?;
+        let mut runs = Vec::with_capacity(rows.len());
+        for row in rows {
+            runs.push(with_account(&mut conn, PlanRun::try_from(row)?).await?);
+        }
+        Ok(runs)
     }
 
     /// Record the folder the run works in. When the path is inside a registered checkout the run

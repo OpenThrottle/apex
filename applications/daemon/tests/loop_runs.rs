@@ -111,15 +111,17 @@ impl Scratch {
     }
 
     /// Write the fake `claude`: `body` runs in the worktree with `$prompt` (the last argument)
-    /// and `$FAKE` (the fake's folder) set. Every call appends `$OT_TASK_ID` to `$FAKE/calls`.
+    /// and `$FAKE` (the fake's folder) set. Every run appends `$OT_TASK_ID` to `$FAKE/calls`. The
+    /// daemon's account probe (`--version`, `auth status`) is answered first and is not a run.
     fn fake_claude(&self, body: &str) -> anyhow::Result<PathBuf> {
         let script = self.fake.join("claude");
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nset -e\nFAKE='{}'\nfor prompt; do :; done\n\
+                "#!/bin/sh\nset -e\n{PROBE}FAKE='{}'\nfor prompt; do :; done\n\
                  echo \"$OT_TASK_ID\" >> \"$FAKE/calls\"\n{body}\n",
-                self.fake.display()
+                self.fake.display(),
+                PROBE = common::FAKE_CLI_PROBE,
             ),
         )?;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;

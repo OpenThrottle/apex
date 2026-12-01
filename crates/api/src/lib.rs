@@ -20,13 +20,13 @@ use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
-    Activity, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, Device, DeviceId, DriverCapabilities, JobId, LastActivity, MessageKind,
-    MessageStatus, NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewTask, Note, NoteId,
-    NotePatch, OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag,
-    ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId,
-    RunSkill, RunStatus, SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft,
-    TaskId, TaskPatch, TurnEdit, UnixMillis, WorkArtifact, WorkSession, WorkStatus,
+    Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn,
+    ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, JobId, LastActivity,
+    MessageKind, MessageStatus, NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewTask,
+    Note, NoteId, NotePatch, OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun,
+    PlanTag, ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
+    RunId, RunSkill, RunStatus, SearchResults, SearchSource, SessionId, SettingsScope, Task,
+    TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, WorkArtifact, WorkSession, WorkStatus,
     WorktreeSettingsPatch,
 };
 
@@ -580,6 +580,13 @@ pub trait OtApi {
     /// required. A composer offers only what this lists.
     #[method(name = "chat.capabilities")]
     async fn chat_capabilities(&self) -> RpcResult<Vec<DriverCapabilities>>;
+
+    /// Every registered agent CLI: whether it is installed (path and version), whether it is logged
+    /// in, and the account a run would bill (provider, credential kind, email, org, plan and a stable
+    /// external account id), or why that is unknown. Probed with the environment a run gets and
+    /// cached for about a minute; a probe that fails shows as `unknown`, never as an error.
+    #[method(name = "agents.list")]
+    async fn agents_list(&self) -> RpcResult<Vec<AgentStatus>>;
 
     /// One page of the sidebar: pinned chats first, then the most recently active, soft-deleted
     /// and archived chats left out, each with whether a turn is running. With `archived: true`

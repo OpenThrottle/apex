@@ -1,0 +1,7 @@
+{"backend":"codex","cliVersion":"codex-cli 0.172.0","model":null,"recordedAt":"2026-12-01T11:08:31.082Z","scenario":"resume.turn-2","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["exec","resume","--json","--skip-git-repo-check","-c","sandbox_mode=\"read-only\"","-c","approval_policy=\"never\"","--","00000000-0000-4000-8000-000000000001","What was the code word? Reply with the word only."],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"thread_id\":\"00000000-0000-4000-8000-000000000001\",\"type\":\"thread.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"type\":\"turn.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"item\":{\"id\":\"item_2\",\"text\":\"heron\",\"type\":\"agent_message\"},\"type\":\"item.completed\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"type\":\"turn.completed\",\"usage\":{\"cache_write_input_tokens\":0,\"cached_input_tokens\":23936,\"input_tokens\":28440,\"output_tokens\":37,\"reasoning_output_tokens\":23}}","type":"inbound"}
+{"code":0,"signal":null,"type":"exit"}

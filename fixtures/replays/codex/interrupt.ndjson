@@ -1,0 +1,6 @@
+{"backend":"codex","cliVersion":"codex-cli 0.172.0","model":null,"recordedAt":"2026-12-01T11:09:59.900Z","scenario":"interrupt","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["exec","--json","--skip-git-repo-check","--sandbox","read-only","-c","approval_policy=\"never\"","--","Count from 1 to 300, one number per line, with no other text."],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"thread_id\":\"00000000-0000-4000-8000-000000000001\",\"type\":\"thread.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"type\":\"turn.started\"}","type":"inbound"}
+{"channel":"stderr","data":"Reading additional input from stdin...\n","type":"inbound"}
+{"code":null,"signal":"SIGTERM","type":"exit"}

@@ -39,11 +39,11 @@ pub struct ChatSessionRows {
 }
 
 impl Store {
-    /// Read what the session drawer needs about a chat in a few small queries.
+    /// Read what the session drawer needs about a chat in a few small queries, all in one read
+    /// transaction: a turn that settles between two of them must not show as finished with its
+    /// cost still missing.
     pub async fn chat_session_rows(&self, chat_id: ChatId) -> Result<ChatSessionRows, StoreError> {
         let chat = chat_id.to_string();
-        // One read transaction, so every query sees the same snapshot: read apart, a turn that
-        // settles between the cost query and the status query reads as finished with no cost.
         let mut tx = self.pool.begin().await?;
         let payload = sqlx::query_scalar!(
             r#"SELECT payload AS "payload!" FROM chat_events

@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use ot_client::domain::{
-    Chat, ChatAgentEvent, ChatEvent, ChatId, ChatListItem, ChatRunOutcome, ChatTurn, ChatTurnId,
-    TurnStatus,
+    AgentAccountRecord, Chat, ChatAgentEvent, ChatEvent, ChatId, ChatListItem, ChatRunOutcome,
+    ChatTurn, ChatTurnId, TurnStatus,
 };
 use ot_client::{ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, TurnSettings};
 use ot_markdown::Document;
@@ -163,7 +163,7 @@ pub enum Event {
     /// A `chat.send` went through (the composer's, or Retry's): the new turn, and for a new chat
     /// the chat itself, which this conversation then adopts.
     Sent {
-        sent: ChatSent,
+        sent: Box<ChatSent>,
     },
     ActionFailed {
         message: Option<String>,
@@ -238,6 +238,9 @@ pub struct TurnView {
     pub can_retry: bool,
     pub retry_disabled_reason: Option<String>,
     pub created_at_ms: i64,
+    /// What the turn was billed to, ready to draw: `Claude Max: you@org`, `Codex (ChatGPT Plus):
+    /// you@org` or `API key`. `None` while the turn is queued, and when its login could not be told.
+    pub billed_account: Option<String>,
 }
 
 /// A follow-up waiting behind the running turn.
@@ -1084,6 +1087,7 @@ impl ConversationScreen {
         });
         let can_retry = self.can_retry(state);
         TurnView {
+            billed_account: turn.agent_account.as_ref().map(AgentAccountRecord::label),
             id: turn.id.to_string(),
             seq: turn.seq,
             prompt: turn.prompt.clone(),
@@ -1235,6 +1239,7 @@ pub(crate) mod tests {
             started_at: None,
             finished_at: None,
             cancel_requested_at: None,
+            agent_account: None,
         }
     }
 
@@ -1366,6 +1371,46 @@ pub(crate) mod tests {
                 page: page(vec![], None, 0)
             }),
             []
+        );
+    }
+
+    #[test]
+    fn a_turn_says_which_account_it_was_billed_to_and_nothing_when_unknown() {
+        use crate::testing::account;
+        use ot_client::domain::CredentialKind::{ApiKey, Subscription};
+
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let mut billed = turn(chat.id, 1, TurnStatus::Completed, "one");
+        billed.agent_account = Some(account(
+            "claude",
+            Subscription,
+            Some("you@org.com"),
+            Some("max"),
+        ));
+        let mut key = turn(chat.id, 2, TurnStatus::Completed, "two");
+        key.agent_account = Some(account("codex", ApiKey, None, None));
+        let unknown = turn(chat.id, 3, TurnStatus::Completed, "three");
+        open(
+            &mut screen,
+            page(
+                vec![(billed, vec![]), (key, vec![]), (unknown, vec![])],
+                None,
+                1,
+            ),
+        );
+        let labels: Vec<_> = view(&screen)
+            .turns
+            .into_iter()
+            .map(|t| t.billed_account)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                Some("Claude Max: you@org.com".to_owned()),
+                Some("API key".to_owned()),
+                None
+            ]
         );
     }
 
@@ -1580,11 +1625,11 @@ pub(crate) mod tests {
         // The retry is a new turn behind the failed one; the failed one is no longer the newest.
         let retry = turn(chat.id, 3, TurnStatus::Running, "second");
         screen.update(Event::Sent {
-            sent: ChatSent {
+            sent: Box::new(ChatSent {
                 chat: chat.clone(),
                 turn: retry,
                 queued: false,
-            },
+            }),
         });
         let v = view(&screen);
         assert_eq!(v.turns.len(), 3);
@@ -1731,11 +1776,11 @@ pub(crate) mod tests {
         let created = chat("Fix the build", 5, false);
         let first = turn(created.id, 1, TurnStatus::Running, "fix the build");
         let effects = screen.update(Event::Sent {
-            sent: ChatSent {
+            sent: Box::new(ChatSent {
                 chat: created.clone(),
                 turn: first,
                 queued: false,
-            },
+            }),
         });
         assert_eq!(
             effects,
