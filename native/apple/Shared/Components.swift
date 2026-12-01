@@ -49,7 +49,20 @@ enum OTTextSize {
     var defaultDesign: Font.Design {
         self == .mono ? .monospaced : .default
     }
+
+    /// The line height token, as a multiple of the font size (ADR-26).
+    var lineHeight: CGFloat {
+        switch self {
+        case .caption, .body: Tokens.LineHeight.body
+        case .mono: Tokens.LineHeight.code
+        case .headline, .title: Tokens.LineHeight.tight
+        }
+    }
 }
+
+/// The line height SwiftUI already gives the system font, as a multiple of its size. `lineSpacing`
+/// adds to it, so the token's extra room is what is left above this.
+private let naturalLineHeight: CGFloat = 1.2
 
 extension EnvironmentValues {
     /// The user's text size as a multiplier of the token sizes (`textScaleFactor`): 1 by default.
@@ -76,7 +89,10 @@ private struct OTFont: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.font(.system(size: (points * scale).rounded(), weight: weight, design: design))
+        let pointSize = (points * scale).rounded()
+        content
+            .font(.system(size: pointSize, weight: weight, design: design))
+            .lineSpacing(max(0, (size.lineHeight - naturalLineHeight) * pointSize))
     }
 }
 
@@ -127,8 +143,8 @@ struct Pill: View {
         Text(text)
             .otFont(.caption, weight: .semibold)
             .foregroundStyle(.white)
-            .padding(.vertical, 2)
-            .padding(.horizontal, Tokens.Space.sm)
+            .otPadding(.vertical, .xxs)
+            .otPadding(.horizontal, .sm)
             .background(tone.color, in: Capsule())
     }
 }
@@ -142,8 +158,8 @@ struct SoftPill: View {
         Text(text)
             .otFont(.caption, weight: .semibold)
             .foregroundStyle(tone.color)
-            .padding(.vertical, 2)
-            .padding(.horizontal, Tokens.Space.sm)
+            .otPadding(.vertical, .xxs)
+            .otPadding(.horizontal, .sm)
             .background(tone.color.opacity(0.14), in: Capsule())
     }
 }
@@ -174,8 +190,8 @@ struct Banner: View {
         Text(text)
             .otFont(.body)
             .foregroundStyle(.white)
-            .padding(.vertical, Tokens.Space.sm)
-            .padding(.horizontal, Tokens.Space.md)
+            .otPadding(.vertical, .sm)
+            .otPadding(.horizontal, .md)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(tone.color, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
     }
@@ -216,7 +232,7 @@ struct SectionHeader: View {
     var count: Int?
 
     var body: some View {
-        HStack(spacing: Tokens.Space.sm) {
+        OTHStack(spacing: .sm) {
             Text(text).otFont(.headline).foregroundStyle(Tokens.Colors.text)
             if let count {
                 Text("\(count)").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
@@ -246,7 +262,7 @@ struct EmptyState: View {
     let text: String
 
     var body: some View {
-        VStack(spacing: Tokens.Space.md) {
+        OTVStack(spacing: .md) {
             Image(systemName: icon)
                 .font(.system(size: 32))
                 .foregroundStyle(Tokens.Colors.textMuted)
@@ -256,6 +272,6 @@ struct EmptyState: View {
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(Tokens.Space.xl * 2)
+        .otPadding(.xl)
     }
 }

@@ -20,14 +20,14 @@ struct ChatListScreen: View {
             #endif
             if let banner = view.banner {
                 Banner(text: banner, tone: .warning)
-                    .padding([.horizontal, .bottom], Tokens.Space.md)
+                    .otPadding([.horizontal, .bottom], .md)
             }
             content
         }
         .overlay(alignment: .bottom) {
             if let undo = view.undo {
                 UndoToast(undo: undo, send: send)
-                    .padding(Tokens.Space.md)
+                    .otPadding(.md)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -46,7 +46,7 @@ struct ChatListScreen: View {
 
     #if os(macOS)
     private var newChatBar: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+        OTVStack(alignment: .leading, spacing: .xs) {
             Button { send(.selectChat(chatId: nil)) } label: {
                 Label("New Chat", systemImage: "square.and.pencil")
                     .otFont(.body, weight: .medium)
@@ -59,7 +59,7 @@ struct ChatListScreen: View {
                 Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
         }
-        .padding(Tokens.Space.md)
+        .otPadding(.md)
     }
     #endif
 
@@ -158,7 +158,7 @@ private struct ChatRow: View {
     }
 
     private var label: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
+        OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
             if renaming {
                 TextField("Title", text: $draft)
                     .textFieldStyle(.roundedBorder)
@@ -171,8 +171,8 @@ private struct ChatRow: View {
                     .onAppear { draft = row.title; focused = true }
                     .onChange(of: focused) { _, now in if !now && renaming { commit() } }
             } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: Tokens.Space.xs + 2) {
+                OTVStack(alignment: .leading, spacing: .xxs) {
+                    OTHStack(spacing: .sm) {
                         if row.pinned {
                             Image(systemName: "pin.fill")
                                 .font(.system(size: 9))
@@ -184,7 +184,7 @@ private struct ChatRow: View {
                             .foregroundStyle(Tokens.Colors.text)
                             .lineLimit(1)
                     }
-                    HStack(spacing: Tokens.Space.xs + 2) {
+                    OTHStack(spacing: .sm) {
                         if row.running {
                             StatusDot(tone: .active, active: true)
                                 .scaleEffect(0.75)
@@ -207,7 +207,7 @@ private struct ChatRow: View {
                 Spacer(minLength: 0)
             }
         }
-        .padding(.vertical, 2)
+        .otPadding(.vertical, .xxs)
         .contentShape(Rectangle())
         .accessibilityElement(children: renaming ? .contain : .combine)
     }
@@ -236,7 +236,7 @@ private struct UndoToast: View {
     let send: (Intent) -> Void
 
     var body: some View {
-        HStack(spacing: Tokens.Space.md) {
+        OTHStack(spacing: .md) {
             Text(undo.message)
                 .otFont(.body)
                 .foregroundStyle(Tokens.Colors.text)
@@ -251,8 +251,8 @@ private struct UndoToast: View {
                     .foregroundStyle(Tokens.Colors.toneActive)
             }
         }
-        .padding(.vertical, Tokens.Space.sm + 2)
-        .padding(.horizontal, Tokens.Space.md)
+        .otPadding(.vertical, .md)
+        .otPadding(.horizontal, .md)
         .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
         .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.border))
         .shadow(color: .black.opacity(0.12), radius: 8, y: 2)

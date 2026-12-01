@@ -8,7 +8,7 @@ struct TaskDetailScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Space.lg) {
+            OTVStack(alignment: .leading, spacing: .lg) {
                 header
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 if let doc = view.descriptionDoc {
@@ -16,7 +16,7 @@ struct TaskDetailScreen: View {
                 }
                 fields
                 if let summary = view.summary {
-                    VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                    OTVStack(alignment: .leading, spacing: .sm) {
                         SectionHeader(text: "Summary")
                         Text(summary)
                             .otFont(.body)
@@ -27,8 +27,8 @@ struct TaskDetailScreen: View {
                 requirements
                 steps
             }
-            .padding(Tokens.Space.lg)
-            .frame(maxWidth: 820, alignment: .leading)
+            .otPadding(.lg)
+            .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
     }
@@ -38,9 +38,9 @@ struct TaskDetailScreen: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+        OTVStack(alignment: .leading, spacing: .xs) {
             Text(view.planTitle).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-            HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
+            OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
                 StatusDot(tone: view.tone, active: view.isActive)
                 Text(view.title).otFont(.title).foregroundStyle(Tokens.Colors.text)
                 if !view.statusLabel.isEmpty { Pill(text: view.statusLabel, tone: view.tone) }
@@ -77,15 +77,15 @@ struct TaskDetailScreen: View {
                         Button { open(parentId) } label: {
                             HStack {
                                 Text("Split from").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
-                                Spacer(minLength: Tokens.Space.lg)
+                                OTSpacer(minLength: .lg)
                                 Text(view.parentTaskTitle ?? "Another task")
                                     .otFont(.body).foregroundStyle(Tokens.Colors.text)
                                 Image(systemName: "chevron.right")
                                     .otFont(.caption, weight: .semibold)
                                     .foregroundStyle(Tokens.Colors.textMuted)
                             }
-                            .padding(.vertical, Tokens.Space.sm)
-                            .padding(.horizontal, Tokens.Space.md)
+                            .otPadding(.vertical, .sm)
+                            .otPadding(.horizontal, .md)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -96,7 +96,7 @@ struct TaskDetailScreen: View {
     }
 
     private var requirements: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .sm) {
             SectionHeader(text: "Requirements", count: view.requirements.count)
             if view.requirements.isEmpty {
                 Text("No requirements recorded.").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
@@ -105,7 +105,7 @@ struct TaskDetailScreen: View {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(view.requirements.enumerated()), id: \.offset) { index, requirement in
                             if index > 0 { Divider().overlay(Tokens.Colors.border) }
-                            HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
+                            OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
                                 Image(systemName: "checkmark.circle")
                                     .otFont(.caption)
                                     .foregroundStyle(Tokens.Colors.textMuted)
@@ -115,8 +115,8 @@ struct TaskDetailScreen: View {
                                     .textSelection(.enabled)
                                 Spacer(minLength: 0)
                             }
-                            .padding(.vertical, Tokens.Space.sm)
-                            .padding(.horizontal, Tokens.Space.md)
+                            .otPadding(.vertical, .sm)
+                            .otPadding(.horizontal, .md)
                         }
                     }
                 }
@@ -146,7 +146,7 @@ struct TaskDetailScreen: View {
 /// A label with its icon after the title.
 private struct TrailingIcon: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: Tokens.Space.xs) {
+        OTHStack(spacing: .xs) {
             configuration.title
             configuration.icon
         }

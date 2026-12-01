@@ -20,6 +20,7 @@ struct ProjectEditorScreen: View {
     /// Why a picked file could not be used (the model's own avatar error comes from the view).
     @State private var note: String?
     @State private var dropping = false
+    private let scale = OTScale()
     #if os(iOS)
     @State private var photo: PhotosPickerItem?
     #endif
@@ -35,7 +36,7 @@ struct ProjectEditorScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Space.lg) {
+            OTVStack(alignment: .leading, spacing: .lg) {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 previewRow
                 field("Name") {
@@ -62,7 +63,7 @@ struct ProjectEditorScreen: View {
                 }
                 colour
                 picture
-                HStack(alignment: .top, spacing: Tokens.Space.lg) {
+                OTHStack(alignment: .top, spacing: .lg) {
                     ReasonButton(
                         title: view.saving ? "Saving…" : "Save", enabled: view.canSave,
                         reason: view.saveDisabledReason, prominent: true
@@ -70,7 +71,7 @@ struct ProjectEditorScreen: View {
                     Button("Cancel") { send(.back) }.buttonStyle(.bordered).disabled(view.saving)
                 }
             }
-            .padding(Tokens.Space.lg)
+            .otPadding(.lg)
             .frame(maxWidth: 640, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
@@ -88,7 +89,7 @@ struct ProjectEditorScreen: View {
     private func field<Content: View>(
         _ label: String, @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+        OTVStack(alignment: .leading, spacing: .xs) {
             Text(label).otFont(.caption, weight: .semibold).foregroundStyle(Tokens.Colors.textMuted)
             content()
         }
@@ -96,7 +97,7 @@ struct ProjectEditorScreen: View {
     }
 
     private var previewRow: some View {
-        HStack(spacing: Tokens.Space.md) {
+        OTHStack(spacing: .md) {
             ProjectBadgeView(
                 badge: view.badge, size: .large, preview: view.avatar == .pending ? preview : nil
             )
@@ -112,8 +113,8 @@ struct ProjectEditorScreen: View {
 
     private var colour: some View {
         field("Colour") {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 36), spacing: Tokens.Space.sm)],
-                      alignment: .leading, spacing: Tokens.Space.sm) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 36), spacing: scale(.sm))],
+                      alignment: .leading, spacing: scale(.sm)) {
                 ForEach(view.swatches, id: \.colorHex) { swatch in
                     Button { send(.setProjectColor(hex: swatch.colorHex)) } label: {
                         ZStack {
@@ -136,7 +137,7 @@ struct ProjectEditorScreen: View {
                     .accessibilityAddTraits(swatch.selected ? .isSelected : [])
                 }
             }
-            HStack(spacing: Tokens.Space.md) {
+            OTHStack(spacing: .md) {
                 ColorPicker("Custom colour", selection: Binding(
                     get: { Color(hex: view.colorHex) ?? Tokens.Colors.toneNeutral },
                     set: { picked in
@@ -163,7 +164,7 @@ struct ProjectEditorScreen: View {
 
     private var picture: some View {
         field("Picture") {
-            HStack(spacing: Tokens.Space.md) {
+            OTHStack(spacing: .md) {
                 chooser
                 Button("Remove picture") {
                     preview = nil

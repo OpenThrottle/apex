@@ -8,7 +8,7 @@ struct PlansScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Space.md) {
+            OTVStack(alignment: .leading, spacing: .md) {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 FilterChips(chips: view.filters, send: send)
                 if !view.projects.isEmpty || view.projectFilter != nil {
@@ -16,12 +16,12 @@ struct PlansScreen: View {
                 }
                 if view.rows.isEmpty {
                     if view.loading {
-                        ProgressView().frame(maxWidth: .infinity).padding(Tokens.Space.xl)
+                        ProgressView().frame(maxWidth: .infinity).otPadding(.xl)
                     } else {
                         EmptyState(icon: "tray", text: view.emptyMessage ?? "No plans.")
                     }
                 } else {
-                    LazyVStack(spacing: Tokens.Space.sm) {
+                    OTLazyVStack(spacing: .sm) {
                         ForEach(view.rows, id: \.id) { row in
                             Button { send(.openPlan(planId: row.id)) } label: { PlanRow(row: row) }
                                 .buttonStyle(.plain)
@@ -30,7 +30,7 @@ struct PlansScreen: View {
                     }
                 }
             }
-            .padding(Tokens.Space.lg)
+            .otPadding(.lg)
         }
         .refreshable { send(.refresh) }
     }
@@ -46,7 +46,7 @@ private struct LoadMoreFooter: View {
 
     var body: some View {
         if view.loadingMore {
-            ProgressView().frame(maxWidth: .infinity).padding(Tokens.Space.lg)
+            ProgressView().frame(maxWidth: .infinity).otPadding(.lg)
         } else if view.canLoadMore {
             Color.clear
                 .frame(height: 1)
@@ -62,17 +62,17 @@ private struct FilterChips: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Tokens.Space.sm) {
+            OTHStack(spacing: .sm) {
                 ForEach(chips, id: \.label) { chip in
                     Button { send(.setPlanFilter(filter: chip.filter)) } label: {
-                        HStack(spacing: Tokens.Space.xs + 2) {
+                        OTHStack(spacing: .sm) {
                             Text(chip.label)
                             Text("\(chip.count)").opacity(0.7)
                         }
                         .otFont(.body, weight: chip.selected ? .semibold : .regular)
                         .foregroundStyle(chip.selected ? Color.white : Tokens.Colors.text)
-                        .padding(.vertical, Tokens.Space.xs + 2)
-                        .padding(.horizontal, Tokens.Space.md)
+                        .otPadding(.vertical, .sm)
+                        .otPadding(.horizontal, .md)
                         .background(
                             chip.selected ? Tokens.Colors.toneActive : Tokens.Colors.surfaceRaised,
                             in: Capsule()
@@ -92,7 +92,7 @@ private struct ProjectFilter: View {
     let send: (Intent) -> Void
 
     var body: some View {
-        HStack(spacing: Tokens.Space.sm) {
+        OTHStack(spacing: .sm) {
             if let project = view.projectFilter {
                 ProjectBadgeView(badge: project.badge, size: .small)
             }
@@ -116,15 +116,15 @@ struct PlanRow: View {
 
     var body: some View {
         Card {
-            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
-                HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
+            OTVStack(alignment: .leading, spacing: .sm) {
+                OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
                     StatusDot(tone: row.tone, active: row.isActive)
                     Text(row.title)
                         .otFont(.headline)
                         .foregroundStyle(Tokens.Colors.text)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
-                    Spacer(minLength: Tokens.Space.sm)
+                    OTSpacer(minLength: .sm)
                     if let project = row.project {
                         ProjectBadgeView(badge: project.badge, size: .small)
                             .help(project.name)
@@ -140,7 +140,7 @@ struct PlanRow: View {
                 .otFont(.caption)
                 .foregroundStyle(Tokens.Colors.textMuted)
             }
-            .padding(Tokens.Space.md)
+            .otPadding(.md)
             .contentShape(Rectangle())
         }
     }

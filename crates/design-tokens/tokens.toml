@@ -1,4 +1,4 @@
-# Design tokens: the single source for colour, spacing, radius and type across every UI.
+# Design tokens: the single source for colour, spacing, radius, layout and type across every UI.
 # `cargo xtask tokens` generates CSS (crates/ui/assets/tokens.css) and Swift
 # (native/apple/Shared/Tokens.swift) from this file; `--check` fails when they drift.
 # Colours are sRGB hex, one per appearance.
@@ -56,16 +56,33 @@ dark = "#FFB340"
 light = "#C5221F"
 dark = "#FF6961"
 
+# Sizes in px (CSS) and pt (SwiftUI). space, layout and font-size follow the user's text size;
+# radius does not (ADR-26). xxs exists for the hairline gaps inside pills, tags and rows.
 [space]
+xxs = 2
 xs = 4
 sm = 8
 md = 12
-lg = 16
-xl = 24
+lg = 20
+xl = 32
 
 [radius]
 sm = 6
 md = 10
+
+# Widths that hold text: the tab sidebar, the chat list beside a conversation, and the widest a
+# conversation's column of text grows.
+[layout]
+sidebar = 188
+list = 272
+reading = 820
+
+# Unitless multiples of the font size, so they scale with it.
+[line-height]
+none = 1.0
+tight = 1.25
+body = 1.5
+code = 1.5
 
 [font-size]
 caption = 11

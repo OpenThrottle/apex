@@ -35,7 +35,7 @@ private struct MarkdownStyle {
         style.quoted = true
         return style
     }
-    var blockSpacing: CGFloat { Tokens.Space.sm }
+    var blockSpacing: OTSpace { .sm }
 
     func headingSize(_ level: UInt8) -> CGFloat {
         switch level {
@@ -62,7 +62,7 @@ private struct MarkdownBlocks: View {
     let depth: Int
 
     var body: some View {
-        VStack(alignment: .leading, spacing: style.blockSpacing) {
+        OTVStack(alignment: .leading, spacing: style.blockSpacing) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 MarkdownBlock(block: block, style: style, depth: depth)
             }
@@ -80,7 +80,7 @@ private struct MarkdownBlock: View {
         case let .heading(level, content):
             Text(attributed(content, size: style.headingSize(level), weight: .semibold))
                 .foregroundStyle(level >= 6 ? Tokens.Colors.textMuted : style.color)
-                .padding(.top, Tokens.Space.xs)
+                .otPadding(.top, .xs)
                 .textSelection(.enabled)
         case let .paragraph(content):
             paragraph(content)
@@ -88,7 +88,7 @@ private struct MarkdownBlock: View {
             MarkdownList(start: start, tight: tight, items: items, style: style, depth: depth)
         case let .quote(blocks):
             MarkdownBlocks(blocks: blocks, style: style.inQuote, depth: depth + 1)
-                .padding(.leading, Tokens.Space.md)
+                .otPadding(.leading, .md)
                 .overlay(alignment: .leading) {
                     Rectangle().fill(Tokens.Colors.quoteRule).frame(width: 3)
                 }
@@ -99,8 +99,8 @@ private struct MarkdownBlock: View {
                     .foregroundStyle(style.color)
                     .fixedSize()
                     .textSelection(.enabled)
-                    .padding(.vertical, Tokens.Space.sm)
-                    .padding(.horizontal, Tokens.Space.md)
+                    .otPadding(.vertical, .sm)
+                    .otPadding(.horizontal, .md)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Tokens.Colors.codeBackground, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
@@ -131,15 +131,15 @@ private struct MarkdownList: View {
     let depth: Int
 
     var body: some View {
-        VStack(alignment: .leading, spacing: tight ? Tokens.Space.xs : style.blockSpacing) {
+        OTVStack(alignment: .leading, spacing: tight ? .xs : style.blockSpacing) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
+                OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
                     marker(index: index, checked: item.checked)
                     MarkdownBlocks(blocks: item.blocks, style: style, depth: depth + 1)
                 }
             }
         }
-        .padding(.leading, Tokens.Space.xs)
+        .otPadding(.leading, .xs)
     }
 
     @ViewBuilder
@@ -184,8 +184,8 @@ private struct MarkdownTable: View {
             Text(markdownInlines(cell.content, style: InlineStyle(size: style.size, monoSize: style.monoSize, weight: weight)))
                 .foregroundStyle(style.color)
                 .textSelection(.enabled)
-                .padding(.vertical, Tokens.Space.xs)
-                .padding(.horizontal, Tokens.Space.sm)
+                .otPadding(.vertical, .xs)
+                .otPadding(.horizontal, .sm)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(column))
                 .background(background)
                 .overlay(Rectangle().stroke(Tokens.Colors.border, lineWidth: 0.5))

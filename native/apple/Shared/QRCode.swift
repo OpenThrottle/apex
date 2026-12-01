@@ -34,7 +34,7 @@ struct QRCodeView: View {
                 Text("This code is too long for a QR code.").otFont(.caption)
             }
         }
-        .padding(Tokens.Space.md)
+        .otPadding(.md)
         .frame(width: side, height: side)
         .background(Color.white, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
         .accessibilityLabel("Pairing QR code")

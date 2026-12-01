@@ -20,16 +20,23 @@ public enum Tokens {
     }
 
     public enum Space {
-        public static let lg: CGFloat = 16
+        public static let lg: CGFloat = 20
         public static let md: CGFloat = 12
         public static let sm: CGFloat = 8
-        public static let xl: CGFloat = 24
+        public static let xl: CGFloat = 32
         public static let xs: CGFloat = 4
+        public static let xxs: CGFloat = 2
     }
 
     public enum Radius {
         public static let md: CGFloat = 10
         public static let sm: CGFloat = 6
+    }
+
+    public enum Layout {
+        public static let list: CGFloat = 272
+        public static let reading: CGFloat = 820
+        public static let sidebar: CGFloat = 188
     }
 
     public enum FontSize {
@@ -38,6 +45,13 @@ public enum Tokens {
         public static let headline: CGFloat = 15
         public static let mono: CGFloat = 12
         public static let title: CGFloat = 20
+    }
+
+    public enum LineHeight {
+        public static let body: CGFloat = 1.5
+        public static let code: CGFloat = 1.5
+        public static let none: CGFloat = 1.0
+        public static let tight: CGFloat = 1.25
     }
 }
 

@@ -22,7 +22,7 @@ struct ChatComposer: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .sm) {
             if let error = composer.setupError ?? composer.error {
                 Label(error, systemImage: "exclamationmark.circle.fill")
                     .otFont(.caption)
@@ -36,8 +36,8 @@ struct ChatComposer: View {
                     .foregroundStyle(Tokens.Colors.toneWarning)
             }
         }
-        .padding(Tokens.Space.md)
-        .frame(maxWidth: 820)
+        .otPadding(.md)
+        .otMaxWidth(.reading)
         .frame(maxWidth: .infinity)
         .onChange(of: composer.draft) { _, draft in
             if draft.isEmpty || text.isEmpty { text = draft }
@@ -51,7 +51,7 @@ struct ChatComposer: View {
             .lineLimit(1...8)
             .focused($focused)
             .disabled(!composer.canEdit)
-            .padding(Tokens.Space.sm + 2)
+            .otPadding(.md)
             .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
             .overlay(
                 RoundedRectangle(cornerRadius: Tokens.Radius.md)
@@ -74,7 +74,7 @@ struct ChatComposer: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: Tokens.Space.sm) {
+        OTHStack(spacing: .sm) {
             ChoiceMenu(
                 icon: "cpu", title: "Model", choices: composer.models,
                 select: { send(.setChatModel(model: $0)) }
@@ -85,7 +85,7 @@ struct ChatComposer: View {
             )
             accessMenu
             targetsButton
-            Spacer(minLength: Tokens.Space.sm)
+            OTSpacer(minLength: .sm)
             if composer.canRememberAccess {
                 Toggle("Remember", isOn: Binding(
                     get: { composer.rememberAccess },
@@ -147,7 +147,7 @@ struct ChatComposer: View {
         }
         let missing = selected.isEmpty && composer.targetRequired
         return Button { showTargets.toggle() } label: {
-            HStack(spacing: Tokens.Space.xs + 2) {
+            OTHStack(spacing: .sm) {
                 Image(systemName: "folder")
                 Text(title).lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
@@ -192,19 +192,19 @@ private struct TargetsPopover: View {
     let send: (Intent) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .sm) {
             Text("Targets").otFont(.headline)
             Text("Up to \(composer.maxTargets). The first is where the agent starts.")
                 .otFont(.caption)
                 .foregroundStyle(Tokens.Colors.textMuted)
             ForEach(composer.targets, id: \.id) { target in
-                HStack(alignment: .top, spacing: Tokens.Space.sm) {
+                OTHStack(alignment: .top, spacing: .sm) {
                     Toggle(isOn: Binding(
                         get: { target.selected },
                         set: { _ in send(.toggleChatTarget(checkoutId: target.id)) }
                     )) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            HStack(spacing: Tokens.Space.xs + 2) {
+                        OTVStack(alignment: .leading, spacing: .xxs) {
+                            OTHStack(spacing: .sm) {
                                 Text(target.label).otFont(.body)
                                 if target.isPrimaryCheckout {
                                     SoftPill(text: "Main checkout", tone: .neutral)
@@ -221,7 +221,7 @@ private struct TargetsPopover: View {
                         }
                     }
                     .disabled(!target.canToggle)
-                    Spacer(minLength: Tokens.Space.sm)
+                    OTSpacer(minLength: .sm)
                     if target.selected, let position = target.position {
                         if position == 1 {
                             if composer.targets.filter(\.selected).count > 1 {
@@ -236,7 +236,7 @@ private struct TargetsPopover: View {
                 }
             }
         }
-        .padding(Tokens.Space.md)
+        .otPadding(.md)
         .frame(minWidth: 300, maxWidth: 380)
     }
 }

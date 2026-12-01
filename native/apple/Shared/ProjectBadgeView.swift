@@ -109,7 +109,7 @@ struct ProjectLabel: View {
     let project: ProjectRefView
 
     var body: some View {
-        HStack(spacing: Tokens.Space.sm) {
+        OTHStack(spacing: .sm) {
             ProjectBadgeView(badge: project.badge, size: .small)
             Text(project.name).otFont(.body).foregroundStyle(Tokens.Colors.text)
         }

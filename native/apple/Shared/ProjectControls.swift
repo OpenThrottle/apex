@@ -11,7 +11,7 @@ struct ReasonButton: View {
     let action: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+        OTVStack(alignment: .leading, spacing: .xs) {
             if prominent {
                 Button(title, action: action)
                     .buttonStyle(.borderedProminent)
@@ -38,7 +38,7 @@ struct ConfirmButton: View {
     @State private var asking = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+        OTVStack(alignment: .leading, spacing: .xs) {
             Button(title, role: .destructive) { asking = true }
                 .buttonStyle(.bordered)
                 .disabled(!enabled)
@@ -60,10 +60,10 @@ struct NavRow<Leading: View>: View {
     @ViewBuilder var leading: Leading
 
     var body: some View {
-        HStack(spacing: Tokens.Space.md) {
+        OTHStack(spacing: .md) {
             leading
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: Tokens.Space.sm) {
+            OTVStack(alignment: .leading, spacing: .xxs) {
+                OTHStack(spacing: .sm) {
                     Text(title).otFont(.body, weight: .semibold).foregroundStyle(Tokens.Colors.text)
                     if let tag { SoftPill(text: tag, tone: .neutral) }
                 }
@@ -72,13 +72,13 @@ struct NavRow<Leading: View>: View {
                         .lineLimit(2).multilineTextAlignment(.leading)
                 }
             }
-            Spacer(minLength: Tokens.Space.sm)
+            OTSpacer(minLength: .sm)
             Image(systemName: "chevron.right")
                 .otFont(.caption, weight: .semibold)
                 .foregroundStyle(Tokens.Colors.textMuted)
         }
-        .padding(.vertical, Tokens.Space.sm)
-        .padding(.horizontal, Tokens.Space.md)
+        .otPadding(.vertical, .sm)
+        .otPadding(.horizontal, .md)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }

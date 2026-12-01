@@ -16,7 +16,7 @@ struct SearchScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Space.lg) {
+            OTVStack(alignment: .leading, spacing: .lg) {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 if !view.canSearch, let reason = view.offlineReason {
                     Text(reason).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
@@ -27,7 +27,7 @@ struct SearchScreen: View {
                         .foregroundStyle(Tokens.Colors.textMuted)
                 }
                 if view.searching {
-                    ProgressView().frame(maxWidth: .infinity).padding(Tokens.Space.lg)
+                    ProgressView().frame(maxWidth: .infinity).otPadding(.lg)
                 }
                 if view.groups.isEmpty {
                     if !view.searching {
@@ -38,7 +38,7 @@ struct SearchScreen: View {
                     }
                 } else {
                     ForEach(view.groups, id: \.label) { group in
-                        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                        OTVStack(alignment: .leading, spacing: .sm) {
                             SectionHeader(text: group.label, count: group.hits.count)
                             Card {
                                 VStack(spacing: 0) {
@@ -52,8 +52,8 @@ struct SearchScreen: View {
                     }
                 }
             }
-            .padding(Tokens.Space.lg)
-            .frame(maxWidth: 820, alignment: .leading)
+            .otPadding(.lg)
+            .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .searchable(text: $text, prompt: "Search plans, tasks and notes")
@@ -72,8 +72,8 @@ private struct HitRow: View {
         Button {
             if hit.canOpen, let planId = hit.planId { send(.openPlan(planId: planId)) }
         } label: {
-            VStack(alignment: .leading, spacing: Tokens.Space.xs + 2) {
-                HStack(spacing: Tokens.Space.sm) {
+            OTVStack(alignment: .leading, spacing: .sm) {
+                OTHStack(spacing: .sm) {
                     SoftPill(text: hit.sourceLabel, tone: tone)
                     Text(hit.title)
                         .otFont(.headline)
@@ -92,7 +92,7 @@ private struct HitRow: View {
                     .lineLimit(3)
                     .multilineTextAlignment(.leading)
             }
-            .padding(Tokens.Space.md)
+            .otPadding(.md)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }

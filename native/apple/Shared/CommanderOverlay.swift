@@ -38,6 +38,7 @@ struct CommanderOverlay: View {
 
     @State private var text: String
     @FocusState private var focused: Bool
+    private let scale = OTScale()
 
     init(view: CommanderView, send: @escaping (Intent) -> Void, compact: Bool) {
         self.view = view
@@ -58,7 +59,7 @@ struct CommanderOverlay: View {
                     .accessibilityHidden(true)
             }
             panel
-                .frame(maxWidth: compact ? .infinity : 640, maxHeight: compact ? .infinity : 460)
+                .frame(maxWidth: compact ? .infinity : scale(640), maxHeight: compact ? .infinity : scale(460))
                 .background(
                     compact ? AnyShapeStyle(Tokens.Colors.surface) : AnyShapeStyle(.regularMaterial),
                     in: RoundedRectangle(cornerRadius: compact ? 0 : Tokens.Radius.md * 1.5)
@@ -69,8 +70,8 @@ struct CommanderOverlay: View {
                     }
                 }
                 .shadow(color: .black.opacity(compact ? 0 : 0.25), radius: 24, y: 10)
-                .padding(.top, compact ? 0 : 90)
-                .padding(.horizontal, compact ? 0 : Tokens.Space.lg)
+                .otPadding(.top, points: compact ? 0 : 90)
+                .otPadding(.horizontal, points: compact ? 0 : Tokens.Space.lg)
         }
         // Setting focus in the same pass as the overlay appears is dropped on iOS; a turn of the
         // main queue later it sticks.
@@ -91,7 +92,7 @@ struct CommanderOverlay: View {
     }
 
     private var queryField: some View {
-        HStack(spacing: Tokens.Space.sm) {
+        OTHStack(spacing: .sm) {
             Image(systemName: "magnifyingglass").foregroundStyle(Tokens.Colors.textMuted)
             TextField("Search plans, tasks and commands", text: $text)
                 .textFieldStyle(.plain)
@@ -119,7 +120,7 @@ struct CommanderOverlay: View {
                     .foregroundStyle(Tokens.Colors.toneActive)
             }
         }
-        .padding(Tokens.Space.md)
+        .otPadding(.md)
     }
 
     /// ⌃N / ⌃P move the selection; ⌘1–9 activate the Nth row overall.
@@ -146,9 +147,9 @@ struct CommanderOverlay: View {
                         Text(group.title)
                             .otFont(.caption, weight: .semibold)
                             .foregroundStyle(Tokens.Colors.textMuted)
-                            .padding(.horizontal, Tokens.Space.md)
-                            .padding(.top, Tokens.Space.md)
-                            .padding(.bottom, Tokens.Space.xs)
+                            .otPadding(.horizontal, .md)
+                            .otPadding(.top, .md)
+                            .otPadding(.bottom, .xs)
                         ForEach(group.rows, id: \.id) { row in
                             CommanderRow(row: row, selected: row.id == view.selected) {
                                 send(.activateCommanderRow(rowId: row.id))
@@ -157,8 +158,8 @@ struct CommanderOverlay: View {
                         }
                     }
                 }
-                .padding(.horizontal, Tokens.Space.xs)
-                .padding(.bottom, Tokens.Space.sm)
+                .otPadding(.horizontal, .xs)
+                .otPadding(.bottom, .sm)
             }
             .onChange(of: view.selected) { _, selected in
                 if let selected { proxy.scrollTo(selected, anchor: nil) }
@@ -169,14 +170,14 @@ struct CommanderOverlay: View {
 
     @ViewBuilder private var footer: some View {
         if view.searchModeNote != nil || view.stale {
-            VStack(alignment: .leading, spacing: 2) {
+            OTVStack(alignment: .leading, spacing: .xxs) {
                 if let note = view.searchModeNote { Text(note) }
                 if view.stale { Text("The daemon is unreachable. Commands still work; lookups are skipped.") }
             }
             .otFont(.caption)
             .foregroundStyle(Tokens.Colors.textMuted)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Tokens.Space.md)
+            .otPadding(.md)
             .overlay(alignment: .top) { Divider() }
         }
     }
@@ -189,11 +190,11 @@ private struct CommanderRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: Tokens.Space.md) {
+            OTHStack(spacing: .md) {
                 Image(systemName: row.kind.symbol)
                     .foregroundStyle(Tokens.Colors.textMuted)
                     .frame(width: 20)
-                VStack(alignment: .leading, spacing: 2) {
+                OTVStack(alignment: .leading, spacing: .xxs) {
                     Text(highlighted(row.title, row.titleHighlights, base: Tokens.Colors.text))
                         .otFont(.body)
                     if let idText = row.idText {
@@ -206,7 +207,7 @@ private struct CommanderRow: View {
                         Text(line).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                     }
                 }
-                Spacer(minLength: Tokens.Space.sm)
+                OTSpacer(minLength: .sm)
                 if let status = row.status {
                     SoftPill(text: status, tone: row.statusTone ?? .neutral)
                 }
@@ -214,8 +215,8 @@ private struct CommanderRow: View {
                     Text(hint).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                 }
             }
-            .padding(.vertical, Tokens.Space.sm)
-            .padding(.horizontal, Tokens.Space.md)
+            .otPadding(.vertical, .sm)
+            .otPadding(.horizontal, .md)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 selected ? Tokens.Colors.toneActive.opacity(0.16) : Color.clear,

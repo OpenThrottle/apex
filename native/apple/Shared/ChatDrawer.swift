@@ -10,14 +10,14 @@ struct ChatDrawer: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Space.xl) {
+            OTVStack(alignment: .leading, spacing: .xl) {
                 if let rows = view.environment { EnvironmentSection(rows: rows) }
                 if let session = view.session { SessionSection(session: session) }
                 if let context = view.context { ContextSection(context: context) }
                 if let cost = view.cost { CostSection(cost: cost) }
                 if let activity = view.activity { ActivitySection(activity: activity) }
             }
-            .padding(Tokens.Space.lg)
+            .otPadding(.lg)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Tokens.Colors.surface)
@@ -29,7 +29,7 @@ private struct DrawerSection<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .sm) {
             Text(title.uppercased())
                 .otFont(.caption, weight: .semibold)
                 .foregroundStyle(Tokens.Colors.textMuted)
@@ -46,11 +46,11 @@ private struct DrawerRow: View {
     var strong = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.md) {
+        OTHStack(alignment: .firstTextBaseline, spacing: .md) {
             Text(label)
                 .otFont(.caption, weight: strong ? .semibold : nil)
                 .foregroundStyle(strong ? Tokens.Colors.text : Tokens.Colors.textMuted)
-            Spacer(minLength: Tokens.Space.sm)
+            OTSpacer(minLength: .sm)
             Text(value).otFont(.caption).foregroundStyle(Tokens.Colors.text)
                 .multilineTextAlignment(.trailing)
         }
@@ -63,8 +63,8 @@ private struct EnvironmentSection: View {
     var body: some View {
         DrawerSection(title: "Environment") {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                VStack(alignment: .leading, spacing: Tokens.Space.xs) {
-                    HStack(spacing: Tokens.Space.sm) {
+                OTVStack(alignment: .leading, spacing: .xs) {
+                    OTHStack(spacing: .sm) {
                         Text(row.name).otFont(.caption, weight: .semibold)
                             .foregroundStyle(Tokens.Colors.text)
                             .lineLimit(1)
@@ -99,8 +99,8 @@ private struct Tag: View {
         Text(text)
             .otFont(.caption, weight: .medium)
             .foregroundStyle(active ? Tokens.Colors.toneActive : Tokens.Colors.textMuted)
-            .padding(.vertical, 1)
-            .padding(.horizontal, Tokens.Space.sm)
+            .otPadding(.vertical, .xxs)
+            .otPadding(.horizontal, .sm)
             .background(
                 (active ? Tokens.Colors.toneActive : Tokens.Colors.textMuted).opacity(0.14),
                 in: Capsule()
@@ -165,16 +165,16 @@ private struct ActivitySection: View {
     var body: some View {
         DrawerSection(title: "Activity") {
             ForEach(Array(activity.inFlight.enumerated()), id: \.offset) { _, call in
-                HStack(spacing: Tokens.Space.sm) {
+                OTHStack(spacing: .sm) {
                     Circle().fill(Tokens.Colors.toneActive).frame(width: 7, height: 7)
                     Text(call.name).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                         .lineLimit(1)
-                    Spacer(minLength: Tokens.Space.sm)
+                    OTSpacer(minLength: .sm)
                     Text(call.elapsedLabel).otFont(.caption).foregroundStyle(Tokens.Colors.text)
                 }
             }
             if activity.running && activity.inFlight.isEmpty {
-                HStack(spacing: Tokens.Space.sm) {
+                OTHStack(spacing: .sm) {
                     Circle().fill(Tokens.Colors.toneActive).frame(width: 7, height: 7)
                     Text("Working").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                 }
