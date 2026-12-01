@@ -3,7 +3,8 @@
 //!
 //! It stores each screen's loaded data (the plans list's first page and counts, the projects and
 //! repositories, plan details, run screens with
-//! their log tail and output cursor) and the status-event cursor, not rendered views: the views
+//! their log tail and output cursor, the chat list and the conversations last opened) and the
+//! status-event cursor, not rendered views: the views
 //! are derived, so a restored screen behaves exactly like a loaded one, filters and all.
 
 use std::io;
@@ -12,18 +13,23 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::CatalogSnapshot;
+use crate::chat_list::ChatListSnapshot;
+use crate::conversation::ConversationSnapshot;
 use crate::detail::DetailSnapshot;
 use crate::plans::PlansSnapshot;
 use crate::run_screen::RunSnapshot;
 
 /// Bump when the stored shape changes: an older file is ignored, not misread.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// The cache file's name inside the cache directory.
 pub const FILE: &str = "app-cache.json";
 
 /// How many plans' details (and run screens) are kept, most recently used first.
 pub const MAX_PLANS: usize = 25;
+
+/// How many conversations are kept, most recently opened first.
+pub const MAX_CHATS: usize = 10;
 
 /// A cache older than this does not vouch for its event cursor: the daemon may no longer hold the
 /// events since then, so the app subscribes from now and reloads everything instead.
@@ -48,6 +54,12 @@ pub struct CacheData {
     pub worktree_settings: Vec<ot_client::WorktreeSettingsState>,
     pub details: Vec<DetailSnapshot>,
     pub runs: Vec<RunSnapshot>,
+    /// The chat sidebar's first rows (ADR-24).
+    #[serde(default)]
+    pub chats: ChatListSnapshot,
+    /// The conversations last opened, most recent first.
+    #[serde(default)]
+    pub conversations: Vec<ConversationSnapshot>,
 }
 
 impl CacheData {

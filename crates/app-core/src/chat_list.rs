@@ -5,6 +5,8 @@
 //! Both apps render each row's context menu from [`ChatRowView::actions`] (built by
 //! [`ChatListScreen::row_actions`]), and send [`Event::ShortcutPressed`] (through
 //! `Intent::ChatShortcut`) only while the list has focus and no text field is editing.
+//!
+//! The offline cache (ADR-16) keeps its first rows as a [`ChatListSnapshot`].
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -12,6 +14,7 @@ use std::time::Duration;
 
 use ot_client::domain::{Chat, ChatId, ChatListItem, DriverCapabilities};
 use ot_client::{Cursor, Page};
+use serde::{Deserialize, Serialize};
 
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
@@ -23,7 +26,16 @@ pub const UNDO_WINDOW: Duration = Duration::from_secs(5);
 /// How long before the sidebar resubscribes after its stream ended on its own.
 pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
 
+/// How many of the sidebar's rows the offline cache keeps.
+pub const CACHED_ROWS: usize = 100;
+
 const DAY_MS: i64 = 86_400_000;
+
+/// What the offline cache keeps of the sidebar: its first rows, in the daemon's order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatListSnapshot {
+    pub rows: Vec<ChatListItem>,
+}
 
 /// Which section of the sidebar a chat sits in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -534,6 +546,32 @@ impl ChatListScreen {
             self.loading = false;
             self.loading_more = false;
             self.live = false;
+        }
+    }
+
+    /// Show `snapshot`, from the offline cache, until the first load replaces it. Whether a chat
+    /// was running is not known any more, so none shows as running. A restored screen shows the
+    /// chat list, not the archived view, so archived chats (a snapshot taken while the archived
+    /// view was open) are left out.
+    pub(crate) fn restore(&mut self, snapshot: ChatListSnapshot) {
+        self.archived = false;
+        self.rows = snapshot
+            .rows
+            .into_iter()
+            .filter(|item| item.chat.deleted_at.is_none() && item.chat.archived_at.is_none())
+            .map(|item| ChatListItem {
+                running: false,
+                ..item
+            })
+            .collect();
+        self.rows.sort_by_key(|row| sort_key(row, false));
+        self.next = None;
+    }
+
+    /// What the offline cache keeps: the first [`CACHED_ROWS`] rows.
+    pub(crate) fn snapshot(&self) -> ChatListSnapshot {
+        ChatListSnapshot {
+            rows: self.rows.iter().take(CACHED_ROWS).cloned().collect(),
         }
     }
 
@@ -1060,6 +1098,40 @@ pub(crate) mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_snapshot_restores_the_rows_offline_and_the_first_load_replaces_them() {
+        let mut first = screen();
+        let pinned = item("Pinned", NOW - HOUR, true, true);
+        let rows: Vec<ChatListItem> = std::iter::once(pinned.clone())
+            .chain((0..CACHED_ROWS).map(|n| {
+                item(
+                    &format!("chat {n}"),
+                    NOW - 2 * HOUR - i64::try_from(n).unwrap_or(0),
+                    false,
+                    false,
+                )
+            }))
+            .collect();
+        load(&mut first, rows.clone(), None);
+        let snapshot = first.snapshot();
+        assert_eq!(snapshot.rows, rows[..CACHED_ROWS]);
+
+        let mut restored = ChatListScreen::new(Clock::fixed(NOW));
+        restored.restore(snapshot);
+        let view = restored.view(None);
+        assert!(view.stale && !view.can_write && view.empty_message.is_none());
+        assert_eq!(view.row_count, u32::try_from(CACHED_ROWS).unwrap_or(0));
+        assert_eq!(
+            view.running_count, 0,
+            "a cached chat is not known to be running"
+        );
+        assert_eq!(view.sections[0].rows[0].title, "Pinned");
+
+        restored.set_online(true);
+        load(&mut restored, vec![pinned], None);
+        assert_eq!(restored.view(None).row_count, 1);
     }
 
     #[test]

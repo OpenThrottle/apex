@@ -6,6 +6,10 @@
 //! appends to the running turn's partial text, a snapshot replaces it, and the stored `text` event
 //! supersedes it. Assistant text is parsed with `ot-markdown`, the same typed tree the description
 //! screens use.
+//!
+//! The offline cache (ADR-16) keeps a [`ConversationSnapshot`]: the chat, its loaded turns with
+//! their stored events, and the drawer's session. A restored conversation shows stale until the
+//! daemon answers its first load, which replaces it.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -14,8 +18,11 @@ use ot_client::domain::{
     AgentAccountRecord, Chat, ChatAgentEvent, ChatEvent, ChatId, ChatListItem, ChatRunOutcome,
     ChatTurn, ChatTurnId, TurnStatus,
 };
-use ot_client::{ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, TurnSettings};
+use ot_client::{
+    ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, TurnSettings,
+};
 use ot_markdown::Document;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::client::ClientFailure;
@@ -32,6 +39,23 @@ pub const DRAWER_TICK: Duration = Duration::from_secs(1);
 
 /// The token of a `chat.send` the conversation makes itself (Retry): the composer's start at 1.
 pub const RETRY_TOKEN: u64 = 0;
+
+/// How many of a conversation's newest turns the offline cache keeps.
+pub const CACHED_TURNS: usize = 50;
+
+/// What the offline cache keeps of a conversation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConversationSnapshot {
+    pub chat: Chat,
+    /// The newest loaded turns, oldest first, with the stored events folded into each.
+    pub turns: Vec<ChatTurnEvents>,
+    /// The `seq` to pass as `before` for the turns before these; `None` at the chat's first turn.
+    pub earlier: Option<i64>,
+    /// The newest event id folded in.
+    pub cursor: i64,
+    /// The drawer's data as last read.
+    pub session: Option<ChatSession>,
+}
 
 /// The longest tool input or output a view carries.
 const TOOL_TEXT_MAX: usize = 4000;
@@ -339,6 +363,8 @@ struct TurnState {
     items: Vec<Item>,
     /// The running text so far, from deltas no stored `text` event has superseded.
     partial: Option<String>,
+    /// The stored agent events folded into `items`, by id: what the offline cache keeps.
+    events: Vec<ChatEvent>,
 }
 
 impl TurnState {
@@ -347,6 +373,7 @@ impl TurnState {
             turn,
             items: Vec::new(),
             partial: None,
+            events: Vec::new(),
         }
     }
 
@@ -489,6 +516,8 @@ pub struct ConversationScreen {
     home: Option<String>,
     /// A [`Effect::TickChat`] is out.
     ticking: bool,
+    /// Showing a conversation restored from the offline cache; the first load replaces it.
+    from_cache: bool,
 }
 
 fn upsert_by_seq(turns: &mut Vec<TurnState>, turn: ChatTurn) {
@@ -529,7 +558,56 @@ impl ConversationScreen {
             clock: Clock::system(),
             home: None,
             ticking: false,
+            from_cache: false,
         }
+    }
+
+    /// Show `snapshot`, from the offline cache, until the first load replaces it.
+    pub(crate) fn restore(&mut self, snapshot: ConversationSnapshot) {
+        if self.chat_id != Some(snapshot.chat.id) {
+            return;
+        }
+        // The sidebar's row, when there is one, is at least as new.
+        self.chat.get_or_insert(snapshot.chat);
+        for turn in snapshot.turns {
+            upsert_by_seq(&mut self.turns, turn.turn);
+            for event in &turn.events {
+                self.apply_event(event);
+            }
+        }
+        self.earlier = snapshot.earlier;
+        self.cursor = snapshot.cursor;
+        self.session = snapshot.session;
+        self.from_cache = true;
+    }
+
+    /// What the offline cache keeps of this conversation: none for a chat not started yet or
+    /// not loaded. Only the newest [`CACHED_TURNS`] turns are kept.
+    pub(crate) fn snapshot(&self) -> Option<ConversationSnapshot> {
+        let chat = self.chat.clone()?;
+        if !self.loaded && !self.from_cache {
+            return None;
+        }
+        let skip = self.turns.len().saturating_sub(CACHED_TURNS);
+        let kept = &self.turns[skip..];
+        let earlier = if skip > 0 {
+            kept.first().map(|t| t.turn.seq)
+        } else {
+            self.earlier
+        };
+        Some(ConversationSnapshot {
+            chat,
+            turns: kept
+                .iter()
+                .map(|t| ChatTurnEvents {
+                    turn: t.turn.clone(),
+                    events: t.events.clone(),
+                })
+                .collect(),
+            earlier,
+            cursor: self.cursor,
+            session: self.session.clone(),
+        })
     }
 
     /// Where the drawer reads "now" (running times) and the home folder (paths) from.
@@ -667,6 +745,8 @@ impl ConversationScreen {
                 };
                 if let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id) {
                     turn.push(event.id, agent);
+                    let at = turn.events.partition_point(|e| e.id < event.id);
+                    turn.events.insert(at, event.clone());
                 }
             }
         }
@@ -699,6 +779,14 @@ impl ConversationScreen {
                     return Vec::new();
                 }
                 self.error = None;
+                if before.is_none() && self.from_cache {
+                    // The cached thread may miss removals: the daemon's answer replaces it.
+                    self.from_cache = false;
+                    self.turns.clear();
+                    self.applied.clear();
+                    self.earlier = None;
+                    self.cursor = 0;
+                }
                 if let Some(item) = chat {
                     self.chat = Some(item.chat);
                 }
@@ -1867,6 +1955,88 @@ pub(crate) mod tests {
         assert_eq!(screen.update(Event::Refresh), []);
         screen.set_online(true);
         assert_eq!(screen.update(Event::Refresh).len(), 1);
+    }
+
+    #[test]
+    fn a_snapshot_restores_the_thread_offline_and_the_first_load_replaces_it() -> anyhow::Result<()>
+    {
+        let chat = chat("c", 1, false);
+        let known = ChatListItem {
+            chat: chat.clone(),
+            running: false,
+        };
+        let mut screen = ConversationScreen::new(Some(chat.id), Some(&known));
+        assert_eq!(screen.snapshot(), None, "nothing is cached before a load");
+        screen.set_online(true);
+        let kept = turn(chat.id, 1, TurnStatus::Completed, "kept");
+        let gone = turn(chat.id, 2, TurnStatus::Completed, "gone");
+        open(
+            &mut screen,
+            page(
+                vec![
+                    (kept.clone(), vec![text(3, &kept, "hello")]),
+                    (gone.clone(), vec![text(4, &gone, "bye")]),
+                ],
+                None,
+                4,
+            ),
+        );
+        screen.session = Some(session_of(&chat));
+        let snapshot = screen
+            .snapshot()
+            .ok_or_else(|| anyhow::anyhow!("a loaded chat snapshots"))?;
+        assert_eq!(snapshot.cursor, 4);
+        assert_eq!(snapshot.turns[0].events, [text(3, &kept, "hello")]);
+
+        // A restart, offline: the cached thread shows, stale, with its drawer.
+        let json = serde_json::to_string(&snapshot)?;
+        let mut restored = ConversationScreen::new(Some(chat.id), None);
+        restored.restore(serde_json::from_str(&json)?);
+        let v = view(&restored);
+        assert!(v.stale);
+        assert_eq!(v.title, "c");
+        assert_eq!(v.turns.len(), 2);
+        assert!(matches!(&v.turns[0].items[..], [TurnItemView::Text { .. }]));
+        assert!(v.drawer.is_some());
+        assert_eq!(restored.snapshot(), Some(snapshot.clone()));
+
+        // Another chat's snapshot is not shown.
+        let mut other = ConversationScreen::new(Some(ChatId::new_v7()), None);
+        other.restore(snapshot);
+        assert!(other.chat().is_none() && view(&other).turns.is_empty());
+
+        // Online, the daemon's answer replaces the cache: a turn removed meanwhile is gone.
+        restored.set_online(true);
+        let effects = open(&mut restored, page(vec![(kept, vec![])], None, 9));
+        assert!(matches!(
+            &effects[..],
+            [Effect::SubscribeChat { since: Some(9), .. }]
+        ));
+        let v = view(&restored);
+        assert_eq!(v.turns.len(), 1);
+        assert_eq!(v.turns[0].prompt, "kept");
+        Ok(())
+    }
+
+    #[test]
+    fn a_snapshot_keeps_the_newest_turns_and_points_earlier_at_the_rest() {
+        let chat = chat("c", 1, false);
+        let known = ChatListItem {
+            chat: chat.clone(),
+            running: false,
+        };
+        let mut screen = ConversationScreen::new(Some(chat.id), Some(&known));
+        screen.set_online(true);
+        let count = i64::try_from(CACHED_TURNS).unwrap_or(0) + 5;
+        let turns = (1..=count)
+            .map(|seq| (turn(chat.id, seq, TurnStatus::Completed, "p"), Vec::new()))
+            .collect();
+        open(&mut screen, page(turns, None, 1));
+        let snapshot = screen.snapshot();
+        let snapshot = snapshot.as_ref();
+        assert_eq!(snapshot.map(|s| s.turns.len()), Some(CACHED_TURNS));
+        assert_eq!(snapshot.and_then(|s| s.earlier), Some(6));
+        assert_eq!(snapshot.map(|s| s.turns[0].turn.seq), Some(6));
     }
 
     fn session_of(chat: &Chat) -> ChatSession {
