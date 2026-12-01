@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use ot_client::domain::{
-    NewPlan, NewPlanTag, Patch, Plan, PlanDraft, PlanId, PlanPatch, WorkStatus, check_tag,
+    NewPlan, NewPlanTag, Patch, Plan, PlanDraft, PlanId, PlanPatch, ProjectId, WorkStatus,
+    check_tag,
 };
 use ot_client::{Client, OtApiClient};
 use rmcp::schemars::{self, JsonSchema};
@@ -32,8 +33,10 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 "Create a plan in OpenThrottle. Required: title, category, author (e.g. GitHub \
                  username; defaults to $GITHUB_USER when set). Optional: description, status (one \
                  of: {statuses}; uppercase), assignee, summary, runConfigJson, workspacePath, tags, \
-                 project and projectId (accepted for v1 compatibility and ignored: projects are \
-                 out of scope in apex). Optional id (UUID) makes the create idempotent. tags are \
+                 projectId (UUID: the project the plan belongs to; resolve a name with \
+                 list_projects; the plan's repository must be one of the project's, and a \
+                 workspace-derived repository that is not one is dropped; the legacy project name \
+                 argument is accepted and ignored). Optional id (UUID) makes the create idempotent. tags are \
                  kebab-case slugs (e.g. \"follow-up\") attached with the plan; a tag that is \
                  not kebab-case comes back in tagFailures and the plan is still created without \
                  it. The result lists the attached tags in tags. {workspace}"
@@ -46,7 +49,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                 "Create multiple plans in OpenThrottle in one call. Pass plans (array of objects, \
                  each with title, category and author (e.g. GitHub username); optional \
                  description, status (one of: {statuses}; uppercase), assignee, summary, \
-                 runConfigJson, workspacePath, tags (kebab-case slugs, as in create_plan)). Either \
+                 runConfigJson, workspacePath, projectId, tags (kebab-case slugs, as in \
+                 create_plan)). Either \
                  all plans are created or none (the daemon creates them, and their tags, in one \
                  transaction). Returns the created plans (each with its tags), totalCount and \
                  tagFailures (tags that are not kebab-case, dropped). {workspace}"
@@ -73,7 +77,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
                  no status filter. Unknown values are rejected with the valid set. Optional: \
                  limit (default 50, at most 500) / offset, assignees, titleSubstring, sortBy \
                  (createdAt, updatedAt, title or status; default createdAt) with sortOrder (asc \
-                 or desc; default desc). project and projectId are accepted and ignored. Use for \
+                 or desc; default desc). projectId keeps only the plans of that project (the legacy project \
+                 name argument is accepted and ignored). Use for \
                  /openthrottle/pending or list by status."
             ),
             list_plans,
@@ -83,7 +88,9 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             format!(
                 "Update a plan by id. Pass id and any of: title, description, status (one of: \
                  {statuses}; uppercase), author, assignee, category, summary, jobRunHooksJson, \
-                 runConfigJson (project and projectId are accepted and ignored). COMPLETED is \
+                 runConfigJson, projectId (UUID: moves the plan to that project; null removes it \
+                 from its project; the plan's repository must be one of the project's; the \
+                 legacy project name argument is accepted and ignored). COMPLETED is \
                  refused while any task is unresolved (BLOCKED, IN_PROGRESS, PENDING, or QUEUED) \
                  - set BLOCKED instead when a task is BLOCKED. jobRunHooksJson and runConfigJson \
                  replace the whole stored value, so read the current one back from get_plan first \
@@ -125,8 +132,8 @@ struct PlanInput {
     workspace_path: Option<String>,
     #[serde(default, rename = "project")]
     _project: Option<Ignored>,
-    #[serde(default, rename = "projectId")]
-    _project_id: Option<Ignored>,
+    #[serde(default)]
+    project_id: Option<String>,
     /// Kebab-case slugs, attached with the plan.
     #[serde(default)]
     tags: Vec<String>,
@@ -203,6 +210,8 @@ fn prepare(input: PlanInput) -> Result<Prepared, ToolError> {
         .map(|text| json_text("runConfigJson", &text))
         .transpose()?;
     let existing: Option<PlanId> = opt_id("id", input.id.as_deref())?;
+    let project_id: Option<ProjectId> =
+        opt_id("projectId", non_blank(input.project_id).as_deref())?;
     let (tags, tag_failures) = split_tags(input.tags);
     Ok(Prepared {
         new: NewPlan {
@@ -215,6 +224,7 @@ fn prepare(input: PlanInput) -> Result<Prepared, ToolError> {
             run_config,
             job_run_hooks: None,
             repository_id: None,
+            project_id,
             tags: tags.iter().map(NewPlanTag::new).collect(),
         },
         status,
@@ -260,10 +270,23 @@ async fn resolve_repository(
     prepared: &Prepared,
     workspace_path: Option<String>,
 ) -> Option<String> {
-    match configured_repository(prepared.new.run_config.as_ref()) {
-        Some(repository) => Some(repository),
-        None => workspace_repository(shared, client, workspace_path.as_deref()).await,
+    if let Some(repository) = configured_repository(prepared.new.run_config.as_ref()) {
+        return Some(repository);
     }
+    let hint = workspace_repository(shared, client, workspace_path.as_deref()).await?;
+    // The folder is only a hint: it must not make a plan in a project the folder's repository is
+    // not part of fail.
+    if let Some(project_id) = prepared.new.project_id {
+        let summary = client.project_get(project_id).await.ok().flatten()?;
+        if !summary
+            .repository_ids
+            .iter()
+            .any(|linked| linked.to_string() == hint)
+        {
+            return None;
+        }
+    }
+    Some(hint)
 }
 
 /// Create the plan (idempotent on `id`), then apply the fields a create cannot carry.
@@ -447,8 +470,8 @@ struct ListPlans {
     sort_order: Option<String>,
     #[serde(default, rename = "project")]
     _project: Option<Ignored>,
-    #[serde(default, rename = "projectId")]
-    _project_id: Option<Ignored>,
+    #[serde(default)]
+    project_id: Option<String>,
 }
 
 const LIST_DEFAULT: usize = 50;
@@ -475,10 +498,12 @@ async fn list_plans(shared: Arc<Shared>, args: ListPlans) -> ToolResult {
         .assignees
         .map(|list| list.into_iter().flatten().collect());
     let needle = non_blank(args.title_substring).map(|text| text.to_lowercase());
+    let project: Option<ProjectId> = opt_id("projectId", non_blank(args.project_id).as_deref())?;
 
     let mut plans = shared.client().await?.plan_list().await?;
     plans.retain(|plan| {
         filter.as_ref().is_none_or(|set| set.contains(&plan.status))
+            && project.is_none_or(|project| plan.project_id == Some(project))
             && assignees.as_ref().is_none_or(|set| {
                 plan.assignee
                     .as_ref()
@@ -555,8 +580,8 @@ struct UpdatePlan {
     run_config_json: Field<String>,
     #[serde(default, rename = "project")]
     _project: Option<Ignored>,
-    #[serde(default, rename = "projectId")]
-    _project_id: Option<Ignored>,
+    #[serde(default)]
+    project_id: Field<String>,
 }
 
 fn json_field(name: &str, field: Field<String>) -> Result<Patch<Value>, ToolError> {
@@ -580,6 +605,11 @@ async fn update_plan(shared: Arc<Shared>, args: UpdatePlan) -> ToolResult {
         run_config: json_field("runConfigJson", args.run_config_json)?,
         job_run_hooks: json_field("jobRunHooksJson", args.job_run_hooks_json)?,
         repository_id: Patch::Keep,
+        project_id: match args.project_id {
+            Field::Absent => Patch::Keep,
+            Field::Null => Patch::Clear,
+            Field::Value(text) => Patch::Set(id("projectId", &text)?),
+        },
     };
     let plan = shared.client().await?.plan_update(plan_id, patch).await?;
     Ok(Outcome::new(

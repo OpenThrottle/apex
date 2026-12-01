@@ -5,8 +5,8 @@ mod common;
 
 use common::{Daemon, Timing, is_code, plan_with_tasks};
 use ot_client::domain::{
-    NewPlan, NewPlanTag, NewTask, Patch, PlanDraft, PlanId, PlanPatch, TaskDraft, TaskId,
-    TaskPatch, WorkStatus,
+    NewPlan, NewPlanTag, NewRepository, NewTask, Patch, PlanDraft, PlanId, PlanPatch, TaskDraft,
+    TaskId, TaskPatch, WorkStatus,
 };
 use ot_client::{Cursor, OtApiClient, codes};
 use serde_json::json;
@@ -21,6 +21,14 @@ async fn the_v1_fields_travel_the_wire_and_patch_three_ways() -> anyhow::Result<
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start(dir.path(), FAST).await?;
     let client = otd.unix().await?;
+    let repo = client
+        .repository_register(NewRepository {
+            name: "repo-1".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?
+        .id
+        .to_string();
 
     let plan = client
         .plan_create(NewPlan {
@@ -30,12 +38,12 @@ async fn the_v1_fields_travel_the_wire_and_patch_three_ways() -> anyhow::Result<
             assignee: Some("visormatt".to_owned()),
             run_config: Some(json!({ "version": 1, "run": { "model": "opus" } })),
             job_run_hooks: Some(json!({ "hooks": [] })),
-            repository_id: Some("repo-1".to_owned()),
+            repository_id: Some(repo.clone()),
             ..NewPlan::default()
         })
         .await?;
     assert_eq!(client.plan_get(plan.id).await?, Some(plan.clone()));
-    assert_eq!(plan.repository_id.as_deref(), Some("repo-1"));
+    assert_eq!(plan.repository_id.as_deref(), Some(repo.as_str()));
 
     // Absent keeps, null clears, a value sets.
     let patched = client
@@ -51,7 +59,7 @@ async fn the_v1_fields_travel_the_wire_and_patch_three_ways() -> anyhow::Result<
     assert_eq!(patched.assignee, None);
     assert_eq!(patched.run_config, Some(json!({ "version": 2 })));
     assert_eq!(patched.job_run_hooks, Some(json!({ "hooks": [] })));
-    assert_eq!(patched.repository_id.as_deref(), Some("repo-1"));
+    assert_eq!(patched.repository_id.as_deref(), Some(repo.as_str()));
     let cleared = client
         .plan_update(
             plan.id,
@@ -487,7 +495,7 @@ async fn plan_page_walks_every_plan_over_the_socket_and_refuses_a_bad_cursor() -
     let mut walked = Vec::new();
     let mut after = None;
     loop {
-        let page = client.plan_page(after, Some(2), None).await?;
+        let page = client.plan_page(after, Some(2), None, None).await?;
         assert!(page.page.items.len() <= 2);
         assert_eq!(
             page.counts,
@@ -513,13 +521,13 @@ async fn plan_page_walks_every_plan_over_the_socket_and_refuses_a_bad_cursor() -
     );
 
     let blocked = client
-        .plan_page(None, None, Some(vec![WorkStatus::Blocked]))
+        .plan_page(None, None, Some(vec![WorkStatus::Blocked]), None)
         .await?;
     assert_eq!(blocked.page.items.len(), 1);
     assert_eq!(blocked.page.next, None);
 
     let bad: Cursor = serde_json::from_value(json!("not-a-cursor"))?;
-    let refused = client.plan_page(Some(bad), None, None).await;
+    let refused = client.plan_page(Some(bad), None, None, None).await;
     assert!(is_code(&refused, codes::INVALID), "{refused:?}");
     Ok(())
 }

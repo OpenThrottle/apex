@@ -8,8 +8,8 @@ use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use ot_client::ClientError;
 use ot_client::domain::{Requirement, WorkStatus};
+use ot_client::{ClientError, Conflict};
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool};
 use rmcp::schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::de::DeserializeOwned;
@@ -53,10 +53,41 @@ impl fmt::Display for ToolError {
 impl From<ClientError> for ToolError {
     fn from(err: ClientError) -> Self {
         match err {
-            ClientError::Call(call) => Self(call.message().to_owned()),
+            ClientError::Call(call) => Self(
+                Conflict::from_error(&call)
+                    .map_or_else(|| call.message().to_owned(), conflict_message),
+            ),
             other => Self(format!("the request to otd failed: {other}")),
         }
     }
+}
+
+/// What a typed conflict means for an agent: the daemon's sentence, plus the way out.
+fn conflict_message(conflict: Conflict) -> String {
+    let hint = match &conflict {
+        Conflict::RepositoryNotInProject { .. } => {
+            "add the repository to the project in the app, or change or clear the plan's repository"
+        }
+        Conflict::RepositoryInUse { .. } => {
+            "move those plans to another repository or project first"
+        }
+        Conflict::RepositoryHasHistory { .. } => "archive the repository instead",
+        Conflict::RunTargetAmbiguous { candidates, .. } => {
+            let names: Vec<String> = candidates
+                .iter()
+                .map(|repository| format!("{} ({})", repository.name, repository.id))
+                .collect();
+            return format!(
+                "{conflict} (set the plan's repository to one of: {})",
+                names.join(", ")
+            );
+        }
+        Conflict::RunTargetNone { .. } => "set a repository on the plan or its project",
+        Conflict::AvatarTooLarge { .. } | Conflict::AvatarType { .. } => {
+            return conflict.to_string();
+        }
+    };
+    format!("{conflict} ({hint})")
 }
 
 impl From<serde_json::Error> for ToolError {

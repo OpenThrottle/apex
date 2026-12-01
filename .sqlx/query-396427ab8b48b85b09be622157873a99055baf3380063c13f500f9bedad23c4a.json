@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, title, description, status, author, category, summary,\n                    created_at, updated_at, completed_at, assignee, run_config_json,\n                    job_run_hooks_json, repository_id\n             FROM plans WHERE id = ?1",
+  "query": "SELECT id, title, description, status, author, category, summary,\n                    created_at, updated_at, completed_at, assignee, run_config_json,\n                    job_run_hooks_json, repository_id, project_id\n             FROM plans WHERE id = ?1",
   "describe": {
     "columns": [
       {
@@ -156,6 +156,17 @@
             "name": "repository_id"
           }
         }
+      },
+      {
+        "name": "project_id",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "project_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -175,8 +186,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "a1265c737e3b5e849df7b84648893319b33339c095481278c6ee62d78f73ac8e"
+  "hash": "396427ab8b48b85b09be622157873a99055baf3380063c13f500f9bedad23c4a"
 }

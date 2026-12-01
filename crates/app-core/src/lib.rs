@@ -30,6 +30,8 @@
 //! | task detail | read from the plan's [`detail::PlanDetailScreen`] by [`task::view`] | [`TaskDetailView`] |
 //! | live run | [`run_screen::RunScreen`] | [`RunView`] |
 //! | search | [`search::SearchScreen`] | [`SearchView`] |
+//! | projects list / detail / editor | [`projects`], [`project_editor::ProjectEditorScreen`] | [`ProjectsView`], [`ProjectDetailView`], [`ProjectEditorView`] |
+//! | repositories list / detail | [`repositories`] | [`RepositoriesView`], [`RepositoryDetailView`] |
 //! | settings (phone access, devices, pairing a phone) | [`settings::SettingsScreen`] | [`SettingsView`] |
 //! | pairing this phone (iOS) | [`pairing::PairScreen`] | [`PairView`] |
 //! | chat sidebar | [`chat_list::ChatListScreen`] | [`ChatListView`] |
@@ -42,11 +44,20 @@
 //! sidebar, so either layout can draw both. The sidebar groups by age against a [`Clock`] and the
 //! UI's time zone (`Intent::SetUtcOffset`).
 //!
+//! Projects and repositories (ADR-25) live in one shared [`catalog::Catalog`], so a project's
+//! [`ProjectBadge`] (avatar or abbreviation on its color, text color already chosen) is the same on
+//! every screen. A badge's avatar is an [`AvatarRef`]: ask `Controller::avatar` for its bytes,
+//! which come from the avatar cache ([`avatars`]) keyed by (project id, version) and kept beside
+//! the offline cache; draw the abbreviation until they arrive.
+//!
 //! Everything about the daemon goes through [`client::AppClient`], which the real client and
 //! [`memory::MemoryDaemon`] (the demo source, and the fake for tests) implement.
 
 pub mod app;
+pub mod avatars;
+pub mod badge;
 pub mod cache;
+pub mod catalog;
 pub mod chat_list;
 pub mod chat_prefs;
 pub mod client;
@@ -61,6 +72,9 @@ pub mod memory;
 pub mod pairing;
 pub mod plans;
 mod probe;
+pub mod project_editor;
+pub mod projects;
+pub mod repositories;
 pub mod run_screen;
 pub mod search;
 pub mod settings;
@@ -74,15 +88,19 @@ pub use app::{
     App, AppConfig, AppView, ConnectionEvent, ConnectionStatus, ConnectionView, Event, Intent,
     ScreenView, Tab,
 };
+pub use avatars::{AvatarCache, AvatarImage};
+pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
 pub use chat_list::{ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, UndoView};
 pub use chat_prefs::ChatPrefs;
-pub use common::{Clock, OFFLINE_REASON, Tone};
+pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{AccessChoiceView, ChoiceView, ComposerView, TargetChoiceView};
 pub use conversation::{
     ChatPhase, ChatView, QueuedTurnView, ToolCallView, ToolCategory, TurnItemView, TurnView,
     UsageView,
 };
-pub use detail::{PlanDetailView, RunRowView, TaskDetailRowView};
+pub use detail::{
+    PlanDetailView, PlanProjectEditView, ProjectChoiceView, RunRowView, TaskDetailRowView,
+};
 pub use effect::Effect;
 pub use ot_client::domain;
 /// The Markdown tree the views carry (`description_doc`), and `is_safe_link` for opening links.
@@ -90,6 +108,13 @@ pub use ot_markdown as markdown;
 pub use pairing::{Credentials, PairScreen, PairView};
 pub use plans::{FilterChipView, PlanFilter, PlanRowView, PlansSnapshot, PlansView};
 pub use probe::mark_first_frame;
+pub use project_editor::{AvatarState, ProjectEditorView, SwatchView};
+pub use projects::{
+    ProjectDetailView, ProjectRepositoryRowView, ProjectRowView, ProjectsView, RepositoryChoiceView,
+};
+pub use repositories::{
+    CheckoutRowView, RepositoriesView, RepositoryDetailView, RepositoryRowView,
+};
 pub use run_screen::{LOG_WINDOW, RunView, TaskRowView, TaskSnapshot};
 pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
 pub use settings::{DeviceRowView, PairingView, PhoneAccessView, SettingsView};

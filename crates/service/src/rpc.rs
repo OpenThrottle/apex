@@ -7,20 +7,21 @@ use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
     CheckoutId, Device, DeviceId, DriverCapabilities, JobId, LastActivity, MessageKind,
-    MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewNote, NewPlan, NewRepository,
-    NewTask, Note, NoteId, NotePatch, OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch,
-    PlanRun, PlanTag, Repository, RepositoryId, ResolvedCheckout, RunId, RunSkill, RunStatus,
-    SearchResults, SearchSource, SessionId, Task, TaskDraft, TaskId, TaskPatch, TurnEdit,
-    TurnStatus, UnixMillis, WorkArtifact, WorkSession, WorkStatus, activity_window, derive_title,
+    MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject,
+    NewRepository, NewTask, Note, NoteId, NotePatch, OutputChunk, Plan, PlanDraft, PlanId,
+    PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, Repository, RepositoryId,
+    RepositoryPatch, ResolvedCheckout, RunId, RunSkill, RunStatus, SearchResults, SearchSource,
+    SessionId, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis, WorkArtifact,
+    WorkSession, WorkStatus, activity_window, derive_title,
 };
 use ot_api::{
-    ApiError, ChatSent, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Cursor, DaemonInfo,
-    ModelCacheInfo, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PhoneAccess,
-    PhoneAccessUpdate, PlanPage, RpcResult, TurnSettings, chat_page_limit, chat_turns_limit,
-    plan_page_limit,
+    ApiError, Base64Bytes, ChatSent, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Conflict,
+    Cursor, DaemonInfo, ModelCacheInfo, OtApiServer, Page, PairedDevice, PairedDevices,
+    PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
+    RpcResult, RunTarget, TurnSettings, chat_page_limit, chat_turns_limit, plan_page_limit,
 };
 use ot_loop::{LoopError, SearchError, StartOptions};
-use ot_store::{ChatStreamItem, StoreError};
+use ot_store::{ChatStreamItem, Refusal as StoreRefusal, StoreError};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::pairing::{Refusal, new_token};
@@ -57,12 +58,66 @@ fn store_error(err: StoreError) -> jsonrpsee::types::ErrorObjectOwned {
     match err {
         StoreError::NotFound(what) => ApiError::NotFound(what.to_owned()),
         StoreError::Invalid(why) => ApiError::Invalid(why),
+        StoreError::Refused(refusal) => refusal_error(refusal),
         other => {
             tracing::error!(err = %other, "store call failed");
             ApiError::Internal(other.to_string())
         }
     }
     .into()
+}
+
+fn refusal_error(refusal: StoreRefusal) -> ApiError {
+    let sized = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    match refusal {
+        StoreRefusal::RepositoryInUse {
+            project_id,
+            repository_id,
+            plans,
+        } => ApiError::Conflict(Conflict::RepositoryInUse {
+            project_id,
+            repository_id,
+            plans,
+        }),
+        StoreRefusal::RepositoryHasHistory {
+            repository_id,
+            checkouts,
+            artifacts,
+        } => ApiError::Conflict(Conflict::RepositoryHasHistory {
+            repository_id,
+            checkouts,
+            artifacts,
+        }),
+        StoreRefusal::RepositoryNotInProject {
+            project_id,
+            repository_id,
+        } => ApiError::Conflict(Conflict::RepositoryNotInProject {
+            project_id,
+            repository_id,
+        }),
+        StoreRefusal::AvatarType(mime) => ApiError::Conflict(Conflict::AvatarType { mime }),
+        StoreRefusal::AvatarTooLarge { len, max } => ApiError::Conflict(Conflict::AvatarTooLarge {
+            len: sized(len),
+            max: sized(max),
+        }),
+        StoreRefusal::AvatarEmpty => ApiError::Invalid("an avatar cannot be empty".to_owned()),
+        StoreRefusal::RunTargetAmbiguous {
+            plan_id,
+            project_id,
+            candidates,
+        } => ApiError::Conflict(Conflict::RunTargetAmbiguous {
+            plan_id,
+            project_id,
+            candidates,
+        }),
+        StoreRefusal::RunTargetNone {
+            plan_id,
+            project_id,
+        } => ApiError::Conflict(Conflict::RunTargetNone {
+            plan_id,
+            project_id,
+        }),
+    }
 }
 
 fn loop_error(err: LoopError) -> jsonrpsee::types::ErrorObjectOwned {
@@ -409,11 +464,17 @@ impl OtApiServer for Service {
         after: Option<Cursor>,
         limit: Option<u32>,
         statuses: Option<Vec<WorkStatus>>,
+        project_id: Option<ProjectId>,
     ) -> RpcResult<PlanPage> {
         let after = after.map(|cursor| cursor.decode::<PlanId>()).transpose()?;
         let rows = self
             .store
-            .page_plans(after, plan_page_limit(limit), statuses.as_deref())
+            .page_plans(
+                after,
+                plan_page_limit(limit),
+                statuses.as_deref(),
+                project_id,
+            )
             .await
             .map_err(store_error)?;
         Ok(PlanPage {
@@ -423,6 +484,13 @@ impl OtApiServer for Service {
             },
             counts: rows.counts,
         })
+    }
+
+    async fn plan_run_target(&self, plan_id: PlanId) -> RpcResult<RunTarget> {
+        self.store
+            .resolve_run_target(plan_id)
+            .await
+            .map_err(store_error)
     }
 
     async fn plan_update(&self, id: PlanId, patch: PlanPatch) -> RpcResult<Plan> {
@@ -748,8 +816,123 @@ impl OtApiServer for Service {
         self.store.get_repository(id).await.map_err(store_error)
     }
 
-    async fn repository_list(&self) -> RpcResult<Vec<Repository>> {
-        self.store.list_repositories().await.map_err(store_error)
+    async fn repository_list(&self, include_archived: Option<bool>) -> RpcResult<Vec<Repository>> {
+        self.store
+            .list_repositories(include_archived.unwrap_or(false))
+            .await
+            .map_err(store_error)
+    }
+
+    async fn repository_update(
+        &self,
+        id: RepositoryId,
+        patch: RepositoryPatch,
+    ) -> RpcResult<Repository> {
+        self.store
+            .update_repository(id, patch)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn repository_archive(&self, id: RepositoryId) -> RpcResult<Repository> {
+        self.store.archive_repository(id).await.map_err(store_error)
+    }
+
+    async fn repository_unarchive(&self, id: RepositoryId) -> RpcResult<Repository> {
+        self.store
+            .unarchive_repository(id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn repository_delete(&self, id: RepositoryId) -> RpcResult<()> {
+        self.store.delete_repository(id).await.map_err(store_error)
+    }
+
+    async fn project_create(&self, project: NewProject) -> RpcResult<ProjectSummary> {
+        self.store
+            .create_project(project)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn project_get(&self, id: ProjectId) -> RpcResult<Option<ProjectSummary>> {
+        self.store.get_project(id).await.map_err(store_error)
+    }
+
+    async fn project_list(&self) -> RpcResult<Vec<ProjectSummary>> {
+        self.store.list_projects().await.map_err(store_error)
+    }
+
+    async fn project_update(
+        &self,
+        id: ProjectId,
+        patch: ProjectPatch,
+    ) -> RpcResult<ProjectSummary> {
+        self.store
+            .update_project(id, patch)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn project_delete(&self, id: ProjectId) -> RpcResult<()> {
+        self.store.delete_project(id).await.map_err(store_error)
+    }
+
+    async fn project_link_repository(
+        &self,
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+    ) -> RpcResult<ProjectSummary> {
+        self.store
+            .link_repository(project_id, repository_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn project_unlink_repository(
+        &self,
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+    ) -> RpcResult<ProjectSummary> {
+        self.store
+            .unlink_repository(project_id, repository_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn project_set_avatar(
+        &self,
+        id: ProjectId,
+        mime: String,
+        data: Base64Bytes,
+    ) -> RpcResult<ProjectSummary> {
+        self.store
+            .set_avatar(id, &mime, &data.0)
+            .await
+            .map_err(store_error)?;
+        self.store
+            .get_project(id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound("project".to_owned()).into())
+    }
+
+    async fn project_clear_avatar(&self, id: ProjectId) -> RpcResult<()> {
+        self.store.clear_avatar(id).await.map_err(store_error)
+    }
+
+    async fn project_avatar(&self, id: ProjectId) -> RpcResult<Option<ProjectAvatar>> {
+        Ok(self
+            .store
+            .get_avatar(id)
+            .await
+            .map_err(store_error)?
+            .map(|avatar| ProjectAvatar {
+                mime: avatar.mime,
+                data: Base64Bytes(avatar.bytes),
+                version: avatar.version,
+            }))
     }
 
     async fn checkout_register(&self, checkout: NewCheckout) -> RpcResult<Checkout> {
@@ -1318,6 +1501,48 @@ impl OtApiServer for Service {
                     Err(RecvError::Lagged(missed)) => {
                         // Recover from the table rather than end the stream.
                         tracing::debug!(missed, "status subscriber lagged; re-reading events");
+                    }
+                    Err(RecvError::Closed) => return Ok(()),
+                },
+                () = sink.closed() => return Ok(()),
+            }
+        }
+    }
+
+    async fn entity_subscribe_changes(
+        &self,
+        pending: PendingSubscriptionSink,
+        since: Option<i64>,
+    ) -> SubscriptionResult {
+        // As `task_subscribe_status`: subscribe first, then replay from the durable table, and
+        // treat every wake as "read the rows above the cursor".
+        let mut wake = self.store.subscribe_changes();
+        let mut cursor = match since {
+            Some(since) => since,
+            None => self.store.latest_event_id().await.map_err(store_error)?,
+        };
+        let sink = pending.accept().await?;
+        loop {
+            loop {
+                let page = self
+                    .store
+                    .changes_after(cursor, REPLAY_PAGE)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                let full = page.len() as i64 >= REPLAY_PAGE;
+                for event in page {
+                    cursor = event.event_id;
+                    sink.send(serde_json::value::to_raw_value(&event)?).await?;
+                }
+                if !full {
+                    break;
+                }
+            }
+            tokio::select! {
+                wakeup = wake.recv() => match wakeup {
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(missed)) => {
+                        tracing::debug!(missed, "change subscriber lagged; re-reading events");
                     }
                     Err(RecvError::Closed) => return Ok(()),
                 },

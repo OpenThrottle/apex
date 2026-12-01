@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.avatar_version AS \"avatar_version!\", a.mime AS \"mime?\", a.bytes AS \"bytes?\"\n               FROM projects p LEFT JOIN project_avatars a ON a.project_id = p.id\n               WHERE p.id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "avatar_version!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "projects",
+            "name": "avatar_version"
+          }
+        }
+      },
+      {
+        "name": "mime?",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_avatars",
+            "name": "mime"
+          }
+        }
+      },
+      {
+        "name": "bytes?",
+        "ordinal": 2,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "project_avatars",
+            "name": "bytes"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "3c9ed4a1f7397c44dbd9452f11ec3eaeb55c20b30b2ca525133d736c79e8a48b"
+}

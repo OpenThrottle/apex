@@ -100,6 +100,11 @@ extension ScreenView {
         case let .planDetail(view): view.stale
         case let .taskDetail(view): view.stale
         case let .run(view): view.stale
+        case let .projects(view): view.stale
+        case let .projectDetail(view): view.stale
+        case let .projectEditor(view): view.stale
+        case let .repositories(view): view.stale
+        case let .repositoryDetail(view): view.stale
         case let .search(view): view.stale
         case .settings: false
         case let .chatList(view, _): view.stale

@@ -71,7 +71,7 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum ImportFrom {
-    /// Import v1's Postgres (plans, tasks, runs, sessions, output, ledger, notes, embeddings).
+    /// Import v1's Postgres (projects, repositories, plans, tasks, runs, sessions, output, ledger, notes, embeddings).
     #[command(after_long_help = V1_RULES)]
     V1(V1Args),
 }
@@ -84,7 +84,14 @@ WRITE RULES (ADR-18)
   * v1 always wins for imported rows: a row that came from v1 is overwritten with v1's values, so
     an edit made to it in apex is lost on the next run.
   * Rows created in apex are never touched: they have other ids, and the importer deletes nothing,
-    except that a plan it imports gets exactly v1's tags (its old plan_tags rows are replaced).
+    except that a plan it imports gets exactly v1's tags (its old plan_tags rows are replaced) and
+    a project it imports gets exactly v1's repository links. Links of a project created in apex are
+    left alone.
+  * v1 has no project colour or abbreviation: a new project gets a colour seeded by its id (the
+    same one each run) and an abbreviation derived from its name; a re-run keeps whatever apex
+    holds. v1's plan order within a project is not carried.
+  * A plan whose repository is not one of its project's keeps both, and the importer links that
+    repository to the project (apex refuses to save the plan otherwise) and prints a warning.
     A repository, checkout or ledger artifact apex already holds under another id is kept as is.
   * v1 is only read: every Postgres session is read-only (default_transaction_read_only=on).
   * Rows deleted in v1 are skipped; a copy an earlier run made is left in place.

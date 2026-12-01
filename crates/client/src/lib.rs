@@ -30,12 +30,14 @@ pub use jsonrpsee::async_client::Client;
 pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
 pub use ot_api::{
-    CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, ChatSent,
-    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Cursor, DEFAULT_PHONE_BIND, DaemonInfo,
-    ModelCacheInfo, OtApiClient, PAIR_PATH, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PairedDevice,
-    PairedDevices, PairingInvite, PairingPayload, PayloadError, PhoneAccess, PhoneAccessUpdate,
-    PlanPage, TaskStatusChanged, TurnSettings, chat_page_limit, chat_turns_limit, check_advertise,
-    codes, domain, fingerprint_of, normalize_fingerprint, parse_bind, plan_page_limit,
+    Base64Bytes, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, Change,
+    ChatSent, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Conflict, Cursor, DEFAULT_PHONE_BIND,
+    DaemonInfo, EntityChanged, ModelCacheInfo, OtApiClient, PAIR_PATH, PLAN_PAGE_DEFAULT,
+    PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices, PairingInvite, PairingPayload, PayloadError,
+    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, RunTarget,
+    RunTargetSource, TaskStatusChanged, TurnSettings, chat_page_limit, chat_turns_limit,
+    check_advertise, codes, domain, fingerprint_of, normalize_fingerprint, parse_bind,
+    plan_page_limit,
 };
 
 /// How long reaching a daemon over TCP (connect, TLS, WebSocket upgrade) may take before giving

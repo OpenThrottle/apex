@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE projects SET avatar_version = avatar_version + 1, updated_at = ?2\n                 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "3517f2cfd4639e7c195750448ecad48f7685f3299076d3b3fc314958c90ab4fc"
+}

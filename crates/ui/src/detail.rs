@@ -1,8 +1,9 @@
 //! The plan detail: fields, ordered tasks, runs, start and cancel.
 
 use dioxus::prelude::*;
-use ot_app_core::{Intent, PlanDetailView};
+use ot_app_core::{Intent, PlanDetailView, PlanProjectEditView};
 
+use crate::badge::{Badge, BadgeSize};
 use crate::common::{ActionButton, Dot, Empty, Field, Pill, Progress, date_time, send};
 use crate::markdown::Markdown;
 use crate::shell::ScreenBanner;
@@ -32,6 +33,17 @@ pub fn DetailScreen(view: PlanDetailView) -> Element {
                     if let Some(assignee) = &view.assignee {
                         Field { label: "Assignee", value: assignee.clone() }
                     }
+                    div { class: "field",
+                        div { class: "field-label", "Project" }
+                        div { class: "field-value project-value",
+                            if let Some(project) = &view.project {
+                                Badge { badge: project.badge.clone(), size: BadgeSize::Small }
+                                "{project.name}"
+                            } else {
+                                span { class: "muted", "No project" }
+                            }
+                        }
+                    }
                     if let Some(repo) = &view.repository {
                         Field { label: "Repository", value: repo.clone() }
                     }
@@ -52,6 +64,12 @@ pub fn DetailScreen(view: PlanDetailView) -> Element {
                         reason: view.cancel_disabled_reason.clone(),
                         onclick: move |()| send(Intent::CancelRun),
                     }
+                    ActionButton {
+                        label: "Change project",
+                        enabled: view.can_change_project && view.project_edit.is_none(),
+                        reason: view.change_project_disabled_reason.clone(),
+                        onclick: move |()| send(Intent::ChangePlanProject),
+                    }
                     if view.active_run_id.is_some() {
                         {
                             let plan_id = plan_id.clone();
@@ -61,6 +79,9 @@ pub fn DetailScreen(view: PlanDetailView) -> Element {
                         }
                     }
                 }
+            }
+            if let Some(edit) = &view.project_edit {
+                ProjectPicker { edit: edit.clone() }
             }
             h3 { class: "section", "Tasks" }
             if view.tasks.is_empty() {
@@ -127,6 +148,112 @@ pub fn DetailScreen(view: PlanDetailView) -> Element {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The project and repository pickers, open on the plan detail: choices as rows with a check on
+/// the selected one, then save and cancel.
+#[component]
+fn ProjectPicker(edit: PlanProjectEditView) -> Element {
+    rsx! {
+        h3 { class: "section", "Project" }
+        section { class: "card pad",
+            ul { class: "card list choices", role: "radiogroup", aria_label: "Project",
+                li {
+                    button {
+                        class: "row compact",
+                        role: "radio",
+                        aria_checked: "{edit.no_project_selected}",
+                        disabled: edit.saving,
+                        onclick: move |_| send(Intent::PickPlanProject { project_id: None }),
+                        div { class: "row-main", div { class: "row-title", "No project" } }
+                        Check { shown: edit.no_project_selected }
+                    }
+                }
+                for choice in edit.projects.iter() {
+                    {
+                        let id = choice.project.id.clone();
+                        rsx! {
+                            li { key: "{choice.project.id}",
+                                button {
+                                    class: "row compact",
+                                    role: "radio",
+                                    aria_checked: "{choice.selected}",
+                                    disabled: edit.saving,
+                                    onclick: move |_| send(Intent::PickPlanProject { project_id: Some(id.clone()) }),
+                                    Badge { badge: choice.project.badge.clone(), size: BadgeSize::Small }
+                                    div { class: "row-main", div { class: "row-title", "{choice.project.name}" } }
+                                    Check { shown: choice.selected }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "field-label", "Repository" }
+            ul { class: "card list choices", role: "radiogroup", aria_label: "Repository",
+                li {
+                    button {
+                        class: "row compact",
+                        role: "radio",
+                        aria_checked: "{edit.selected_repository_id.is_none()}",
+                        disabled: edit.saving,
+                        onclick: move |_| send(Intent::PickPlanRepository { repository_id: None }),
+                        div { class: "row-main", div { class: "row-title", "No repository" } }
+                        Check { shown: edit.selected_repository_id.is_none() }
+                    }
+                }
+                for repo in edit.repositories.iter() {
+                    {
+                        let id = repo.id.clone();
+                        let selected = edit.selected_repository_id.as_deref() == Some(repo.id.as_str());
+                        rsx! {
+                            li { key: "{repo.id}",
+                                button {
+                                    class: "row compact",
+                                    role: "radio",
+                                    aria_checked: "{selected}",
+                                    disabled: edit.saving,
+                                    onclick: move |_| send(Intent::PickPlanRepository { repository_id: Some(id.clone()) }),
+                                    div { class: "row-main",
+                                        div { class: "row-title", "{repo.name}" }
+                                        if let Some(url) = &repo.remote_url {
+                                            div { class: "row-sub", "{url}" }
+                                        }
+                                    }
+                                    Check { shown: selected }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(hint) = &edit.repository_hint {
+                div { class: "caption", "{hint}" }
+            }
+            div { class: "actions",
+                ActionButton {
+                    label: if edit.saving { "Saving…" } else { "Save" },
+                    primary: true,
+                    enabled: edit.can_save,
+                    reason: edit.save_disabled_reason.clone(),
+                    onclick: move |()| send(Intent::SavePlanProject),
+                }
+                button { class: "btn", disabled: edit.saving, onclick: move |_| send(Intent::CancelPlanProject), "Cancel" }
+            }
+        }
+    }
+}
+
+/// The mark on the selected choice; blank space keeps the rows aligned.
+#[component]
+fn Check(shown: bool) -> Element {
+    rsx! {
+        span { class: "check", aria_hidden: "true",
+            if shown {
+                "✓"
             }
         }
     }

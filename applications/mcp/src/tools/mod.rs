@@ -5,6 +5,8 @@ mod messages;
 mod notes;
 mod output;
 mod plans;
+mod projects;
+mod repositories;
 mod runs;
 mod search;
 mod sessions;
@@ -18,6 +20,8 @@ pub(crate) fn all() -> Vec<ToolDef> {
     [
         activity::tools(),
         plans::tools(),
+        projects::tools(),
+        repositories::tools(),
         tasks::tools(),
         runs::tools(),
         sessions::tools(),

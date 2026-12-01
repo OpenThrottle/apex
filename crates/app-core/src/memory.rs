@@ -7,22 +7,26 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ot_client::domain::{
-    Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, Device, DeviceId,
-    DriverCapabilities, Note, NoteId, OutputChunk, Plan, PlanId, PlanListItem, PlanRun, RunId,
-    RunStatus, SearchHit, SearchMode, SearchResults, SearchSource, Task, TaskId, TurnEdit,
-    UnixMillis, WorkStatus,
+    AvatarMime, Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
+    CheckoutKind, Device, DeviceId, DriverCapabilities, MAX_AVATAR_BYTES, NewProject, Note, NoteId,
+    OutputChunk, Patch, Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project, ProjectId,
+    ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus, SearchHit,
+    SearchMode, SearchResults, SearchSource, Task, TaskId, TurnEdit, UnixMillis, WorkStatus,
+    project_color_for,
 };
 use ot_client::{
-    ChatSent, ChatTurnsPage, Cursor, Page, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    TaskStatusChanged, TurnSettings, plan_page_limit,
+    Base64Bytes, Change, ChatSent, ChatTurnsPage, Conflict, Cursor, EntityChanged, Page,
+    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, TaskStatusChanged,
+    TurnSettings, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::client::{
-    AppClient, ChatListStream, ChatStream, ClientFailure, Connector, FailureKind, Fallible,
-    StatusStream,
+    AppClient, ChatListStream, ChatStream, ClientFailure, Connector, EntityStream, FailureKind,
+    Fallible, StatusStream,
 };
+use crate::common::conflict_message;
 
 mod chat;
 
@@ -66,6 +70,21 @@ struct State {
     next_output: i64,
     watchers: Vec<mpsc::UnboundedSender<TaskStatusChanged>>,
     subscriptions: Vec<Option<i64>>,
+    /// Project and repository changes: the same event log (and ids) as the task statuses.
+    entity_events: Vec<EntityChanged>,
+    entity_watchers: Vec<mpsc::UnboundedSender<EntityChanged>>,
+    entity_subscriptions: Vec<Option<i64>>,
+    projects: Vec<Project>,
+    /// Linked repositories per project, in link order.
+    links: Vec<(ProjectId, RepositoryId)>,
+    repositories: Vec<Repository>,
+    checkouts: Vec<Checkout>,
+    /// Work-ledger rows per repository: history that forbids deleting it.
+    ledger_rows: Vec<(RepositoryId, u32)>,
+    avatars: Vec<(ProjectId, ProjectAvatar)>,
+    /// Versions never repeat, even across a clear.
+    next_avatar_version: u32,
+    avatar_fetches: usize,
     lexical_reason: Option<String>,
     /// Plans whose task list fails, with the message, as a row the daemon cannot decode would.
     refused_task_lists: Vec<(PlanId, String)>,
@@ -262,6 +281,17 @@ impl MemoryDaemon {
                     next_output: 1,
                     watchers: Vec::new(),
                     subscriptions: Vec::new(),
+                    entity_events: Vec::new(),
+                    entity_watchers: Vec::new(),
+                    entity_subscriptions: Vec::new(),
+                    projects: Vec::new(),
+                    links: Vec::new(),
+                    repositories: Vec::new(),
+                    checkouts: Vec::new(),
+                    ledger_rows: Vec::new(),
+                    avatars: Vec::new(),
+                    next_avatar_version: 1,
+                    avatar_fetches: 0,
                     lexical_reason: None,
                     refused_task_lists: Vec::new(),
                     devices: Vec::new(),
@@ -353,6 +383,7 @@ impl MemoryDaemon {
                 run_config: None,
                 job_run_hooks: None,
                 repository_id: None,
+                project_id: None,
             });
             for (order, (task_title, task_status)) in tasks.iter().enumerate() {
                 n += 1;
@@ -472,6 +503,7 @@ impl MemoryDaemon {
                 updated_at: UnixMillis(now - (index as i64 + 1) * hour),
             });
         }
+        seed_projects(&mut state, now);
     }
 
     // ----- switches for demos and tests -----
@@ -481,7 +513,11 @@ impl MemoryDaemon {
     pub fn set_reachable(&self, reachable: bool) {
         self.inner.reachable.store(reachable, Ordering::SeqCst);
         if !reachable {
-            self.state().watchers.clear();
+            {
+                let mut state = self.state();
+                state.watchers.clear();
+                state.entity_watchers.clear();
+            }
             self.drop_chat_watchers();
         }
     }
@@ -548,12 +584,135 @@ impl MemoryDaemon {
         let mut state = self.state();
         state.compacted_through = state.next_event - 1;
         state.events.clear();
+        state.entity_events.clear();
     }
 
     /// The `since` of every subscription made so far.
     #[must_use]
     pub fn subscriptions(&self) -> Vec<Option<i64>> {
         self.state().subscriptions.clone()
+    }
+
+    /// The `since` of every `entity.subscribeChanges` made so far.
+    #[must_use]
+    pub fn entity_subscriptions(&self) -> Vec<Option<i64>> {
+        self.state().entity_subscriptions.clone()
+    }
+
+    /// How many avatar images have been fetched (`project.avatar` calls that found one).
+    #[must_use]
+    pub fn avatar_fetches(&self) -> usize {
+        self.state().avatar_fetches
+    }
+
+    /// Record `change` in the event log and tell every watcher, as the daemon does in the
+    /// transaction of the write.
+    fn publish(state: &mut State, change: Change) {
+        let event = EntityChanged {
+            event_id: state.next_event,
+            change,
+            at: UnixMillis::now(),
+        };
+        state.next_event += 1;
+        state.entity_events.push(event);
+        state.entity_watchers.retain(|w| w.send(event).is_ok());
+    }
+
+    /// Register a repository, as `ot` or an agent would.
+    pub fn add_repository(&self, name: &str, remote_url: Option<&str>) -> RepositoryId {
+        let mut state = self.state();
+        let repository = Repository {
+            id: RepositoryId::new_v7(),
+            name: name.to_owned(),
+            remote_url: remote_url.map(str::to_owned),
+            default_branch: Some("main".to_owned()),
+            created_at: UnixMillis::now(),
+            updated_at: UnixMillis::now(),
+            archived_at: None,
+        };
+        let id = repository.id;
+        state.repositories.push(repository);
+        Self::publish(&mut state, Change::RepositoryChanged(id));
+        id
+    }
+
+    /// Register a checkout of `repository`.
+    pub fn add_checkout(&self, repository_id: RepositoryId, path: &str, busy: bool) {
+        let mut state = self.state();
+        state.checkouts.push(Checkout {
+            id: CheckoutId::new_v7(),
+            repository_id,
+            kind: CheckoutKind::Primary,
+            path: path.to_owned(),
+            branch: Some("main".to_owned()),
+            display_name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            foreign_skill_injection_enabled: false,
+            busy,
+            created_at: UnixMillis::now(),
+            updated_at: UnixMillis::now(),
+        });
+        Self::publish(&mut state, Change::RepositoryChanged(repository_id));
+    }
+
+    /// Give `repository` `rows` rows of work-ledger history: it can only be archived.
+    pub fn add_ledger_rows(&self, repository_id: RepositoryId, rows: u32) {
+        self.state().ledger_rows.push((repository_id, rows));
+    }
+
+    /// Create a project linked to `repositories`, as `project.create` and `linkRepository` would.
+    pub fn add_project(&self, name: &str, repositories: &[RepositoryId]) -> ProjectId {
+        let mut state = self.state();
+        let project = new_project(
+            NewProject {
+                name: name.to_owned(),
+                ..NewProject::default()
+            },
+            ProjectId::new_v7(),
+        );
+        let id = project.id;
+        state.projects.push(project);
+        state
+            .links
+            .extend(repositories.iter().map(|repository| (id, *repository)));
+        Self::publish(&mut state, Change::ProjectChanged(id));
+        id
+    }
+
+    /// Point a plan at a project and repository directly, as an import would.
+    pub fn set_plan_project(
+        &self,
+        plan_id: PlanId,
+        project_id: Option<ProjectId>,
+        repository_id: Option<RepositoryId>,
+    ) {
+        let mut state = self.state();
+        if let Some(plan) = state.plans.iter_mut().find(|p| p.id == plan_id) {
+            plan.project_id = project_id;
+            plan.repository_id = repository_id.map(|r| r.to_string());
+        }
+    }
+
+    /// The plan as the daemon has it.
+    #[must_use]
+    pub fn plan_now(&self, plan_id: PlanId) -> Option<Plan> {
+        self.state().plans.iter().find(|p| p.id == plan_id).cloned()
+    }
+
+    /// The project as the daemon has it.
+    #[must_use]
+    pub fn project_now(&self, project_id: ProjectId) -> Option<ProjectSummary> {
+        let state = self.state();
+        summarize(&state, state.projects.iter().find(|p| p.id == project_id)?)
+    }
+
+    /// The repository as the daemon has it.
+    #[must_use]
+    pub fn repository_now(&self, repository_id: RepositoryId) -> Option<Repository> {
+        self.state()
+            .repositories
+            .iter()
+            .find(|r| r.id == repository_id)
+            .cloned()
     }
 
     /// How many `plan.page` calls this daemon has answered.
@@ -745,6 +904,7 @@ impl AppClient for MemoryDaemon {
         after: Option<Cursor>,
         limit: Option<u32>,
         statuses: Option<Vec<WorkStatus>>,
+        project_id: Option<ProjectId>,
     ) -> Fallible<PlanPage> {
         self.reach()?;
         self.inner.plan_pages.fetch_add(1, Ordering::SeqCst);
@@ -758,6 +918,7 @@ impl AppClient for MemoryDaemon {
             .plans
             .iter()
             .filter(|p| statuses.as_ref().is_none_or(|s| s.contains(&p.status)))
+            .filter(|p| project_id.is_none_or(|id| p.project_id == Some(id)))
             .filter(|p| after.is_none_or(|key| (p.created_at, p.id) < key))
             .collect();
         plans.sort_by_key(|p| std::cmp::Reverse((p.created_at, p.id)));
@@ -1025,6 +1186,380 @@ impl AppClient for MemoryDaemon {
         Ok(())
     }
 
+    async fn plan_update(&self, id: PlanId, patch: PlanPatch) -> Fallible<Plan> {
+        self.reach()?;
+        let mut state = self.state();
+        let Some(index) = state.plans.iter().position(|p| p.id == id) else {
+            return Err(not_found("plan"));
+        };
+        let old_project = state.plans[index].project_id;
+        let project = match patch.project_id {
+            Patch::Keep => old_project,
+            Patch::Clear => None,
+            Patch::Set(project) => Some(project),
+        };
+        let repository = match &patch.repository_id {
+            Patch::Keep => state.plans[index].repository_id.clone(),
+            Patch::Clear => None,
+            Patch::Set(repository) => Some(repository.clone()),
+        };
+        if let (Some(project_id), Some(text)) = (project, &repository) {
+            let linked = text
+                .parse::<RepositoryId>()
+                .is_ok_and(|repository_id| state.links.contains(&(project_id, repository_id)));
+            if !linked {
+                return Err(conflict(&Conflict::RepositoryNotInProject {
+                    project_id,
+                    repository_id: text.parse().unwrap_or_else(|_| RepositoryId::new_v7()),
+                }));
+            }
+        }
+        let plan = &mut state.plans[index];
+        plan.project_id = project;
+        plan.repository_id = repository;
+        plan.updated_at = UnixMillis::now();
+        let plan = plan.clone();
+        for changed in [old_project, project].into_iter().flatten() {
+            Self::publish(&mut state, Change::ProjectChanged(changed));
+        }
+        Ok(plan)
+    }
+
+    async fn project_list(&self) -> Fallible<Vec<ProjectSummary>> {
+        self.reach()?;
+        let state = self.state();
+        Ok(state
+            .projects
+            .iter()
+            .filter_map(|p| summarize(&state, p))
+            .collect())
+    }
+
+    async fn project_create(&self, project: NewProject) -> Fallible<ProjectSummary> {
+        self.reach()?;
+        let mut state = self.state();
+        let created = new_project(
+            project.clone(),
+            project.id.unwrap_or_else(ProjectId::new_v7),
+        );
+        let id = created.id;
+        state.projects.push(created);
+        Self::publish(&mut state, Change::ProjectChanged(id));
+        let state = &*state;
+        state
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| summarize(state, p))
+            .ok_or_else(|| not_found("project"))
+    }
+
+    async fn project_update(&self, id: ProjectId, patch: ProjectPatch) -> Fallible<ProjectSummary> {
+        self.reach()?;
+        let mut state = self.state();
+        let project = state
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| not_found("project"))?;
+        if let Some(name) = patch.name {
+            project.name = name;
+        }
+        match patch.description {
+            Patch::Keep => {}
+            Patch::Clear => project.description = None,
+            Patch::Set(text) => project.description = Some(text),
+        }
+        match patch.abbreviation {
+            Patch::Keep => {}
+            Patch::Clear => project.abbreviation = None,
+            Patch::Set(abbreviation) => project.abbreviation = Some(abbreviation),
+        }
+        if let Some(color) = patch.color {
+            project.color = color;
+        }
+        project.updated_at = UnixMillis::now();
+        Self::publish(&mut state, Change::ProjectChanged(id));
+        let state = &*state;
+        state
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| summarize(state, p))
+            .ok_or_else(|| not_found("project"))
+    }
+
+    async fn project_delete(&self, id: ProjectId) -> Fallible<()> {
+        self.reach()?;
+        let mut state = self.state();
+        if !state.projects.iter().any(|p| p.id == id) {
+            return Err(not_found("project"));
+        }
+        state.projects.retain(|p| p.id != id);
+        state.links.retain(|(project, _)| *project != id);
+        state.avatars.retain(|(project, _)| *project != id);
+        for plan in &mut state.plans {
+            if plan.project_id == Some(id) {
+                plan.project_id = None;
+            }
+        }
+        Self::publish(&mut state, Change::ProjectDeleted(id));
+        Ok(())
+    }
+
+    async fn project_link_repository(
+        &self,
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+    ) -> Fallible<ProjectSummary> {
+        self.reach()?;
+        let mut state = self.state();
+        if !state.projects.iter().any(|p| p.id == project_id) {
+            return Err(not_found("project"));
+        }
+        if !state.repositories.iter().any(|r| r.id == repository_id) {
+            return Err(not_found("repository"));
+        }
+        if !state.links.contains(&(project_id, repository_id)) {
+            state.links.push((project_id, repository_id));
+        }
+        Self::publish(&mut state, Change::ProjectChanged(project_id));
+        Self::publish(&mut state, Change::RepositoryChanged(repository_id));
+        let state = &*state;
+        state
+            .projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .and_then(|p| summarize(state, p))
+            .ok_or_else(|| not_found("project"))
+    }
+
+    async fn project_unlink_repository(
+        &self,
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+    ) -> Fallible<ProjectSummary> {
+        self.reach()?;
+        let mut state = self.state();
+        let text = repository_id.to_string();
+        let plans = state
+            .plans
+            .iter()
+            .filter(|p| {
+                p.project_id == Some(project_id) && p.repository_id.as_deref() == Some(&text)
+            })
+            .count() as u32;
+        if plans > 0 {
+            return Err(conflict(&Conflict::RepositoryInUse {
+                project_id,
+                repository_id,
+                plans,
+            }));
+        }
+        state
+            .links
+            .retain(|link| *link != (project_id, repository_id));
+        Self::publish(&mut state, Change::ProjectChanged(project_id));
+        Self::publish(&mut state, Change::RepositoryChanged(repository_id));
+        let state = &*state;
+        state
+            .projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .and_then(|p| summarize(state, p))
+            .ok_or_else(|| not_found("project"))
+    }
+
+    async fn project_set_avatar(
+        &self,
+        id: ProjectId,
+        mime: AvatarMime,
+        data: Vec<u8>,
+    ) -> Fallible<ProjectSummary> {
+        self.reach()?;
+        if data.len() > MAX_AVATAR_BYTES {
+            return Err(conflict(&Conflict::AvatarTooLarge {
+                len: data.len() as u64,
+                max: MAX_AVATAR_BYTES as u64,
+            }));
+        }
+        let mut state = self.state();
+        let version = state.next_avatar_version;
+        let project = state
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| not_found("project"))?;
+        project.avatar_version = Some(version);
+        state.next_avatar_version += 1;
+        state.avatars.retain(|(project, _)| *project != id);
+        state.avatars.push((
+            id,
+            ProjectAvatar {
+                mime,
+                data: Base64Bytes(data),
+                version,
+            },
+        ));
+        Self::publish(&mut state, Change::ProjectAvatarChanged(id));
+        let state = &*state;
+        state
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| summarize(state, p))
+            .ok_or_else(|| not_found("project"))
+    }
+
+    async fn project_clear_avatar(&self, id: ProjectId) -> Fallible<()> {
+        self.reach()?;
+        let mut state = self.state();
+        let project = state
+            .projects
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| not_found("project"))?;
+        project.avatar_version = None;
+        state.avatars.retain(|(project, _)| *project != id);
+        Self::publish(&mut state, Change::ProjectAvatarChanged(id));
+        Ok(())
+    }
+
+    async fn project_avatar(&self, id: ProjectId) -> Fallible<Option<ProjectAvatar>> {
+        self.reach()?;
+        let mut state = self.state();
+        let found = state
+            .avatars
+            .iter()
+            .find(|(project, _)| *project == id)
+            .map(|(_, avatar)| avatar.clone());
+        if found.is_some() {
+            state.avatar_fetches += 1;
+        }
+        Ok(found)
+    }
+
+    async fn repository_list(&self, include_archived: bool) -> Fallible<Vec<Repository>> {
+        self.reach()?;
+        let mut repositories: Vec<Repository> = self
+            .state()
+            .repositories
+            .iter()
+            .filter(|r| include_archived || r.archived_at.is_none())
+            .cloned()
+            .collect();
+        repositories.sort_by_key(|r| r.name.to_lowercase());
+        Ok(repositories)
+    }
+
+    async fn repository_update(
+        &self,
+        id: RepositoryId,
+        patch: RepositoryPatch,
+    ) -> Fallible<Repository> {
+        self.reach()?;
+        let mut state = self.state();
+        let repository = state
+            .repositories
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| not_found("repository"))?;
+        if let Some(name) = patch.name {
+            repository.name = name;
+        }
+        match patch.default_branch {
+            Patch::Keep => {}
+            Patch::Clear => repository.default_branch = None,
+            Patch::Set(branch) => repository.default_branch = Some(branch),
+        }
+        repository.updated_at = UnixMillis::now();
+        let repository = repository.clone();
+        Self::publish(&mut state, Change::RepositoryChanged(id));
+        Ok(repository)
+    }
+
+    async fn repository_archive(&self, id: RepositoryId) -> Fallible<Repository> {
+        self.set_archived(id, true)
+    }
+
+    async fn repository_unarchive(&self, id: RepositoryId) -> Fallible<Repository> {
+        self.set_archived(id, false)
+    }
+
+    async fn repository_delete(&self, id: RepositoryId) -> Fallible<()> {
+        self.reach()?;
+        let mut state = self.state();
+        if !state.repositories.iter().any(|r| r.id == id) {
+            return Err(not_found("repository"));
+        }
+        let checkouts = state
+            .checkouts
+            .iter()
+            .filter(|c| c.repository_id == id)
+            .count() as u32;
+        let artifacts = state
+            .ledger_rows
+            .iter()
+            .filter(|(repository, _)| *repository == id)
+            .map(|(_, rows)| rows)
+            .sum();
+        if checkouts > 0 || artifacts > 0 {
+            return Err(conflict(&Conflict::RepositoryHasHistory {
+                repository_id: id,
+                checkouts,
+                artifacts,
+            }));
+        }
+        state.repositories.retain(|r| r.id != id);
+        state.links.retain(|(_, repository)| *repository != id);
+        let text = id.to_string();
+        for plan in &mut state.plans {
+            if plan.repository_id.as_deref() == Some(&text) {
+                plan.repository_id = None;
+            }
+        }
+        Self::publish(&mut state, Change::RepositoryDeleted(id));
+        Ok(())
+    }
+
+    async fn checkout_list(&self, repository_id: Option<RepositoryId>) -> Fallible<Vec<Checkout>> {
+        self.reach()?;
+        let Some(repository_id) = repository_id else {
+            // Every checkout, for the chat composer: the fake keeps the chat's targets apart
+            // from the repositories screen's checkouts, and `chat.send` checks against these.
+            return Ok(self.checkouts_now());
+        };
+        let mut checkouts: Vec<Checkout> = self
+            .state()
+            .checkouts
+            .iter()
+            .filter(|c| c.repository_id == repository_id)
+            .cloned()
+            .collect();
+        checkouts.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(checkouts)
+    }
+
+    async fn subscribe_entities(&self, since: Option<i64>) -> Fallible<EntityStream> {
+        self.reach()?;
+        let mut state = self.state();
+        state.entity_subscriptions.push(since);
+        if since.is_some_and(|s| s < state.compacted_through) {
+            return Err(ClientFailure::new(
+                FailureKind::CursorTooOld,
+                "that event cursor is older than the daemon keeps",
+            ));
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        if let Some(since) = since {
+            for event in state.entity_events.iter().filter(|e| e.event_id > since) {
+                let _ = tx.send(*event);
+            }
+        }
+        state.entity_watchers.push(tx);
+        Ok(rx)
+    }
+
     async fn subscribe_status(&self, since: Option<i64>) -> Fallible<StatusStream> {
         self.reach()?;
         let mut state = self.state();
@@ -1048,11 +1583,6 @@ impl AppClient for MemoryDaemon {
     async fn chat_capabilities(&self) -> Fallible<Vec<DriverCapabilities>> {
         self.reach()?;
         Ok(self.chat_capabilities_now())
-    }
-
-    async fn checkout_list(&self) -> Fallible<Vec<Checkout>> {
-        self.reach()?;
-        Ok(self.checkouts_now())
     }
 
     async fn chat_list(
@@ -1138,6 +1668,147 @@ impl AppClient for MemoryDaemon {
     async fn subscribe_chat_list(&self) -> Fallible<ChatListStream> {
         self.reach()?;
         Ok(self.subscribe_chat_list_now())
+    }
+}
+
+/// Two projects over three repositories, one of them archived, so the Projects and Repositories
+/// screens have something to show; the first demo plans belong to the first project.
+fn seed_projects(state: &mut State, now: i64) {
+    let repository = |n: u128, name: &str, remote: &str, archived: bool| Repository {
+        id: RepositoryId::from(id(5_000 + n)),
+        name: name.to_owned(),
+        remote_url: Some(remote.to_owned()),
+        default_branch: Some("main".to_owned()),
+        created_at: UnixMillis(now),
+        updated_at: UnixMillis(now),
+        archived_at: archived.then_some(UnixMillis(now)),
+    };
+    let apex = repository(1, "apex", "https://github.com/OpenThrottle/apex", false);
+    let monorepo = repository(
+        2,
+        "openthrottle",
+        "https://github.com/OpenThrottle/openthrottle",
+        false,
+    );
+    let site = repository(
+        3,
+        "docs-site",
+        "https://github.com/OpenThrottle/docs-site",
+        true,
+    );
+    let (apex_id, monorepo_id, site_id) = (apex.id, monorepo.id, site.id);
+    state.repositories.extend([apex, monorepo, site]);
+    for (n, repository_id, path, busy) in [
+        (1, apex_id, "/Users/demo/code/apex", false),
+        (
+            2,
+            apex_id,
+            "/Users/demo/.openthrottle/worktrees/apex/feature",
+            true,
+        ),
+        (3, monorepo_id, "/Users/demo/code/openthrottle", false),
+    ] {
+        state.checkouts.push(Checkout {
+            id: CheckoutId::from(id(5_100 + n)),
+            repository_id,
+            kind: if n == 2 {
+                CheckoutKind::Worktree
+            } else {
+                CheckoutKind::Primary
+            },
+            path: path.to_owned(),
+            branch: Some("main".to_owned()),
+            display_name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            foreign_skill_injection_enabled: false,
+            busy,
+            created_at: UnixMillis(now),
+            updated_at: UnixMillis(now),
+        });
+    }
+    let project = |n: u128, name: &str, description: Option<&str>| {
+        let id = ProjectId::from(id(5_200 + n));
+        let mut project = new_project(
+            NewProject {
+                name: name.to_owned(),
+                description: description.map(str::to_owned),
+                ..NewProject::default()
+            },
+            id,
+        );
+        project.created_at = UnixMillis(now);
+        project.updated_at = UnixMillis(now);
+        project
+    };
+    let rebuild = project(1, "OpenThrottle Apex", Some("The Rust-native rebuild."));
+    let platform = project(2, "Web platform", None);
+    let (rebuild_id, platform_id) = (rebuild.id, platform.id);
+    state.projects.extend([rebuild, platform]);
+    state.links.extend([
+        (rebuild_id, apex_id),
+        (platform_id, monorepo_id),
+        (platform_id, site_id),
+    ]);
+    for plan in state.plans.iter_mut().take(8) {
+        plan.project_id = Some(rebuild_id);
+        plan.repository_id = Some(apex_id.to_string());
+    }
+}
+
+fn not_found(what: &str) -> ClientFailure {
+    ClientFailure::new(FailureKind::NotFound, format!("{what} not found"))
+}
+
+fn conflict(conflict: &Conflict) -> ClientFailure {
+    ClientFailure::new(FailureKind::Conflict, conflict_message(conflict))
+}
+
+/// The project `project.create` makes: a palette color seeded by its id unless one is given.
+fn new_project(new: NewProject, id: ProjectId) -> Project {
+    let now = UnixMillis::now();
+    Project {
+        id,
+        name: new.name,
+        description: new.description,
+        abbreviation: new.abbreviation,
+        color: new
+            .color
+            .unwrap_or_else(|| project_color_for(&id.to_string())),
+        avatar_version: None,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+fn summarize(state: &State, project: &Project) -> Option<ProjectSummary> {
+    Some(ProjectSummary {
+        project: project.clone(),
+        repository_ids: state
+            .links
+            .iter()
+            .filter(|(id, _)| *id == project.id)
+            .map(|(_, repository)| *repository)
+            .collect(),
+        plan_count: state
+            .plans
+            .iter()
+            .filter(|p| p.project_id == Some(project.id))
+            .count() as u32,
+    })
+}
+
+impl MemoryDaemon {
+    fn set_archived(&self, id: RepositoryId, archived: bool) -> Fallible<Repository> {
+        self.reach()?;
+        let mut state = self.state();
+        let repository = state
+            .repositories
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| not_found("repository"))?;
+        repository.archived_at = archived.then(UnixMillis::now);
+        let repository = repository.clone();
+        Self::publish(&mut state, Change::RepositoryChanged(id));
+        Ok(repository)
     }
 }
 

@@ -73,3 +73,24 @@ body = 13
 mono = 12
 headline = 15
 title = 20
+
+# The curated palette a new project's colour is picked from (ADR-25): 12 hues, in this order, which
+# is part of the contract (the seeded pick indexes into it, so reordering or editing it changes
+# every project's default colour; only append). The badge is white text on the hex, in both
+# appearances, so each hex keeps >= 4.5:1 against #FFFFFF and >= 2:1 against the dark surface;
+# `ot-domain`'s tests check both. `ot-domain` reads this list through `project_color_for`.
+[project-palette]
+colors = [
+  "#C62828", # red
+  "#B84E00", # orange
+  "#8F6200", # amber
+  "#5C7A00", # olive
+  "#2E7D32", # green
+  "#00796B", # teal
+  "#00778A", # cyan
+  "#1565C0", # blue
+  "#3949AB", # indigo
+  "#6A3FB5", # violet
+  "#8E24AA", # purple
+  "#C2185B", # pink
+]

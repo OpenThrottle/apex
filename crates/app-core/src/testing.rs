@@ -20,6 +20,7 @@ pub(crate) fn plan(title: &str, status: WorkStatus, created: i64) -> Plan {
         run_config: None,
         job_run_hooks: None,
         repository_id: None,
+        project_id: None,
     }
 }
 

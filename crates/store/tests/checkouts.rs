@@ -120,7 +120,7 @@ async fn registering_is_idempotent_by_remote_and_by_path() -> anyhow::Result<()>
     let a = repository(&store, "app", Some("git@github.com:org/app.git")).await?;
     let b = repository(&store, "renamed", Some("https://GitHub.com/org/app")).await?;
     assert_eq!(b.id, a.id, "one remote is one repository");
-    assert_eq!(store.list_repositories().await?.len(), 1);
+    assert_eq!(store.list_repositories(false).await?.len(), 1);
     let local_one = repository(&store, "scratch", None).await?;
     let local_two = repository(&store, "scratch", None).await?;
     assert_ne!(local_one.id, local_two.id, "no remote, no identity");

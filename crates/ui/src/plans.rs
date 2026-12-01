@@ -1,13 +1,19 @@
 //! The plans list.
 
 use dioxus::prelude::*;
-use ot_app_core::{Intent, PlansView};
+use ot_app_core::{Intent, PlanRowView, PlansView};
 
+use crate::badge::{Badge, BadgeSize};
 use crate::common::{Dot, Empty, Progress, send};
 use crate::shell::ScreenBanner;
 
 #[component]
 pub fn PlansScreen(view: PlansView) -> Element {
+    let selected_project = view
+        .project_filter
+        .as_ref()
+        .map(|project| project.id.clone())
+        .unwrap_or_default();
     rsx! {
         div { class: "screen",
             ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
@@ -28,27 +34,39 @@ pub fn PlansScreen(view: PlansView) -> Element {
                     }
                 }
             }
+            if !view.projects.is_empty() || view.project_filter.is_some() {
+                div { class: "filter-row",
+                    if let Some(project) = &view.project_filter {
+                        Badge { badge: project.badge.clone(), size: BadgeSize::Small }
+                    }
+                    select {
+                        class: "input picker",
+                        aria_label: "Filter by project",
+                        value: "{selected_project}",
+                        onchange: move |e| {
+                            let value = e.value();
+                            send(Intent::SetPlanProjectFilter {
+                                project_id: if value.is_empty() { None } else { Some(value) },
+                            });
+                        },
+                        option { value: "", selected: selected_project.is_empty(), "All projects" }
+                        for project in view.projects.iter() {
+                            option {
+                                key: "{project.id}",
+                                value: "{project.id}",
+                                selected: project.id == selected_project,
+                                "{project.name}"
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(message) = &view.empty_message {
                 Empty { text: message.clone() }
             } else {
                 ul { class: "card list",
                     for row in view.rows.iter() {
-                        {
-                            let id = row.id.clone();
-                            rsx! {
-                                li { key: "{row.id}",
-                                    button { class: "row", onclick: move |_| send(Intent::OpenPlan { plan_id: id.clone() }),
-                                        Dot { tone: row.tone, active: row.is_active }
-                                        div { class: "row-main",
-                                            div { class: "row-title", "{row.title}" }
-                                            div { class: "row-sub", "{row.status_label} · {row.category}" }
-                                            Progress { value: row.progress, tone: row.tone }
-                                        }
-                                        div { class: "row-trailing", "{row.progress_label}" }
-                                    }
-                                }
-                            }
-                        }
+                        li { key: "{row.id}", PlanRow { row: row.clone() } }
                     }
                 }
                 if view.loading_more {
@@ -63,6 +81,28 @@ pub fn PlansScreen(view: PlansView) -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+/// One plan's row, in the plans list and a project's detail.
+#[component]
+pub fn PlanRow(row: PlanRowView) -> Element {
+    let id = row.id.clone();
+    rsx! {
+        button { class: "row", onclick: move |_| send(Intent::OpenPlan { plan_id: id.clone() }),
+            Dot { tone: row.tone, active: row.is_active }
+            div { class: "row-main",
+                div { class: "row-title", "{row.title}" }
+                div { class: "row-sub", "{row.status_label} · {row.category}" }
+                Progress { value: row.progress, tone: row.tone }
+            }
+            if let Some(project) = &row.project {
+                span { title: "{project.name}",
+                    Badge { badge: project.badge.clone(), size: BadgeSize::Small }
+                }
+            }
+            div { class: "row-trailing", "{row.progress_label}" }
         }
     }
 }

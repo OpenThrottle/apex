@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", plan_id AS \"plan_id!\", task_id, payload AS \"payload!\",\n                      at AS \"at!\"\n               FROM events\n               WHERE id > ?1 AND kind = ?2 AND (?3 IS NULL OR plan_id = ?3)\n               ORDER BY id\n               LIMIT ?4",
+  "query": "SELECT id AS \"id!\", kind AS \"kind!\", entity_id, at AS \"at!\"\n               FROM events\n               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%')\n               ORDER BY id\n               LIMIT ?2",
   "describe": {
     "columns": [
       {
@@ -15,41 +15,30 @@
         }
       },
       {
-        "name": "plan_id!",
+        "name": "kind!",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "events",
-            "name": "plan_id"
+            "name": "kind"
           }
         }
       },
       {
-        "name": "task_id",
+        "name": "entity_id",
         "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "events",
-            "name": "task_id"
-          }
-        }
-      },
-      {
-        "name": "payload!",
-        "ordinal": 3,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "events",
-            "name": "payload"
+            "name": "entity_id"
           }
         }
       },
       {
         "name": "at!",
-        "ordinal": 4,
+        "ordinal": 3,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -60,15 +49,14 @@
       }
     ],
     "parameters": {
-      "Right": 4
+      "Right": 2
     },
     "nullable": [
       false,
       false,
       true,
-      false,
       false
     ]
   },
-  "hash": "3d5533c8ac7c9fb18a8ec55e6fb3ea85f1af7dbc9be445bf310a7debfdcb2976"
+  "hash": "5486f643211d8b470cbc5143ee2f116ca3ae545b312cc5d1a423f101aba2089c"
 }

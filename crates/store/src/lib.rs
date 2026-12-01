@@ -17,7 +17,9 @@ mod messages;
 mod notes;
 mod output;
 mod plans;
+mod projects;
 mod repositories;
+mod run_target;
 mod runs;
 mod search;
 mod sessions;
@@ -36,10 +38,12 @@ pub use chat_hub::{
 };
 pub use chats::{CHAT_TURN_JOB, ChatPageKey, ChatPageRows, ChatTurnsPageRows};
 pub use db::open_pool;
-pub use error::StoreError;
+pub use error::{Refusal, StoreError};
 pub use events::EVENT_RETENTION_DAYS;
 pub use ot_api::domain;
+pub use ot_api::{Change, EntityChanged, ProjectSummary, RunTarget, RunTargetSource};
 pub use plans::PlanPageRows;
+pub use projects::ProjectAvatar;
 pub use runs::NewRun;
 pub use search::{DirtyEntity, SearchText};
 
@@ -53,6 +57,8 @@ pub struct Store {
     events: broadcast::Sender<TaskStatusChanged>,
     /// The chat live channel and its delta buffers (ADR-24).
     chat_hub: Arc<chat_hub::ChatHub>,
+    /// The live wake-up for project and repository changes; the `events` table is the record.
+    changes: broadcast::Sender<EntityChanged>,
     /// Woken after a write that changed indexed text; see [`Store::search_wake`].
     search_wake: Arc<Notify>,
 }
@@ -67,10 +73,12 @@ impl Store {
     #[must_use]
     pub fn from_pool(pool: SqlitePool) -> Self {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
+        let (changes, _) = broadcast::channel(EVENT_BUFFER);
         Self {
             pool,
             events,
             chat_hub: Arc::new(chat_hub::ChatHub::new()),
+            changes,
             search_wake: Arc::new(Notify::new()),
         }
     }
@@ -99,10 +107,24 @@ impl Store {
         self.events.subscribe()
     }
 
+    /// A wake-up for each project or repository change committed from now on. It can lag and lose
+    /// events; `changes_after` replays from the durable table.
+    #[must_use]
+    pub fn subscribe_changes(&self) -> broadcast::Receiver<EntityChanged> {
+        self.changes.subscribe()
+    }
+
     /// Begin a write transaction that takes the write lock now (`BEGIN IMMEDIATE`), so a
     /// read-then-write sequence cannot be overtaken by another writer between its steps.
     pub async fn begin(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, StoreError> {
         Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
+    /// Publish changes that were recorded in a transaction that has now committed.
+    fn publish_changes(&self, changes: impl IntoIterator<Item = EntityChanged>) {
+        for change in changes {
+            let _ = self.changes.send(change);
+        }
     }
 
     fn publish(&self, event: TaskStatusChanged) {

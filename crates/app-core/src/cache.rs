@@ -1,7 +1,8 @@
 //! The offline cache (ADR-16): what the screens last loaded, kept in one JSON file in a directory
 //! the caller supplies, loaded at startup and shown stale until the daemon answers.
 //!
-//! It stores each screen's loaded data (the plans list's first page and counts, plan details, run screens with
+//! It stores each screen's loaded data (the plans list's first page and counts, the projects and
+//! repositories, plan details, run screens with
 //! their log tail and output cursor) and the status-event cursor, not rendered views: the views
 //! are derived, so a restored screen behaves exactly like a loaded one, filters and all.
 
@@ -10,12 +11,13 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::CatalogSnapshot;
 use crate::detail::DetailSnapshot;
 use crate::plans::PlansSnapshot;
 use crate::run_screen::RunSnapshot;
 
 /// Bump when the stored shape changes: an older file is ignored, not misread.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The cache file's name inside the cache directory.
 pub const FILE: &str = "app-cache.json";
@@ -37,6 +39,9 @@ pub struct CacheData {
     pub cursor: Option<i64>,
     /// The plans list's first page, with its filter and the per-status counts.
     pub plans: PlansSnapshot,
+    /// The projects and repositories (ADR-25). Avatar images are files beside this one
+    /// (`avatars/`, see [`crate::avatars`]), keyed by (project id, version).
+    pub catalog: CatalogSnapshot,
     pub details: Vec<DetailSnapshot>,
     pub runs: Vec<RunSnapshot>,
 }

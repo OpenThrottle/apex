@@ -1,13 +1,18 @@
 //! Plan detail: the plan's fields, its tasks in order, its runs, and the intents to start a run and
 //! cancel the active one.
 
-use ot_client::domain::{Plan, PlanId, PlanRun, Task, TaskId, WorkStatus, requirement_text};
+use ot_client::domain::{
+    Plan, PlanId, PlanRun, ProjectId, RepositoryId, Task, TaskId, WorkStatus, requirement_text,
+};
 use ot_markdown::Document;
 use serde::{Deserialize, Serialize};
 
+use crate::badge::ProjectRefView;
+use crate::catalog::Catalog;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone, progress, run_label, work_label};
 use crate::effect::Effect;
+use crate::projects::RepositoryChoiceView;
 
 /// What the offline cache keeps of a plan's detail.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +59,54 @@ pub enum Event {
     CancelFailed {
         failure: ClientFailure,
     },
+    /// The user opened the project picker.
+    ChangeProjectTapped,
+    /// A project was chosen in the picker (`None`: no project).
+    ProjectPicked(Option<ProjectId>),
+    /// A repository was chosen in the picker (`None`: none).
+    RepositoryPicked(Option<RepositoryId>),
+    /// The picker was saved: the project and repository go out in one `plan.update`.
+    SaveProjectTapped,
+    CancelProjectEdit,
+    /// The plan as the daemon has it after the update.
+    PlanUpdated {
+        plan: Plan,
+    },
+    PlanUpdateFailed {
+        failure: ClientFailure,
+    },
+}
+
+/// One project in the picker.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectChoiceView {
+    pub project: ProjectRefView,
+    pub selected: bool,
+}
+
+/// The project picker, open: the project, then the repository among the project's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanProjectEditView {
+    /// By name.
+    pub projects: Vec<ProjectChoiceView>,
+    /// "No project" is the choice.
+    pub no_project_selected: bool,
+    /// The selected project's active repositories; with no project, every active repository.
+    pub repositories: Vec<RepositoryChoiceView>,
+    pub selected_repository_id: Option<String>,
+    /// Said under the repository picker, e.g. when the project has none to pick.
+    pub repository_hint: Option<String>,
+    pub can_save: bool,
+    pub save_disabled_reason: Option<String>,
+    pub saving: bool,
+}
+
+/// The picker's draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProjectEdit {
+    project: Option<ProjectId>,
+    repository: Option<RepositoryId>,
+    saving: bool,
 }
 
 /// One task of the plan, ready to draw.
@@ -107,7 +160,14 @@ pub struct PlanDetailView {
     pub author: String,
     pub category: String,
     pub assignee: Option<String>,
+    /// The repository runs use, by name (the id, until the repository is known).
     pub repository: Option<String>,
+    pub repository_id: Option<String>,
+    pub project: Option<ProjectRefView>,
+    pub can_change_project: bool,
+    pub change_project_disabled_reason: Option<String>,
+    /// The picker, while it is open (`Intent::ChangePlanProject`).
+    pub project_edit: Option<PlanProjectEditView>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     /// e.g. "3 of 7 tasks done".
@@ -150,6 +210,9 @@ pub struct PlanDetailScreen {
     cancelling: bool,
     online: bool,
     error: Option<String>,
+    /// Projects and repositories, for names and the picker: the app keeps it current.
+    catalog: Catalog,
+    project_edit: Option<ProjectEdit>,
 }
 
 impl PlanDetailScreen {
@@ -169,7 +232,13 @@ impl PlanDetailScreen {
             cancelling: false,
             online: false,
             error: None,
+            catalog: Catalog::default(),
+            project_edit: None,
         }
+    }
+
+    pub(crate) fn set_catalog(&mut self, catalog: &Catalog) {
+        self.catalog = catalog.clone();
     }
 
     #[must_use]
@@ -255,6 +324,9 @@ impl PlanDetailScreen {
             self.loading = false;
             self.starting = false;
             self.cancelling = false;
+            if let Some(edit) = &mut self.project_edit {
+                edit.saving = false;
+            }
         }
     }
 
@@ -353,13 +425,199 @@ impl PlanDetailScreen {
                 self.error = failure.display();
                 Vec::new()
             }
+            Event::ChangeProjectTapped => {
+                if self.project_block().is_none() {
+                    self.project_edit = Some(ProjectEdit {
+                        project: self.plan.as_ref().and_then(|p| p.project_id),
+                        repository: self.current_repository(),
+                        saving: false,
+                    });
+                    self.error = None;
+                }
+                Vec::new()
+            }
+            Event::ProjectPicked(project) => {
+                self.pick_project(project);
+                Vec::new()
+            }
+            Event::RepositoryPicked(repository) => {
+                let allowed = repository.is_none_or(|id| {
+                    self.project_edit.is_some_and(|edit| {
+                        self.repository_choices(edit.project)
+                            .iter()
+                            .any(|r| r.id == id)
+                    })
+                });
+                if allowed && let Some(edit) = self.project_edit.as_mut().filter(|e| !e.saving) {
+                    edit.repository = repository;
+                }
+                Vec::new()
+            }
+            Event::SaveProjectTapped => match (self.project_edit, self.save_block()) {
+                (Some(edit), None) => {
+                    if let Some(edit) = &mut self.project_edit {
+                        edit.saving = true;
+                    }
+                    self.error = None;
+                    vec![Effect::UpdatePlanProject {
+                        plan_id,
+                        project_id: edit.project,
+                        repository_id: edit.repository,
+                    }]
+                }
+                _ => Vec::new(),
+            },
+            Event::CancelProjectEdit => {
+                self.project_edit = None;
+                Vec::new()
+            }
+            Event::PlanUpdated { plan } if plan.id == plan_id => {
+                self.project_edit = None;
+                self.error = None;
+                self.set_plan(plan);
+                // The plans list and the project's counts follow.
+                vec![Effect::Persist, Effect::ReloadPlans, Effect::LoadCatalog]
+            }
+            Event::PlanUpdateFailed { failure } => {
+                if let Some(edit) = &mut self.project_edit {
+                    edit.saving = false;
+                }
+                self.error = failure.display();
+                Vec::new()
+            }
             // Results for another plan: a stale reply.
-            Event::Loaded { .. }
+            Event::PlanUpdated { .. }
+            | Event::Loaded { .. }
             | Event::LoadFailed { .. }
             | Event::TaskStatus { .. }
             | Event::RunStarted { .. }
             | Event::CancelRequested { .. } => Vec::new(),
         }
+    }
+
+    /// The plan's repository, when it is one the app can parse.
+    fn current_repository(&self) -> Option<RepositoryId> {
+        self.plan
+            .as_ref()
+            .and_then(|p| p.repository_id.as_deref())
+            .and_then(|id| id.parse().ok())
+    }
+
+    /// The repositories the picker offers for `project`: the project's active ones, or with no
+    /// project every active one.
+    fn repository_choices(
+        &self,
+        project: Option<ProjectId>,
+    ) -> Vec<&ot_client::domain::Repository> {
+        match project {
+            Some(id) => self
+                .catalog
+                .project_repositories(id)
+                .into_iter()
+                .filter(|r| r.archived_at.is_none())
+                .collect(),
+            None => self
+                .catalog
+                .repositories()
+                .iter()
+                .filter(|r| r.archived_at.is_none())
+                .collect(),
+        }
+    }
+
+    /// Choose a project: the repository follows it. The project's only repository is selected;
+    /// otherwise the current choice stays when the project has it, and is cleared when not.
+    fn pick_project(&mut self, project: Option<ProjectId>) {
+        let Some(edit) = self.project_edit.filter(|e| !e.saving) else {
+            return;
+        };
+        if project.is_some_and(|id| self.catalog.project(id).is_none()) {
+            return;
+        }
+        let choices = self.repository_choices(project);
+        let repository = match (project, choices.as_slice()) {
+            (Some(_), [only]) => Some(only.id),
+            (Some(_), many) => edit
+                .repository
+                .filter(|id| many.iter().any(|r| r.id == *id)),
+            (None, _) => edit.repository,
+        };
+        self.project_edit = Some(ProjectEdit {
+            project,
+            repository,
+            saving: false,
+        });
+    }
+
+    fn project_block(&self) -> Option<String> {
+        if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.plan.is_none() {
+            Some("The plan has not loaded".to_owned())
+        } else {
+            None
+        }
+    }
+
+    /// Why the picker's draft cannot be saved now, `None` when it can.
+    fn save_block(&self) -> Option<String> {
+        let edit = self.project_edit?;
+        if !self.online {
+            return Some(OFFLINE_REASON.to_owned());
+        }
+        if edit.saving {
+            return Some("Saving…".to_owned());
+        }
+        let plan = self.plan.as_ref()?;
+        if edit.project == plan.project_id && edit.repository == self.current_repository() {
+            return Some("No changes to save".to_owned());
+        }
+        if let Some(project) = edit.project {
+            let linked = self.catalog.project_repositories(project);
+            if let Some(repository) = edit.repository
+                && !linked.iter().any(|r| r.id == repository)
+            {
+                return Some("Pick one of the project's repositories".to_owned());
+            }
+        }
+        None
+    }
+
+    fn project_edit_view(&self) -> Option<PlanProjectEditView> {
+        let edit = self.project_edit?;
+        let save_disabled_reason = self.save_block();
+        let repositories: Vec<RepositoryChoiceView> = self
+            .repository_choices(edit.project)
+            .into_iter()
+            .map(RepositoryChoiceView::of)
+            .collect();
+        let repository_hint = match edit.project {
+            Some(_) if repositories.is_empty() => {
+                Some("This project has no repositories yet. Link one to it first.".to_owned())
+            }
+            Some(_) if edit.repository.is_none() && repositories.len() > 1 => {
+                Some("Pick the repository runs use, or leave it to the project.".to_owned())
+            }
+            _ => None,
+        };
+        Some(PlanProjectEditView {
+            projects: self
+                .catalog
+                .projects()
+                .iter()
+                .map(|p| ProjectChoiceView {
+                    project: ProjectRefView::of(&p.project),
+                    selected: edit.project == Some(p.project.id),
+                })
+                .collect(),
+            no_project_selected: edit.project.is_none(),
+            repositories,
+            selected_repository_id: edit.repository.map(|id| id.to_string()),
+            repository_hint,
+            can_save: save_disabled_reason.is_none(),
+            save_disabled_reason,
+            saving: edit.saving,
+        })
     }
 
     /// Why a run cannot be started now, `None` when it can.
@@ -423,7 +681,19 @@ impl PlanDetailScreen {
             author: plan.map_or_else(String::new, |p| p.author.clone()),
             category: plan.map_or_else(String::new, |p| p.category.clone()),
             assignee: plan.and_then(|p| p.assignee.clone()),
-            repository: plan.and_then(|p| p.repository_id.clone()),
+            repository: plan.and_then(|p| p.repository_id.as_deref()).map(|id| {
+                self.catalog
+                    .repository_by_text(id)
+                    .map_or_else(|| id.to_owned(), |r| r.name.clone())
+            }),
+            repository_id: plan.and_then(|p| p.repository_id.clone()),
+            project: plan
+                .and_then(|p| p.project_id)
+                .and_then(|id| self.catalog.project(id))
+                .map(|p| ProjectRefView::of(&p.project)),
+            can_change_project: self.project_block().is_none(),
+            change_project_disabled_reason: self.project_block(),
+            project_edit: self.project_edit_view(),
             created_at_ms: plan.map_or(0, |p| p.created_at.0),
             updated_at_ms: plan.map_or(0, |p| p.updated_at.0),
             subtitle,

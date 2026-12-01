@@ -5,7 +5,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Patch, PlanId, TaskId, UnixMillis, WorkStatus};
+use crate::{Patch, PlanId, ProjectId, TaskId, UnixMillis, WorkStatus};
 
 /// A plan: a goal and the ordered tasks that reach it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,8 +26,10 @@ pub struct Plan {
     pub run_config: Option<Value>,
     /// Hooks to run around the plan's jobs (free-form JSON).
     pub job_run_hooks: Option<Value>,
-    /// The repository the plan works in. Plain text until repositories are a table of their own.
+    /// The repository the OT Loop runs this plan in (ADR-25); a foreign key to `repositories`.
     pub repository_id: Option<String>,
+    /// The project the plan belongs to, if any (ADR-25).
+    pub project_id: Option<ProjectId>,
 }
 
 /// What a caller supplies to create a plan. The id is optional so the v1 importer can keep v1's.
@@ -49,6 +51,8 @@ pub struct NewPlan {
     pub job_run_hooks: Option<Value>,
     #[serde(default)]
     pub repository_id: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<ProjectId>,
     /// Tags attached in the same transaction as the plan. A duplicate within the list is kept once.
     #[serde(default)]
     pub tags: Vec<NewPlanTag>,
@@ -92,6 +96,8 @@ pub struct PlanPatch {
     pub job_run_hooks: Patch<Value>,
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
     pub repository_id: Patch<String>,
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    pub project_id: Patch<ProjectId>,
 }
 
 /// A plan as a list shows it: the plan, and each of its tasks' status in run order, which is

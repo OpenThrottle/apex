@@ -1,0 +1,491 @@
+//! The `projects`, `project_repositories` and `project_avatars` tables (ADR-25).
+
+use std::collections::HashMap;
+
+use ot_api::ProjectSummary;
+use ot_api::domain::{
+    AvatarMime, MAX_AVATAR_BYTES, NewProject, Project, ProjectId, ProjectPatch, RepositoryId,
+    UnixMillis, project_color_for,
+};
+use sqlx::SqliteConnection;
+
+use crate::events::{Change, record_change};
+use crate::{Refusal, Store, StoreError};
+
+/// A project's avatar image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectAvatar {
+    pub mime: AvatarMime,
+    pub bytes: Vec<u8>,
+    /// The project's `avatar_version` these bytes belong to.
+    pub version: u32,
+}
+
+/// A `projects` row plus its plan count, before the domain types check it.
+struct ProjectRow {
+    id: String,
+    name: String,
+    description: Option<String>,
+    abbreviation: Option<String>,
+    color: String,
+    /// NULL when the project has no avatar row.
+    avatar_version: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
+    plan_count: i64,
+}
+
+impl ProjectRow {
+    fn into_summary(self, repository_ids: Vec<RepositoryId>) -> Result<ProjectSummary, StoreError> {
+        let plan_count = u32::try_from(self.plan_count).map_err(StoreError::corrupt)?;
+        Ok(ProjectSummary {
+            project: Project {
+                id: self.id.parse().map_err(StoreError::corrupt)?,
+                name: self.name,
+                description: self.description,
+                abbreviation: self
+                    .abbreviation
+                    .map(|text| text.parse())
+                    .transpose()
+                    .map_err(StoreError::corrupt)?,
+                color: self.color.parse().map_err(StoreError::corrupt)?,
+                avatar_version: self
+                    .avatar_version
+                    .map(u32::try_from)
+                    .transpose()
+                    .map_err(StoreError::corrupt)?,
+                created_at: UnixMillis(self.created_at),
+                updated_at: UnixMillis(self.updated_at),
+            },
+            repository_ids,
+            plan_count,
+        })
+    }
+}
+
+fn clean_name(name: &str) -> Result<&str, StoreError> {
+    let name = name.trim();
+    if name.is_empty() {
+        Err(StoreError::Invalid("a project needs a name".to_owned()))
+    } else {
+        Ok(name)
+    }
+}
+
+async fn repository_ids_in(
+    conn: &mut SqliteConnection,
+    project_id: &str,
+) -> Result<Vec<RepositoryId>, StoreError> {
+    sqlx::query_scalar!(
+        r#"SELECT pr.repository_id AS "repository_id!"
+           FROM project_repositories pr JOIN repositories r ON r.id = pr.repository_id
+           WHERE pr.project_id = ?1
+           ORDER BY r.name COLLATE NOCASE, r.id"#,
+        project_id,
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(|id| id.parse().map_err(StoreError::corrupt))
+    .collect()
+}
+
+pub(crate) async fn get_project_in(
+    conn: &mut SqliteConnection,
+    id: &str,
+) -> Result<Option<ProjectSummary>, StoreError> {
+    let Some(row) = sqlx::query_as!(
+        ProjectRow,
+        r#"SELECT p.id AS "id!", p.name AS "name!", p.description, p.abbreviation,
+                  p.color AS "color!", CASE WHEN EXISTS (SELECT 1 FROM project_avatars WHERE project_id = p.id)
+                       THEN p.avatar_version END AS "avatar_version?: i64",
+                  p.created_at AS "created_at!", p.updated_at AS "updated_at!",
+                  (SELECT count(*) FROM plans WHERE project_id = p.id) AS "plan_count!: i64"
+           FROM projects p WHERE p.id = ?1"#,
+        id,
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let repository_ids = repository_ids_in(conn, id).await?;
+    row.into_summary(repository_ids).map(Some)
+}
+
+async fn require_project(conn: &mut SqliteConnection, id: &str) -> Result<(), StoreError> {
+    let found = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!: i64" FROM projects WHERE id = ?1"#,
+        id
+    )
+    .fetch_one(conn)
+    .await?;
+    if found == 0 {
+        Err(StoreError::NotFound("project"))
+    } else {
+        Ok(())
+    }
+}
+
+impl Store {
+    /// Create a project. Without a colour it gets [`project_color_for`] its id, so the same id
+    /// always has the same colour (the v1 importer relies on it).
+    pub async fn create_project(&self, new: NewProject) -> Result<ProjectSummary, StoreError> {
+        let name = clean_name(&new.name)?.to_owned();
+        let id = new.id.unwrap_or_else(ProjectId::new_v7);
+        let id_text = id.to_string();
+        let color = new
+            .color
+            .unwrap_or_else(|| project_color_for(&id_text))
+            .to_string();
+        let abbreviation = new.abbreviation.map(|a| a.to_string());
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        sqlx::query!(
+            "INSERT INTO projects (id, name, description, abbreviation, color, created_at,
+                                   updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            id_text,
+            name,
+            new.description,
+            abbreviation,
+            color,
+            now.0,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let event = record_change(&mut tx, Change::ProjectChanged(id), now).await?;
+        let summary = get_project_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("project"))?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok(summary)
+    }
+
+    pub async fn get_project(&self, id: ProjectId) -> Result<Option<ProjectSummary>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        get_project_in(&mut conn, &id.to_string()).await
+    }
+
+    /// Every project by name (case-insensitive), with its repositories and plan count.
+    pub async fn list_projects(&self) -> Result<Vec<ProjectSummary>, StoreError> {
+        // One snapshot for the three reads.
+        let mut tx = self.pool.begin().await?;
+        let rows = sqlx::query_as!(
+            ProjectRow,
+            r#"SELECT p.id AS "id!", p.name AS "name!", p.description, p.abbreviation,
+                      p.color AS "color!", CASE WHEN EXISTS (SELECT 1 FROM project_avatars WHERE project_id = p.id)
+                       THEN p.avatar_version END AS "avatar_version?: i64",
+                      p.created_at AS "created_at!", p.updated_at AS "updated_at!",
+                      (SELECT count(*) FROM plans WHERE project_id = p.id) AS "plan_count!: i64"
+               FROM projects p
+               ORDER BY p.name COLLATE NOCASE, p.id"#,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut links: HashMap<String, Vec<RepositoryId>> = HashMap::new();
+        for link in sqlx::query!(
+            r#"SELECT pr.project_id AS "project_id!", pr.repository_id AS "repository_id!"
+               FROM project_repositories pr JOIN repositories r ON r.id = pr.repository_id
+               ORDER BY r.name COLLATE NOCASE, r.id"#,
+        )
+        .fetch_all(&mut *tx)
+        .await?
+        {
+            let repository_id = link.repository_id.parse().map_err(StoreError::corrupt)?;
+            links
+                .entry(link.project_id)
+                .or_default()
+                .push(repository_id);
+        }
+        tx.commit().await?;
+        rows.into_iter()
+            .map(|row| {
+                let ids = links.remove(&row.id).unwrap_or_default();
+                row.into_summary(ids)
+            })
+            .collect()
+    }
+
+    /// Apply a patch. Clearing the abbreviation un-pins it, so it is derived from the name again.
+    pub async fn update_project(
+        &self,
+        id: ProjectId,
+        patch: ProjectPatch,
+    ) -> Result<ProjectSummary, StoreError> {
+        let name = patch
+            .name
+            .as_deref()
+            .map(clean_name)
+            .transpose()?
+            .map(str::to_owned);
+        let (set_description, description) = patch.description.into_parts();
+        let (set_abbreviation, abbreviation) = patch.abbreviation.into_parts();
+        let abbreviation = abbreviation.map(|a| a.to_string());
+        let color = patch.color.map(|c| c.to_string());
+        let id_text = id.to_string();
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        let done = sqlx::query!(
+            "UPDATE projects SET
+                 name = coalesce(?2, name),
+                 description = CASE WHEN ?3 THEN ?4 ELSE description END,
+                 abbreviation = CASE WHEN ?5 THEN ?6 ELSE abbreviation END,
+                 color = coalesce(?7, color),
+                 updated_at = ?8
+             WHERE id = ?1",
+            id_text,
+            name,
+            set_description,
+            description,
+            set_abbreviation,
+            abbreviation,
+            color,
+            now.0,
+        )
+        .execute(&mut *tx)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(StoreError::NotFound("project"));
+        }
+        let event = record_change(&mut tx, Change::ProjectChanged(id), now).await?;
+        let summary = get_project_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("project"))?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok(summary)
+    }
+
+    /// Delete a project. Its plans keep everything but the link to it (`SET NULL`); its
+    /// repository links and avatar go with it. The repositories themselves are untouched.
+    pub async fn delete_project(&self, id: ProjectId) -> Result<(), StoreError> {
+        let id_text = id.to_string();
+        let mut tx = self.begin().await?;
+        let done = sqlx::query!("DELETE FROM projects WHERE id = ?1", id_text)
+            .execute(&mut *tx)
+            .await?;
+        if done.rows_affected() == 0 {
+            return Err(StoreError::NotFound("project"));
+        }
+        let event = record_change(&mut tx, Change::ProjectDeleted(id), UnixMillis::now()).await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok(())
+    }
+
+    /// Add a repository to a project. Linking twice is a no-op.
+    pub async fn link_repository(
+        &self,
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+    ) -> Result<ProjectSummary, StoreError> {
+        let project = project_id.to_string();
+        let repository = repository_id.to_string();
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        require_project(&mut tx, &project).await?;
+        let exists = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!: i64" FROM repositories WHERE id = ?1"#,
+            repository,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if exists == 0 {
+            return Err(StoreError::NotFound("repository"));
+        }
+        let done = sqlx::query!(
+            "INSERT INTO project_repositories (project_id, repository_id, created_at)
+             VALUES (?1, ?2, ?3) ON CONFLICT (project_id, repository_id) DO NOTHING",
+            project,
+            repository,
+            now.0,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let mut events = Vec::new();
+        if done.rows_affected() > 0 {
+            sqlx::query!(
+                "UPDATE projects SET updated_at = ?2 WHERE id = ?1",
+                project,
+                now.0
+            )
+            .execute(&mut *tx)
+            .await?;
+            events.push(record_change(&mut tx, Change::ProjectChanged(project_id), now).await?);
+        }
+        let summary = get_project_in(&mut tx, &project)
+            .await?
+            .ok_or(StoreError::NotFound("project"))?;
+        tx.commit().await?;
+        self.publish_changes(events);
+        Ok(summary)
+    }
+
+    /// Remove a repository from a project. Not being linked is a no-op. Refused
+    /// ([`Refusal::RepositoryInUse`]) while one of the project's plans has the repository as its
+    /// `repository_id`, because the plan's repository must stay one of its project's.
+    pub async fn unlink_repository(
+        &self,
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+    ) -> Result<ProjectSummary, StoreError> {
+        let project = project_id.to_string();
+        let repository = repository_id.to_string();
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        require_project(&mut tx, &project).await?;
+        let linked = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!: i64" FROM project_repositories
+               WHERE project_id = ?1 AND repository_id = ?2"#,
+            project,
+            repository,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let mut events = Vec::new();
+        if linked > 0 {
+            let plans = sqlx::query_scalar!(
+                r#"SELECT count(*) AS "n!: i64" FROM plans
+                   WHERE project_id = ?1 AND repository_id = ?2"#,
+                project,
+                repository,
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            if plans > 0 {
+                return Err(Refusal::RepositoryInUse {
+                    project_id,
+                    repository_id,
+                    plans: u32::try_from(plans).map_err(StoreError::corrupt)?,
+                }
+                .into());
+            }
+            sqlx::query!(
+                "DELETE FROM project_repositories WHERE project_id = ?1 AND repository_id = ?2",
+                project,
+                repository,
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query!(
+                "UPDATE projects SET updated_at = ?2 WHERE id = ?1",
+                project,
+                now.0
+            )
+            .execute(&mut *tx)
+            .await?;
+            events.push(record_change(&mut tx, Change::ProjectChanged(project_id), now).await?);
+        }
+        let summary = get_project_in(&mut tx, &project)
+            .await?
+            .ok_or(StoreError::NotFound("project"))?;
+        tx.commit().await?;
+        self.publish_changes(events);
+        Ok(summary)
+    }
+
+    /// Set a project's avatar and bump its `avatar_version`; returns the new version. `mime` must
+    /// be `image/png`, `image/jpeg` or `image/webp`, and the image 1 byte to 512 KB. The daemon
+    /// only validates; clients downscale first.
+    pub async fn set_avatar(
+        &self,
+        id: ProjectId,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<u32, StoreError> {
+        let mime: AvatarMime = mime
+            .parse()
+            .map_err(|_| Refusal::AvatarType(mime.to_owned()))?;
+        if bytes.is_empty() {
+            return Err(Refusal::AvatarEmpty.into());
+        }
+        if bytes.len() > MAX_AVATAR_BYTES {
+            return Err(Refusal::AvatarTooLarge {
+                len: bytes.len(),
+                max: MAX_AVATAR_BYTES,
+            }
+            .into());
+        }
+        let id_text = id.to_string();
+        let mime = mime.as_str();
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        let version = sqlx::query_scalar!(
+            r#"UPDATE projects SET avatar_version = avatar_version + 1, updated_at = ?2
+               WHERE id = ?1 RETURNING avatar_version AS "avatar_version!""#,
+            id_text,
+            now.0,
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::NotFound("project"))?;
+        sqlx::query!(
+            "INSERT INTO project_avatars (project_id, mime, bytes, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (project_id) DO UPDATE SET
+                 mime = excluded.mime, bytes = excluded.bytes, updated_at = excluded.updated_at",
+            id_text,
+            mime,
+            bytes,
+            now.0,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let event = record_change(&mut tx, Change::ProjectAvatarChanged(id), now).await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        u32::try_from(version).map_err(StoreError::corrupt)
+    }
+
+    /// Remove a project's avatar (none set is a no-op). The stored counter still moves, so a
+    /// later image gets a version no client has cached.
+    pub async fn clear_avatar(&self, id: ProjectId) -> Result<(), StoreError> {
+        let id_text = id.to_string();
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        require_project(&mut tx, &id_text).await?;
+        let removed = sqlx::query!("DELETE FROM project_avatars WHERE project_id = ?1", id_text)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let mut events = Vec::new();
+        if removed > 0 {
+            sqlx::query!(
+                "UPDATE projects SET avatar_version = avatar_version + 1, updated_at = ?2
+                 WHERE id = ?1",
+                id_text,
+                now.0,
+            )
+            .execute(&mut *tx)
+            .await?;
+            events.push(record_change(&mut tx, Change::ProjectAvatarChanged(id), now).await?);
+        }
+        tx.commit().await?;
+        self.publish_changes(events);
+        Ok(())
+    }
+
+    /// A project's avatar, or `None` when it has none. An unknown project is `NotFound`.
+    pub async fn get_avatar(&self, id: ProjectId) -> Result<Option<ProjectAvatar>, StoreError> {
+        let id_text = id.to_string();
+        let row = sqlx::query!(
+            r#"SELECT p.avatar_version AS "avatar_version!", a.mime AS "mime?", a.bytes AS "bytes?"
+               FROM projects p LEFT JOIN project_avatars a ON a.project_id = p.id
+               WHERE p.id = ?1"#,
+            id_text,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NotFound("project"))?;
+        let (Some(mime), Some(bytes)) = (row.mime, row.bytes) else {
+            return Ok(None);
+        };
+        Ok(Some(ProjectAvatar {
+            mime: mime.parse().map_err(StoreError::corrupt)?,
+            bytes,
+            version: u32::try_from(row.avatar_version).map_err(StoreError::corrupt)?,
+        }))
+    }
+}

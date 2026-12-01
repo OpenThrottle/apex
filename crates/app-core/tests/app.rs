@@ -213,6 +213,7 @@ async fn the_list_loads_a_page_at_a_time_and_a_filter_pages_on_the_daemon() -> a
             run_config: None,
             job_run_hooks: None,
             repository_id: None,
+            project_id: None,
         },
         Vec::new(),
     );
@@ -455,6 +456,10 @@ async fn a_cursor_the_daemon_no_longer_holds_falls_back_to_a_full_reload() -> an
     )?
     .parse()?;
     let tasks = daemon.task_list_by_plan(bench).await?;
+    // Both streams are up (status first, then entities), so the event below is delivered live.
+    while daemon.entity_subscriptions().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     daemon.set_task_status(tasks[0].id, WorkStatus::Completed);
     frames
         .until("one event seen", |v| {
@@ -758,5 +763,661 @@ async fn plan_detail_carries_descriptions_parsed_as_markdown() -> anyhow::Result
     let excerpt = task.description_excerpt.as_deref().unwrap_or_default();
     assert!(excerpt.starts_with("Shared screen models in app-core. Done when cargo xtask ci"));
     assert!(!excerpt.contains("**") && !excerpt.contains('`'));
+    Ok(())
+}
+
+// ----- projects and repositories (ADR-25) -----
+
+async fn open_projects(
+    controller: &Controller,
+    frames: &Frames,
+) -> anyhow::Result<ot_app_core::AppView> {
+    controller.intent(Intent::OpenTab { tab: Tab::Projects });
+    frames
+        .until("the projects list", |v| {
+            v.tab == Tab::Projects
+                && common::projects(v).is_some_and(|p| !p.rows.is_empty() && !p.stale)
+        })
+        .await
+}
+
+fn project_id_named(view: &ot_app_core::ProjectsView, name: &str) -> anyhow::Result<String> {
+    view.rows
+        .iter()
+        .find(|r| r.name == name)
+        .map(|r| r.id.clone())
+        .ok_or_else(|| anyhow::anyhow!("no project {name}"))
+}
+
+#[tokio::test]
+async fn the_projects_tab_lists_projects_with_badges_and_opens_a_detail() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, options(None));
+    let view = open_projects(&controller, &frames).await?;
+    assert_eq!(view.title, "Projects");
+    let list = common::projects(&view).ok_or_else(|| anyhow::anyhow!("projects"))?;
+    let apex = list
+        .rows
+        .iter()
+        .find(|r| r.name == "OpenThrottle Apex")
+        .ok_or_else(|| anyhow::anyhow!("apex"))?;
+    assert_eq!(apex.badge.abbreviation, "OA");
+    assert_eq!(apex.repositories_label, "1 repository");
+    assert_eq!(apex.plans_label, "8 plans");
+
+    controller.intent(Intent::OpenProject {
+        project_id: apex.id.clone(),
+    });
+    let view = frames
+        .until("the project detail", |v| {
+            common::project_detail(v).is_some_and(|d| !d.plans.is_empty() && !d.loading)
+        })
+        .await?;
+    assert_eq!((view.tab, view.can_go_back), (Tab::Projects, true));
+    let detail = common::project_detail(&view).ok_or_else(|| anyhow::anyhow!("detail"))?;
+    assert_eq!(detail.repositories.len(), 1);
+    assert_eq!(detail.repositories[0].name, "apex");
+    assert_eq!(detail.plans.len(), 8, "the project's plans");
+    // The link picker offers active repositories that are not linked yet.
+    assert_eq!(
+        detail
+            .linkable_repositories
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["openthrottle"]
+    );
+
+    // Link it and unlink it again: the plans run in apex, so apex itself cannot be unlinked.
+    let linkable = detail.linkable_repositories[0].id.clone();
+    controller.intent(Intent::LinkRepository {
+        repository_id: linkable.clone(),
+    });
+    let view = frames
+        .until("the repository linked", |v| {
+            common::project_detail(v).is_some_and(|d| d.repositories.len() == 2)
+        })
+        .await?;
+    let detail = common::project_detail(&view).ok_or_else(|| anyhow::anyhow!("detail"))?;
+    let in_use = detail
+        .repositories
+        .iter()
+        .find(|r| r.name == "apex")
+        .ok_or_else(|| anyhow::anyhow!("apex"))?;
+    assert!(!in_use.can_unlink);
+    controller.intent(Intent::UnlinkRepository {
+        repository_id: linkable,
+    });
+    frames
+        .until("the repository unlinked", |v| {
+            common::project_detail(v).is_some_and(|d| d.repositories.len() == 1)
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_project_with_an_avatar_reaches_the_daemon_and_the_avatar_cache() -> anyhow::Result<()>
+{
+    let dir = std::env::temp_dir().join(format!("ot-avatar-cache-{}", uuid::Uuid::now_v7()));
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, options(Some(dir.clone())));
+    open_projects(&controller, &frames).await?;
+
+    controller.intent(Intent::OpenProjectEditor {
+        project_id: None,
+        seed: 5,
+    });
+    let view = frames
+        .until("the editor", |v| {
+            common::editor(v).is_some_and(|e| e.is_new && e.can_set_avatar)
+        })
+        .await?;
+    assert_eq!(view.title, "New project");
+    controller.intent(Intent::SetProjectName {
+        name: "Web platform 2".to_owned(),
+    });
+    controller.intent(Intent::ShuffleProjectColor { seed: 3 });
+    // The view sends the image it has already downscaled; oversize is refused at once.
+    controller.intent(Intent::SetProjectAvatar {
+        mime: "image/png".to_owned(),
+        bytes: vec![0; 600 * 1024],
+    });
+    let view = frames
+        .until("an avatar error", |v| {
+            common::editor(v).is_some_and(|e| e.avatar_error.is_some())
+        })
+        .await?;
+    assert!(
+        common::editor(&view)
+            .and_then(|e| e.avatar_error.clone())
+            .is_some_and(|e| e.contains("512 KB"))
+    );
+    let image = b"\x89PNG-avatar".to_vec();
+    controller.intent(Intent::SetProjectAvatar {
+        mime: "image/png".to_owned(),
+        bytes: image.clone(),
+    });
+    frames
+        .until("a pending avatar", |v| {
+            common::editor(v)
+                .is_some_and(|e| e.avatar == ot_app_core::AvatarState::Pending && e.can_save)
+        })
+        .await?;
+    controller.intent(Intent::SaveProject);
+
+    // The new project opens on its own detail, and its badge carries the avatar.
+    let view = frames
+        .until("the new project's detail", |v| {
+            common::project_detail(v)
+                .is_some_and(|d| d.name == "Web platform 2" && d.badge.avatar.is_some())
+        })
+        .await?;
+    let badge = common::project_detail(&view)
+        .map(|d| d.badge.clone())
+        .ok_or_else(|| anyhow::anyhow!("detail"))?;
+    let avatar = badge.avatar.ok_or_else(|| anyhow::anyhow!("avatar ref"))?;
+    // view -> app-core -> API: the daemon holds it ...
+    let project_id: ot_app_core::domain::ProjectId = avatar.project_id.parse()?;
+    let stored = daemon
+        .project_avatar(project_id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no avatar on the daemon"))?;
+    assert_eq!(stored.data.0, image);
+    assert_eq!(stored.version, avatar.version);
+    // ... and API -> cache: the view reads it from the avatar cache by (id, version).
+    let started = std::time::Instant::now();
+    let cached = loop {
+        if let Some(image) = controller.avatar(&avatar.project_id, avatar.version) {
+            break image;
+        }
+        anyhow::ensure!(
+            started.elapsed() < Duration::from_secs(5),
+            "avatar never cached"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert_eq!(
+        (cached.mime.as_str(), cached.bytes),
+        ("image/png", image.clone())
+    );
+    assert_eq!(
+        controller.avatar(&avatar.project_id, avatar.version + 1),
+        None
+    );
+    drop(controller);
+
+    // A later start with the daemon down still has it: it is part of the offline cache.
+    let offline = MemoryDaemon::new(quick_demo());
+    offline.set_reachable(false);
+    let (again, _frames) = start(&offline, options(Some(dir)));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        again
+            .avatar(&avatar.project_id, avatar.version)
+            .map(|i| i.bytes),
+        Some(image)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn editing_a_project_changes_its_badge_everywhere_and_removing_the_avatar_clears_it()
+-> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, options(None));
+    let view = open_projects(&controller, &frames).await?;
+    let id = project_id_named(
+        common::projects(&view).ok_or_else(|| anyhow::anyhow!("projects"))?,
+        "Web platform",
+    )?;
+    controller.intent(Intent::OpenProjectEditor {
+        project_id: Some(id.clone()),
+        seed: 0,
+    });
+    frames
+        .until("the editor on the project", |v| {
+            common::editor(v).is_some_and(|e| e.name == "Web platform" && !e.is_new)
+        })
+        .await?;
+    controller.intent(Intent::SetProjectAbbreviation {
+        abbreviation: "wp".to_owned(),
+    });
+    controller.intent(Intent::SetProjectColor {
+        hex: "#FFEB3B".to_owned(),
+    });
+    let view = frames
+        .until("a custom color", |v| {
+            common::editor(v).is_some_and(|e| e.custom_color && e.can_save)
+        })
+        .await?;
+    assert_eq!(
+        common::editor(&view)
+            .map(|e| (e.badge.abbreviation.clone(), e.badge.text_color_hex.clone())),
+        Some(("WP".to_owned(), "#000000".to_owned()))
+    );
+    controller.intent(Intent::SaveProject);
+    let view = frames
+        .until("back on the list with the new badge", |v| {
+            common::projects(v).is_some_and(|p| {
+                p.rows
+                    .iter()
+                    .any(|r| r.name == "Web platform" && r.badge.abbreviation == "WP")
+            })
+        })
+        .await?;
+    let row = common::projects(&view)
+        .and_then(|p| p.rows.iter().find(|r| r.name == "Web platform"))
+        .ok_or_else(|| anyhow::anyhow!("row"))?;
+    assert_eq!(row.badge.color_hex, "#FFEB3B");
+
+    // Removing an avatar: set one, then remove it.
+    let project_id: ot_app_core::domain::ProjectId = id.parse()?;
+    controller.intent(Intent::OpenProjectEditor {
+        project_id: Some(id.clone()),
+        seed: 0,
+    });
+    controller.intent(Intent::SetProjectAvatar {
+        mime: "image/jpeg".to_owned(),
+        bytes: vec![1, 2, 3],
+    });
+    controller.intent(Intent::SaveProject);
+    frames
+        .until("an avatar on the list", |v| {
+            common::projects(v).is_some_and(|p| {
+                p.rows
+                    .iter()
+                    .any(|r| r.name == "Web platform" && r.badge.avatar.is_some())
+            })
+        })
+        .await?;
+    controller.intent(Intent::OpenProjectEditor {
+        project_id: Some(id),
+        seed: 0,
+    });
+    frames
+        .until("the editor with its avatar", |v| {
+            common::editor(v).is_some_and(|e| e.avatar == ot_app_core::AvatarState::Current)
+        })
+        .await?;
+    controller.intent(Intent::RemoveProjectAvatar);
+    controller.intent(Intent::SaveProject);
+    frames
+        .until("no avatar", |v| {
+            common::projects(v).is_some_and(|p| {
+                p.rows
+                    .iter()
+                    .any(|r| r.name == "Web platform" && r.badge.avatar.is_none())
+            })
+        })
+        .await?;
+    assert_eq!(
+        daemon
+            .project_now(project_id)
+            .map(|p| p.project.avatar_version),
+        Some(None)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_repositories_tab_hides_archived_ones_and_explains_a_refused_delete()
+-> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, options(None));
+    controller.intent(Intent::OpenTab {
+        tab: Tab::Repositories,
+    });
+    let view = frames
+        .until("the repositories", |v| {
+            common::repositories(v).is_some_and(|r| !r.rows.is_empty() && !r.stale)
+        })
+        .await?;
+    let list = common::repositories(&view).ok_or_else(|| anyhow::anyhow!("repositories"))?;
+    assert_eq!(
+        list.rows
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect::<Vec<_>>(),
+        ["apex", "openthrottle"],
+        "docs-site is archived"
+    );
+    assert_eq!(list.archived_count, 1);
+    controller.intent(Intent::SetShowArchivedRepositories { show: true });
+    frames
+        .until("archived shown", |v| {
+            common::repositories(v).is_some_and(|r| r.rows.len() == 3)
+        })
+        .await?;
+
+    // A repository with only ledger history: the checkouts say it may go, the daemon says no.
+    let ledger = daemon.add_repository("ledgered", None);
+    daemon.add_ledger_rows(ledger, 12);
+    let view = frames
+        .until("the new repository (live)", |v| {
+            common::repositories(v).is_some_and(|r| r.rows.iter().any(|row| row.name == "ledgered"))
+        })
+        .await?;
+    let row = common::repositories(&view)
+        .and_then(|r| r.rows.iter().find(|row| row.name == "ledgered"))
+        .ok_or_else(|| anyhow::anyhow!("row"))?;
+    controller.intent(Intent::OpenRepository {
+        repository_id: row.id.clone(),
+    });
+    frames
+        .until("a deletable repository", |v| {
+            common::repository(v).is_some_and(|r| r.name == "ledgered" && r.can_delete)
+        })
+        .await?;
+    controller.intent(Intent::DeleteRepository);
+    let view = frames
+        .until("the refusal", |v| {
+            common::repository(v).is_some_and(|r| r.banner.is_some())
+        })
+        .await?;
+    assert_eq!(
+        common::repository(&view)
+            .and_then(|r| r.banner.clone())
+            .as_deref(),
+        Some("This repository has history (0 checkouts, 12 commits). Archive it instead.")
+    );
+    controller.intent(Intent::ArchiveRepository);
+    frames
+        .until("archived", |v| {
+            common::repository(v).is_some_and(|r| r.archived)
+        })
+        .await?;
+    controller.intent(Intent::Back);
+    controller.intent(Intent::SetShowArchivedRepositories { show: false });
+    frames
+        .until("hidden again", |v| {
+            common::repositories(v).is_some_and(|r| r.rows.iter().all(|row| row.name != "ledgered"))
+        })
+        .await?;
+
+    // One with nothing at all is deleted, and the screen goes back to the list.
+    let plain = daemon.add_repository("scratch", None);
+    controller.intent(Intent::OpenRepository {
+        repository_id: plain.to_string(),
+    });
+    frames
+        .until("the scratch repository", |v| {
+            common::repository(v).is_some_and(|r| r.name == "scratch" && r.can_delete)
+        })
+        .await?;
+    controller.intent(Intent::DeleteRepository);
+    frames
+        .until("back on the list", |v| {
+            common::repositories(v).is_some_and(|r| r.rows.iter().all(|row| row.name != "scratch"))
+        })
+        .await?;
+    assert!(daemon.repository_now(plain).is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_repository_detail_shows_checkouts_busy_state_projects_and_renames() -> anyhow::Result<()>
+{
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, options(None));
+    controller.intent(Intent::OpenTab {
+        tab: Tab::Repositories,
+    });
+    let view = frames
+        .until("the repositories", |v| {
+            common::repositories(v).is_some_and(|r| !r.rows.is_empty())
+        })
+        .await?;
+    let apex = common::repositories(&view)
+        .and_then(|r| r.rows.iter().find(|row| row.name == "apex"))
+        .ok_or_else(|| anyhow::anyhow!("apex"))?
+        .id
+        .clone();
+    controller.intent(Intent::OpenRepository {
+        repository_id: apex,
+    });
+    let view = frames
+        .until("the detail", |v| {
+            common::repository(v).is_some_and(|r| r.checkouts.len() == 2)
+        })
+        .await?;
+    let detail = common::repository(&view).ok_or_else(|| anyhow::anyhow!("detail"))?;
+    assert_eq!(
+        detail.remote_url.as_deref(),
+        Some("https://github.com/OpenThrottle/apex")
+    );
+    assert_eq!(detail.default_branch.as_deref(), Some("main"));
+    assert!(detail.busy);
+    assert_eq!(
+        detail.busy_label.as_deref(),
+        Some("A run is working in 1 of 2 checkouts")
+    );
+    assert_eq!(
+        detail
+            .projects
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["OpenThrottle Apex"]
+    );
+    assert!(!detail.can_delete);
+
+    controller.intent(Intent::RenameRepository {
+        name: "apex-core".to_owned(),
+    });
+    frames
+        .until("renamed", |v| {
+            common::repository(v).is_some_and(|r| r.name == "apex-core" && !r.working)
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_rows_carry_the_project_badge_and_the_list_filters_by_project() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, options(None));
+    let view = frames
+        .until("badges on the plans", |v| {
+            plans(v).is_some_and(|p| {
+                p.rows.iter().any(|r| r.project.is_some()) && !p.projects.is_empty()
+            })
+        })
+        .await?;
+    let list = plans(&view).ok_or_else(|| anyhow::anyhow!("plans"))?;
+    let row = list
+        .rows
+        .iter()
+        .find_map(|r| r.project.as_ref())
+        .ok_or_else(|| anyhow::anyhow!("a badge"))?;
+    assert_eq!(
+        (row.name.as_str(), row.badge.abbreviation.as_str()),
+        ("OpenThrottle Apex", "OA")
+    );
+    assert!(
+        list.rows.iter().any(|r| r.project.is_none()),
+        "older plans have no project"
+    );
+
+    controller.intent(Intent::SetPlanProjectFilter {
+        project_id: Some(row.id.clone()),
+    });
+    let view = frames
+        .until("only the project's plans", |v| {
+            plans(v).is_some_and(|p| {
+                p.project_filter.is_some()
+                    && p.rows.len() == 8
+                    && p.rows.iter().all(|r| r.project.is_some())
+            })
+        })
+        .await?;
+    assert_eq!(
+        plans(&view)
+            .and_then(|p| p.project_filter.as_ref())
+            .map(|p| p.name.as_str()),
+        Some("OpenThrottle Apex")
+    );
+    controller.intent(Intent::SetPlanProjectFilter { project_id: None });
+    frames
+        .until("every plan again", |v| {
+            plans(v).is_some_and(|p| p.project_filter.is_none() && p.rows.len() > 8)
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plan_names_its_project_and_repository_and_moves_to_another_project() -> anyhow::Result<()>
+{
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, options(None));
+    let view = frames
+        .until("the plans", |v| {
+            plans(v).is_some_and(|p| p.total >= 6 && !p.stale)
+        })
+        .await?;
+    let bench = plan_id_titled(
+        plans(&view).ok_or_else(|| anyhow::anyhow!("plans"))?,
+        "Rust-native rebuild: spikes",
+    )?;
+    controller.intent(Intent::OpenPlan {
+        plan_id: bench.clone(),
+    });
+    let view = frames
+        .until("the project and repository by name", |v| {
+            detail(v).is_some_and(|d| {
+                d.project
+                    .as_ref()
+                    .is_some_and(|p| p.name == "OpenThrottle Apex")
+                    && d.repository.as_deref() == Some("apex")
+            })
+        })
+        .await?;
+    let shown = detail(&view).ok_or_else(|| anyhow::anyhow!("detail"))?;
+    assert!(shown.repository_id.is_some(), "the id stays for the picker");
+    assert!(shown.can_change_project);
+
+    controller.intent(Intent::ChangePlanProject);
+    let view = frames
+        .until("the picker", |v| {
+            detail(v).is_some_and(|d| d.project_edit.is_some())
+        })
+        .await?;
+    let picker = detail(&view)
+        .and_then(|d| d.project_edit.as_ref())
+        .ok_or_else(|| anyhow::anyhow!("picker"))?;
+    assert_eq!(picker.projects.len(), 2);
+    assert!(!picker.can_save, "nothing changed yet");
+    let platform = picker
+        .projects
+        .iter()
+        .find(|p| p.project.name == "Web platform")
+        .ok_or_else(|| anyhow::anyhow!("platform"))?
+        .project
+        .id
+        .clone();
+
+    // The repository picker follows the project: only its active repositories, and its single
+    // one is preselected.
+    controller.intent(Intent::PickPlanProject {
+        project_id: Some(platform.clone()),
+    });
+    let view = frames
+        .until("the project's repositories", |v| {
+            detail(v)
+                .and_then(|d| d.project_edit.as_ref())
+                .is_some_and(|p| {
+                    p.repositories.len() == 1 && p.selected_repository_id.is_some() && p.can_save
+                })
+        })
+        .await?;
+    let picker = detail(&view)
+        .and_then(|d| d.project_edit.as_ref())
+        .ok_or_else(|| anyhow::anyhow!("picker"))?;
+    assert_eq!(
+        picker.repositories[0].name, "openthrottle",
+        "docs-site is archived"
+    );
+    // A repository outside the project is not accepted.
+    let apex_id = shown
+        .repository_id
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("repo id"))?;
+    controller.intent(Intent::PickPlanRepository {
+        repository_id: Some(apex_id),
+    });
+    controller.intent(Intent::SavePlanProject);
+
+    let view = frames
+        .until("saved", |v| {
+            detail(v).is_some_and(|d| {
+                d.project_edit.is_none()
+                    && d.project.as_ref().is_some_and(|p| p.name == "Web platform")
+            })
+        })
+        .await?;
+    assert_eq!(
+        detail(&view).and_then(|d| d.repository.clone()).as_deref(),
+        Some("openthrottle")
+    );
+    let bench_id: PlanId = bench.parse()?;
+    let stored = daemon
+        .plan_now(bench_id)
+        .ok_or_else(|| anyhow::anyhow!("plan"))?;
+    assert_eq!(stored.project_id.map(|p| p.to_string()), Some(platform));
+    assert!(stored.repository_id.is_some());
+
+    // Clearing the project keeps working, and a conflict at the daemon reads as a sentence.
+    controller.intent(Intent::ChangePlanProject);
+    controller.intent(Intent::PickPlanProject { project_id: None });
+    controller.intent(Intent::SavePlanProject);
+    frames
+        .until("no project", |v| {
+            detail(v).is_some_and(|d| d.project_edit.is_none() && d.project.is_none())
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_and_repository_changes_by_others_refresh_the_open_screens() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, options(None));
+    open_projects(&controller, &frames).await?;
+    while daemon.entity_subscriptions().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Someone else (an agent, `ot`) creates a project: the open list shows it, unprompted.
+    let repository = daemon.add_repository("fresh", None);
+    daemon.add_project("Agent made", &[repository]);
+    frames
+        .until("the new project, live", |v| {
+            common::projects(v).is_some_and(|p| p.rows.iter().any(|r| r.name == "Agent made"))
+        })
+        .await?;
+
+    // And renames a repository while its detail is open.
+    controller.intent(Intent::OpenRepository {
+        repository_id: repository.to_string(),
+    });
+    frames
+        .until("the repository", |v| {
+            common::repository(v).is_some_and(|r| r.name == "fresh" && r.projects.len() == 1)
+        })
+        .await?;
+    daemon
+        .repository_update(
+            repository,
+            ot_app_core::domain::RepositoryPatch {
+                name: Some("renamed".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    frames
+        .until("the new name, live", |v| {
+            v.title == "renamed" && common::repository(v).is_some_and(|r| r.name == "renamed")
+        })
+        .await?;
     Ok(())
 }

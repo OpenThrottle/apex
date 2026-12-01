@@ -27,8 +27,13 @@ const GLOBAL_FILES: &[&str] = &[
 const GLOBAL_DIRS: &[&str] = &[".cargo/", ".github/workflows/"];
 
 /// Folders outside any crate that a crate compiles in: the migrations (`sqlx::migrate!`) and the
-/// offline query data (`sqlx::query!`) belong to `ot-store`, and so to everything that uses it.
-const BORROWED_DIRS: &[(&str, &str)] = &[("databases/", "ot-store"), (".sqlx/", "ot-store")];
+/// offline query data (`sqlx::query!`) belong to `ot-store`, and so to everything that uses it. The
+/// project palette in `tokens.toml` is compiled into `ot-domain` (`project_color_for`).
+const BORROWED_DIRS: &[(&str, &str)] = &[
+    ("databases/", "ot-store"),
+    (".sqlx/", "ot-store"),
+    ("crates/design-tokens/tokens.toml", "ot-domain"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Format {

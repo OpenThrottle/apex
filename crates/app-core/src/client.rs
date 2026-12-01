@@ -5,13 +5,15 @@ use std::future::Future;
 use std::sync::Arc;
 
 use ot_client::domain::{
-    Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, Device, DeviceId,
-    DriverCapabilities, OutputChunk, Plan, PlanId, PlanRun, RunId, SearchResults, Task, TaskId,
+    AvatarMime, Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, Device, DeviceId,
+    DriverCapabilities, NewProject, OutputChunk, Plan, PlanId, PlanPatch, PlanRun, ProjectId,
+    ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, SearchResults, Task, TaskId,
     TurnEdit, WorkStatus,
 };
 use ot_client::{
-    ChatSent, ChatStreamEvent, ChatTurnsPage, Cursor, OtApiClient, Page, PairingInvite,
-    PhoneAccess, PhoneAccessUpdate, PlanPage, TaskStatusChanged, TurnSettings, codes,
+    Base64Bytes, ChatSent, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor, EntityChanged,
+    OtApiClient, Page, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
+    ProjectSummary, TaskStatusChanged, TurnSettings, codes,
 };
 use tokio::sync::mpsc;
 
@@ -26,6 +28,8 @@ pub enum FailureKind {
     NotFound,
     /// The daemon knows who is asking and says they may not.
     Forbidden,
+    /// A rule refused a well-formed request (ADR-25); the message already says why in plain words.
+    Conflict,
     /// The event cursor is older than the daemon keeps: reload everything.
     CursorTooOld,
     Other,
@@ -84,6 +88,8 @@ pub type ChatStream = mpsc::UnboundedReceiver<ChatStreamEvent>;
 
 /// The sidebar's live changes. The channel closing means the stream ended.
 pub type ChatListStream = mpsc::UnboundedReceiver<ChatListItem>;
+/// Project and repository changes, as they arrive; ends like [`StatusStream`].
+pub type EntityStream = mpsc::UnboundedReceiver<EntityChanged>;
 
 /// The daemon calls the screen models use.
 pub trait AppClient: Send + Sync + 'static {
@@ -94,12 +100,78 @@ pub trait AppClient: Send + Sync + 'static {
         after: Option<Cursor>,
         limit: Option<u32>,
         statuses: Option<Vec<WorkStatus>>,
+        project_id: Option<ProjectId>,
     ) -> impl Future<Output = Fallible<PlanPage>> + Send;
     fn plan_get(&self, id: PlanId) -> impl Future<Output = Fallible<Option<Plan>>> + Send;
+    /// Set or clear a plan's project and repository (`plan.update`).
+    fn plan_update(
+        &self,
+        id: PlanId,
+        patch: PlanPatch,
+    ) -> impl Future<Output = Fallible<Plan>> + Send;
     fn task_list_by_plan(
         &self,
         plan_id: PlanId,
     ) -> impl Future<Output = Fallible<Vec<Task>>> + Send;
+    /// Every project with its repository ids and plan count (`project.list`).
+    fn project_list(&self) -> impl Future<Output = Fallible<Vec<ProjectSummary>>> + Send;
+    fn project_create(
+        &self,
+        project: NewProject,
+    ) -> impl Future<Output = Fallible<ProjectSummary>> + Send;
+    fn project_update(
+        &self,
+        id: ProjectId,
+        patch: ProjectPatch,
+    ) -> impl Future<Output = Fallible<ProjectSummary>> + Send;
+    fn project_delete(&self, id: ProjectId) -> impl Future<Output = Fallible<()>> + Send;
+    fn project_link_repository(
+        &self,
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<ProjectSummary>> + Send;
+    fn project_unlink_repository(
+        &self,
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<ProjectSummary>> + Send;
+    fn project_set_avatar(
+        &self,
+        id: ProjectId,
+        mime: AvatarMime,
+        data: Vec<u8>,
+    ) -> impl Future<Output = Fallible<ProjectSummary>> + Send;
+    fn project_clear_avatar(&self, id: ProjectId) -> impl Future<Output = Fallible<()>> + Send;
+    /// The avatar image and its version; `None` when the project has none.
+    fn project_avatar(
+        &self,
+        id: ProjectId,
+    ) -> impl Future<Output = Fallible<Option<ProjectAvatar>>> + Send;
+    /// Every repository by name; archived ones only with `include_archived`.
+    fn repository_list(
+        &self,
+        include_archived: bool,
+    ) -> impl Future<Output = Fallible<Vec<Repository>>> + Send;
+    fn repository_update(
+        &self,
+        id: RepositoryId,
+        patch: RepositoryPatch,
+    ) -> impl Future<Output = Fallible<Repository>> + Send;
+    fn repository_archive(
+        &self,
+        id: RepositoryId,
+    ) -> impl Future<Output = Fallible<Repository>> + Send;
+    fn repository_unarchive(
+        &self,
+        id: RepositoryId,
+    ) -> impl Future<Output = Fallible<Repository>> + Send;
+    fn repository_delete(&self, id: RepositoryId) -> impl Future<Output = Fallible<()>> + Send;
+    /// Checkouts with whether each is busy: one repository's, or every registered one (the chat
+    /// composer's targets) when `repository_id` is `None`.
+    fn checkout_list(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> impl Future<Output = Fallible<Vec<Checkout>>> + Send;
     fn run_list(&self, plan_id: PlanId) -> impl Future<Output = Fallible<Vec<PlanRun>>> + Send;
     fn run_get(&self, id: RunId) -> impl Future<Output = Fallible<Option<PlanRun>>> + Send;
     fn run_start(&self, plan_id: PlanId) -> impl Future<Output = Fallible<PlanRun>> + Send;
@@ -134,8 +206,6 @@ pub trait AppClient: Send + Sync + 'static {
 
     /// What each agent driver offers: models, efforts, access modes, target limits.
     fn chat_capabilities(&self) -> impl Future<Output = Fallible<Vec<DriverCapabilities>>> + Send;
-    /// Every registered checkout, for the composer's targets.
-    fn checkout_list(&self) -> impl Future<Output = Fallible<Vec<Checkout>>> + Send;
     /// One page of the sidebar (`chat.list`).
     fn chat_list(
         &self,
@@ -184,6 +254,12 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<ChatStream>> + Send;
     /// Follow the sidebar.
     fn subscribe_chat_list(&self) -> impl Future<Output = Fallible<ChatListStream>> + Send;
+    /// Project and repository changes, replayed from `since` (an event id, shared with the status
+    /// events) when given.
+    fn subscribe_entities(
+        &self,
+        since: Option<i64>,
+    ) -> impl Future<Output = Fallible<EntityStream>> + Send;
 }
 
 /// Makes (and re-makes) the connection to a daemon.
@@ -202,6 +278,12 @@ pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
     match err {
         ClientError::Call(call) => {
             let message = call.message().to_owned();
+            if let Some(conflict) = Conflict::from_error(call) {
+                return ClientFailure::new(
+                    FailureKind::Conflict,
+                    crate::common::conflict_message(&conflict),
+                );
+            }
             let kind = match call.code() {
                 codes::NOT_FOUND => FailureKind::NotFound,
                 codes::FORBIDDEN => FailureKind::Forbidden,
@@ -225,8 +307,9 @@ impl AppClient for ot_client::Client {
         after: Option<Cursor>,
         limit: Option<u32>,
         statuses: Option<Vec<WorkStatus>>,
+        project_id: Option<ProjectId>,
     ) -> Fallible<PlanPage> {
-        OtApiClient::plan_page(self, after, limit, statuses)
+        OtApiClient::plan_page(self, after, limit, statuses, project_id)
             .await
             .map_err(failure)
     }
@@ -235,8 +318,115 @@ impl AppClient for ot_client::Client {
         OtApiClient::plan_get(self, id).await.map_err(failure)
     }
 
+    async fn plan_update(&self, id: PlanId, patch: PlanPatch) -> Fallible<Plan> {
+        OtApiClient::plan_update(self, id, patch)
+            .await
+            .map_err(failure)
+    }
+
     async fn task_list_by_plan(&self, plan_id: PlanId) -> Fallible<Vec<Task>> {
         OtApiClient::task_list_by_plan(self, plan_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_list(&self) -> Fallible<Vec<ProjectSummary>> {
+        OtApiClient::project_list(self).await.map_err(failure)
+    }
+
+    async fn project_create(&self, project: NewProject) -> Fallible<ProjectSummary> {
+        OtApiClient::project_create(self, project)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_update(&self, id: ProjectId, patch: ProjectPatch) -> Fallible<ProjectSummary> {
+        OtApiClient::project_update(self, id, patch)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_delete(&self, id: ProjectId) -> Fallible<()> {
+        OtApiClient::project_delete(self, id).await.map_err(failure)
+    }
+
+    async fn project_link_repository(
+        &self,
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+    ) -> Fallible<ProjectSummary> {
+        OtApiClient::project_link_repository(self, project_id, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_unlink_repository(
+        &self,
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+    ) -> Fallible<ProjectSummary> {
+        OtApiClient::project_unlink_repository(self, project_id, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_set_avatar(
+        &self,
+        id: ProjectId,
+        mime: AvatarMime,
+        data: Vec<u8>,
+    ) -> Fallible<ProjectSummary> {
+        OtApiClient::project_set_avatar(self, id, mime.as_str().to_owned(), Base64Bytes(data))
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_clear_avatar(&self, id: ProjectId) -> Fallible<()> {
+        OtApiClient::project_clear_avatar(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn project_avatar(&self, id: ProjectId) -> Fallible<Option<ProjectAvatar>> {
+        OtApiClient::project_avatar(self, id).await.map_err(failure)
+    }
+
+    async fn repository_list(&self, include_archived: bool) -> Fallible<Vec<Repository>> {
+        OtApiClient::repository_list(self, Some(include_archived))
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_update(
+        &self,
+        id: RepositoryId,
+        patch: RepositoryPatch,
+    ) -> Fallible<Repository> {
+        OtApiClient::repository_update(self, id, patch)
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_archive(&self, id: RepositoryId) -> Fallible<Repository> {
+        OtApiClient::repository_archive(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_unarchive(&self, id: RepositoryId) -> Fallible<Repository> {
+        OtApiClient::repository_unarchive(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_delete(&self, id: RepositoryId) -> Fallible<()> {
+        OtApiClient::repository_delete(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn checkout_list(&self, repository_id: Option<RepositoryId>) -> Fallible<Vec<Checkout>> {
+        OtApiClient::checkout_list(self, repository_id)
             .await
             .map_err(failure)
     }
@@ -317,12 +507,6 @@ impl AppClient for ot_client::Client {
 
     async fn chat_capabilities(&self) -> Fallible<Vec<DriverCapabilities>> {
         OtApiClient::chat_capabilities(self).await.map_err(failure)
-    }
-
-    async fn checkout_list(&self) -> Fallible<Vec<Checkout>> {
-        OtApiClient::checkout_list(self, None)
-            .await
-            .map_err(failure)
     }
 
     async fn chat_list(
@@ -429,6 +613,21 @@ impl AppClient for ot_client::Client {
         tokio::spawn(async move {
             while let Some(Ok(item)) = items.next().await {
                 if tx.send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn subscribe_entities(&self, since: Option<i64>) -> Fallible<EntityStream> {
+        let mut changes = OtApiClient::entity_subscribe_changes(self, since)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(change)) = changes.next().await {
+                if tx.send(change).is_err() {
                     break;
                 }
             }

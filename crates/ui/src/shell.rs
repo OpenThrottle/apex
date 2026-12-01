@@ -6,7 +6,7 @@ use ot_app_core::{AppView, ConnectionView, Intent, ScreenView, Tab};
 use crate::chat::ChatScreen;
 use crate::chat_list::{ChatListScreen, open_chat};
 use crate::common::{Banner, Pill, Wide, send};
-use crate::{detail, plans, run, search, settings, task};
+use crate::{detail, plans, projects, run, search, settings, task};
 use ot_app_core::{ChatListView, ChatView};
 
 /// Tells the page's width class (the `700px` breakpoint of `app.css`) to Rust.
@@ -97,6 +97,11 @@ pub fn Shell(view: AppView) -> Element {
         ScreenView::PlanDetail { view } => view.stale,
         ScreenView::TaskDetail { view } => view.stale,
         ScreenView::Run { view } => view.stale,
+        ScreenView::Projects { view } => view.stale,
+        ScreenView::ProjectDetail { view } => view.stale,
+        ScreenView::ProjectEditor { view } => view.stale,
+        ScreenView::Repositories { view } => view.stale,
+        ScreenView::RepositoryDetail { view } => view.stale,
         ScreenView::Search { view } => view.stale,
         ScreenView::Settings { .. } => false,
         ScreenView::ChatList { view, .. } => view.stale,
@@ -147,6 +152,11 @@ pub fn Shell(view: AppView) -> Element {
                         ScreenView::PlanDetail { view } => rsx! { detail::DetailScreen { view } },
                         ScreenView::TaskDetail { view } => rsx! { task::TaskScreen { view } },
                         ScreenView::Run { view } => rsx! { run::RunScreen { view } },
+                        ScreenView::Projects { view } => rsx! { projects::ProjectsScreen { view } },
+                        ScreenView::ProjectDetail { view } => rsx! { projects::ProjectDetailScreen { view } },
+                        ScreenView::ProjectEditor { view } => rsx! { projects::ProjectEditorScreen { view } },
+                        ScreenView::Repositories { view } => rsx! { projects::RepositoriesScreen { view } },
+                        ScreenView::RepositoryDetail { view } => rsx! { projects::RepositoryDetailScreen { view } },
                         ScreenView::Search { view } => rsx! { search::SearchScreen { view } },
                         ScreenView::Settings { view } => rsx! { settings::SettingsScreen { view } },
                         ScreenView::ChatList { view, selected } => rsx! {
@@ -191,6 +201,8 @@ fn TabBar(selected: Tab) -> Element {
             div { class: "brand", "OpenThrottle" }
             TabButton { tab: Tab::Plans, selected, label: "Plans", icon: "M4 6h16M4 12h16M4 18h10" }
             TabButton { tab: Tab::Chats, selected, label: "Chats", icon: "M4 5h16v11H9l-5 4zM8 9h8M8 12h5" }
+            TabButton { tab: Tab::Projects, selected, label: "Projects", icon: "M3 7h6l2 2h10v10H3zM3 7V5h6l2 2" }
+            TabButton { tab: Tab::Repositories, selected, label: "Repositories", icon: "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9" }
             TabButton { tab: Tab::Search, selected, label: "Search", icon: "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4" }
             TabButton {
                 tab: Tab::Settings,

@@ -24,6 +24,7 @@ const SHA_B: &str = "89abcdef0123456789abcdef0123456789abcdef";
 
 /// The tools the surface must offer: v1's core-loop tools (ADR-06), under v1's names.
 const EXPECTED_TOOLS: &[&str] = &[
+    "add_plan_to_project",
     "append_plan_output",
     "attach_session_subject",
     "auth_status",
@@ -32,6 +33,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "create_note",
     "create_plan",
     "create_plans",
+    "create_project",
     "create_task",
     "create_tasks",
     "delete_note",
@@ -45,6 +47,8 @@ const EXPECTED_TOOLS: &[&str] = &[
     "get_plan",
     "get_plan_output",
     "get_plan_runs",
+    "get_project",
+    "get_project_plans",
     "get_remaining_tasks_for_plan",
     "get_task",
     "get_tasks_by_plan_id",
@@ -52,16 +56,20 @@ const EXPECTED_TOOLS: &[&str] = &[
     "health",
     "list_notes",
     "list_plans_by_status",
+    "list_projects",
+    "list_repositories",
     "list_tasks_by_category",
     "post_plan_message",
     "record_artifact",
     "register_plan_run",
     "register_plan_run_worktree_checkout",
+    "remove_plan_from_project",
     "reorder_plan_tasks",
     "semantic_search",
     "settle_plan_run",
     "update_note",
     "update_plan",
+    "update_project",
     "update_task",
 ];
 
@@ -861,6 +869,252 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         .err("get_last_activity", json!({ "planId": "nope" }))
         .await?;
     assert!(bad.contains("planId"), "{bad}");
+
+    // --- projects and repositories -----------------------------------------------------------
+    let apex = s
+        .ok(
+            "create_project",
+            json!({ "name": "Apex Rebuild", "description": "The Rust rewrite." }),
+        )
+        .await?;
+    let apex_id = str_at(&apex, "/project/id")?.to_owned();
+    assert_eq!(str_at(&apex, "/project/abbreviation")?, "AR", "derived");
+    assert_eq!(apex["project"]["abbreviationPinned"], json!(false));
+    assert!(str_at(&apex, "/project/color")?.starts_with('#'), "picked");
+    assert_eq!(apex["project"]["planCount"], json!(0));
+    assert!(array_at(&apex, "/project/repositories")?.is_empty());
+    let other = s
+        .ok(
+            "create_project",
+            json!({ "name": "Side Quest", "abbreviation": "SQ", "color": "#336699" }),
+        )
+        .await?;
+    let other_id = str_at(&other, "/project/id")?.to_owned();
+    assert_eq!(str_at(&other, "/project/abbreviation")?, "SQ");
+    assert_eq!(other["project"]["abbreviationPinned"], json!(true));
+    assert_eq!(str_at(&other, "/project/color")?, "#336699");
+    let bad = s
+        .err("create_project", json!({ "name": "X", "color": "red" }))
+        .await?;
+    assert!(bad.contains("color"), "{bad}");
+    let bad = s
+        .err(
+            "create_project",
+            json!({ "name": "X", "abbreviation": "toolong" }),
+        )
+        .await?;
+    assert!(bad.contains("abbreviation"), "{bad}");
+    let bad = s.err("create_project", json!({ "name": "  " })).await?;
+    assert!(bad.contains("name"), "{bad}");
+
+    // Link repositories directly: linking is a UI job, not an MCP tool.
+    let gadgets = direct
+        .repository_register(NewRepository {
+            name: "gadgets".to_owned(),
+            remote_url: Some("git@github.com:acme/gadgets.git".to_owned()),
+            ..NewRepository::default()
+        })
+        .await?;
+    direct
+        .project_link_repository(apex_id.parse()?, repo.id)
+        .await?;
+    direct
+        .project_link_repository(other_id.parse()?, gadgets.id)
+        .await?;
+
+    // Name filtering is a case-insensitive substring; the rest is v1's shape.
+    let all = s.ok("list_projects", json!({})).await?;
+    assert_eq!(array_at(&all, "/projects")?.len(), 2);
+    let found = s.ok("list_projects", json!({ "name": "APEX" })).await?;
+    let found = array_at(&found, "/projects")?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(str_at(&found[0], "/id")?, apex_id);
+    assert_eq!(str_at(&found[0], "/description")?, "The Rust rewrite.");
+    assert_eq!(
+        found[0]["repositories"],
+        json!([{
+            "id": repo.id,
+            "name": "widgets",
+            "normalizedRemoteUrl": "https://github.com/acme/widgets",
+        }])
+    );
+    let none = s.ok("list_projects", json!({ "name": "zzz" })).await?;
+    assert!(array_at(&none, "/projects")?.is_empty());
+
+    let got = s.ok("get_project", json!({ "id": apex_id })).await?;
+    assert_eq!(str_at(&got, "/project/name")?, "Apex Rebuild");
+    assert!(got["project"]["avatarVersion"].is_null());
+    assert!(got["project"]["createdAt"].is_number());
+    let missing = s
+        .err(
+            "get_project",
+            json!({ "id": "0196a3d4-0000-7000-8000-0000000000aa" }),
+        )
+        .await?;
+    assert!(missing.contains("not found"), "{missing}");
+
+    let updated = s
+        .ok(
+            "update_project",
+            json!({ "id": apex_id, "name": "Apex", "description": null, "abbreviation": "AX", "color": "#abcdef" }),
+        )
+        .await?;
+    assert_eq!(str_at(&updated, "/project/name")?, "Apex");
+    assert!(updated["project"]["description"].is_null());
+    assert_eq!(str_at(&updated, "/project/abbreviation")?, "AX");
+    assert_eq!(str_at(&updated, "/project/color")?, "#ABCDEF");
+    let unpinned = s
+        .ok(
+            "update_project",
+            json!({ "id": apex_id, "abbreviation": null }),
+        )
+        .await?;
+    assert_eq!(
+        str_at(&unpinned, "/project/abbreviation")?,
+        "AP",
+        "derived again"
+    );
+    assert_eq!(str_at(&unpinned, "/project/name")?, "Apex", "untouched");
+
+    // Add, list and remove a plan.
+    let added = s
+        .ok(
+            "add_plan_to_project",
+            json!({ "planId": plan_id, "projectId": apex_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&added, "/plan/projectId")?, apex_id);
+    let again = s
+        .ok(
+            "add_plan_to_project",
+            json!({ "planId": plan_id, "projectId": apex_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&again, "/plan/projectId")?, apex_id, "idempotent");
+    let counted = s.ok("get_project", json!({ "id": apex_id })).await?;
+    assert_eq!(counted["project"]["planCount"], json!(1));
+    let members = s
+        .ok("get_project_plans", json!({ "projectId": apex_id }))
+        .await?;
+    assert_eq!(members["totalCount"], json!(1));
+    assert_eq!(str_at(&members, "/plans/0/id")?, plan_id);
+    assert!(!array_at(&members, "/plans/0/tasks")?.is_empty());
+    let empty = s
+        .ok("get_project_plans", json!({ "projectId": other_id }))
+        .await?;
+    assert!(array_at(&empty, "/plans")?.is_empty());
+    let in_project = s
+        .ok("list_plans_by_status", json!({ "projectId": apex_id }))
+        .await?;
+    assert_eq!(in_project["totalCount"], json!(1));
+
+    // The plan runs in widgets, which "Side Quest" does not link: a readable conflict.
+    let conflict = s
+        .err(
+            "add_plan_to_project",
+            json!({ "planId": plan_id, "projectId": other_id }),
+        )
+        .await?;
+    assert!(
+        conflict.contains(&format!("repository {} is not one of project", repo.id))
+            && conflict.contains(&other_id),
+        "{conflict}"
+    );
+    assert!(
+        conflict.contains("add the repository to the project"),
+        "{conflict}"
+    );
+    let conflict = s
+        .err(
+            "update_plan",
+            json!({ "id": plan_id, "projectId": other_id }),
+        )
+        .await?;
+    assert!(conflict.contains("is not one of project"), "{conflict}");
+    let unknown = s
+        .err(
+            "add_plan_to_project",
+            json!({ "planId": plan_id, "projectId": "0196a3d4-0000-7000-8000-0000000000aa" }),
+        )
+        .await?;
+    assert!(unknown.contains("project not found"), "{unknown}");
+    let still = s.ok("get_plan", json!({ "id": plan_id })).await?;
+    assert_eq!(
+        str_at(&still, "/plan/projectId")?,
+        apex_id,
+        "a refusal changes nothing"
+    );
+
+    let removed = s
+        .ok("remove_plan_from_project", json!({ "planId": plan_id }))
+        .await?;
+    assert!(removed["plan"]["projectId"].is_null());
+    let removed = s
+        .ok("remove_plan_from_project", json!({ "planId": plan_id }))
+        .await?;
+    assert!(removed["plan"]["projectId"].is_null(), "unchanged");
+    let via_update = s
+        .ok(
+            "update_plan",
+            json!({ "id": plan_id, "projectId": apex_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&via_update, "/plan/projectId")?, apex_id);
+    let cleared = s
+        .ok("update_plan", json!({ "id": plan_id, "projectId": null }))
+        .await?;
+    assert!(cleared["plan"]["projectId"].is_null());
+
+    // create_plan takes projectId; a workspace repository the project lacks is only a hint.
+    let filed = s
+        .ok(
+            "create_plan",
+            json!({ "title": "Filed", "category": "chore", "projectId": other_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&filed, "/plan/projectId")?, other_id);
+    assert!(filed["plan"]["repositoryId"].is_null(), "hint dropped");
+    let filed = s
+        .ok(
+            "create_plan",
+            json!({ "title": "Filed too", "category": "chore", "projectId": apex_id }),
+        )
+        .await?;
+    assert_eq!(str_at(&filed, "/plan/projectId")?, apex_id);
+    assert_eq!(str_at(&filed, "/plan/repositoryId")?, repo.id.to_string());
+    let bad = s
+        .err(
+            "create_plan",
+            json!({ "title": "Bad", "category": "chore", "projectId": "nope" }),
+        )
+        .await?;
+    assert!(bad.contains("projectId"), "{bad}");
+
+    // Repositories, with their checkouts; archived ones only on request.
+    direct.repository_archive(gadgets.id).await?;
+    let repos = s.ok("list_repositories", json!({})).await?;
+    let repos = array_at(&repos, "/repositories")?;
+    assert_eq!(repos.len(), 1);
+    assert_eq!(str_at(&repos[0], "/name")?, "widgets");
+    assert_eq!(
+        str_at(&repos[0], "/remoteUrl")?,
+        "https://github.com/acme/widgets"
+    );
+    assert_eq!(str_at(&repos[0], "/defaultBranch")?, "main");
+    assert!(repos[0]["archivedAt"].is_null());
+    assert_eq!(array_at(&repos[0], "/checkouts")?.len(), 1);
+    assert_eq!(str_at(&repos[0], "/checkouts/0/branch")?, "main");
+    let everything = s
+        .ok("list_repositories", json!({ "includeArchived": true }))
+        .await?;
+    let everything = array_at(&everything, "/repositories")?;
+    assert_eq!(everything.len(), 2);
+    let archived = everything
+        .iter()
+        .find(|r| r["name"] == "gadgets")
+        .context("gadgets listed")?;
+    assert!(archived["archivedAt"].is_number());
+    assert!(array_at(archived, "/checkouts")?.is_empty());
 
     // --- finish the plan, then delete --------------------------------------------------------
     for task in [&t1, &t2, &t4] {

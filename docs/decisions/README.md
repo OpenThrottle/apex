@@ -9,7 +9,7 @@ Foundational decisions for apex, grilled and accepted on 2026-11-29 in OT plan `
 | [03](0003-mcp-server-in-rust.md) | Write the MCP server in Rust from day one |
 | [04](0004-agent-runner-in-rust.md) | An all-Rust agent runner |
 | [05](0005-hooks-as-ot-subcommands.md) | Hooks are subcommands of `ot` |
-| [06](0006-first-release-scope.md) | The first release's scope |
+| [06](0006-first-release-scope.md) | The first release's scope (projects superseded by 24) |
 | [07](0007-repository-and-licence.md) | The repository: `OpenThrottle/apex`, private, Apache-2.0 plus EULA |
 | [08](0008-ui-framework-decided-by-spike.md) | The UI framework is decided by a spike (superseded by 22) |
 | [09](0009-typed-rpc-no-graphql.md) | No GraphQL: a typed RPC defined in the `api` crate |
@@ -28,3 +28,4 @@ Foundational decisions for apex, grilled and accepted on 2026-11-29 in OT plan `
 | [22](0022-swiftui-and-dioxus-both-kept.md) | Keep both UI frameworks: SwiftUI on Apple, Dioxus everywhere |
 | [23](0023-markdown-parser.md) | Parse Markdown with pulldown-cmark, plus a small linkify pass |
 | [24](0024-chat.md) | Chat comes into scope, owned by the daemon (amends 06) |
+| [25](0025-projects-and-repositories.md) | Projects group repositories; plans belong to a project |

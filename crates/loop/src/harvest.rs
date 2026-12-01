@@ -61,7 +61,7 @@ impl LedgerHarvests {
 
     /// Queue a harvest of every registered repository; returns how many.
     pub async fn enqueue_all(&self) -> Result<usize, LoopError> {
-        let repositories = self.store.list_repositories().await?;
+        let repositories = self.store.list_repositories(false).await?;
         for repository in &repositories {
             self.enqueue(repository.id).await?;
         }

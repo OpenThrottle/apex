@@ -11,6 +11,9 @@ struct PlansScreen: View {
             VStack(alignment: .leading, spacing: Tokens.Space.md) {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 FilterChips(chips: view.filters, send: send)
+                if !view.projects.isEmpty || view.projectFilter != nil {
+                    ProjectFilter(view: view, send: send)
+                }
                 if view.rows.isEmpty {
                     if view.loading {
                         ProgressView().frame(maxWidth: .infinity).padding(Tokens.Space.xl)
@@ -83,7 +86,32 @@ private struct FilterChips: View {
     }
 }
 
-private struct PlanRow: View {
+/// Narrows the list to one project, or back to all of them.
+private struct ProjectFilter: View {
+    let view: PlansView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        HStack(spacing: Tokens.Space.sm) {
+            if let project = view.projectFilter {
+                ProjectBadgeView(badge: project.badge, size: .small)
+            }
+            Picker("Project", selection: Binding<String?>(
+                get: { view.projectFilter?.id },
+                set: { send(.setPlanProjectFilter(projectId: $0)) }
+            )) {
+                Text("All projects").tag(String?.none)
+                ForEach(view.projects, id: \.id) { project in
+                    Text(project.name).tag(String?.some(project.id))
+                }
+            }
+            .otFont(.body)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+struct PlanRow: View {
     let row: PlanRowView
 
     var body: some View {
@@ -97,6 +125,10 @@ private struct PlanRow: View {
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: Tokens.Space.sm)
+                    if let project = row.project {
+                        ProjectBadgeView(badge: project.badge, size: .small)
+                            .help(project.name)
+                    }
                     SoftPill(text: row.statusLabel, tone: row.tone)
                 }
                 ProgressBar(value: row.progress, tone: row.tone == .neutral ? .active : row.tone)

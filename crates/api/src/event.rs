@@ -1,6 +1,6 @@
 //! Events pushed to subscribers.
 
-use ot_domain::{PlanId, TaskId, UnixMillis, WorkStatus};
+use ot_domain::{PlanId, ProjectId, RepositoryId, TaskId, UnixMillis, WorkStatus};
 use serde::{Deserialize, Serialize};
 
 /// A task moved to a new status.
@@ -12,5 +12,31 @@ pub struct TaskStatusChanged {
     pub task_id: TaskId,
     pub plan_id: PlanId,
     pub status: WorkStatus,
+    pub at: UnixMillis,
+}
+
+/// What changed about a project or repository (ADR-25). A client refreshes the entity named; it
+/// is not a diff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "id", rename_all = "camelCase")]
+pub enum Change {
+    /// Created, edited, or its repositories linked or unlinked.
+    ProjectChanged(ProjectId),
+    ProjectDeleted(ProjectId),
+    /// The avatar was set or cleared (the project's `avatarVersion` moved).
+    ProjectAvatarChanged(ProjectId),
+    /// Registered, edited, archived or unarchived, or its checkouts changed.
+    RepositoryChanged(RepositoryId),
+    RepositoryDeleted(RepositoryId),
+}
+
+/// A [`Change`] as recorded in the durable `events` table, in the same transaction as the write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityChanged {
+    /// Its position in the durable log (shared with task status events): pass the last one seen
+    /// as `since` to resume.
+    pub event_id: i64,
+    pub change: Change,
     pub at: UnixMillis,
 }

@@ -421,7 +421,7 @@ async fn walk(
     let mut ids = Vec::new();
     let mut after = None;
     loop {
-        let page = store.page_plans(after, limit, statuses).await?;
+        let page = store.page_plans(after, limit, statuses, None).await?;
         assert!(
             page.items.len() <= limit as usize,
             "a page respects its limit"
@@ -450,7 +450,7 @@ async fn pages_cover_every_plan_once_in_list_order_even_on_tied_times() -> anyho
     for limit in [1, 2, 3, 8, 100] {
         assert_eq!(walk(&store, limit, None).await?, listed, "limit {limit}");
     }
-    let exact = store.page_plans(None, 8, None).await?;
+    let exact = store.page_plans(None, 8, None, None).await?;
     assert_eq!(exact.items.len(), 8);
     assert_eq!(exact.next, None, "a full last page has no next");
     Ok(())
@@ -467,12 +467,12 @@ async fn a_plan_created_between_pages_neither_repeats_nor_skips_a_row() -> anyho
         .map(|p| p.id)
         .collect();
 
-    let first = store.page_plans(None, 2, None).await?;
+    let first = store.page_plans(None, 2, None, None).await?;
     store.create_plan(new_plan("mid-scroll")).await?;
     let mut seen: Vec<_> = first.items.iter().map(|item| item.plan.id).collect();
     let mut after = first.next;
     while let Some(key) = after {
-        let page = store.page_plans(Some(key), 2, None).await?;
+        let page = store.page_plans(Some(key), 2, None, None).await?;
         seen.extend(page.items.iter().map(|item| item.plan.id));
         after = page.next;
     }
@@ -500,7 +500,7 @@ async fn a_page_carries_task_statuses_and_whole_table_counts() -> anyhow::Result
         )
         .await?;
 
-    let page = store.page_plans(None, 1, None).await?;
+    let page = store.page_plans(None, 1, None, None).await?;
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].plan.id, open.id);
     assert_eq!(
@@ -533,7 +533,7 @@ async fn the_status_filter_pages_only_matching_plans() -> anyhow::Result<()> {
     );
 
     let page = store
-        .page_plans(None, 100, Some(&[WorkStatus::Blocked]))
+        .page_plans(None, 100, Some(&[WorkStatus::Blocked]), None)
         .await?;
     assert!(
         page.items

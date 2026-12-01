@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", title AS \"title!\", description, status AS \"status!\",\n                      author AS \"author!\", category AS \"category!\", summary,\n                      created_at AS \"created_at!\", updated_at AS \"updated_at!\", completed_at,\n                      assignee, run_config_json, job_run_hooks_json, repository_id\n               FROM plans\n               WHERE (created_at, id) < (?1, ?2)\n                 AND (?3 IS NULL OR status IN (SELECT value FROM json_each(?3)))\n               ORDER BY created_at DESC, id DESC\n               LIMIT ?4",
+  "query": "SELECT id AS \"id!\", title AS \"title!\", description, status AS \"status!\",\n                      author AS \"author!\", category AS \"category!\", summary,\n                      created_at AS \"created_at!\", updated_at AS \"updated_at!\", completed_at,\n                      assignee, run_config_json, job_run_hooks_json, repository_id, project_id\n               FROM plans\n               WHERE (created_at, id) < (?1, ?2)\n                 AND (?3 IS NULL OR status IN (SELECT value FROM json_each(?3)))\n                 AND (?5 IS NULL OR project_id = ?5)\n               ORDER BY created_at DESC, id DESC\n               LIMIT ?4",
   "describe": {
     "columns": [
       {
@@ -156,10 +156,21 @@
             "name": "repository_id"
           }
         }
+      },
+      {
+        "name": "project_id",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plans",
+            "name": "project_id"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 4
+      "Right": 5
     },
     "nullable": [
       false,
@@ -175,8 +186,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "2a4e14f106107792c3df1d8483dc32834cb996a939e87e48bffccbc98b6c0c09"
+  "hash": "c1450782d09d32fdb1a9086d9ff3106c75dfd5a8e3a51a44ccfa06823566ace2"
 }

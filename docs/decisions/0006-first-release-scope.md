@@ -1,6 +1,6 @@
 # ADR-06: The first release's scope
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded for projects by [ADR-25](0025-projects-and-repositories.md)
 - **Date:** 2026-11-29
 - **Source:** OT plan `9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8`, task 1 (grilled with the user)
 

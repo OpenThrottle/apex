@@ -284,6 +284,11 @@ uint64_t uniffi_ot_ffi_fn_constructor_apphandle_demo(uint64_t listener, uint32_t
 uint64_t uniffi_ot_ffi_fn_constructor_apphandle_remote(uint64_t listener, RustBuffer addresses, RustBuffer fingerprint, RustBuffer token, RustBuffer cache_dir, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_AVATAR
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_AVATAR
+RustBuffer uniffi_ot_ffi_fn_method_apphandle_avatar(uint64_t ptr, RustBuffer project_id, uint32_t version, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_SEND
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_SEND
 void uniffi_ot_ffi_fn_method_apphandle_send(uint64_t ptr, RustBuffer intent, RustCallStatus *_Nonnull out_status
@@ -735,6 +740,12 @@ uint16_t uniffi_ot_ffi_checksum_func_text_scale_from_percent(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_INCREASED
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TEXT_SCALE_INCREASED
 uint16_t uniffi_ot_ffi_checksum_func_text_scale_increased(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_AVATAR
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_AVATAR
+uint16_t uniffi_ot_ffi_checksum_method_apphandle_avatar(void
     
 );
 #endif

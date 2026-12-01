@@ -17,6 +17,7 @@ struct PlanDetailScreen: View {
                     Text(summary).otFont(.body).foregroundStyle(Tokens.Colors.text)
                 }
                 fields
+                if let edit = view.projectEdit { ProjectPicker(edit: edit, send: send) }
                 tasks
                 runs
             }
@@ -43,6 +44,10 @@ struct PlanDetailScreen: View {
                     title: "Cancel run", enabled: view.canCancelRun, reason: view.cancelDisabledReason,
                     prominent: false
                 ) { send(.cancelRun) }
+                ActionButton(
+                    title: "Change project", enabled: view.canChangeProject && view.projectEdit == nil,
+                    reason: view.changeProjectDisabledReason, prominent: false, destructive: false
+                ) { send(.changePlanProject) }
                 Spacer(minLength: 0)
             }
         }
@@ -54,10 +59,28 @@ struct PlanDetailScreen: View {
                 FieldRow(label: "Author", value: view.author)
                 FieldRow(label: "Category", value: view.category)
                 if let assignee = view.assignee { FieldRow(label: "Assignee", value: assignee) }
+                projectRow
                 if let repository = view.repository { FieldRow(label: "Repository", value: repository) }
                 FieldRow(label: "Created", value: formatDate(ms: view.createdAtMs))
                 FieldRow(label: "Updated", value: formatDate(ms: view.updatedAtMs), last: true)
             }
+        }
+    }
+
+    private var projectRow: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center) {
+                Text("Project").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+                Spacer(minLength: Tokens.Space.lg)
+                if let project = view.project {
+                    ProjectLabel(project: project)
+                } else {
+                    Text("No project").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+                }
+            }
+            .padding(.vertical, Tokens.Space.sm)
+            .padding(.horizontal, Tokens.Space.md)
+            Divider().overlay(Tokens.Colors.border)
         }
     }
 
@@ -105,6 +128,7 @@ private struct ActionButton: View {
     let enabled: Bool
     let reason: String?
     let prominent: Bool
+    var destructive = true
     let action: () -> Void
 
     var body: some View {
@@ -115,7 +139,7 @@ private struct ActionButton: View {
                     .tint(Tokens.Colors.toneActive)
                     .disabled(!enabled)
             } else {
-                Button(title, role: .destructive, action: action)
+                Button(title, role: destructive ? .destructive : nil, action: action)
                     .buttonStyle(.bordered)
                     .disabled(!enabled)
             }
@@ -224,5 +248,89 @@ private struct RunRow: View {
         if let reason = run.settledReason { parts.append(reason) }
         parts.append(formatDate(ms: run.createdAtMs))
         return parts.joined(separator: " · ")
+    }
+}
+
+/// The project and repository pickers, open on the plan detail: choices as rows with a check on the
+/// selected one, then save and cancel. Every choice is an intent; the model holds the selection.
+private struct ProjectPicker: View {
+    let edit: PlanProjectEditView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+            SectionHeader(text: "Project")
+            Card {
+                VStack(spacing: 0) {
+                    choice(selected: edit.noProjectSelected) {
+                        send(.pickPlanProject(projectId: nil))
+                    } label: {
+                        Text("No project").otFont(.body).foregroundStyle(Tokens.Colors.text)
+                    }
+                    ForEach(edit.projects, id: \.project.id) { item in
+                        Divider().overlay(Tokens.Colors.border)
+                        choice(selected: item.selected) {
+                            send(.pickPlanProject(projectId: item.project.id))
+                        } label: { ProjectLabel(project: item.project) }
+                    }
+                }
+            }
+            Text("Repository").otFont(.headline).foregroundStyle(Tokens.Colors.text)
+                .padding(.top, Tokens.Space.sm)
+            Card {
+                VStack(spacing: 0) {
+                    choice(selected: edit.selectedRepositoryId == nil) {
+                        send(.pickPlanRepository(repositoryId: nil))
+                    } label: {
+                        Text("No repository").otFont(.body).foregroundStyle(Tokens.Colors.text)
+                    }
+                    ForEach(edit.repositories, id: \.id) { repo in
+                        Divider().overlay(Tokens.Colors.border)
+                        choice(selected: edit.selectedRepositoryId == repo.id) {
+                            send(.pickPlanRepository(repositoryId: repo.id))
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(repo.name).otFont(.body).foregroundStyle(Tokens.Colors.text)
+                                if let url = repo.remoteUrl {
+                                    Text(url).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let hint = edit.repositoryHint {
+                Text(hint).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            HStack(alignment: .top, spacing: Tokens.Space.lg) {
+                ReasonButton(
+                    title: edit.saving ? "Saving…" : "Save", enabled: edit.canSave,
+                    reason: edit.saveDisabledReason, prominent: true
+                ) { send(.savePlanProject) }
+                Button("Cancel") { send(.cancelPlanProject) }
+                    .buttonStyle(.bordered).disabled(edit.saving)
+            }
+        }
+    }
+
+    private func choice<Label: View>(
+        selected: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> Label
+    ) -> some View {
+        Button(action: action) {
+            HStack {
+                label()
+                Spacer(minLength: Tokens.Space.sm)
+                Image(systemName: "checkmark")
+                    .otFont(.body, weight: .semibold)
+                    .foregroundStyle(Tokens.Colors.toneActive)
+                    .opacity(selected ? 1 : 0)
+            }
+            .padding(.vertical, Tokens.Space.sm)
+            .padding(.horizontal, Tokens.Space.md)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(edit.saving)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

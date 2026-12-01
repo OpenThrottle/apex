@@ -80,3 +80,38 @@ pub(crate) fn search(view: &AppView) -> Option<&ot_app_core::SearchView> {
         _ => None,
     }
 }
+
+pub(crate) fn projects(view: &AppView) -> Option<&ot_app_core::ProjectsView> {
+    match &view.screen {
+        ScreenView::Projects { view } => Some(view),
+        _ => None,
+    }
+}
+
+pub(crate) fn project_detail(view: &AppView) -> Option<&ot_app_core::ProjectDetailView> {
+    match &view.screen {
+        ScreenView::ProjectDetail { view } => Some(view),
+        _ => None,
+    }
+}
+
+pub(crate) fn editor(view: &AppView) -> Option<&ot_app_core::ProjectEditorView> {
+    match &view.screen {
+        ScreenView::ProjectEditor { view } => Some(view),
+        _ => None,
+    }
+}
+
+pub(crate) fn repositories(view: &AppView) -> Option<&ot_app_core::RepositoriesView> {
+    match &view.screen {
+        ScreenView::Repositories { view } => Some(view),
+        _ => None,
+    }
+}
+
+pub(crate) fn repository(view: &AppView) -> Option<&ot_app_core::RepositoryDetailView> {
+    match &view.screen {
+        ScreenView::RepositoryDetail { view } => Some(view),
+        _ => None,
+    }
+}
