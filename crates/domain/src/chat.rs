@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ChatId, ChatTurnId, CheckoutId, JobId, UnixMillis};
+use crate::{AgentAccountRecord, ChatId, ChatTurnId, CheckoutId, JobId, UnixMillis};
 
 /// A stored chat value that is not one of the known names.
 #[derive(Debug, thiserror::Error)]
@@ -303,6 +303,10 @@ pub struct ChatTurn {
     /// Set by `chat.cancel` on a running turn: the runner sees it, kills the agent and settles
     /// the turn `CANCELLED`. The first request's time is kept.
     pub cancel_requested_at: Option<UnixMillis>,
+    /// The account the turn was billed to, resolved when it started; none while queued, and when
+    /// the agent's login could not be told.
+    #[serde(default)]
+    pub agent_account: Option<AgentAccountRecord>,
 }
 
 /// A turn to append. `enqueue` also writes its `chat_turn` job, in the same transaction; leave it

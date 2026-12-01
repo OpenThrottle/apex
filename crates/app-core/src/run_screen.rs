@@ -8,7 +8,9 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use ot_client::domain::{OutputChunk, PlanId, PlanRun, RunId, RunStatus, TaskId, WorkStatus};
+use ot_client::domain::{
+    AgentAccountRecord, OutputChunk, PlanId, PlanRun, RunId, RunStatus, TaskId, WorkStatus,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{ClientFailure, OUTPUT_PAGE};
@@ -123,6 +125,10 @@ pub struct RunView {
     pub run_tone: Tone,
     /// e.g. "claude · opus · ot/spikes".
     pub run_detail: Option<String>,
+    /// What the run is billed to, ready to draw (`Claude Max: you@org`, `Codex (ChatGPT Plus):
+    /// you@org`, `API key`); `None` until a task session has started, and when the agent's login
+    /// could not be told.
+    pub billed_account: Option<String>,
     /// The run has not settled: output is still being polled.
     pub is_running: bool,
     pub tasks: Vec<TaskRowView>,
@@ -545,6 +551,11 @@ impl RunScreen {
                 parts.extend(r.branch.clone());
                 parts.join(" · ")
             }),
+            billed_account: self
+                .run
+                .as_ref()
+                .and_then(|r| r.agent_account.as_ref())
+                .map(AgentAccountRecord::label),
             is_running: self.is_open(),
             tasks: self
                 .tasks
@@ -629,6 +640,36 @@ mod tests {
             } => Some((*after, *delay, *generation)),
             _ => None,
         })
+    }
+
+    #[test]
+    fn the_run_shows_what_it_is_billed_to_once_a_session_resolved_it() {
+        use crate::testing::account;
+        use ot_client::domain::CredentialKind::{ApiKey, Subscription};
+
+        let unbilled = run(PlanId::new_v7(), RunStatus::InProgress);
+        let (screen, _) = loaded(
+            vec![snap(1, WorkStatus::InProgress)],
+            vec![unbilled.clone()],
+        );
+        assert_eq!(screen.view().billed_account, None);
+
+        for (billed, label) in [
+            (
+                account("claude", Subscription, Some("you@org.com"), Some("max")),
+                "Claude Max: you@org.com",
+            ),
+            (
+                account("codex", Subscription, Some("you@org.com"), Some("plus")),
+                "Codex (ChatGPT Plus): you@org.com",
+            ),
+            (account("claude", ApiKey, None, None), "API key"),
+        ] {
+            let mut run = unbilled.clone();
+            run.agent_account = Some(billed);
+            let (screen, _) = loaded(vec![snap(1, WorkStatus::InProgress)], vec![run]);
+            assert_eq!(screen.view().billed_account.as_deref(), Some(label));
+        }
     }
 
     #[test]

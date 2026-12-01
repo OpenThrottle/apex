@@ -61,6 +61,9 @@ pub struct ChatPrefs {
     /// The same for a narrow window.
     #[serde(default)]
     pub drawer_narrow: Option<bool>,
+    /// The driver the user last picked for a new chat: the next new chat starts on it.
+    #[serde(default)]
+    pub last_driver: Option<String>,
 }
 
 impl ChatPrefs {
@@ -87,6 +90,12 @@ impl ChatPrefs {
             WidthClass::Wide => self.drawer_wide = Some(open),
             WidthClass::Narrow => self.drawer_narrow = Some(open),
         }
+    }
+
+    /// Remember the driver picked for a new chat.
+    pub fn set_last_driver(&mut self, driver: &str) {
+        self.version = VERSION;
+        self.last_driver = Some(driver.to_owned());
     }
 
     /// Record `prefs`, replacing that driver's earlier ones.
@@ -149,9 +158,11 @@ mod tests {
             remember_access: true,
             ..DriverPrefs::new("other")
         });
+        prefs.set_last_driver("codex");
         save(&dir, &prefs)?;
         let loaded = load(&dir);
         assert_eq!(loaded, prefs);
+        assert_eq!(loaded.last_driver.as_deref(), Some("codex"));
         let fresh = loaded.for_new_session();
         assert_eq!(
             fresh.driver("claude").map(|d| d.access),

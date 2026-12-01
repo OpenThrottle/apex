@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_turns SET status = 'RUNNING', started_at = ?2, agent_account_id = ?3\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "30d3630db3a7a0908c10715b97d8ce22df6bd1e0a59a328b697294f1567f2faa"
+}

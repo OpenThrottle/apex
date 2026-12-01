@@ -7,6 +7,7 @@ use ot_agents::TokenUsage;
 use ot_agents::claude::ClaudeDriver;
 use ot_agents::claude::events::{Line, parse_line};
 use ot_agents::replay::Recording;
+use ot_agents::testing::assert_usage_limited;
 use ot_agents::{
     AgentDriver, AgentEvent, CommandSpec, Open, Outcome, PermissionMode, RunRequest, Session,
 };
@@ -332,19 +333,24 @@ fn scenarios_decode_to_the_right_events() -> anyhow::Result<()> {
 
 #[test]
 fn a_usage_limit_carries_the_reset_from_the_earlier_rate_limit_event() {
-    let mut decoder = ClaudeDriver::default().decoder();
     let lines = [
         r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1794117000,"rateLimitType":"five_hour"},"session_id":"s"}"#,
         r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"limit","session_id":"s"}"#,
     ];
-    let events: Vec<_> = lines.iter().flat_map(|l| decoder.decode(l)).collect();
-    let Some((Outcome::UsageLimited(limit), _)) = finished(&events) else {
-        panic!("not a usage limit: {events:?}");
-    };
+    let limit = assert_usage_limited(&mut *ClaudeDriver::default().decoder(), &lines);
     assert_eq!(
         (limit.window.as_deref(), limit.resets_at),
         (Some("five_hour"), Some(1_794_117_000))
     );
+}
+
+#[test]
+fn a_usage_limit_without_a_rate_limit_event_has_no_reset() {
+    let lines = [
+        r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"limit","session_id":"s"}"#,
+    ];
+    let limit = assert_usage_limited(&mut *ClaudeDriver::default().decoder(), &lines);
+    assert_eq!((limit.window, limit.resets_at), (None, None));
 }
 
 #[test]

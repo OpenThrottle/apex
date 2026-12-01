@@ -13,14 +13,15 @@ use anyhow::{Context, ensure};
 use ot_agents::claude::ClaudeDecoder;
 use ot_agents::replay::Recording;
 use ot_agents::{
-    AgentDriver, AgentEvent, CommandSpec, Decoder, DriverCapabilities, Drivers, PermissionMode,
-    RunRequest, Session,
+    AccountResolver, AgentDriver, AgentEvent, CommandSpec, Decoder, DriverCapabilities,
+    DriverTraits, Drivers, Outcome, PermissionMode, RunRequest, Session, SessionIds,
 };
 use ot_chat::{ChatConfig, ChatRunner};
 use ot_jobs::{Jobs, Worker, WorkerConfig};
 use ot_store::domain::{
-    Chat, ChatAccess, ChatId, ChatTurn, ChatTurnId, CheckoutKind, NewChat, NewChatTurn,
-    NewCheckout, NewRepository, TurnStatus,
+    AgentAccount, AgentAccountIdentity, Chat, ChatAccess, ChatId, ChatTurn, ChatTurnId,
+    CheckoutKind, CredentialKind, NewChat, NewChatTurn, NewCheckout, NewRepository, TurnStatus,
+    UnattributedReason,
 };
 use ot_store::{Store, StoreError};
 use tokio::sync::watch;
@@ -164,12 +165,100 @@ impl AgentDriver for ReplayDriver {
     }
 }
 
+/// A second CLI, unlike Claude: it assigns its own session id (`stub-<n>`, reported in its first
+/// line) and speaks a line format of its own (`session <id>`, `text <text>`, `done`).
+#[derive(Debug, Default)]
+struct StubDriver {
+    requests: Mutex<Vec<RunRequest>>,
+}
+
+impl AgentDriver for StubDriver {
+    fn id(&self) -> &'static str {
+        "stub"
+    }
+
+    fn capabilities(&self) -> DriverCapabilities {
+        DriverCapabilities {
+            id: "stub".to_owned(),
+            name: "Stub".to_owned(),
+            models: Vec::new(),
+            efforts: Vec::new(),
+            default_effort: String::new(),
+            access_modes: ChatAccess::ALL.to_vec(),
+            max_targets: 1,
+            target_required: false,
+            fork: false,
+        }
+    }
+
+    fn traits(&self) -> DriverTraits {
+        DriverTraits {
+            session_ids: SessionIds::Assigned,
+            ..DriverTraits::default()
+        }
+    }
+
+    fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        let mut requests = self.requests.lock().expect("requests");
+        requests.push(request.clone());
+        // The requested id of a new session is only a hint, and this CLI ignores it.
+        let session = match &request.session {
+            Session::New(_) | Session::Fork { .. } => format!("stub-{}", requests.len()),
+            Session::Resume(id) => id.clone(),
+        };
+        Ok(CommandSpec {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("printf 'session {session}\\ntext stub reply\\ndone\\n'").into(),
+            ],
+            cwd: None,
+            env: Vec::new(),
+        })
+    }
+
+    fn decoder(&self) -> Box<dyn Decoder> {
+        Box::new(StubDecoder)
+    }
+}
+
+struct StubDecoder;
+
+impl Decoder for StubDecoder {
+    fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
+        let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+        vec![match kind {
+            "session" => AgentEvent::SessionStarted {
+                session_id: rest.to_owned(),
+                model: None,
+            },
+            "text" => AgentEvent::Text(rest.to_owned()),
+            "done" => AgentEvent::Finished {
+                outcome: Outcome::Success,
+                result: None,
+                cost_usd: None,
+                turns: None,
+                usage: None,
+                last_call_usage: None,
+                context_window: None,
+            },
+            _ => AgentEvent::Other {
+                kind: "noise".to_owned(),
+                raw: line.into(),
+            },
+        }]
+    }
+}
+
 struct Harness {
     dir: tempfile::TempDir,
     store: Store,
     jobs: Jobs,
     driver: Arc<ReplayDriver>,
+    stub: Arc<StubDriver>,
     shutdown: watch::Sender<bool>,
+    /// Stands in for the drivers' account probes when set.
+    accounts: Option<AccountResolver>,
 }
 
 impl Harness {
@@ -183,19 +272,26 @@ impl Harness {
             store,
             jobs,
             driver,
+            stub: Arc::default(),
             shutdown: watch::channel(false).0,
+            accounts: None,
         })
     }
 
     fn start_worker(&self) -> tokio::task::JoinHandle<()> {
-        let runner = ChatRunner::new(
+        let mut runner = ChatRunner::new(
             self.store.clone(),
-            Drivers::default().with("claude", self.driver.clone()),
+            Drivers::default()
+                .with("claude", self.driver.clone())
+                .with("stub", self.stub.clone()),
             ChatConfig {
                 cancel_poll: Duration::from_millis(20),
                 busy_poll: Duration::from_millis(20),
             },
         );
+        if let Some(accounts) = &self.accounts {
+            runner = runner.with_account_resolver(accounts.clone());
+        }
         let worker = Worker::new(
             self.jobs.clone(),
             Arc::new(runner),
@@ -223,6 +319,23 @@ impl Harness {
                 effort: None,
                 access,
                 targets,
+            })
+            .await?)
+    }
+
+    /// A chat on the stub driver, with the CLI's own model.
+    async fn stub_chat(&self) -> anyhow::Result<Chat> {
+        Ok(self
+            .store
+            .create_chat(NewChat {
+                id: None,
+                title: "s".to_owned(),
+                title_set_by_user: true,
+                driver: "stub".to_owned(),
+                model: None,
+                effort: None,
+                access: ChatAccess::Supervised,
+                targets: Vec::new(),
             })
             .await?)
     }
@@ -430,6 +543,108 @@ async fn two_turns_resume_the_first_ones_session() -> anyhow::Result<()> {
             .context("chat")?
             .title_set_by_user
     );
+
+    h.stop(worker).await
+}
+
+/// A second driver beside Claude runs a chat end to end, and the conversation resumes by the id
+/// its CLI reported, not the one the chat asked for.
+#[tokio::test]
+async fn a_second_driver_runs_turns_and_resumes_by_the_cli_assigned_id() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+
+    let one = h.send(&chat, "hello").await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    let stored = h.store.get_chat(chat.id).await?.context("chat")?;
+    assert_eq!(stored.resume_session_id.as_deref(), Some("stub-1"));
+
+    let two = h.send(&chat, "again").await?;
+    h.wait_status(two.id, TurnStatus::Completed).await?;
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].session, Session::New(chat.id.as_uuid()));
+    assert_eq!(requests[1].session, Session::Resume("stub-1".to_owned()));
+    assert!(h.driver.requests().is_empty(), "claude never ran");
+
+    let events = h.store.chat_events_after(chat.id, 0, 10_000).await?;
+    let texts: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == "text")
+        .map(|e| e.payload["text"].clone())
+        .collect();
+    assert_eq!(texts, ["stub reply", "stub reply"]);
+    let finished = events
+        .iter()
+        .filter(|e| e.kind == "finished")
+        .collect::<Vec<_>>();
+    assert_eq!(finished.len(), 2);
+    assert_eq!(finished[0].payload["outcome"]["status"], "success");
+
+    h.stop(worker).await
+}
+
+fn max_plan() -> AgentAccountIdentity {
+    AgentAccountIdentity {
+        provider: "stub".to_owned(),
+        external_account_id: "org-1:you@org.com".to_owned(),
+        credential_kind: CredentialKind::Subscription,
+        email: Some("you@org.com".to_owned()),
+        org_id: Some("org-1".to_owned()),
+        org_name: Some("Org".to_owned()),
+        plan: Some("max".to_owned()),
+    }
+}
+
+/// A turn records the account its driver reports as it starts, and a second turn on the same
+/// login reuses the one `agent_accounts` row.
+#[tokio::test]
+async fn a_turn_records_the_account_it_bills() -> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.accounts = Some(AccountResolver::fixed(AgentAccount::Identified(max_plan())));
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+
+    let one = h.send(&chat, "hello").await?;
+    let one = h.wait_status(one.id, TurnStatus::Completed).await?;
+    let two = h.send(&chat, "again").await?;
+    let two = h.wait_status(two.id, TurnStatus::Completed).await?;
+
+    let account = one.agent_account.context("the first turn has no account")?;
+    assert_eq!(account.provider, "stub");
+    assert_eq!(account.external_account_id, "org-1:you@org.com");
+    assert_eq!(account.label(), "Stub (Max): you@org.com");
+    assert_eq!(two.agent_account.map(|a| a.id), Some(account.id));
+    assert_eq!(h.store.list_agent_accounts().await?.len(), 1);
+    // The turn event the apps follow carries it too.
+    let events = h.store.chat_events_after(chat.id, 0, 10_000).await?;
+    let running = events
+        .iter()
+        .find(|e| e.kind == "turnUpdated" && e.payload["turn"]["status"] == "RUNNING")
+        .context("no running turnUpdated")?;
+    assert_eq!(
+        running.payload["turn"]["agentAccount"]["email"],
+        "you@org.com"
+    );
+
+    h.stop(worker).await
+}
+
+/// An account that cannot be told leaves the turn unattributed and does not stop it.
+#[tokio::test]
+async fn an_unattributed_account_leaves_the_turn_unattributed_and_runs_it() -> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.accounts = Some(AccountResolver::fixed(AgentAccount::unattributed(
+        UnattributedReason::ProbeFailed,
+    )));
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+
+    let turn = h.send(&chat, "hello").await?;
+    let turn = h.wait_status(turn.id, TurnStatus::Completed).await?;
+    assert_eq!(turn.agent_account, None);
+    assert!(h.store.list_agent_accounts().await?.is_empty());
 
     h.stop(worker).await
 }

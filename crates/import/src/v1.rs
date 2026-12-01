@@ -313,6 +313,32 @@ pub struct ConversationMessage {
     pub created_at: i64,
 }
 
+/// A v1 agent account (`agent_accounts`): a login a chat turn was billed to. v1 keeps one row per
+/// (user, provider, login); `user_id` is not read, apex being single-user.
+#[derive(Clone, Debug)]
+pub struct AgentAccount {
+    pub id: String,
+    pub provider: String,
+    pub external_account_id: String,
+    /// `subscription`, `api_key` or `unknown`.
+    pub credential_kind: String,
+    pub email: Option<String>,
+    pub org_id: Option<String>,
+    pub org_name: Option<String>,
+    pub plan: Option<String>,
+    pub first_seen_at: i64,
+    pub last_seen_at: i64,
+}
+
+/// Which account a v1 assistant message was billed to: a usage row (`agent_token_usage`) that names
+/// both. v1 has no such link for work sessions (its `session_id` is the agent's own string), so
+/// only chat turns carry an account across.
+#[derive(Clone, Debug)]
+pub struct AccountLink {
+    pub message_id: String,
+    pub agent_account_id: String,
+}
+
 /// One stored embedding: the chunk text and its vector, of a plan or a task.
 #[derive(Clone, Debug)]
 pub struct Embedding {
@@ -343,6 +369,9 @@ pub struct Snapshot {
     pub messages: Vec<Message>,
     pub conversations: Vec<Conversation>,
     pub conversation_messages: Vec<ConversationMessage>,
+    pub agent_accounts: Vec<AgentAccount>,
+    /// Oldest first, so the newest link for a message is the last.
+    pub account_links: Vec<AccountLink>,
     pub plan_embeddings: Vec<Embedding>,
     pub task_embeddings: Vec<Embedding>,
 }
@@ -745,6 +774,48 @@ pub async fn read(pool: &PgPool) -> anyhow::Result<Snapshot> {
             sort_order: i64::from(row.try_get::<i32, _>("sort_order")?),
             tool_metadata: row.try_get("tool_metadata")?,
             created_at: row.try_get("created_at")?,
+        });
+    }
+
+    for row in sqlx::query(concat!(
+        "SELECT id::text AS id, provider, external_account_id, credential_kind, email, org_id, ",
+        "org_name, plan, ",
+        ms!("first_seen_at"),
+        " AS first_seen_at, ",
+        ms!("last_seen_at"),
+        " AS last_seen_at FROM agent_accounts ORDER BY first_seen_at, id"
+    ))
+    .fetch_all(pool)
+    .await
+    .context("reading agent_accounts")?
+    {
+        snapshot.agent_accounts.push(AgentAccount {
+            id: row.try_get("id")?,
+            provider: row.try_get("provider")?,
+            external_account_id: row.try_get("external_account_id")?,
+            credential_kind: row.try_get("credential_kind")?,
+            email: row.try_get("email")?,
+            org_id: row.try_get("org_id")?,
+            org_name: row.try_get("org_name")?,
+            plan: row.try_get("plan")?,
+            first_seen_at: row.try_get("first_seen_at")?,
+            last_seen_at: row.try_get("last_seen_at")?,
+        });
+    }
+
+    for row in sqlx::query(
+        "SELECT message_id::text AS message_id, agent_account_id::text AS agent_account_id \
+         FROM agent_token_usage \
+         WHERE message_id IS NOT NULL AND agent_account_id IS NOT NULL \
+         ORDER BY created_at, id",
+    )
+    .fetch_all(pool)
+    .await
+    .context("reading agent_token_usage")?
+    {
+        snapshot.account_links.push(AccountLink {
+            message_id: row.try_get("message_id")?,
+            agent_account_id: row.try_get("agent_account_id")?,
         });
     }
 

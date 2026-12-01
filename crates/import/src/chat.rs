@@ -22,8 +22,17 @@ use serde_json::Value;
 
 use crate::v1::ConversationMessage;
 
-/// The driver of a v1 conversation: the backend whose `<name>SessionId` its metadata holds (v1's
-/// `sessionMetadataKey`), else the recorded provider, else `claude` (v1's default backend).
+/// The backends v1 names that apex has a driver for, and keeps a resume id for. v1 stores a
+/// backend's session in the conversation metadata under `<backend>SessionId` (v1's
+/// `sessionMetadataKey`): Claude's session id, Codex's `thread_id` (`codexSessionId`) and the agy
+/// conversation id (`antigravitySessionId`). The other v1 backends (cursor, grok, opencode) have no
+/// apex driver yet: their chats keep that driver id and no resume id, so they can be read but not
+/// continued.
+const RESUMABLE: [&str; 3] = ["claude", "codex", "antigravity"];
+
+/// The driver of a v1 conversation: the backend whose `<name>SessionId` its metadata holds
+/// (`claude` first), else the recorded provider, else `claude` (v1's default backend). The
+/// name is kept as v1 wrote it, whether or not apex has that driver.
 pub(crate) fn driver(provider: Option<&str>, metadata: &Value) -> String {
     if let Some(object) = metadata.as_object() {
         if object.get("claudeSessionId").is_some_and(Value::is_string) {
@@ -46,10 +55,17 @@ pub(crate) fn driver(provider: Option<&str>, metadata: &Value) -> String {
         .map_or_else(|| "claude".to_owned(), str::to_lowercase)
 }
 
-/// The id to resume the conversation with: only claude's, the one driver apex has.
+/// The id to resume the conversation with: the `<driver>SessionId` of a driver apex has (claude,
+/// codex, antigravity). A driver apex does not have yet gets none.
 pub(crate) fn resume_session(driver: &str, metadata: &Value) -> Option<String> {
-    (driver == "claude")
-        .then(|| metadata.get("claudeSessionId")?.as_str().map(str::to_owned))
+    RESUMABLE
+        .contains(&driver)
+        .then(|| {
+            metadata
+                .get(format!("{driver}SessionId"))?
+                .as_str()
+                .map(str::to_owned)
+        })
         .flatten()
         .filter(|id| !id.is_empty())
 }
@@ -268,9 +284,35 @@ mod tests {
             Some("abc")
         );
         assert_eq!(
-            resume_session("codex", &json!({"codexSessionId": "abc"})),
+            resume_session("codex", &json!({"codexSessionId": "abc"})).as_deref(),
+            Some("abc")
+        );
+    }
+
+    #[test]
+    fn each_registered_driver_keeps_its_own_session_id() {
+        let meta = json!({"codexSessionId": "thread-1", "antigravitySessionId": "conv-1"});
+        assert_eq!(driver(Some("openai"), &meta), "antigravity", "sorted keys");
+        assert_eq!(resume_session("codex", &meta).as_deref(), Some("thread-1"));
+        assert_eq!(
+            resume_session("antigravity", &meta).as_deref(),
+            Some("conv-1")
+        );
+        assert_eq!(resume_session("claude", &meta), None, "another driver's id");
+        assert_eq!(
+            resume_session("codex", &json!({"codexSessionId": ""})),
             None
         );
+    }
+
+    #[test]
+    fn deferred_drivers_keep_their_id_and_no_resume() {
+        for name in ["cursor", "grok", "opencode"] {
+            let meta = json!({ format!("{name}SessionId"): "s-1" });
+            assert_eq!(driver(Some("openai"), &meta), name);
+            assert_eq!(driver(Some(name), &json!({})), name);
+            assert_eq!(resume_session(name, &meta), None);
+        }
     }
 
     #[test]

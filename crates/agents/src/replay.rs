@@ -37,7 +37,9 @@ enum Frame {
 pub struct Header {
     pub backend: String,
     pub cli_version: String,
-    pub model: String,
+    /// `null` when the recording used the CLI's default model.
+    #[serde(default)]
+    pub model: Option<String>,
     pub scenario: String,
 }
 

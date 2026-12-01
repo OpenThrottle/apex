@@ -6,6 +6,7 @@
 //! wake-up; a subscriber that was away or lagged replays from the table (`events_after`).
 
 mod activity;
+mod agent_accounts;
 mod chat_hub;
 mod chat_session;
 mod chats;

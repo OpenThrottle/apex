@@ -14,7 +14,19 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
 - `import`: the re-runnable v1 Postgres to SQLite importer behind `ot import v1` (ADR-18): upserts by v1
   id, v1 wins for imported rows, v2-created rows are never touched; copies v1's embeddings into the
   search index. Retired at cutover.
-- `agents`: typed agent CLI drivers; Claude Code first (ADR-20), specified by `fixtures/replays/`.
+- `agents`: typed agent CLI drivers (ADR-20), specified by `fixtures/replays/`: `claude`, `codex` and
+  `antigravity` (`agy`), registered in `Drivers::standard()` and picked by id; each CLI is found on `PATH`
+  or by `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN`. A driver maps the three access modes to its CLI's
+  own flags (see its module docs) and decodes the CLI's stream into `AgentEvent`s, ending a run on a
+  subscription usage limit as `Outcome::UsageLimited`. `account` probes which login a run would bill
+  (`agents.list`, cached for a minute, never fails: `claude auth status`, codex's `auth.json`, agy's active
+  Google account; only non-secret fields, and an API key in the environment only flips the credential kind);
+  the daemon stores that account on every chat turn and task session. `record` is the recorder behind
+  `cargo run -p ot-agents --example record_agent -- <claude|codex|antigravity> <scenario>|all`, with a
+  sanitizer per driver (see `fixtures/replays/README.md`); never hand-edit a recording. The ignored live
+  tests `tests/live_codex.rs` and `tests/live_antigravity.rs` run the real CLI and spend a little usage:
+  `cargo nextest run -p ot-agents --run-ignored only -E 'binary(live_codex)'`. A usage limit cannot be
+  provoked safely, so each driver's decoder is tested with synthetic lines (`assert_usage_limited`).
 - `loop`: the OT Loop, orchestrating plan runs over `jobs` and `agents`.
 - `chat`: chat turns (ADR-24): the `chat_turn` job over `store`, `jobs` and `agents`, a sibling of `loop`
   that never depends on it. Streams deltas live, stores complete events as `ChatAgentEvent`s.
@@ -64,6 +76,13 @@ A UI (Dioxus through `ot-ui`, SwiftUI through `ot-ffi`'s `AppHandle`):
 3. sends `Intent`s (`OpenTab`, `OpenPlan`, `OpenRun`, `Back`, `Refresh`, `SetPlanFilter`, `StartRun`,
    `CancelRun`, `SetQuery`, `SubmitQuery`, `StartPairing`, `DismissPairing`, `RevokeDevice`, `SetPhoneAccess`,
    `SetPhoneAddresses`) carrying the string ids the views carry.
+
+Agent drivers (plan 9be2c046): the composer's `drivers` / `can_pick_driver` (a new chat only; an existing
+chat shows `driver_name` fixed, with `driver_disabled_reason`) send `SetChatDriver`; the plan detail's
+`run_config` (driver, model, effort pickers, "Automatic" is the empty id) sends `SetPlanRunDriver`,
+`SetPlanRunModel`, `SetPlanRunEffort`; settings' `agents` rows (version, login, billed account, `fix`) have
+`RefreshAgents`. A driver whose CLI is missing or logged out has `can_select: false` and its one-line fix in
+`disabled_reason` (`login: unknown` never disables one). `billed_account` on a turn and a run is drawn as is.
 
 The ⌘K palette (plan e563d222) is `commander::CommanderScreen`, an overlay rather than a tab. Bind ⌘K (Ctrl+K off
 Apple platforms) to `ToggleCommander`, also while a text field has focus; Escape sends `CloseCommander`.

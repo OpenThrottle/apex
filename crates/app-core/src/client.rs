@@ -5,10 +5,10 @@ use std::future::Future;
 use std::sync::Arc;
 
 use ot_client::domain::{
-    AvatarMime, Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, Device, DeviceId,
-    DriverCapabilities, NewProject, OutputChunk, Plan, PlanId, PlanPatch, PlanRun, ProjectId,
-    ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, SearchResults, Task, TaskId,
-    TurnEdit, WorkStatus,
+    AgentStatus, AvatarMime, Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, Device,
+    DeviceId, DriverCapabilities, NewProject, OutputChunk, Plan, PlanId, PlanPatch, PlanRun,
+    ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, SearchResults, Task,
+    TaskId, TurnEdit, WorkStatus,
 };
 use ot_client::domain::{SettingsScope, WorktreeSettingsPatch};
 use ot_client::{
@@ -178,7 +178,13 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<Vec<Checkout>>> + Send;
     fn run_list(&self, plan_id: PlanId) -> impl Future<Output = Fallible<Vec<PlanRun>>> + Send;
     fn run_get(&self, id: RunId) -> impl Future<Output = Fallible<Option<PlanRun>>> + Send;
-    fn run_start(&self, plan_id: PlanId) -> impl Future<Output = Fallible<PlanRun>> + Send;
+    /// Queue a run of the plan on `driver` (the daemon's default when none) and `model`.
+    fn run_start(
+        &self,
+        plan_id: PlanId,
+        model: Option<String>,
+        driver: Option<String>,
+    ) -> impl Future<Output = Fallible<PlanRun>> + Send;
     fn run_request_cancel(&self, id: RunId) -> impl Future<Output = Fallible<PlanRun>> + Send;
     /// Output chunks of the plan with an id above `after`, oldest first, at most `limit`.
     fn output_list(
@@ -238,6 +244,9 @@ pub trait AppClient: Send + Sync + 'static {
 
     /// What each agent driver offers: models, efforts, access modes, target limits.
     fn chat_capabilities(&self) -> impl Future<Output = Fallible<Vec<DriverCapabilities>>> + Send;
+    /// Each registered agent CLI: installed, version, login and the account a run would bill
+    /// (`agents.list`; the daemon caches it for about a minute).
+    fn agents_list(&self) -> impl Future<Output = Fallible<Vec<AgentStatus>>> + Send;
     /// One page of the sidebar (`chat.list`).
     fn chat_list(
         &self,
@@ -484,8 +493,13 @@ impl AppClient for ot_client::Client {
         OtApiClient::run_get(self, id).await.map_err(failure)
     }
 
-    async fn run_start(&self, plan_id: PlanId) -> Fallible<PlanRun> {
-        OtApiClient::run_start(self, plan_id, None, None, None)
+    async fn run_start(
+        &self,
+        plan_id: PlanId,
+        model: Option<String>,
+        driver: Option<String>,
+    ) -> Fallible<PlanRun> {
+        OtApiClient::run_start(self, plan_id, model, None, driver)
             .await
             .map_err(failure)
     }
@@ -592,6 +606,10 @@ impl AppClient for ot_client::Client {
 
     async fn chat_capabilities(&self) -> Fallible<Vec<DriverCapabilities>> {
         OtApiClient::chat_capabilities(self).await.map_err(failure)
+    }
+
+    async fn agents_list(&self) -> Fallible<Vec<AgentStatus>> {
+        OtApiClient::agents_list(self).await.map_err(failure)
     }
 
     async fn chat_list(

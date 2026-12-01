@@ -8,12 +8,13 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use ot_client::domain::{
-    ChatAccess, ChatId, ChatTurnId, CheckoutId, PlanId, PlanRun, ProjectId, Repository,
-    RepositoryId, RunId, TaskId,
+    AgentStatus, ChatAccess, ChatId, ChatTurnId, CheckoutId, DriverCapabilities, PlanId, PlanRun,
+    ProjectId, Repository, RepositoryId, RunId, TaskId,
 };
 use ot_client::{Change, ChatSent, EntityChanged, ProjectSummary, TaskStatusChanged};
 use ot_commander::{Command, EntityKind, RowTarget};
 
+use crate::agents;
 use crate::avatars::{self, AvatarKey};
 use crate::cache::{self, CacheData};
 use crate::catalog::{self, Catalog};
@@ -161,6 +162,20 @@ pub enum Intent {
     /// On the plans list: load the next page (the view's `can_load_more` says whether it would
     /// do anything; it is ignored otherwise).
     LoadMorePlans,
+    /// On the plan detail's run configuration: the driver runs use. Its models and efforts follow.
+    SetPlanRunDriver {
+        driver: String,
+    },
+    /// The model of every task of the plan; `None` is automatic.
+    SetPlanRunModel {
+        model: Option<String>,
+    },
+    /// The reasoning effort of every task of the plan; `None` is the driver's own.
+    SetPlanRunEffort {
+        effort: Option<String>,
+    },
+    /// On settings: read the agent CLIs again (the daemon may answer from a one-minute cache).
+    RefreshAgents,
     /// On the plan detail or the run screen: start a run of the plan. From the detail it also
     /// opens the new run.
     StartRun,
@@ -256,6 +271,11 @@ pub enum Intent {
     SetChatDraft {
         text: String,
     },
+    /// The composer's driver picker, on a new chat only (a chat keeps its driver). Remembered
+    /// for the next new chat.
+    SetChatDriver {
+        driver: String,
+    },
     SetChatModel {
         model: String,
     },
@@ -345,6 +365,8 @@ pub enum Event {
     ChatList(chat_list::Event),
     Conversation(conversation::Event),
     Composer(composer::Event),
+    /// The agent CLIs and the drivers' capabilities (`agents.list`).
+    Agents(agents::Event),
     /// The ⌘K palette's timers and lookups.
     Commander(commander::Event),
     /// A `chat.send` finished: the composer's (`token` from 1) or a Retry's ([`RETRY_TOKEN`]).
@@ -603,6 +625,8 @@ pub struct App {
     chat_list: ChatListScreen,
     conversation: Option<ConversationScreen>,
     composer: ComposerScreen,
+    /// The agent CLIs and driver capabilities last read, for a screen opened later.
+    agent_setup: Option<(Vec<AgentStatus>, Vec<DriverCapabilities>)>,
     /// The ⌘K palette, over whatever screen is on top.
     commander: CommanderScreen,
     /// Counts the conversations opened, so a late answer for an earlier one is never applied.
@@ -640,6 +664,7 @@ impl App {
             chat_list: ChatListScreen::new(config.clock.clone()),
             conversation: None,
             composer: ComposerScreen::new(config.chat_prefs.clone()),
+            agent_setup: None,
             commander: CommanderScreen::new(
                 config.commander_debounce,
                 config.commander_prefs.clone(),
@@ -767,6 +792,7 @@ impl App {
                     .set_capabilities(self.composer.capabilities());
                 effects
             }
+            Event::Agents(event) => self.agents_event(event),
             Event::Commander(event) => self.commander_event(event),
             Event::ChatSendFinished { token, result } => self.chat_send_finished(token, result),
             Event::Catalog(event) => {
@@ -1026,7 +1052,9 @@ impl App {
                     }));
                 }
                 if applies && let Some(conversation) = &mut self.conversation {
-                    effects.extend(conversation.update(conversation::Event::Sent { sent }));
+                    effects.extend(conversation.update(conversation::Event::Sent {
+                        sent: Box::new(sent),
+                    }));
                 }
             }
             Err(failure) => {
@@ -1119,6 +1147,35 @@ impl App {
             });
         }
         vec![Effect::Persist]
+    }
+
+    /// The agent CLIs arrived (or could not): every screen that picks a driver or lists them.
+    fn agents_event(&mut self, event: agents::Event) -> Vec<Effect> {
+        match event {
+            agents::Event::Loaded {
+                agents,
+                capabilities,
+            } => {
+                self.agent_setup = Some((agents.clone(), capabilities.clone()));
+                let mut effects = self
+                    .composer
+                    .update(composer::Event::AgentsLoaded(agents.clone()));
+                effects.extend(
+                    self.settings
+                        .update(settings::Event::AgentsLoaded(agents.clone())),
+                );
+                if let Some(detail) = &mut self.detail {
+                    effects.extend(detail.update(detail::Event::AgentsLoaded {
+                        agents,
+                        capabilities,
+                    }));
+                }
+                effects
+            }
+            agents::Event::Failed { message } => self
+                .settings
+                .update(settings::Event::AgentsFailed { message }),
+        }
     }
 
     /// The catalog changed (loaded, or a write's answer put in it): tell the screens that read
@@ -1692,6 +1749,19 @@ impl App {
             Intent::SetChatDraft { text } => {
                 self.composer.update(composer::Event::DraftChanged(text))
             }
+            Intent::SetChatDriver { driver } => self
+                .composer
+                .update(composer::Event::DriverSelected(driver)),
+            Intent::SetPlanRunDriver { driver } => {
+                self.detail_intent(detail::Event::RunDriverPicked(driver))
+            }
+            Intent::SetPlanRunModel { model } => {
+                self.detail_intent(detail::Event::RunModelPicked(model))
+            }
+            Intent::SetPlanRunEffort { effort } => {
+                self.detail_intent(detail::Event::RunEffortPicked(effort))
+            }
+            Intent::RefreshAgents => self.settings.update(settings::Event::RefreshAgentsTapped),
             Intent::SetChatModel { model } => {
                 self.composer.update(composer::Event::ModelSelected(model))
             }
@@ -2006,6 +2076,9 @@ impl App {
                     }
                     screen.set_online(self.online());
                     screen.set_catalog(&self.catalog);
+                    if let Some((agents, capabilities)) = &self.agent_setup {
+                        screen.set_agent_setup(agents, capabilities);
+                    }
                     self.detail = Some(screen);
                 }
                 self.detail
@@ -2528,7 +2601,7 @@ mod tests {
                 plan_id: plan_id.to_string(),
             },
         );
-        assert_eq!(effects, [Effect::LoadPlan { plan_id }]);
+        assert_eq!(effects, [Effect::LoadPlan { plan_id }, Effect::LoadAgents]);
         assert_eq!(screen_name(&app), "detail");
         assert!(app.view().can_go_back);
 
@@ -2571,6 +2644,7 @@ mod tests {
                     delay: Duration::ZERO,
                     generation: 0
                 },
+                Effect::LoadAgents,
                 Effect::LoadPhoneAccess,
                 Effect::LoadWorktreeSettings {
                     scope: ot_client::domain::SettingsScope::Global
@@ -2620,7 +2694,7 @@ mod tests {
 
         assert_eq!(
             intent(&mut app, open_task(&tasks[0])),
-            [Effect::LoadPlan { plan_id: p.id }],
+            [Effect::LoadPlan { plan_id: p.id }, Effect::LoadAgents],
             "opening refreshes the plan it reads from"
         );
         let view = app.view();
@@ -2639,7 +2713,7 @@ mod tests {
         assert_eq!(app.view().title, "task 2");
         assert_eq!(
             intent(&mut app, Intent::Refresh),
-            [Effect::LoadPlan { plan_id: p.id }]
+            [Effect::LoadPlan { plan_id: p.id }, Effect::LoadAgents]
         );
         intent(&mut app, Intent::Back);
         assert_eq!(screen_name(&app), "detail", "stepping replaced, not pushed");
@@ -2675,7 +2749,7 @@ mod tests {
                     task_id: t.id.to_string(),
                 }
             ),
-            [Effect::LoadPlan { plan_id: p.id }]
+            [Effect::LoadPlan { plan_id: p.id }, Effect::LoadAgents]
         );
         assert_eq!(app.view().title, "Loading…");
         app.update(Event::Detail(detail::Event::Loaded {

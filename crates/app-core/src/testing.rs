@@ -1,7 +1,8 @@
 //! Builders for tests.
 
 use ot_client::domain::{
-    Plan, PlanId, PlanRun, RunId, RunStatus, Task, TaskId, UnixMillis, WorkStatus,
+    AgentAccountId, AgentAccountRecord, CredentialKind, Plan, PlanId, PlanRun, RunId, RunStatus,
+    Task, TaskId, UnixMillis, WorkStatus,
 };
 
 pub(crate) fn plan(title: &str, status: WorkStatus, created: i64) -> Plan {
@@ -65,5 +66,26 @@ pub(crate) fn run(plan_id: PlanId, status: RunStatus) -> PlanRun {
         pr_number: None,
         settled_reason: None,
         job_id: None,
+        agent_account: None,
+    }
+}
+
+pub(crate) fn account(
+    provider: &str,
+    kind: CredentialKind,
+    email: Option<&str>,
+    plan: Option<&str>,
+) -> AgentAccountRecord {
+    AgentAccountRecord {
+        id: AgentAccountId::new_v7(),
+        provider: provider.to_owned(),
+        external_account_id: format!("{provider}-account"),
+        credential_kind: kind,
+        email: email.map(str::to_owned),
+        org_id: None,
+        org_name: None,
+        plan: plan.map(str::to_owned),
+        first_seen_at: UnixMillis(1),
+        last_seen_at: UnixMillis(2),
     }
 }

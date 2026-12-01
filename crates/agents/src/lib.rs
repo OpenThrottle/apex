@@ -9,22 +9,29 @@
 //! stream-json`. Every event the CLI might add later is kept: an unrecognised event, content block
 //! or delta parses as [`Open::Unknown`] with its raw JSON, never dropped.
 
+pub mod account;
+pub mod antigravity;
 pub mod child_env;
 pub mod claude;
+pub mod codex;
 mod driver;
 mod drivers;
 mod open;
 pub mod process;
 pub mod record;
 pub mod replay;
+mod resolver;
+pub mod testing;
 
+pub use account::AccountSource;
 pub use driver::{
-    AgentDriver, AgentEvent, CommandSpec, Decoder, HostEnv, Outcome, PermissionMode, RunRequest,
-    Session, UsageLimit,
+    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Outcome,
+    PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit, prefixed_prompt,
 };
 pub use drivers::Drivers;
 pub use open::Open;
 pub use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
+pub use resolver::AccountResolver;
 
 // Placeholder edge: the api crate's run types arrive with the real loop.
 use ot_api as _;

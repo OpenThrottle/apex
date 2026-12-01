@@ -1,0 +1,9 @@
+{"backend":"codex","cliVersion":"codex-cli 0.172.0","model":"not-a-real-model","recordedAt":"2026-12-01T11:07:36.592Z","scenario":"error","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["exec","--json","--skip-git-repo-check","--sandbox","read-only","-c","approval_policy=\"never\"","--model","not-a-real-model","--","Reply with exactly: pong"],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"thread_id\":\"00000000-0000-4000-8000-000000000001\",\"type\":\"thread.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"item\":{\"id\":\"item_2\",\"message\":\"Model metadata for `not-a-real-model` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.\",\"type\":\"error\"},\"type\":\"item.completed\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"type\":\"turn.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"message\":\"The 'not-a-real-model' model is not supported when using Codex with a ChatGPT account.\",\"type\":\"error\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"error\":{\"message\":\"The 'not-a-real-model' model is not supported when using Codex with a ChatGPT account.\"},\"type\":\"turn.failed\"}","type":"inbound"}
+{"channel":"stderr","data":"Reading additional input from stdin...\n","type":"inbound"}
+{"code":1,"signal":null,"type":"exit"}

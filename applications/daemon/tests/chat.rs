@@ -42,7 +42,10 @@ async fn checkout(client: &Client, path: &std::path::Path) -> anyhow::Result<Che
 async fn start(dir: &std::path::Path) -> anyhow::Result<Daemon> {
     use std::os::unix::fs::PermissionsExt as _;
     let fake = dir.join("fake-claude");
-    std::fs::write(&fake, "#!/bin/sh\nexec sleep 30\n")?;
+    std::fs::write(
+        &fake,
+        format!("#!/bin/sh\n{}exec sleep 30\n", common::FAKE_CLI_PROBE),
+    )?;
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
     Daemon::start_with_env(dir, FAST, &[], &[("OT_CLAUDE_BIN", fake.as_path())]).await
 }
@@ -94,6 +97,25 @@ async fn capabilities_come_from_the_driver() -> anyhow::Result<()> {
     assert!(claude.models.iter().any(|m| m.is_default));
     assert!(claude.efforts.contains(&claude.default_effort));
     assert!(claude.target_required && claude.max_targets >= 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn agents_list_reports_every_registered_driver_without_failing() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = start(dir.path()).await?;
+    let client = otd.unix().await?;
+    let agents = client.agents_list().await?;
+    let claude = agents
+        .iter()
+        .find(|agent| agent.id == "claude")
+        .ok_or_else(|| anyhow::anyhow!("no claude agent"))?;
+    // Installed or not, the answer is consistent: an uninstalled CLI has no path and no login.
+    assert_eq!(claude.installed, claude.path.is_some());
+    assert!(
+        claude.installed || claude.login == ot_client::domain::LoginStatus::Unknown,
+        "{claude:?}"
+    );
     Ok(())
 }
 

@@ -4,10 +4,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ot_agents::process::{self, RunError};
-use ot_agents::{AgentEvent, Drivers, Outcome, PermissionMode, RunRequest, Session};
+use ot_agents::{
+    AccountResolver, AgentEvent, Drivers, Outcome, PermissionMode, RunRequest, Session,
+};
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    Chat, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId, TurnStatus,
+    AgentAccount, Chat, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId, TurnStatus,
+    UnattributedReason,
 };
 use ot_store::{CHAT_TURN_JOB, Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -46,6 +49,8 @@ pub struct ChatRunner {
     store: Store,
     drivers: Drivers,
     config: ChatConfig,
+    /// Which account a turn bills, resolved as it starts.
+    accounts: AccountResolver,
 }
 
 /// How the agent process stopped being watched.
@@ -63,12 +68,22 @@ struct Seen {
 
 impl ChatRunner {
     #[must_use]
-    pub const fn new(store: Store, drivers: Drivers, config: ChatConfig) -> Self {
+    pub fn new(store: Store, drivers: Drivers, config: ChatConfig) -> Self {
+        let accounts = AccountResolver::drivers(drivers.clone());
         Self {
             store,
             drivers,
             config,
+            accounts,
         }
+    }
+
+    /// Resolve the account a turn bills through `accounts` instead of the drivers' own probes
+    /// (tests give a stub).
+    #[must_use]
+    pub fn with_account_resolver(mut self, accounts: AccountResolver) -> Self {
+        self.accounts = accounts;
+        self
     }
 
     async fn run_job(
@@ -108,9 +123,15 @@ impl ChatRunner {
             }
         }
 
+        // The account is stamped as the turn starts. A probe that cannot tell leaves it unset: it
+        // never fails the turn.
+        let account = match self.store.get_chat(turn.chat_id).await.map_err(retryable)? {
+            Some(chat) => self.accounts.resolve(&chat.driver).await,
+            None => AgentAccount::unattributed(UnattributedReason::ProbeFailed),
+        };
         let started = self
             .store
-            .start_chat_turn(turn.id)
+            .start_chat_turn_with_account(turn.id, account.identity())
             .await
             .map_err(retryable)?;
 

@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO agent_accounts (id, provider, external_account_id, credential_kind, email,\n                                       org_id, org_name, plan, first_seen_at, last_seen_at)\n           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)\n           ON CONFLICT (provider, external_account_id) DO UPDATE SET\n               credential_kind = excluded.credential_kind,\n               email = COALESCE(excluded.email, email),\n               org_id = COALESCE(excluded.org_id, org_id),\n               org_name = COALESCE(excluded.org_name, org_name),\n               plan = excluded.plan,\n               last_seen_at = MAX(last_seen_at, excluded.last_seen_at)\n           RETURNING id AS \"id!\", provider AS \"provider!\",\n                     external_account_id AS \"external_account_id!\",\n                     credential_kind AS \"credential_kind!\", email, org_id, org_name, plan,\n                     first_seen_at AS \"first_seen_at!\", last_seen_at AS \"last_seen_at!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "provider!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "name": "external_account_id!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "external_account_id"
+          }
+        }
+      },
+      {
+        "name": "credential_kind!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "credential_kind"
+          }
+        }
+      },
+      {
+        "name": "email",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "email"
+          }
+        }
+      },
+      {
+        "name": "org_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "org_id"
+          }
+        }
+      },
+      {
+        "name": "org_name",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "org_name"
+          }
+        }
+      },
+      {
+        "name": "plan",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "plan"
+          }
+        }
+      },
+      {
+        "name": "first_seen_at!",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "first_seen_at"
+          }
+        }
+      },
+      {
+        "name": "last_seen_at!",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "last_seen_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "49d2134c5390bcf0686b9844b8808ad2cf313cb29e1b579d56576fd4c293d8c3"
+}

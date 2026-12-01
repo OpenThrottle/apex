@@ -1,0 +1,183 @@
+//! What the recorder needs to know per CLI, beyond the argv its driver builds: the default model,
+//! how the temp directory pins the CLI's permission default, which JSON keys and paths are host or
+//! account configuration, and which line means the run is streaming. Driver knowledge for
+//! recording stays here, in `ot-agents`.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::sanitize::{PathToken, REDACT_KEYS, is_codex_host_config_warning, is_host_only_line};
+
+/// One CLI's recording profile ([`profile`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Profile {
+    /// The model scenarios record with; `None` is the CLI's own default (the header says `null`).
+    pub default_model: Option<&'static str>,
+    /// Pins the CLI's permission default inside the run's fresh directory, so the recording host's
+    /// own settings cannot change what a default-posture scenario records.
+    pub setup: fn(&Path) -> std::io::Result<()>,
+    /// JSON keys whose values are account or host configuration, replaced wholesale.
+    pub redact_keys: &'static [&'static str],
+    /// The CLI's configuration directory when it holds the recording host's account, tokenized.
+    pub config_home: fn() -> Option<PathToken>,
+    /// A stdout line that describes the recording host, not the protocol; left out.
+    pub host_only: fn(&str) -> bool,
+    /// A substring of the first stdout line that shows the model has started answering: an
+    /// interrupt scenario sends SIGTERM a moment after it.
+    pub streaming_marker: &'static str,
+    /// How long after the marker an interrupt scenario sends SIGTERM.
+    pub interrupt_after: Duration,
+    /// What the scenarios' `max` effort is for this CLI: the highest its default model accepts.
+    pub top_effort: &'static str,
+}
+
+/// The profile of the driver named `driver_id`.
+#[must_use]
+pub fn profile(driver_id: &str) -> Option<Profile> {
+    match driver_id {
+        "claude" => Some(CLAUDE),
+        "codex" => Some(CODEX),
+        "antigravity" => Some(ANTIGRAVITY),
+        _ => None,
+    }
+}
+
+fn no_host_only(_: &str) -> bool {
+    false
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+}
+
+const CLAUDE: Profile = Profile {
+    default_model: Some("sonnet"),
+    // The host may set `permissions.defaultMode` (`auto`, say) in its user settings. Project
+    // settings win over user settings, so pin the CLI's own default.
+    setup: |cwd| {
+        let dir = cwd.join(".claude");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("settings.json"),
+            "{\"permissions\":{\"defaultMode\":\"default\"}}\n",
+        )
+    },
+    redact_keys: REDACT_KEYS,
+    config_home: || None,
+    host_only: is_host_only_line,
+    streaming_marker: "\"text_delta\"",
+    interrupt_after: super::INTERRUPT_AFTER,
+    top_effort: "max",
+};
+
+/// Codex pins its posture in the argv: every turn passes `--sandbox read-only` (or `-c
+/// sandbox_mode=` on a resume), which beats `~/.codex/config.toml`, so the directory needs nothing.
+const CODEX: Profile = Profile {
+    default_model: None,
+    setup: |_| Ok(()),
+    redact_keys: &[
+        "account",
+        "account_id",
+        "apiKeySource",
+        "chatgpt_account_id",
+        "email",
+        "organization",
+        "organizationName",
+        "organization_id",
+        "plugins",
+        "user_id",
+    ],
+    config_home: || {
+        let path = std::env::var_os("CODEX_HOME")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home().map(|h| h.join(".codex")))?;
+        Some(PathToken {
+            path: path.to_string_lossy().into_owned(),
+            token: "<CODEX_HOME>",
+        })
+    },
+    host_only: is_codex_host_config_warning,
+    // Codex streams whole items, never deltas, and the 300-number answer is one item that arrives
+    // just before `turn.completed` (0.172 finished it before a SIGTERM on the answer landed), so
+    // the start of the turn is the signal.
+    streaming_marker: "\"turn.started\"",
+    interrupt_after: super::INTERRUPT_AFTER,
+    top_effort: "max",
+};
+
+/// agy pins its posture in the argv, as codex does: a default turn passes `--settings
+/// {"agentMode":""}`, which beats the host's saved mode and agy's own Auto default (since 1.5.19 a
+/// headless run with no saved mode starts in Auto, which writes files and runs sandboxed shell
+/// commands unasked), so the directory needs nothing. Its `init`
+/// carries the host's tool list (`tools`), which is protocol, and `expanded_commands`; neither names
+/// an account.
+const ANTIGRAVITY: Profile = Profile {
+    default_model: None,
+    setup: |_| Ok(()),
+    // None of these appears in agy 1.5.21's stream (`init` holds `cwd`, `permission_mode`, the
+    // tool names and `expanded_commands`; no account); they stay as a defence, and the sanitizer
+    // still scrubs emails and Google tokens in any string.
+    redact_keys: &[
+        "account",
+        "account_id",
+        "apiKeySource",
+        "email",
+        "organization",
+        "organizationName",
+        "plugins",
+        "user_email",
+        "user_id",
+    ],
+    config_home: || {
+        Some(PathToken {
+            path: home()?.join(".gemini").to_string_lossy().into_owned(),
+            token: "<GEMINI_HOME>",
+        })
+    },
+    host_only: no_host_only,
+    // agy sends the answer in a burst a fraction of a second long, so 2s after it starts is after
+    // it ended: SIGTERM almost at once.
+    streaming_marker: "\"text_delta\"",
+    interrupt_after: Duration::from_millis(200),
+    // `agy --help` lists `max`, but the default model refuses it (low, medium, high, xhigh).
+    top_effort: "xhigh",
+};
+
+#[cfg(test)]
+mod tests {
+    use super::super::sanitize::DEFAULT_REDACT_KEYS;
+    use super::*;
+
+    #[test]
+    fn every_driver_with_a_skeleton_has_a_profile() {
+        for id in ["claude", "codex", "antigravity"] {
+            assert!(profile(id).is_some(), "{id}");
+        }
+        assert!(profile("nobody").is_none());
+        assert!(DEFAULT_REDACT_KEYS.iter().all(|k| {
+            ["codex", "antigravity"]
+                .iter()
+                .all(|id| profile(id).is_some_and(|p| p.redact_keys.contains(k)))
+        }));
+    }
+
+    #[test]
+    fn claude_pins_its_default_mode_in_the_directory() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        (CLAUDE.setup)(dir.path())?;
+        let text = std::fs::read_to_string(dir.path().join(".claude/settings.json"))?;
+        assert!(text.contains("\"defaultMode\":\"default\""));
+        Ok(())
+    }
+
+    #[test]
+    fn the_config_homes_are_tokenized_paths() {
+        let gemini = (ANTIGRAVITY.config_home)();
+        assert!(gemini.is_none_or(|t| t.path.ends_with("/.gemini") && t.token == "<GEMINI_HOME>"));
+        let codex = (CODEX.config_home)();
+        assert!(codex.is_none_or(|t| t.token == "<CODEX_HOME>"));
+    }
+}

@@ -7,11 +7,12 @@
 use std::collections::HashSet;
 
 use ot_api::domain::{
-    Chat, ChatAccess, ChatEvent, ChatId, ChatListItem, ChatTurn, ChatTurnId, CheckoutId, JobId,
-    NewChat, NewChatTurn, TurnEdit, TurnStatus, UnixMillis,
+    AgentAccountIdentity, Chat, ChatAccess, ChatEvent, ChatId, ChatListItem, ChatTurn, ChatTurnId,
+    CheckoutId, JobId, NewChat, NewChatTurn, TurnEdit, TurnStatus, UnixMillis,
 };
 use sqlx::SqliteConnection;
 
+use crate::agent_accounts::{AccountCache, upsert_agent_account_in};
 use crate::chat_hub::{ChatJoin, KIND_TURN_ADDED, KIND_TURN_REMOVED, KIND_TURN_UPDATED};
 use crate::{ChatStreamItem, Store, StoreError};
 
@@ -113,6 +114,7 @@ struct TurnRow {
     started_at: Option<i64>,
     finished_at: Option<i64>,
     cancel_requested_at: Option<i64>,
+    agent_account_id: Option<String>,
 }
 
 impl TryFrom<TurnRow> for ChatTurn {
@@ -140,6 +142,8 @@ impl TryFrom<TurnRow> for ChatTurn {
             started_at: row.started_at.map(UnixMillis),
             finished_at: row.finished_at.map(UnixMillis),
             cancel_requested_at: row.cancel_requested_at.map(UnixMillis),
+            // Filled in by `turns_in`, which looks the account up.
+            agent_account: None,
         })
     }
 }
@@ -241,18 +245,36 @@ async fn get_turn_in(
     conn: &mut SqliteConnection,
     id: &str,
 ) -> Result<Option<ChatTurn>, StoreError> {
-    sqlx::query_as!(
+    let rows = sqlx::query_as!(
         TurnRow,
         r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!", model,
                   effort, access AS "access!", targets AS "targets!", status AS "status!",
-                  job_id, outcome, cost_usd, created_at AS "created_at!", started_at, finished_at, cancel_requested_at
+                  job_id, outcome, cost_usd, created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
+                      agent_account_id
            FROM chat_turns WHERE id = ?1"#,
         id,
     )
-    .fetch_optional(conn)
-    .await?
-    .map(ChatTurn::try_from)
-    .transpose()
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(turns_in(conn, rows).await?.pop())
+}
+
+/// Turn rows as turns, each with its billed account looked up (once per account).
+async fn turns_in(
+    conn: &mut SqliteConnection,
+    rows: Vec<TurnRow>,
+) -> Result<Vec<ChatTurn>, StoreError> {
+    let mut accounts = AccountCache::default();
+    let mut turns = Vec::with_capacity(rows.len());
+    for row in rows {
+        let account_id = row.agent_account_id.clone();
+        let mut turn = ChatTurn::try_from(row)?;
+        if let Some(id) = account_id {
+            turn.agent_account = accounts.get(conn, &id).await?;
+        }
+        turns.push(turn);
+    }
+    Ok(turns)
 }
 
 /// Insert a `chat_turn` job on `conn`; claimable once the surrounding transaction commits.
@@ -673,7 +695,8 @@ impl Store {
             r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!",
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
-                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at
+                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
+                      agent_account_id
                FROM chat_turns
                WHERE chat_id = ?1 AND status NOT IN ('QUEUED', 'RUNNING')
                ORDER BY seq"#,
@@ -686,8 +709,8 @@ impl Store {
             sqlx::query!(
                 "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,
                                          status, outcome, cost_usd, created_at, started_at,
-                                         finished_at, cancel_requested_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                                         finished_at, cancel_requested_at, agent_account_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 new_turn,
                 new_key,
                 turn.seq,
@@ -703,6 +726,7 @@ impl Store {
                 turn.started_at,
                 turn.finished_at,
                 turn.cancel_requested_at,
+                turn.agent_account_id,
             )
             .execute(&mut *tx)
             .await?;
@@ -864,32 +888,33 @@ impl Store {
     /// Every turn of a chat, oldest first.
     pub async fn list_chat_turns(&self, chat_id: ChatId) -> Result<Vec<ChatTurn>, StoreError> {
         let chat_id = chat_id.to_string();
-        sqlx::query_as!(
+        let rows = sqlx::query_as!(
             TurnRow,
             r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!",
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
-                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at
+                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
+                      agent_account_id
                FROM chat_turns WHERE chat_id = ?1 ORDER BY seq"#,
             chat_id,
         )
         .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(ChatTurn::try_from)
-        .collect()
+        .await?;
+        let mut conn = self.pool.acquire().await?;
+        turns_in(&mut conn, rows).await
     }
 
     /// The turn in flight, if any: `RUNNING`, or `QUEUED` with its job written (claimed soon).
     /// A caller deciding whether a new prompt runs now or waits asks this.
     pub async fn active_chat_turn(&self, chat_id: ChatId) -> Result<Option<ChatTurn>, StoreError> {
         let chat_id = chat_id.to_string();
-        sqlx::query_as!(
+        let rows = sqlx::query_as!(
             TurnRow,
             r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!",
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
-                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at
+                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
+                      agent_account_id
                FROM chat_turns
                WHERE chat_id = ?1
                  AND (status = 'RUNNING' OR (status = 'QUEUED' AND job_id IS NOT NULL))
@@ -897,35 +922,48 @@ impl Store {
                LIMIT 1"#,
             chat_id,
         )
-        .fetch_optional(&self.pool)
-        .await?
-        .map(ChatTurn::try_from)
-        .transpose()
+        .fetch_all(&self.pool)
+        .await?;
+        let mut conn = self.pool.acquire().await?;
+        Ok(turns_in(&mut conn, rows).await?.pop())
     }
 
     /// The oldest waiting turn (lowest `seq`) with no job yet: the queue is FIFO.
     pub async fn next_queued_turn(&self, chat_id: ChatId) -> Result<Option<ChatTurn>, StoreError> {
         let chat_id = chat_id.to_string();
-        sqlx::query_as!(
+        let rows = sqlx::query_as!(
             TurnRow,
             r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!",
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
-                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at
+                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
+                      agent_account_id
                FROM chat_turns
                WHERE chat_id = ?1 AND status = 'QUEUED' AND job_id IS NULL
                ORDER BY seq
                LIMIT 1"#,
             chat_id,
         )
-        .fetch_optional(&self.pool)
-        .await?
-        .map(ChatTurn::try_from)
-        .transpose()
+        .fetch_all(&self.pool)
+        .await?;
+        let mut conn = self.pool.acquire().await?;
+        Ok(turns_in(&mut conn, rows).await?.pop())
     }
 
-    /// `QUEUED` to `RUNNING`: sets `started_at` and moves the chat's `updated_at`.
+    /// `QUEUED` to `RUNNING`: sets `started_at` and moves the chat's `updated_at`. The turn bills
+    /// no known account; see [`Store::start_chat_turn_with_account`].
     pub async fn start_chat_turn(&self, id: ChatTurnId) -> Result<ChatTurn, StoreError> {
+        self.start_chat_turn_with_account(id, None).await
+    }
+
+    /// [`Store::start_chat_turn`], stamping the turn with the account it bills: `account` is
+    /// upserted into `agent_accounts` (an unseen one is added, a seen one has its last-seen time
+    /// and fields refreshed) in the same transaction. `None` leaves the turn unattributed.
+    pub async fn start_chat_turn_with_account(
+        &self,
+        id: ChatTurnId,
+        account: Option<&AgentAccountIdentity>,
+    ) -> Result<ChatTurn, StoreError> {
         let id = id.to_string();
         let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;
@@ -938,10 +976,21 @@ impl Store {
                 turn.status
             )));
         }
+        let account_id = match account {
+            Some(identity) => Some(
+                upsert_agent_account_in(&mut tx, identity)
+                    .await?
+                    .id
+                    .to_string(),
+            ),
+            None => None,
+        };
         sqlx::query!(
-            "UPDATE chat_turns SET status = 'RUNNING', started_at = ?2 WHERE id = ?1",
+            "UPDATE chat_turns SET status = 'RUNNING', started_at = ?2, agent_account_id = ?3
+             WHERE id = ?1",
             id,
             now,
+            account_id,
         )
         .execute(&mut *tx)
         .await?;
@@ -1253,12 +1302,13 @@ impl Store {
         let before = before.unwrap_or(i64::MAX);
         let fetch = i64::from(limit) + 1;
         let limit = usize::try_from(limit).map_err(StoreError::corrupt)?;
-        let mut turns = sqlx::query_as!(
+        let rows = sqlx::query_as!(
             TurnRow,
             r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!",
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
-                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at
+                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
+                      agent_account_id
                FROM chat_turns WHERE chat_id = ?1 AND seq < ?2
                ORDER BY seq DESC
                LIMIT ?3"#,
@@ -1267,10 +1317,9 @@ impl Store {
             fetch,
         )
         .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(ChatTurn::try_from)
-        .collect::<Result<Vec<_>, _>>()?;
+        .await?;
+        let mut conn = self.pool.acquire().await?;
+        let mut turns = turns_in(&mut conn, rows).await?;
         let earlier = if turns.len() > limit {
             turns.truncate(limit);
             turns.last().map(|turn| turn.seq)

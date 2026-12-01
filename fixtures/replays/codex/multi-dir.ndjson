@@ -1,0 +1,10 @@
+{"backend":"codex","cliVersion":"codex-cli 0.172.0","model":null,"recordedAt":"2026-12-01T11:08:17.995Z","scenario":"multi-dir","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["exec","--json","--skip-git-repo-check","--sandbox","read-only","-c","approval_policy=\"never\"","--add-dir","<EXTRA1>","--","Read extra.md from the extra directory you were given access to. Reply with its first heading only."],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"thread_id\":\"00000000-0000-4000-8000-000000000001\",\"type\":\"thread.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"type\":\"turn.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"item\":{\"aggregated_output\":\"\",\"command\":\"/bin/zsh -lc 'cat <EXTRA1>/extra.md'\",\"exit_code\":null,\"id\":\"item_2\",\"status\":\"in_progress\",\"type\":\"command_execution\"},\"type\":\"item.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"item\":{\"aggregated_output\":\"# Extra directory notes\\n\\nThis file lives outside the working directory.\\n\",\"command\":\"/bin/zsh -lc 'cat <EXTRA1>/extra.md'\",\"exit_code\":0,\"id\":\"item_2\",\"status\":\"completed\",\"type\":\"command_execution\"},\"type\":\"item.completed\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"item\":{\"id\":\"item_3\",\"text\":\"# Extra directory notes\",\"type\":\"agent_message\"},\"type\":\"item.completed\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"type\":\"turn.completed\",\"usage\":{\"cache_write_input_tokens\":0,\"cached_input_tokens\":24832,\"input_tokens\":28622,\"output_tokens\":80,\"reasoning_output_tokens\":0}}","type":"inbound"}
+{"channel":"stderr","data":"Reading additional input from stdin...\n","type":"inbound"}
+{"code":0,"signal":null,"type":"exit"}

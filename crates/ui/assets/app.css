@@ -480,3 +480,6 @@ details > summary::-webkit-details-marker { display: none; }
 .ws-note { padding: var(--ot-space-md) var(--ot-space-lg); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
 .ws-preview { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
 .ws-preview-summary { font-weight: 500; }
+.agent-row { padding: var(--ot-space-sm) 0; }
+.agent-row + .agent-row { border-top: 1px solid var(--ot-color-border); }
+.select.fixed { cursor: default; padding-right: var(--ot-space-sm); }

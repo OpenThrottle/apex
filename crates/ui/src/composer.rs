@@ -4,7 +4,7 @@
 //! `ComposerView`.
 
 use dioxus::prelude::*;
-use ot_app_core::{ChoiceView, ComposerView, Intent};
+use ot_app_core::{ChoiceView, ComposerView, DriverChoiceView, Intent};
 
 use crate::common::{Icon, send};
 use crate::target_picker::Targets;
@@ -73,6 +73,14 @@ pub fn Composer(composer: ComposerView, online: bool) -> Element {
                 },
             }
             div { class: "composer-bar",
+                DriverPicker {
+                    name: composer.driver_name.clone(),
+                    drivers: composer.drivers.clone(),
+                    can_pick: composer.can_pick_driver,
+                    reason: composer.driver_disabled_reason.clone(),
+                    warned: composer.driver_warning.is_some(),
+                    onselect: move |driver| send(Intent::SetChatDriver { driver }),
+                }
                 Picker {
                     title: "Model",
                     choices: composer.models.clone(),
@@ -131,6 +139,9 @@ pub fn Composer(composer: ComposerView, online: bool) -> Element {
                 }
                 }
             }
+            if let Some(warning) = &composer.driver_warning {
+                div { class: "composer-error", "{warning}" }
+            }
             if let Some(warning) = &composer.warning {
                 div { class: "composer-warning",
                     Icon { d: ICON_WARN }
@@ -141,9 +152,54 @@ pub fn Composer(composer: ComposerView, online: bool) -> Element {
     }
 }
 
+/// The agent driver: a select on a new chat, a fixed label once the chat has started. A driver
+/// that cannot run is disabled and its option says why, with the fix.
+#[component]
+fn DriverPicker(
+    name: String,
+    drivers: Vec<DriverChoiceView>,
+    can_pick: bool,
+    reason: Option<String>,
+    warned: bool,
+    onselect: EventHandler<String>,
+) -> Element {
+    if !can_pick {
+        return rsx! {
+            span {
+                class: "select fixed muted",
+                title: reason.unwrap_or_default(),
+                "{name}"
+            }
+        };
+    }
+    rsx! {
+        select {
+            class: if warned { "select elevated" } else { "select" },
+            aria_label: "Agent",
+            title: "Agent",
+            onchange: move |event| onselect.call(event.value()),
+            for driver in drivers.iter() {
+                option {
+                    key: "{driver.id}",
+                    value: "{driver.id}",
+                    selected: driver.selected,
+                    disabled: !driver.can_select,
+                    title: driver.disabled_reason.clone().unwrap_or_default(),
+                    // A native select cannot show a second line: the fix is the option's text.
+                    if let Some(reason) = &driver.disabled_reason {
+                        "{reason}"
+                    } else {
+                        "{driver.name}"
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A single-choice select over a list of options.
 #[component]
-fn Picker(
+pub(crate) fn Picker(
     title: &'static str,
     choices: Vec<ChoiceView>,
     disabled: bool,

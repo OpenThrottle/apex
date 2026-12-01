@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.id AS \"id!\", a.provider AS \"provider!\",\n                  a.external_account_id AS \"external_account_id!\",\n                  a.credential_kind AS \"credential_kind!\", a.email, a.org_id, a.org_name, a.plan,\n                  a.first_seen_at AS \"first_seen_at!\", a.last_seen_at AS \"last_seen_at!\"\n           FROM work_sessions s JOIN agent_accounts a ON a.id = s.agent_account_id\n           WHERE s.plan_id = ?1 AND s.started_at >= ?2 AND (?3 IS NULL OR s.started_at <= ?3)\n           ORDER BY s.started_at DESC, s.id DESC\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "provider!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "name": "external_account_id!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "external_account_id"
+          }
+        }
+      },
+      {
+        "name": "credential_kind!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "credential_kind"
+          }
+        }
+      },
+      {
+        "name": "email",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "email"
+          }
+        }
+      },
+      {
+        "name": "org_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "org_id"
+          }
+        }
+      },
+      {
+        "name": "org_name",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "org_name"
+          }
+        }
+      },
+      {
+        "name": "plan",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "plan"
+          }
+        }
+      },
+      {
+        "name": "first_seen_at!",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "first_seen_at"
+          }
+        }
+      },
+      {
+        "name": "last_seen_at!",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "agent_accounts",
+            "name": "last_seen_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "d47d9fffb2690452fe1debea537a83f25abfe357a04ca853a14eca9217b48766"
+}

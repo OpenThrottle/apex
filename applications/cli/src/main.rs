@@ -40,7 +40,8 @@ enum Command {
         /// The hook event name, as the agent's hook config passes it.
         event: String,
     },
-    /// Report daemon health, schema version, model cache, paired devices and log location.
+    /// Report daemon health, schema version, model cache, paired devices, log location and the agent
+    /// CLIs (claude, codex, antigravity) with the login each would bill.
     /// Exits non-zero when something is unhealthy.
     Doctor(doctor::Args),
     /// Start, stop or inspect the `otd` daemon (headless and CI use; the macOS app runs it as a

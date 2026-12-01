@@ -26,6 +26,9 @@ pub fn RunScreen(view: RunView) -> Element {
                 if let Some(detail) = &view.run_detail {
                     div { class: "subtitle", "{detail}" }
                 }
+                if let Some(account) = &view.billed_account {
+                    div { class: "subtitle", "Billed to {account}" }
+                }
                 Progress { value: view.progress, tone: view.run_tone }
                 div { class: "actions",
                     ActionButton {

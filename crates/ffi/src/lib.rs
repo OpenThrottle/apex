@@ -20,23 +20,23 @@ use ot_app_core::markdown::{
 };
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
-    AccessChoiceView, ActivityView, AppView, AvatarImage, AvatarRef, AvatarState, ChatListView,
-    ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView, CheckoutRowView,
-    ChoiceView, CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView,
-    ComposerView, ConnectionStatus, ConnectionView, ContextView, CostView, Credentials,
-    DeviceRowView, DrawerView, EnvironmentRow, FilterChipView, HighlightRange, InFlightView,
-    Intent, PairView, PairingView, PhoneAccessView, PlanDetailView, PlanFilter,
-    PlanProjectEditView, PlanRowView, PlansView, ProjectBadge, ProjectChoiceView,
+    AccessChoiceView, ActivityView, AgentRowView, AppView, AvatarImage, AvatarRef, AvatarState,
+    ChatListView, ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView,
+    CheckoutRowView, ChoiceView, CommanderGroupView, CommanderRowKind, CommanderRowView,
+    CommanderView, ComposerView, ConnectionStatus, ConnectionView, ContextView, CostView,
+    Credentials, DeviceRowView, DrawerView, DriverChoiceView, EnvironmentRow, FilterChipView,
+    HighlightRange, InFlightView, Intent, PairView, PairingView, PhoneAccessView, PlanDetailView,
+    PlanFilter, PlanProjectEditView, PlanRowView, PlansView, ProjectBadge, ProjectChoiceView,
     ProjectDetailView, ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
     ProjectsView, QueuedTurnView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
-    RepositoryRowView, RowAction, RowActionView, RunRowView, RunView, ScreenView, SearchGroupView,
-    SearchHitView, SearchView, SessionView, SettingsView, SourceKind, SwatchView, Tab,
-    TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale,
-    TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageView,
-    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
-    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
-    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
-    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView, RunView, ScreenView,
+    SearchGroupView, SearchHitView, SearchView, SessionView, SettingsView, SourceKind, SwatchView,
+    Tab, TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView,
+    TextScale, TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView,
+    UsageView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView,
+    WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput,
+    WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView,
+    WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 
 uniffi::setup_scaffolding!();
@@ -289,6 +289,16 @@ pub enum Intent {
     SavePlanProject,
     CancelPlanProject,
     LoadMorePlans,
+    SetPlanRunDriver {
+        driver: String,
+    },
+    SetPlanRunModel {
+        model: Option<String>,
+    },
+    SetPlanRunEffort {
+        effort: Option<String>,
+    },
+    RefreshAgents,
     StartRun,
     CancelRun,
     SetQuery {
@@ -355,6 +365,9 @@ pub enum Intent {
     },
     SetChatDraft {
         text: String,
+    },
+    SetChatDriver {
+        driver: String,
     },
     SetChatModel {
         model: String,
@@ -558,6 +571,7 @@ pub struct TurnView {
     pub can_retry: bool,
     pub retry_disabled_reason: Option<String>,
     pub created_at_ms: i64,
+    pub billed_account: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -613,8 +627,51 @@ pub struct TargetGroupView {
 }
 
 #[uniffi::remote(Record)]
+pub struct DriverChoiceView {
+    pub id: String,
+    pub name: String,
+    pub selected: bool,
+    pub can_select: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AgentRowView {
+    pub id: String,
+    pub name: String,
+    pub installed: bool,
+    pub version: Option<String>,
+    pub path: Option<String>,
+    pub status_label: String,
+    pub tone: Tone,
+    pub account: Option<String>,
+    pub plan: Option<String>,
+    pub email: Option<String>,
+    pub account_note: Option<String>,
+    pub fix: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RunConfigView {
+    pub loaded: bool,
+    pub driver_id: String,
+    pub drivers: Vec<DriverChoiceView>,
+    pub models: Vec<ChoiceView>,
+    pub efforts: Vec<ChoiceView>,
+    pub can_edit: bool,
+    pub disabled_reason: Option<String>,
+    pub saving: bool,
+    pub driver_warning: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct ComposerView {
     pub driver_name: String,
+    pub driver_id: String,
+    pub drivers: Vec<DriverChoiceView>,
+    pub can_pick_driver: bool,
+    pub driver_disabled_reason: Option<String>,
+    pub driver_warning: Option<String>,
     pub draft: String,
     pub models: Vec<ChoiceView>,
     pub efforts: Vec<ChoiceView>,
@@ -853,6 +910,7 @@ pub struct PlanDetailView {
     pub tasks: Vec<TaskDetailRowView>,
     pub runs: Vec<RunRowView>,
     pub active_run_id: Option<String>,
+    pub run_config: RunConfigView,
     pub can_start_run: bool,
     pub start_disabled_reason: Option<String>,
     pub can_cancel_run: bool,
@@ -1092,6 +1150,7 @@ pub struct RunView {
     pub run_status_label: String,
     pub run_tone: Tone,
     pub run_detail: Option<String>,
+    pub billed_account: Option<String>,
     pub is_running: bool,
     pub tasks: Vec<TaskRowView>,
     pub log_lines: Vec<String>,
@@ -1191,6 +1250,12 @@ pub struct SettingsView {
     pub devices_empty_message: String,
     pub pairing: Option<PairingView>,
     pub phone_access: Option<PhoneAccessView>,
+    pub agents: Vec<AgentRowView>,
+    pub agents_loaded: bool,
+    pub agents_refreshing: bool,
+    pub can_refresh_agents: bool,
+    pub refresh_agents_disabled_reason: Option<String>,
+    pub agents_error: Option<String>,
     pub can_pair: bool,
     pub pair_disabled_reason: Option<String>,
     pub pair_needs_phone_access: bool,

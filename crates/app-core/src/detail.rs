@@ -2,17 +2,21 @@
 //! cancel the active one.
 
 use ot_client::domain::{
-    Plan, PlanId, PlanRun, ProjectId, RepositoryId, Task, TaskId, WorkStatus, requirement_text,
+    AgentStatus, DriverCapabilities, Plan, PlanId, PlanRun, ProjectId, RepositoryId, Task, TaskId,
+    WorkStatus, requirement_text,
 };
 use ot_markdown::Document;
 use serde::{Deserialize, Serialize};
 
+use crate::agents::{self, DriverChoiceView};
 use crate::badge::ProjectRefView;
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone, progress, run_label, work_label};
+use crate::composer::ChoiceView;
 use crate::effect::Effect;
 use crate::projects::RepositoryChoiceView;
+use crate::run_config::{self, RunSettings};
 
 /// What the offline cache keeps of a plan's detail.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +79,37 @@ pub enum Event {
     PlanUpdateFailed {
         failure: ClientFailure,
     },
+    /// The agent CLIs and the drivers' capabilities arrived (the run configuration's options).
+    AgentsLoaded {
+        agents: Vec<AgentStatus>,
+        capabilities: Vec<DriverCapabilities>,
+    },
+    /// The run configuration's driver picker: models and efforts that the new driver does not
+    /// offer are dropped.
+    RunDriverPicked(String),
+    /// A model for every task of the plan; `None` is automatic (the routing by task category).
+    RunModelPicked(Option<String>),
+    /// An effort for every task; `None` is the driver's own.
+    RunEffortPicked(Option<String>),
+}
+
+/// The plan's run configuration: which agent runs it, on which model and effort.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunConfigView {
+    /// The options have loaded (until then nothing can be picked).
+    pub loaded: bool,
+    pub driver_id: String,
+    /// Each registered driver; an unusable one is disabled with its fix.
+    pub drivers: Vec<DriverChoiceView>,
+    /// "Automatic" (empty id), then the chosen driver's models.
+    pub models: Vec<ChoiceView>,
+    /// "Automatic" (empty id), then the chosen driver's efforts.
+    pub efforts: Vec<ChoiceView>,
+    pub can_edit: bool,
+    pub disabled_reason: Option<String>,
+    pub saving: bool,
+    /// The chosen driver cannot run, with the fix (also why starting is disabled).
+    pub driver_warning: Option<String>,
 }
 
 /// One project in the picker.
@@ -180,6 +215,8 @@ pub struct PlanDetailView {
     pub runs: Vec<RunRowView>,
     /// The run that has not settled, when there is one.
     pub active_run_id: Option<String>,
+    /// Driver, model and effort of the plan's runs.
+    pub run_config: RunConfigView,
     pub can_start_run: bool,
     /// Why starting is disabled; set whenever `can_start_run` is false.
     pub start_disabled_reason: Option<String>,
@@ -213,6 +250,12 @@ pub struct PlanDetailScreen {
     /// Projects and repositories, for names and the picker: the app keeps it current.
     catalog: Catalog,
     project_edit: Option<ProjectEdit>,
+    /// The agent CLIs and what each driver offers, for the run configuration.
+    agents: Vec<AgentStatus>,
+    capabilities: Vec<DriverCapabilities>,
+    agents_loaded: bool,
+    /// The run configuration is being written.
+    run_saving: bool,
 }
 
 impl PlanDetailScreen {
@@ -234,7 +277,21 @@ impl PlanDetailScreen {
             error: None,
             catalog: Catalog::default(),
             project_edit: None,
+            agents: Vec::new(),
+            capabilities: Vec::new(),
+            agents_loaded: false,
+            run_saving: false,
         }
+    }
+
+    pub(crate) fn set_agent_setup(
+        &mut self,
+        agents: &[AgentStatus],
+        capabilities: &[DriverCapabilities],
+    ) {
+        self.agents = agents.to_vec();
+        self.capabilities = capabilities.to_vec();
+        self.agents_loaded = true;
     }
 
     pub(crate) fn set_catalog(&mut self, catalog: &Catalog) {
@@ -324,6 +381,7 @@ impl PlanDetailScreen {
             self.loading = false;
             self.starting = false;
             self.cancelling = false;
+            self.run_saving = false;
             if let Some(edit) = &mut self.project_edit {
                 edit.saving = false;
             }
@@ -344,7 +402,7 @@ impl PlanDetailScreen {
             Event::Opened | Event::Refresh => {
                 if self.online {
                     self.loading = true;
-                    vec![Effect::LoadPlan { plan_id }]
+                    vec![Effect::LoadPlan { plan_id }, Effect::LoadAgents]
                 } else {
                     Vec::new()
                 }
@@ -473,17 +531,64 @@ impl PlanDetailScreen {
             }
             Event::PlanUpdated { plan } if plan.id == plan_id => {
                 self.project_edit = None;
+                self.run_saving = false;
                 self.error = None;
                 self.set_plan(plan);
                 // The plans list and the project's counts follow.
                 vec![Effect::Persist, Effect::ReloadPlans, Effect::LoadCatalog]
             }
             Event::PlanUpdateFailed { failure } => {
+                self.run_saving = false;
                 if let Some(edit) = &mut self.project_edit {
                     edit.saving = false;
                 }
                 self.error = failure.display();
                 Vec::new()
+            }
+            Event::AgentsLoaded {
+                agents,
+                capabilities,
+            } => {
+                self.set_agent_setup(&agents, &capabilities);
+                Vec::new()
+            }
+            Event::RunDriverPicked(driver) => {
+                let usable = agents::unusable_reason(&self.agents, &driver).is_none();
+                let caps = self.capabilities.iter().find(|c| c.id == driver);
+                if self.run_config_block().is_some() || !usable || caps.is_none() {
+                    return Vec::new();
+                }
+                let mut settings = self.run_settings();
+                settings.driver = Some(driver);
+                settings.fit_to(caps);
+                self.save_run_settings(settings)
+            }
+            Event::RunModelPicked(model) => {
+                let offered = model.as_ref().is_none_or(|id| {
+                    self.driver_caps()
+                        .is_some_and(|c| c.models.iter().any(|m| &m.id == id))
+                });
+                if self.run_config_block().is_some() || !offered {
+                    return Vec::new();
+                }
+                let settings = RunSettings {
+                    model,
+                    ..self.run_settings()
+                };
+                self.save_run_settings(settings)
+            }
+            Event::RunEffortPicked(effort) => {
+                let offered = effort
+                    .as_ref()
+                    .is_none_or(|e| self.driver_caps().is_some_and(|c| c.efforts.contains(e)));
+                if self.run_config_block().is_some() || !offered {
+                    return Vec::new();
+                }
+                let settings = RunSettings {
+                    effort,
+                    ..self.run_settings()
+                };
+                self.save_run_settings(settings)
             }
             // Results for another plan: a stale reply.
             Event::PlanUpdated { .. }
@@ -492,6 +597,75 @@ impl PlanDetailScreen {
             | Event::TaskStatus { .. }
             | Event::RunStarted { .. }
             | Event::CancelRequested { .. } => Vec::new(),
+        }
+    }
+
+    /// The driver, model and effort the plan's `run_config` holds.
+    fn run_settings(&self) -> RunSettings {
+        RunSettings::from_config(self.plan.as_ref().and_then(|p| p.run_config.as_ref()))
+    }
+
+    /// What the plan's driver offers, when the daemon registers it.
+    fn driver_caps(&self) -> Option<&DriverCapabilities> {
+        let settings = self.run_settings();
+        self.capabilities
+            .iter()
+            .find(|c| c.id == settings.driver_id())
+    }
+
+    /// Write `settings` to the plan's `run_config`; a no-op change writes nothing.
+    fn save_run_settings(&mut self, settings: RunSettings) -> Vec<Effect> {
+        if settings == self.run_settings() {
+            return Vec::new();
+        }
+        self.run_saving = true;
+        self.error = None;
+        vec![Effect::SavePlanRunConfig {
+            plan_id: self.plan_id,
+            settings,
+        }]
+    }
+
+    /// Why the run configuration cannot be changed now, `None` when it can.
+    fn run_config_block(&self) -> Option<String> {
+        if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.plan.is_none() {
+            Some("The plan has not loaded".to_owned())
+        } else if !self.agents_loaded {
+            Some("Loading the agents…".to_owned())
+        } else if self.run_saving {
+            Some("Saving…".to_owned())
+        } else {
+            None
+        }
+    }
+
+    fn run_config_view(&self) -> RunConfigView {
+        let settings = self.run_settings();
+        let driver = settings.driver_id();
+        let caps = self.driver_caps();
+        let disabled_reason = self.run_config_block();
+        RunConfigView {
+            loaded: self.agents_loaded,
+            driver_id: driver.to_owned(),
+            drivers: agents::driver_choices(&self.capabilities, &self.agents, driver),
+            models: run_config::choices(
+                caps.into_iter()
+                    .flat_map(|c| c.models.iter().map(|m| (m.id.clone(), m.name.clone()))),
+                settings.model.as_deref(),
+                "Automatic",
+            ),
+            efforts: run_config::choices(
+                caps.into_iter()
+                    .flat_map(|c| c.efforts.iter().map(|e| (e.clone(), e.clone()))),
+                settings.effort.as_deref(),
+                "Automatic",
+            ),
+            can_edit: disabled_reason.is_none(),
+            disabled_reason,
+            saving: self.run_saving,
+            driver_warning: agents::unusable_reason(&self.agents, driver),
         }
     }
 
@@ -635,7 +809,7 @@ impl PlanDetailScreen {
         } else if self.all_resolved() {
             Some("Every task is already done".to_owned())
         } else {
-            None
+            agents::unusable_reason(&self.agents, self.run_settings().driver_id())
         }
     }
 
@@ -741,6 +915,7 @@ impl PlanDetailScreen {
                 })
                 .collect(),
             active_run_id: self.active_run().map(|r| r.id.to_string()),
+            run_config: self.run_config_view(),
             can_start_run: start_disabled_reason.is_none(),
             start_disabled_reason,
             can_cancel_run: cancel_disabled_reason.is_none(),
@@ -825,7 +1000,10 @@ mod tests {
         let mut screen = PlanDetailScreen::new(PlanId::new_v7());
         screen.set_online(true);
         let plan_id = screen.plan_id();
-        assert_eq!(screen.update(Event::Opened), [Effect::LoadPlan { plan_id }]);
+        assert_eq!(
+            screen.update(Event::Opened),
+            [Effect::LoadPlan { plan_id }, Effect::LoadAgents]
+        );
         assert_eq!(screen.view().title, "Loading…");
     }
 
@@ -1026,5 +1204,152 @@ mod tests {
             screen.view().description_doc
         );
         assert_eq!(restored.view().tasks, screen.view().tasks);
+    }
+
+    fn caps_for(id: &str, name: &str, models: &[&str], efforts: &[&str]) -> DriverCapabilities {
+        DriverCapabilities {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            models: models
+                .iter()
+                .enumerate()
+                .map(|(at, m)| ot_client::domain::ModelOption {
+                    id: (*m).to_owned(),
+                    name: m.to_uppercase(),
+                    is_default: at == 0,
+                    context_window: None,
+                })
+                .collect(),
+            efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+            default_effort: efforts[0].to_owned(),
+            access_modes: vec![],
+            max_targets: 1,
+            target_required: false,
+            fork: false,
+        }
+    }
+
+    fn with_agents(screen: &mut PlanDetailScreen, codex: ot_client::domain::LoginStatus) {
+        use crate::agents::tests::status;
+        use ot_client::domain::LoginStatus;
+        screen.update(Event::AgentsLoaded {
+            agents: vec![
+                status("claude", true, LoginStatus::Authenticated),
+                status("codex", true, codex),
+                status("antigravity", false, LoginStatus::Unknown),
+            ],
+            capabilities: vec![
+                caps_for(
+                    "claude",
+                    "Claude Code",
+                    &["opus", "sonnet"],
+                    &["low", "high"],
+                ),
+                caps_for("codex", "Codex", &["gpt-6"], &["medium"]),
+                caps_for("antigravity", "Antigravity", &["gemini"], &["low"]),
+            ],
+        });
+    }
+
+    #[test]
+    fn the_run_configuration_picks_a_driver_and_its_models_and_efforts_follow() {
+        use ot_client::domain::LoginStatus;
+        let (mut screen, plan, _) = loaded(&[WorkStatus::Pending], Vec::new());
+        assert!(!screen.view().run_config.loaded);
+        assert_eq!(
+            screen.update(Event::RunDriverPicked("codex".to_owned())),
+            [],
+            "nothing to pick before the agents load"
+        );
+        with_agents(&mut screen, LoginStatus::Authenticated);
+        let v = screen.view().run_config;
+        assert!(v.loaded && v.can_edit);
+        assert_eq!(v.driver_id, "claude");
+        assert_eq!(
+            v.models
+                .iter()
+                .map(|m| (m.id.as_str(), m.selected))
+                .collect::<Vec<_>>(),
+            [("", true), ("opus", false), ("sonnet", false)],
+            "automatic first, selected while unset"
+        );
+
+        // A model on the default driver, then a driver that does not offer it.
+        let effects = screen.update(Event::RunModelPicked(Some("sonnet".to_owned())));
+        let [Effect::SavePlanRunConfig { settings, .. }] = effects.as_slice() else {
+            panic!("saves: {effects:?}");
+        };
+        assert_eq!(settings.model.as_deref(), Some("sonnet"));
+        assert!(screen.view().run_config.saving && !screen.view().run_config.can_edit);
+        let mut saved = plan.clone();
+        saved.run_config = Some(settings.merged_into(None));
+        screen.update(Event::PlanUpdated { plan: saved });
+        assert_eq!(
+            screen.update(Event::RunModelPicked(Some("gpt-6".to_owned()))),
+            [],
+            "claude does not offer it"
+        );
+        screen.update(Event::RunEffortPicked(Some("high".to_owned())));
+        screen.update(Event::PlanUpdateFailed {
+            failure: ClientFailure::new(crate::client::FailureKind::Other, "no"),
+        });
+
+        let effects = screen.update(Event::RunDriverPicked("codex".to_owned()));
+        let [Effect::SavePlanRunConfig { settings, .. }] = effects.as_slice() else {
+            panic!("saves: {effects:?}");
+        };
+        assert_eq!(settings.driver.as_deref(), Some("codex"));
+        assert_eq!(settings.model, None, "sonnet is not a codex model");
+        let mut saved = plan;
+        saved.run_config = Some(settings.merged_into(None));
+        screen.update(Event::PlanUpdated { plan: saved });
+        let v = screen.view().run_config;
+        assert_eq!(v.driver_id, "codex");
+        assert_eq!(
+            v.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["", "gpt-6"]
+        );
+        assert_eq!(
+            v.efforts.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["", "medium"]
+        );
+    }
+
+    #[test]
+    fn a_driver_that_cannot_run_is_disabled_and_blocks_starting_with_its_fix() {
+        use ot_client::domain::LoginStatus;
+        let (mut screen, mut plan, _) = loaded(&[WorkStatus::Pending], Vec::new());
+        with_agents(&mut screen, LoginStatus::Unauthenticated);
+        let v = screen.view().run_config;
+        assert_eq!(
+            v.drivers[1].disabled_reason.as_deref(),
+            Some("Codex is not logged in: run `codex login`")
+        );
+        assert!(!v.drivers[1].can_select && !v.drivers[2].can_select);
+        assert_eq!(
+            screen.update(Event::RunDriverPicked("codex".to_owned())),
+            []
+        );
+        assert_eq!(
+            screen.update(Event::RunDriverPicked("antigravity".to_owned())),
+            []
+        );
+        assert!(screen.view().can_start_run);
+
+        // The plan is already configured for the driver whose login has gone.
+        plan.run_config = Some(serde_json::json!({"run": {"driver": "codex"}}));
+        screen.update(Event::PlanUpdated { plan });
+        let v = screen.view();
+        assert!(!v.can_start_run);
+        assert_eq!(
+            v.start_disabled_reason.as_deref(),
+            Some("Codex is not logged in: run `codex login`")
+        );
+        assert_eq!(v.run_config.driver_warning, v.start_disabled_reason);
+        assert_eq!(screen.update(Event::StartTapped), []);
+
+        // An unknown login is not a block.
+        with_agents(&mut screen, LoginStatus::Unknown);
+        assert!(screen.view().can_start_run);
     }
 }

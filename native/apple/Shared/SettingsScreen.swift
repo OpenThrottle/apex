@@ -34,6 +34,22 @@ struct SettingsScreen: View {
                     Text(note).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                 }
             }
+            Section("Agents") {
+                if !view.agentsLoaded {
+                    Text(view.agentsError ?? "Checking the agent CLIs…")
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                }
+                ForEach(view.agents, id: \.id) { agent in AgentRow(agent: agent) }
+                if view.agentsLoaded, let error = view.agentsError {
+                    Text(error).otFont(.caption).foregroundStyle(Tokens.Colors.toneDanger)
+                }
+                OTHStack(spacing: .sm) {
+                    Button("Refresh") { send(.refreshAgents) }
+                        .disabled(!view.canRefreshAgents)
+                        .help(view.refreshAgentsDisabledReason ?? "Read the agent CLIs again")
+                    if view.agentsRefreshing { ProgressView().controlSize(.small) }
+                }
+            }
             Section("Offline cache") {
                 LabeledContent("Path") {
                     Text(view.cachePath ?? "Not configured")
@@ -216,5 +232,35 @@ private struct PairingCode: View {
         #else
         UIPasteboard.general.string = text
         #endif
+    }
+}
+
+/// One agent CLI: its version, whether it can run, and the account a run on it would bill.
+private struct AgentRow: View {
+    let agent: AgentRowView
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .xxs) {
+            OTHStack(spacing: .sm) {
+                Circle().fill(agent.tone.color).frame(width: 8, height: 8)
+                Text(agent.name).otFont(.body, weight: .medium)
+                if let version = agent.version {
+                    Text(version).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+                OTSpacer(minLength: .sm)
+                Text(agent.statusLabel).otFont(.caption).foregroundStyle(agent.tone.color)
+            }
+            if let account = agent.account {
+                Label(account, systemImage: "person.crop.circle")
+                    .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                    .textSelection(.enabled)
+            } else if let note = agent.accountNote {
+                Text(note).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            if let fix = agent.fix {
+                Text(fix).otFont(.caption).foregroundStyle(Tokens.Colors.toneWarning)
+                    .textSelection(.enabled)
+            }
+        }
     }
 }

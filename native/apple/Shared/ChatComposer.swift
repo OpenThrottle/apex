@@ -30,6 +30,11 @@ struct ChatComposer: View {
             }
             field
             toolbar
+            if let warning = composer.driverWarning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .otFont(.caption)
+                    .foregroundStyle(Tokens.Colors.toneDanger)
+            }
             if let warning = composer.warning {
                 Label(warning, systemImage: "exclamationmark.triangle.fill")
                     .otFont(.caption)
@@ -75,6 +80,7 @@ struct ChatComposer: View {
 
     private var toolbar: some View {
         OTHStack(spacing: .sm) {
+            driverMenu
             ChoiceMenu(
                 icon: "cpu", title: "Model", choices: composer.models,
                 select: { send(.setChatModel(model: $0)) }
@@ -107,6 +113,44 @@ struct ChatComposer: View {
         .menuStyle(.borderlessButton)
         #endif
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The agent driver: a menu on a new chat, a fixed label once the chat has started. A driver
+    /// that cannot run is disabled and its fix is listed under the choices.
+    @ViewBuilder
+    private var driverMenu: some View {
+        if composer.canPickDriver {
+            Menu {
+                ForEach(composer.drivers, id: \.id) { driver in
+                    Button {
+                        send(.setChatDriver(driver: driver.id))
+                    } label: {
+                        if driver.selected {
+                            Label(driver.name, systemImage: "checkmark")
+                        } else {
+                            Text(driver.name)
+                        }
+                    }
+                    .disabled(!driver.canSelect)
+                }
+                if composer.drivers.contains(where: { $0.disabledReason != nil }) {
+                    Divider()
+                    ForEach(composer.drivers.filter { $0.disabledReason != nil }, id: \.id) { driver in
+                        Text(driver.disabledReason ?? "")
+                    }
+                }
+            } label: {
+                Label(composer.driverName, systemImage: "sparkles")
+                    .otFont(.body)
+                    .foregroundStyle(composer.driverWarning == nil ? Tokens.Colors.text : Tokens.Colors.toneDanger)
+            }
+            .help("Agent")
+        } else {
+            Label(composer.driverName, systemImage: "sparkles")
+                .otFont(.body)
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .help(composer.driverDisabledReason ?? "Agent")
+        }
     }
 
     private var accessMenu: some View {

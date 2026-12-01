@@ -7,10 +7,11 @@ use std::collections::HashMap;
 
 use ot_client::TurnSettings;
 use ot_client::domain::{
-    Chat, ChatAccess, ChatId, Checkout, CheckoutId, CheckoutKind, DriverCapabilities, Repository,
-    RepositoryId,
+    AgentStatus, Chat, ChatAccess, ChatId, Checkout, CheckoutId, CheckoutKind, DriverCapabilities,
+    Repository, RepositoryId,
 };
 
+use crate::agents::{self, DriverChoiceView};
 use crate::chat_prefs::{ChatPrefs, DriverPrefs, WidthClass};
 use crate::client::ClientFailure;
 use crate::common::OFFLINE_REASON;
@@ -34,6 +35,10 @@ pub enum Event {
     SetupFailed {
         failure: ClientFailure,
     },
+    /// The agent CLIs and their login state (`agents.list`) arrived or were refreshed.
+    AgentsLoaded(Vec<AgentStatus>),
+    /// The driver picker: a new chat starts on this driver. Ignored on a chat that has begun.
+    DriverSelected(String),
     /// The conversation on screen changed: `None` for a new chat. `chat` is its row, when known.
     Opened {
         chat_id: Option<ChatId>,
@@ -131,6 +136,16 @@ pub struct TargetGroupView {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ComposerView {
     pub driver_name: String,
+    /// The composer's driver id (`claude`).
+    pub driver_id: String,
+    /// Every registered driver, the selected one marked; unusable ones carry their fix.
+    pub drivers: Vec<DriverChoiceView>,
+    /// The picker works: a new chat, online. Otherwise show `driver_name` as a fixed label.
+    pub can_pick_driver: bool,
+    /// Why the picker is fixed: "A chat keeps its driver once it has started".
+    pub driver_disabled_reason: Option<String>,
+    /// The chat's driver cannot run now, with the fix (also why send is disabled).
+    pub driver_warning: Option<String>,
     pub draft: String,
     pub models: Vec<ChoiceView>,
     pub efforts: Vec<ChoiceView>,
@@ -204,6 +219,7 @@ enum Blocker {
 #[derive(Debug)]
 pub struct ComposerScreen {
     capabilities: Vec<DriverCapabilities>,
+    agents: Vec<AgentStatus>,
     checkouts: Vec<Checkout>,
     repositories: Vec<Repository>,
     target_filter: String,
@@ -260,6 +276,7 @@ impl ComposerScreen {
     pub fn new(prefs: ChatPrefs) -> Self {
         let mut screen = Self {
             capabilities: Vec::new(),
+            agents: Vec::new(),
             checkouts: Vec::new(),
             repositories: Vec::new(),
             target_filter: String::new(),
@@ -267,10 +284,13 @@ impl ComposerScreen {
             setup_loaded: false,
             setup_loading: false,
             setup_error: None,
+            driver: prefs
+                .last_driver
+                .clone()
+                .unwrap_or_else(|| DEFAULT_DRIVER.to_owned()),
             prefs,
             chat_id: None,
             synced: true,
-            driver: DEFAULT_DRIVER.to_owned(),
             model: None,
             effort: None,
             access: ChatAccess::Supervised,
@@ -305,11 +325,49 @@ impl ComposerScreen {
         &self.capabilities
     }
 
+    /// The driver a new chat starts on: the one picked last, else Claude.
+    fn default_driver(&self) -> String {
+        self.prefs
+            .last_driver
+            .clone()
+            .unwrap_or_else(|| DEFAULT_DRIVER.to_owned())
+    }
+
+    /// The capabilities of the composer's driver. A chat not started yet falls back to Claude, then
+    /// the first driver, when its driver is not registered; an existing chat never does (its
+    /// driver is its own, see [`Self::read_only`]).
     fn caps(&self) -> Option<&DriverCapabilities> {
-        self.capabilities
-            .iter()
-            .find(|c| c.id == self.driver)
-            .or_else(|| self.capabilities.first())
+        let found = self.capabilities.iter().find(|c| c.id == self.driver);
+        if self.chat_id.is_some() {
+            found
+        } else {
+            found
+                .or_else(|| self.capabilities.iter().find(|c| c.id == DEFAULT_DRIVER))
+                .or_else(|| self.capabilities.first())
+        }
+    }
+
+    /// Why the composer's driver cannot run now (its CLI is missing or logged out), with the fix.
+    fn driver_warning(&self) -> Option<String> {
+        let id = self.caps().map_or(self.driver.as_str(), |c| c.id.as_str());
+        agents::unusable_reason(&self.agents, id)
+    }
+
+    /// The chat's driver is not registered in this daemon (a still-deferred one such as cursor,
+    /// imported from v1): the chat can be read but no turn can be sent on it.
+    fn read_only(&self) -> bool {
+        self.chat_id.is_some()
+            && self.setup_loaded
+            && !self.capabilities.iter().any(|c| c.id == self.driver)
+    }
+
+    fn read_only_reason(&self) -> String {
+        let mut name = self.driver.chars();
+        let name = name
+            .next()
+            .map(|first| first.to_uppercase().chain(name).collect::<String>())
+            .unwrap_or_default();
+        format!("{name} chats are read-only in this version")
     }
 
     fn max_targets(&self) -> usize {
@@ -437,6 +495,29 @@ impl ComposerScreen {
                 self.setup_error = failure.display();
                 Vec::new()
             }
+            Event::AgentsLoaded(agents) => {
+                self.agents = agents;
+                Vec::new()
+            }
+            Event::DriverSelected(id) => {
+                let offered = self.capabilities.iter().any(|c| c.id == id);
+                if self.chat_id.is_none()
+                    && self.sending.is_none()
+                    && self.online
+                    && offered
+                    && agents::unusable_reason(&self.agents, &id).is_none()
+                {
+                    if self.driver != id {
+                        self.driver.clone_from(&id);
+                        self.apply_prefs();
+                    }
+                    self.prefs.set_last_driver(&id);
+                    return vec![Effect::SaveChatPrefs {
+                        prefs: self.prefs.clone(),
+                    }];
+                }
+                Vec::new()
+            }
             Event::Opened { chat_id, chat } => {
                 self.store_draft();
                 self.chat_id = chat_id;
@@ -452,7 +533,7 @@ impl ComposerScreen {
                         self.synced = true;
                     }
                     None => {
-                        self.driver = DEFAULT_DRIVER.to_owned();
+                        self.driver = self.default_driver();
                         self.apply_prefs();
                         self.synced = chat_id.is_none();
                     }
@@ -742,11 +823,17 @@ impl ComposerScreen {
         if self.sending.is_some() {
             return Some(Blocker::Empty);
         }
+        if self.read_only() {
+            return Some(Blocker::Reason(self.read_only_reason()));
+        }
         if !self.setup_loaded {
             return Some(match &self.setup_error {
                 Some(error) => Blocker::Reason(error.clone()),
                 None => Blocker::Reason("Loading models and folders…".to_owned()),
             });
+        }
+        if let Some(reason) = self.driver_warning() {
+            return Some(Blocker::Reason(reason));
         }
         if self.draft.trim().is_empty() {
             return Some(Blocker::Empty);
@@ -842,8 +929,33 @@ impl ComposerScreen {
                 })
                 .collect::<Vec<_>>()
         };
+        let new_chat = self.chat_id.is_none();
         ComposerView {
-            driver_name: caps.map(|c| c.name.clone()).unwrap_or_default(),
+            driver_id: caps.map_or_else(|| self.driver.clone(), |c| c.id.clone()),
+            drivers: agents::driver_choices(
+                &self.capabilities,
+                &self.agents,
+                caps.map_or(self.driver.as_str(), |c| c.id.as_str()),
+            ),
+            can_pick_driver: new_chat && self.online && self.setup_loaded && self.sending.is_none(),
+            driver_disabled_reason: if !new_chat {
+                Some("A chat keeps its driver once it has started".to_owned())
+            } else if !self.online {
+                Some(OFFLINE_REASON.to_owned())
+            } else {
+                None
+            },
+            driver_warning: self.driver_warning(),
+            driver_name: caps.map_or_else(
+                || {
+                    if self.read_only() {
+                        self.driver.clone()
+                    } else {
+                        String::new()
+                    }
+                },
+                |c| c.name.clone(),
+            ),
             draft: self.draft.clone(),
             models: caps.map_or_else(Vec::new, |c| {
                 choices(
@@ -901,7 +1013,7 @@ impl ComposerScreen {
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::{ModelOption, RepositoryId, UnixMillis};
+    use ot_client::domain::{LoginStatus, ModelOption, RepositoryId, UnixMillis};
 
     use super::*;
     use crate::chat_list::tests::chat;
@@ -1227,6 +1339,40 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_whose_driver_is_not_registered_is_read_only() {
+        let (mut screen, _) = ready(ChatPrefs::default());
+        let mut cursor = chat("imported", 1, false);
+        cursor.driver = "cursor".to_owned();
+        screen.update(Event::Opened {
+            chat_id: Some(cursor.id),
+            chat: Some(cursor),
+        });
+        screen.update(Event::DraftChanged("hello".to_owned()));
+        let v = screen.view(false);
+        assert!(!v.can_send);
+        assert_eq!(
+            v.send_disabled_reason.as_deref(),
+            Some("Cursor chats are read-only in this version")
+        );
+        assert_eq!(
+            screen.driver, "cursor",
+            "never relabelled as the first driver"
+        );
+        assert_eq!(screen.update(Event::SendTapped), [], "nothing is sent");
+
+        // A new chat is unaffected, and so is a chat on a registered driver.
+        screen.update(Event::Opened {
+            chat_id: None,
+            chat: None,
+        });
+        screen.update(Event::DraftChanged("hello".to_owned()));
+        assert_eq!(
+            screen.view(false).send_disabled_reason.as_deref(),
+            Some("Choose a folder for the agent to work in")
+        );
+    }
+
+    #[test]
     fn the_warning_needs_full_access_and_a_primary_target() {
         let (mut screen, checkouts) = ready(ChatPrefs::default());
         let [main, a] = ["main", "wt-a"].map(|n| id_of(&checkouts, n));
@@ -1500,5 +1646,189 @@ mod tests {
         let v = screen.view(false);
         assert_eq!(v.target_groups.len(), 3);
         assert!(v.target_groups.iter().all(|g| !g.expanded));
+    }
+
+    fn other_caps(id: &str, name: &str, model: &str) -> DriverCapabilities {
+        DriverCapabilities {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            models: vec![ModelOption {
+                id: model.to_owned(),
+                name: model.to_owned(),
+                is_default: true,
+                context_window: None,
+            }],
+            efforts: ["low", "high"].map(str::to_owned).to_vec(),
+            default_effort: "low".to_owned(),
+            access_modes: vec![ChatAccess::Supervised],
+            max_targets: 1,
+            target_required: false,
+            fork: false,
+        }
+    }
+
+    fn three_drivers(prefs: ChatPrefs) -> ComposerScreen {
+        let mut screen = ComposerScreen::new(prefs);
+        screen.set_online(true);
+        screen.update(Event::LoadSetup);
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![
+                caps(),
+                other_caps("codex", "Codex", "gpt-6-luna"),
+                other_caps("antigravity", "Antigravity", "gemini"),
+            ],
+            checkouts: vec![checkout("main", CheckoutKind::Primary)],
+            repositories: Vec::new(),
+        });
+        screen.update(Event::AgentsLoaded(vec![
+            crate::agents::tests::status("claude", true, LoginStatus::Authenticated),
+            crate::agents::tests::status("codex", true, LoginStatus::Unknown),
+            crate::agents::tests::status("antigravity", false, LoginStatus::Unknown),
+        ]));
+        screen
+    }
+
+    #[test]
+    fn a_new_chat_picks_its_driver_and_the_pickers_follow_its_capabilities() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        let v = screen.view(false);
+        assert!(v.can_pick_driver && v.driver_disabled_reason.is_none());
+        assert_eq!(v.driver_id, "claude");
+        assert_eq!(
+            v.drivers.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+            ["claude", "codex", "antigravity"]
+        );
+        assert_eq!(
+            v.drivers
+                .iter()
+                .filter(|d| d.selected)
+                .map(|d| d.id.as_str())
+                .collect::<Vec<_>>(),
+            ["claude"]
+        );
+
+        // Codex's login could not be read (unknown): that never disables it.
+        let effects = screen.update(Event::DriverSelected("codex".to_owned()));
+        let [Effect::SaveChatPrefs { prefs }] = effects.as_slice() else {
+            panic!("saves the choice: {effects:?}");
+        };
+        assert_eq!(prefs.last_driver.as_deref(), Some("codex"));
+        let v = screen.view(false);
+        assert_eq!(
+            (v.driver_id.as_str(), v.driver_name.as_str()),
+            ("codex", "Codex")
+        );
+        assert_eq!(
+            v.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["gpt-6-luna"]
+        );
+        assert_eq!(
+            v.efforts.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["low", "high"]
+        );
+        assert_eq!(v.access_modes.len(), 1);
+        assert_eq!((v.max_targets, v.target_required), (1, false));
+        screen.update(Event::DraftChanged("hi".to_owned()));
+        let sent = screen.update(Event::SendTapped);
+        let [Effect::SendChat { driver, .. }] = sent.as_slice() else {
+            panic!("sends");
+        };
+        assert_eq!(driver.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn a_driver_that_cannot_run_is_disabled_with_its_fix_and_cannot_be_picked() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        let v = screen.view(false);
+        let agy = &v.drivers[2];
+        assert!(!agy.can_select);
+        assert_eq!(
+            agy.disabled_reason.as_deref(),
+            Some("Antigravity is not installed: install Antigravity (`agy`)")
+        );
+        assert!(v.drivers[0].can_select && v.drivers[1].can_select);
+        assert_eq!(
+            screen.update(Event::DriverSelected("antigravity".to_owned())),
+            []
+        );
+        assert_eq!(screen.view(false).driver_id, "claude");
+
+        // A login that is confirmed gone disables it too, with the login line.
+        screen.update(Event::AgentsLoaded(vec![
+            crate::agents::tests::status("claude", true, LoginStatus::Authenticated),
+            crate::agents::tests::status("codex", true, LoginStatus::Unauthenticated),
+        ]));
+        let v = screen.view(false);
+        assert_eq!(
+            v.drivers[1].disabled_reason.as_deref(),
+            Some("Codex is not logged in: run `codex login`")
+        );
+        assert!(
+            v.drivers[2].can_select,
+            "an unlisted driver is not known to be broken"
+        );
+    }
+
+    #[test]
+    fn the_remembered_driver_starts_the_next_new_chat_and_a_blocked_one_cannot_send() {
+        let mut prefs = ChatPrefs::default();
+        prefs.set_last_driver("codex");
+        let mut screen = three_drivers(prefs);
+        assert_eq!(screen.view(false).driver_id, "codex");
+        screen.update(Event::DriverSelected("claude".to_owned()));
+        // Another new chat comes back to the last pick.
+        screen.update(Event::Opened {
+            chat_id: None,
+            chat: None,
+        });
+        assert_eq!(screen.view(false).driver_id, "claude");
+
+        // The remembered driver's CLI is gone: the picker shows why and send says so.
+        let mut prefs = ChatPrefs::default();
+        prefs.set_last_driver("antigravity");
+        let mut screen = three_drivers(prefs);
+        screen.update(Event::DraftChanged("hi".to_owned()));
+        let v = screen.view(false);
+        assert_eq!(v.driver_id, "antigravity");
+        assert!(!v.can_send);
+        assert_eq!(v.driver_warning, v.send_disabled_reason);
+        assert!(
+            v.driver_warning
+                .is_some_and(|w| w.contains("not installed"))
+        );
+    }
+
+    #[test]
+    fn an_existing_chat_keeps_its_driver_and_the_picker_is_fixed() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        let mut existing = chat("old", 1, false);
+        existing.driver = "codex".to_owned();
+        screen.update(Event::Opened {
+            chat_id: Some(existing.id),
+            chat: Some(existing),
+        });
+        let v = screen.view(false);
+        assert!(!v.can_pick_driver);
+        assert_eq!(
+            v.driver_disabled_reason.as_deref(),
+            Some("A chat keeps its driver once it has started")
+        );
+        assert_eq!(v.driver_id, "codex");
+        assert_eq!(
+            screen.update(Event::DriverSelected("claude".to_owned())),
+            []
+        );
+        assert_eq!(screen.view(false).driver_id, "codex");
+
+        // A started chat of the new-chat composer is fixed too, once its send lands.
+        screen.update(Event::Opened {
+            chat_id: None,
+            chat: None,
+        });
+        assert!(screen.view(false).can_pick_driver);
+        screen.set_online(false);
+        let v = screen.view(false);
+        assert!(!v.can_pick_driver);
+        assert_eq!(v.driver_disabled_reason.as_deref(), Some(OFFLINE_REASON));
     }
 }

@@ -111,6 +111,10 @@ id_type!(
     /// A paired phone's id (ADR-10).
     DeviceId
 );
+id_type!(
+    /// An agent account's id: a row of `agent_accounts`.
+    AgentAccountId
+);
 
 #[cfg(test)]
 mod tests {

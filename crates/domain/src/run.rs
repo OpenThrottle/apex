@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CheckoutId, JobId, PlanId, RunId, StatusParseError, UnixMillis};
+use crate::{AgentAccountRecord, CheckoutId, JobId, PlanId, RunId, StatusParseError, UnixMillis};
 
 /// Where a run is. `Queued` and `InProgress` are open; the rest are settled and never change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -101,6 +101,10 @@ pub struct PlanRun {
     pub settled_reason: Option<String>,
     /// The job that executes it; none for an interactive run.
     pub job_id: Option<JobId>,
+    /// The account the run bills: that of the latest task session begun since the run was created
+    /// (and before it settled). None until a task session resolves one.
+    #[serde(default)]
+    pub agent_account: Option<AgentAccountRecord>,
 }
 
 /// A skill a run injects, and where it came from (for example `repository`, `plan`, `foreign`).

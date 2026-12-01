@@ -2,7 +2,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, SettingsView, Tone, WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    AgentRowView, Intent, SettingsView, Tone, WorktreeField, WorktreeGroup, WorktreeInput,
+    WorktreeSettingsView,
 };
 
 use crate::common::{ActionButton, Banner, Field, Pill, date_time, send};
@@ -42,6 +43,26 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
                 }
                 if let Some(note) = &view.search_note {
                     div { class: "subtitle", "{note}" }
+                }
+            }
+            h3 { class: "section", "Agents" }
+            section { class: "card pad",
+                if !view.agents_loaded {
+                    div { class: "subtitle", "{view.agents_error.clone().unwrap_or_else(|| \"Checking the agent CLIs…\".to_owned())}" }
+                }
+                for agent in view.agents.iter() {
+                    AgentRow { key: "{agent.id}", agent: agent.clone() }
+                }
+                if view.agents_loaded && let Some(error) = &view.agents_error {
+                    div { class: "composer-error", "{error}" }
+                }
+                div { class: "actions",
+                    ActionButton {
+                        label: if view.agents_refreshing { "Refreshing…" } else { "Refresh" },
+                        enabled: view.can_refresh_agents,
+                        reason: view.refresh_agents_disabled_reason.clone(),
+                        onclick: move |()| send(Intent::RefreshAgents),
+                    }
                 }
             }
             h3 { class: "section", "Offline cache" }
@@ -210,6 +231,30 @@ fn PreviewBlock(view: WorktreeSettingsView) -> Element {
             }
             if view.can_reset_scope {
                 div { class: "subtitle", "{view.reset_scope_description}" }
+            }
+        }
+    }
+}
+
+/// One agent CLI: its version, whether it can run, and the account a run on it would bill.
+#[component]
+fn AgentRow(agent: AgentRowView) -> Element {
+    rsx! {
+        div { class: "agent-row",
+            div { class: "title-row",
+                strong { "{agent.name}" }
+                if let Some(version) = &agent.version {
+                    span { class: "muted", "{version}" }
+                }
+                Pill { label: agent.status_label.clone(), tone: agent.tone }
+            }
+            if let Some(account) = &agent.account {
+                div { class: "caption", "Billed to {account}" }
+            } else if let Some(note) = &agent.account_note {
+                div { class: "caption", "{note}" }
+            }
+            if let Some(fix) = &agent.fix {
+                div { class: "caption warn", "{fix}" }
             }
         }
     }

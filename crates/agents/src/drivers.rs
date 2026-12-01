@@ -2,17 +2,34 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
-use ot_api::domain::DriverCapabilities;
+use ot_api::domain::{AgentAccount, AgentStatus, DriverCapabilities, UnattributedReason};
 
 use crate::AgentDriver;
+use crate::account::{StatusCache, SystemHost};
+use crate::antigravity::AntigravityDriver;
 use crate::claude::ClaudeDriver;
+use crate::codex::CodexDriver;
+
+/// One registered driver and, once found, where its CLI is.
+struct Entry {
+    driver: Arc<dyn AgentDriver>,
+    /// Kept only once found: a CLI installed while `otd` runs is picked up on the next ask.
+    binary: OnceLock<PathBuf>,
+}
 
 /// The agent drivers a plan run or a chat can name, by id. Shared by `ot-loop` and `ot-chat`.
+///
+/// Registering a driver probes nothing: its CLI is looked up the first time someone asks
+/// ([`Drivers::available`]), so a CLI that is not installed makes its driver unavailable rather
+/// than `otd` fail to start.
 #[derive(Clone, Default)]
 pub struct Drivers {
-    drivers: BTreeMap<String, Arc<dyn AgentDriver>>,
+    drivers: BTreeMap<String, Arc<Entry>>,
+    /// `agents.list` results, reused for about a minute.
+    statuses: Arc<StatusCache>,
 }
 
 impl fmt::Debug for Drivers {
@@ -22,16 +39,26 @@ impl fmt::Debug for Drivers {
 }
 
 impl Drivers {
-    /// The real drivers: `claude` (the `claude` on PATH, or `OT_CLAUDE_BIN`).
+    /// The real drivers: `claude`, `codex` and `antigravity` (each CLI on PATH, or `OT_CLAUDE_BIN` /
+    /// `OT_CODEX_BIN` / `OT_AGY_BIN`).
     #[must_use]
     pub fn standard() -> Self {
-        Self::default().with("claude", Arc::new(ClaudeDriver::default()))
+        Self::default()
+            .with("claude", Arc::new(ClaudeDriver::default()))
+            .with("codex", Arc::new(CodexDriver::default()))
+            .with("antigravity", Arc::new(AntigravityDriver::default()))
     }
 
     /// Add (or replace) the driver named `id`.
     #[must_use]
     pub fn with(mut self, id: &str, driver: Arc<dyn AgentDriver>) -> Self {
-        self.drivers.insert(id.to_owned(), driver);
+        self.drivers.insert(
+            id.to_owned(),
+            Arc::new(Entry {
+                driver,
+                binary: OnceLock::new(),
+            }),
+        );
         self
     }
 
@@ -40,13 +67,142 @@ impl Drivers {
     pub fn capabilities(&self) -> Vec<DriverCapabilities> {
         self.drivers
             .values()
-            .map(|driver| driver.capabilities())
+            .map(|entry| entry.driver.capabilities())
             .collect()
+    }
+
+    /// Every driver's CLI and account, probed concurrently with the environment a run would get
+    /// and cached for about a minute; by driver id. A probe that fails shows as `unknown`.
+    pub async fn statuses(&self) -> Vec<AgentStatus> {
+        let mut probes = tokio::task::JoinSet::new();
+        for (id, entry) in &self.drivers {
+            let driver = entry.driver.clone();
+            let path = self.resolve_binary(id);
+            let cache = self.statuses.clone();
+            probes.spawn(async move { cache.status(&SystemHost, driver.as_ref(), path).await });
+        }
+        let mut statuses = Vec::new();
+        while let Some(done) = probes.join_next().await {
+            match done {
+                Ok(status) => statuses.push(status),
+                Err(error) => tracing::warn!(%error, "an agent probe did not finish"),
+            }
+        }
+        statuses.sort_by(|a, b| a.id.cmp(&b.id));
+        statuses
+    }
+
+    /// The status of the driver named `id` (probed, or reused from the last minute); `None` when
+    /// there is no such driver.
+    pub async fn status(&self, id: &str) -> Option<AgentStatus> {
+        let entry = self.drivers.get(id)?;
+        let path = self.resolve_binary(id);
+        Some(
+            self.statuses
+                .status(&SystemHost, entry.driver.as_ref(), path)
+                .await,
+        )
+    }
+
+    /// The account the driver named `id` would bill now. A driver that does not exist is
+    /// unattributed, as is one whose probe failed: asking never fails.
+    pub async fn account(&self, id: &str) -> AgentAccount {
+        match self.status(id).await {
+            Some(status) => status.account,
+            None => AgentAccount::unattributed(UnattributedReason::ProbeFailed),
+        }
     }
 
     /// The driver named `id`.
     #[must_use]
     pub fn get(&self, id: &str) -> Option<Arc<dyn AgentDriver>> {
-        self.drivers.get(id).cloned()
+        self.drivers.get(id).map(|entry| entry.driver.clone())
+    }
+
+    /// Where the CLI of the driver named `id` is, looked up now unless already found; `None` when
+    /// there is no such driver, it runs no installed CLI, or its CLI is not installed.
+    #[must_use]
+    pub fn resolve_binary(&self, id: &str) -> Option<PathBuf> {
+        let entry = self.drivers.get(id)?;
+        if let Some(found) = entry.binary.get() {
+            return Some(found.clone());
+        }
+        let found = entry.driver.binary()?.resolve()?;
+        Some(entry.binary.get_or_init(|| found).clone())
+    }
+
+    /// Whether the driver named `id` can run: it exists and its CLI, if it needs one, is installed.
+    #[must_use]
+    pub fn available(&self, id: &str) -> bool {
+        self.drivers.get(id).is_some_and(|entry| {
+            entry.driver.binary().is_none() || self.resolve_binary(id).is_some()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Binary, CommandSpec, Decoder, RunRequest};
+
+    #[derive(Debug)]
+    struct Fake(Option<Binary>);
+
+    impl AgentDriver for Fake {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+
+        fn capabilities(&self) -> DriverCapabilities {
+            ClaudeDriver::default().capabilities()
+        }
+
+        fn binary(&self) -> Option<Binary> {
+            self.0
+        }
+
+        fn command(&self, _: &RunRequest) -> Result<CommandSpec, String> {
+            Err("never run".to_owned())
+        }
+
+        fn decoder(&self) -> Box<dyn Decoder> {
+            ClaudeDriver::default().decoder()
+        }
+    }
+
+    fn with(binary: Option<Binary>) -> Drivers {
+        Drivers::default().with("fake", Arc::new(Fake(binary)))
+    }
+
+    #[test]
+    fn a_missing_cli_is_unavailable_not_an_error() {
+        let drivers = with(Some(Binary {
+            name: "ot-no-such-agent-cli",
+            override_env: "OT_NO_SUCH_AGENT_CLI_BIN",
+            version_args: &["--version"],
+        }));
+        assert!(!drivers.available("fake"));
+        assert_eq!(drivers.resolve_binary("fake"), None);
+        assert!(!drivers.available("nobody"));
+    }
+
+    #[test]
+    fn a_cli_on_path_is_found_and_kept() {
+        let drivers = with(Some(Binary {
+            name: "sh",
+            override_env: "OT_NO_SUCH_AGENT_CLI_BIN",
+            version_args: &[],
+        }));
+        let found = drivers.resolve_binary("fake").expect("sh is on PATH");
+        assert!(found.ends_with("sh") && found.is_absolute());
+        assert!(drivers.available("fake"));
+        assert_eq!(drivers.clone().resolve_binary("fake"), Some(found));
+    }
+
+    #[test]
+    fn a_driver_without_a_cli_is_always_available() {
+        let drivers = with(None);
+        assert!(drivers.available("fake"));
+        assert_eq!(drivers.resolve_binary("fake"), None);
     }
 }

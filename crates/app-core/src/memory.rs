@@ -7,13 +7,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ot_client::domain::{
-    AvatarMime, Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    CheckoutKind, Device, DeviceId, DriverCapabilities, IdQuery, MAX_AVATAR_BYTES, NewProject,
-    Note, NoteId, OutputChunk, Patch, Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project,
-    ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus,
-    SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit,
-    UnixMillis, WorkStatus, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
-    project_color_for, resolve_worktree_settings,
+    AgentAccountId, AgentAccountRecord, AgentStatus, AvatarMime, Chat, ChatId, ChatListItem,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities,
+    IdQuery, MAX_AVATAR_BYTES, NewProject, Note, NoteId, OutputChunk, Patch, Plan, PlanId,
+    PlanListItem, PlanPatch, PlanRun, Project, ProjectId, ProjectPatch, Repository, RepositoryId,
+    RepositoryPatch, RunId, RunStatus, SearchHit, SearchMode, SearchResults, SearchSource,
+    SettingsScope, Task, TaskId, TurnEdit, UnixMillis, WorkStatus, WorktreeOverrides,
+    WorktreeSettings, WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
     Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict, Cursor, EntityChanged,
@@ -121,6 +121,22 @@ struct Inner {
 #[derive(Clone, Debug)]
 pub struct MemoryDaemon {
     inner: Arc<Inner>,
+}
+
+/// The account the demo's agent work is billed to.
+fn demo_account() -> AgentAccountRecord {
+    AgentAccountRecord {
+        id: AgentAccountId::from(id(0xA11C)),
+        provider: "claude".to_owned(),
+        external_account_id: "demo-org:you@example.com".to_owned(),
+        credential_kind: ot_client::domain::CredentialKind::Subscription,
+        email: Some("you@example.com".to_owned()),
+        org_id: Some("demo-org".to_owned()),
+        org_name: Some("Demo".to_owned()),
+        plan: Some("max".to_owned()),
+        first_seen_at: UnixMillis(0),
+        last_seen_at: UnixMillis(0),
+    }
 }
 
 fn id(n: u128) -> Uuid {
@@ -339,7 +355,7 @@ impl MemoryDaemon {
         daemon.seed(&demo);
         daemon.seed_chats();
         if demo.autostart {
-            daemon.start_simulated_run(daemon.bench_plan_id());
+            daemon.start_simulated_run(daemon.bench_plan_id(), None, None);
         }
         daemon
     }
@@ -445,6 +461,7 @@ impl MemoryDaemon {
                     pr_number: *pr,
                     settled_reason: reason.map(str::to_owned),
                     job_id: None,
+                    agent_account: Some(demo_account()),
                 });
             }
         };
@@ -880,7 +897,12 @@ impl MemoryDaemon {
 
     // ----- the simulated run -----
 
-    fn start_simulated_run(&self, plan_id: PlanId) -> Option<PlanRun> {
+    fn start_simulated_run(
+        &self,
+        plan_id: PlanId,
+        model: Option<String>,
+        driver: Option<String>,
+    ) -> Option<PlanRun> {
         let now = UnixMillis::now();
         let (run, tasks) = {
             let mut state = self.state();
@@ -890,8 +912,8 @@ impl MemoryDaemon {
             let run = PlanRun {
                 id: RunId::new_v7(),
                 plan_id,
-                driver: "stub".to_owned(),
-                model: Some("demo".to_owned()),
+                driver: driver.unwrap_or_else(|| "stub".to_owned()),
+                model: model.or_else(|| Some("demo".to_owned())),
                 branch: Some(format!("ot/{title}")),
                 checkout: None,
                 checkout_id: None,
@@ -906,6 +928,7 @@ impl MemoryDaemon {
                 pr_number: None,
                 settled_reason: None,
                 job_id: None,
+                agent_account: None,
             };
             state.runs.insert(0, run.clone());
             let mut tasks: Vec<Task> = state
@@ -1077,7 +1100,12 @@ impl AppClient for MemoryDaemon {
         Ok(self.state().runs.iter().find(|r| r.id == id).cloned())
     }
 
-    async fn run_start(&self, plan_id: PlanId) -> Fallible<PlanRun> {
+    async fn run_start(
+        &self,
+        plan_id: PlanId,
+        model: Option<String>,
+        driver: Option<String>,
+    ) -> Fallible<PlanRun> {
         self.reach()?;
         {
             let state = self.state();
@@ -1095,7 +1123,7 @@ impl AppClient for MemoryDaemon {
                 ));
             }
         }
-        self.start_simulated_run(plan_id)
+        self.start_simulated_run(plan_id, model, driver)
             .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "plan not found"))
     }
 
@@ -1360,6 +1388,11 @@ impl AppClient for MemoryDaemon {
         let plan = &mut state.plans[index];
         plan.project_id = project;
         plan.repository_id = repository;
+        match patch.run_config {
+            Patch::Keep => {}
+            Patch::Clear => plan.run_config = None,
+            Patch::Set(config) => plan.run_config = Some(config),
+        }
         plan.updated_at = UnixMillis::now();
         let plan = plan.clone();
         for changed in [old_project, project].into_iter().flatten() {
@@ -1726,6 +1759,11 @@ impl AppClient for MemoryDaemon {
     async fn chat_capabilities(&self) -> Fallible<Vec<DriverCapabilities>> {
         self.reach()?;
         Ok(self.chat_capabilities_now())
+    }
+
+    async fn agents_list(&self) -> Fallible<Vec<AgentStatus>> {
+        self.reach()?;
+        Ok(self.agents_now())
     }
 
     async fn chat_list(

@@ -20,9 +20,10 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ot_client::domain::{Device, DeviceId, SearchMode};
+use ot_client::domain::{AgentStatus, Device, DeviceId, SearchMode};
 use ot_client::{PairingInvite, PhoneAccess, PhoneAccessUpdate};
 
+use crate::agents::{self, AgentRowView};
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 use crate::worktree_settings::{self, WorktreeSettingsView, WorktreesSettings};
@@ -85,6 +86,14 @@ pub enum Event {
     },
     /// Something in the Worktrees section.
     Worktrees(worktree_settings::Event),
+    /// The agent CLIs arrived.
+    AgentsLoaded(Vec<AgentStatus>),
+    /// They could not be read; `None` when the daemon is simply unreachable.
+    AgentsFailed {
+        message: Option<String>,
+    },
+    /// "Refresh" was tapped in the Agents section.
+    RefreshAgentsTapped,
 }
 
 /// A paired device.
@@ -170,6 +179,16 @@ pub struct SettingsView {
     pub pairing: Option<PairingView>,
     /// Phone access, the switch pairing depends on. `None` on a phone, which cannot change it.
     pub phone_access: Option<PhoneAccessView>,
+    /// The agent CLIs, in the daemon's order: version, login and the billed account.
+    pub agents: Vec<AgentRowView>,
+    /// The first read of the list has arrived.
+    pub agents_loaded: bool,
+    /// The list is being read again.
+    pub agents_refreshing: bool,
+    pub can_refresh_agents: bool,
+    pub refresh_agents_disabled_reason: Option<String>,
+    /// What went wrong reading the list.
+    pub agents_error: Option<String>,
     /// Whether "Pair a phone" works now.
     pub can_pair: bool,
     pub pair_disabled_reason: Option<String>,
@@ -223,6 +242,10 @@ pub struct SettingsScreen {
     poll_generation: u64,
     error: Option<String>,
     notice: Option<String>,
+    /// `None` until `agents.list` has answered.
+    agents: Option<Vec<AgentStatus>>,
+    agents_refreshing: bool,
+    agents_error: Option<String>,
 }
 
 impl SettingsScreen {
@@ -249,6 +272,9 @@ impl SettingsScreen {
             poll_generation: 0,
             error: None,
             notice: None,
+            agents: None,
+            agents_refreshing: false,
+            agents_error: None,
         }
     }
 
@@ -292,6 +318,7 @@ impl SettingsScreen {
             self.pairing = None;
             self.busy = false;
             self.phone_busy = false;
+            self.agents_refreshing = false;
             self.poll_generation += 1;
         }
     }
@@ -304,7 +331,11 @@ impl SettingsScreen {
         match event {
             Event::Opened | Event::Refresh => {
                 if self.online {
-                    let mut effects = vec![Effect::Ping, self.load(Duration::ZERO, 0)];
+                    let mut effects = vec![
+                        Effect::Ping,
+                        self.load(Duration::ZERO, 0),
+                        Effect::LoadAgents,
+                    ];
                     if self.pairing_unavailable.is_none() {
                         effects.push(Effect::LoadPhoneAccess);
                     }
@@ -465,6 +496,25 @@ impl SettingsScreen {
                 ]
             }
             Event::Worktrees(event) => self.worktrees.update(event),
+            Event::AgentsLoaded(agents) => {
+                self.agents = Some(agents);
+                self.agents_refreshing = false;
+                self.agents_error = None;
+                Vec::new()
+            }
+            Event::AgentsFailed { message } => {
+                self.agents_refreshing = false;
+                self.agents_error = message;
+                Vec::new()
+            }
+            Event::RefreshAgentsTapped => {
+                if !self.online || self.agents_refreshing {
+                    return Vec::new();
+                }
+                self.agents_refreshing = true;
+                self.agents_error = None;
+                vec![Effect::LoadAgents]
+            }
         }
     }
 
@@ -599,6 +649,18 @@ impl SettingsScreen {
                 expires_at_ms: invite.expires_at.0,
             }),
             phone_access: self.phone_view(),
+            agents: self.agents.as_deref().map_or_else(Vec::new, agents::rows),
+            agents_loaded: self.agents.is_some(),
+            agents_refreshing: self.agents_refreshing,
+            can_refresh_agents: self.online && !self.agents_refreshing,
+            refresh_agents_disabled_reason: if !self.online {
+                Some(OFFLINE_REASON.to_owned())
+            } else if self.agents_refreshing {
+                Some("Refreshing…".to_owned())
+            } else {
+                None
+            },
+            agents_error: self.agents_error.clone(),
             can_pair: self.can_pair() && !self.busy,
             pair_disabled_reason: self
                 .pairing_unavailable
@@ -637,6 +699,7 @@ mod tests {
                     delay: Duration::ZERO,
                     generation: 0
                 },
+                Effect::LoadAgents,
                 Effect::LoadPhoneAccess,
                 Effect::LoadWorktreeSettings {
                     scope: ot_client::domain::SettingsScope::Global
@@ -994,10 +1057,59 @@ mod tests {
                     delay: Duration::ZERO,
                     generation: 0
                 },
+                Effect::LoadAgents,
                 Effect::LoadWorktreeSettings {
                     scope: ot_client::domain::SettingsScope::Global
                 }
             ]
+        );
+    }
+
+    #[test]
+    fn the_agents_section_lists_each_cli_and_refreshes_on_demand() {
+        use crate::agents::tests::status;
+        use ot_client::domain::LoginStatus;
+        let mut screen = online();
+        let v = view(&screen);
+        assert!(!v.agents_loaded && v.agents.is_empty() && v.can_refresh_agents);
+        screen.update(Event::AgentsLoaded(vec![
+            status("claude", true, LoginStatus::Authenticated),
+            status("codex", false, LoginStatus::Unknown),
+        ]));
+        let v = view(&screen);
+        assert!(v.agents_loaded);
+        assert_eq!(
+            v.agents[0].account.as_deref(),
+            Some("Claude Max: you@example.com")
+        );
+        assert_eq!(v.agents[0].version.as_deref(), Some("1.0"));
+        assert!(v.agents[1].fix.is_some());
+
+        assert_eq!(
+            screen.update(Event::RefreshAgentsTapped),
+            [Effect::LoadAgents]
+        );
+        let v = view(&screen);
+        assert!(v.agents_refreshing && !v.can_refresh_agents);
+        assert_eq!(
+            screen.update(Event::RefreshAgentsTapped),
+            [],
+            "once at a time"
+        );
+        screen.update(Event::AgentsFailed {
+            message: Some("down".to_owned()),
+        });
+        let v = view(&screen);
+        assert!(!v.agents_refreshing);
+        assert_eq!(v.agents_error.as_deref(), Some("down"));
+        assert_eq!(v.agents.len(), 2, "the last list stays");
+
+        screen.set_online(false);
+        let v = view(&screen);
+        assert!(!v.can_refresh_agents);
+        assert_eq!(
+            v.refresh_agents_disabled_reason.as_deref(),
+            Some(OFFLINE_REASON)
         );
     }
 }

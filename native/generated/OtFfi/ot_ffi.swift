@@ -1466,6 +1466,100 @@ public func FfiConverterTypeActivityView_lift(_ buf: RustBuffer) throws -> Activ
 }
 
 
+public struct AgentRowView: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var installed: Bool
+    public var version: String?
+    public var path: String?
+    public var statusLabel: String
+    public var tone: Tone
+    public var account: String?
+    public var plan: String?
+    public var email: String?
+    public var accountNote: String?
+    public var fix: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, installed: Bool, version: String?, path: String?, statusLabel: String, tone: Tone, account: String?, plan: String?, email: String?, accountNote: String?, fix: String?) {
+        self.id = id
+        self.name = name
+        self.installed = installed
+        self.version = version
+        self.path = path
+        self.statusLabel = statusLabel
+        self.tone = tone
+        self.account = account
+        self.plan = plan
+        self.email = email
+        self.accountNote = accountNote
+        self.fix = fix
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AgentRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentRowView {
+        return
+            try AgentRowView(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                installed: FfiConverterBool.read(from: &buf), 
+                version: FfiConverterOptionString.read(from: &buf), 
+                path: FfiConverterOptionString.read(from: &buf), 
+                statusLabel: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                account: FfiConverterOptionString.read(from: &buf), 
+                plan: FfiConverterOptionString.read(from: &buf), 
+                email: FfiConverterOptionString.read(from: &buf), 
+                accountNote: FfiConverterOptionString.read(from: &buf), 
+                fix: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AgentRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.installed, into: &buf)
+        FfiConverterOptionString.write(value.version, into: &buf)
+        FfiConverterOptionString.write(value.path, into: &buf)
+        FfiConverterString.write(value.statusLabel, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterOptionString.write(value.account, into: &buf)
+        FfiConverterOptionString.write(value.plan, into: &buf)
+        FfiConverterOptionString.write(value.email, into: &buf)
+        FfiConverterOptionString.write(value.accountNote, into: &buf)
+        FfiConverterOptionString.write(value.fix, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentRowView_lift(_ buf: RustBuffer) throws -> AgentRowView {
+    return try FfiConverterTypeAgentRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAgentRowView_lower(_ value: AgentRowView) -> RustBuffer {
+    return FfiConverterTypeAgentRowView.lower(value)
+}
+
+
 public struct AppView: Equatable, Hashable {
     public var screen: ScreenView
     public var title: String
@@ -2388,6 +2482,11 @@ public func FfiConverterTypeCommanderView_lift(_ buf: RustBuffer) throws -> Comm
 
 public struct ComposerView: Equatable, Hashable {
     public var driverName: String
+    public var driverId: String
+    public var drivers: [DriverChoiceView]
+    public var canPickDriver: Bool
+    public var driverDisabledReason: String?
+    public var driverWarning: String?
     public var draft: String
     public var models: [ChoiceView]
     public var efforts: [ChoiceView]
@@ -2412,8 +2511,13 @@ public struct ComposerView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(driverName: String, draft: String, models: [ChoiceView], efforts: [ChoiceView], accessModes: [AccessChoiceView], targetGroups: [TargetGroupView], targetFilter: String, targetSummary: String, maxTargets: UInt32, targetRequired: Bool, rememberAccess: Bool, canRememberAccess: Bool, warning: String?, ready: Bool, setupError: String?, canEdit: Bool, canSend: Bool, sendDisabledReason: String?, sendLabel: String, willQueue: Bool, sending: Bool, error: String?) {
+    public init(driverName: String, driverId: String, drivers: [DriverChoiceView], canPickDriver: Bool, driverDisabledReason: String?, driverWarning: String?, draft: String, models: [ChoiceView], efforts: [ChoiceView], accessModes: [AccessChoiceView], targetGroups: [TargetGroupView], targetFilter: String, targetSummary: String, maxTargets: UInt32, targetRequired: Bool, rememberAccess: Bool, canRememberAccess: Bool, warning: String?, ready: Bool, setupError: String?, canEdit: Bool, canSend: Bool, sendDisabledReason: String?, sendLabel: String, willQueue: Bool, sending: Bool, error: String?) {
         self.driverName = driverName
+        self.driverId = driverId
+        self.drivers = drivers
+        self.canPickDriver = canPickDriver
+        self.driverDisabledReason = driverDisabledReason
+        self.driverWarning = driverWarning
         self.draft = draft
         self.models = models
         self.efforts = efforts
@@ -2454,6 +2558,11 @@ public struct FfiConverterTypeComposerView: FfiConverterRustBuffer {
         return
             try ComposerView(
                 driverName: FfiConverterString.read(from: &buf), 
+                driverId: FfiConverterString.read(from: &buf), 
+                drivers: FfiConverterSequenceTypeDriverChoiceView.read(from: &buf), 
+                canPickDriver: FfiConverterBool.read(from: &buf), 
+                driverDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                driverWarning: FfiConverterOptionString.read(from: &buf), 
                 draft: FfiConverterString.read(from: &buf), 
                 models: FfiConverterSequenceTypeChoiceView.read(from: &buf), 
                 efforts: FfiConverterSequenceTypeChoiceView.read(from: &buf), 
@@ -2480,6 +2589,11 @@ public struct FfiConverterTypeComposerView: FfiConverterRustBuffer {
 
     public static func write(_ value: ComposerView, into buf: inout [UInt8]) {
         FfiConverterString.write(value.driverName, into: &buf)
+        FfiConverterString.write(value.driverId, into: &buf)
+        FfiConverterSequenceTypeDriverChoiceView.write(value.drivers, into: &buf)
+        FfiConverterBool.write(value.canPickDriver, into: &buf)
+        FfiConverterOptionString.write(value.driverDisabledReason, into: &buf)
+        FfiConverterOptionString.write(value.driverWarning, into: &buf)
         FfiConverterString.write(value.draft, into: &buf)
         FfiConverterSequenceTypeChoiceView.write(value.models, into: &buf)
         FfiConverterSequenceTypeChoiceView.write(value.efforts, into: &buf)
@@ -2947,6 +3061,72 @@ public func FfiConverterTypeDrawerView_lift(_ buf: RustBuffer) throws -> DrawerV
 #endif
 @Sendable public func FfiConverterTypeDrawerView_lower(_ value: DrawerView) -> RustBuffer {
     return FfiConverterTypeDrawerView.lower(value)
+}
+
+
+public struct DriverChoiceView: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var selected: Bool
+    public var canSelect: Bool
+    public var disabledReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, selected: Bool, canSelect: Bool, disabledReason: String?) {
+        self.id = id
+        self.name = name
+        self.selected = selected
+        self.canSelect = canSelect
+        self.disabledReason = disabledReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DriverChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDriverChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DriverChoiceView {
+        return
+            try DriverChoiceView(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf), 
+                canSelect: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DriverChoiceView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+        FfiConverterBool.write(value.canSelect, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDriverChoiceView_lift(_ buf: RustBuffer) throws -> DriverChoiceView {
+    return try FfiConverterTypeDriverChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDriverChoiceView_lower(_ value: DriverChoiceView) -> RustBuffer {
+    return FfiConverterTypeDriverChoiceView.lower(value)
 }
 
 
@@ -3506,6 +3686,7 @@ public struct PlanDetailView: Equatable, Hashable {
     public var tasks: [TaskDetailRowView]
     public var runs: [RunRowView]
     public var activeRunId: String?
+    public var runConfig: RunConfigView
     public var canStartRun: Bool
     public var startDisabledReason: String?
     public var canCancelRun: Bool
@@ -3517,7 +3698,7 @@ public struct PlanDetailView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(planId: String, title: String, statusLabel: String, tone: Tone, description: String?, descriptionDoc: Document?, summary: String?, author: String, category: String, assignee: String?, repository: String?, repositoryId: String?, project: ProjectRefView?, canChangeProject: Bool, changeProjectDisabledReason: String?, projectEdit: PlanProjectEditView?, createdAtMs: Int64, updatedAtMs: Int64, subtitle: String, progress: Float, tasks: [TaskDetailRowView], runs: [RunRowView], activeRunId: String?, canStartRun: Bool, startDisabledReason: String?, canCancelRun: Bool, cancelDisabledReason: String?, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
+    public init(planId: String, title: String, statusLabel: String, tone: Tone, description: String?, descriptionDoc: Document?, summary: String?, author: String, category: String, assignee: String?, repository: String?, repositoryId: String?, project: ProjectRefView?, canChangeProject: Bool, changeProjectDisabledReason: String?, projectEdit: PlanProjectEditView?, createdAtMs: Int64, updatedAtMs: Int64, subtitle: String, progress: Float, tasks: [TaskDetailRowView], runs: [RunRowView], activeRunId: String?, runConfig: RunConfigView, canStartRun: Bool, startDisabledReason: String?, canCancelRun: Bool, cancelDisabledReason: String?, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
         self.planId = planId
         self.title = title
         self.statusLabel = statusLabel
@@ -3541,6 +3722,7 @@ public struct PlanDetailView: Equatable, Hashable {
         self.tasks = tasks
         self.runs = runs
         self.activeRunId = activeRunId
+        self.runConfig = runConfig
         self.canStartRun = canStartRun
         self.startDisabledReason = startDisabledReason
         self.canCancelRun = canCancelRun
@@ -3590,6 +3772,7 @@ public struct FfiConverterTypePlanDetailView: FfiConverterRustBuffer {
                 tasks: FfiConverterSequenceTypeTaskDetailRowView.read(from: &buf), 
                 runs: FfiConverterSequenceTypeRunRowView.read(from: &buf), 
                 activeRunId: FfiConverterOptionString.read(from: &buf), 
+                runConfig: FfiConverterTypeRunConfigView.read(from: &buf), 
                 canStartRun: FfiConverterBool.read(from: &buf), 
                 startDisabledReason: FfiConverterOptionString.read(from: &buf), 
                 canCancelRun: FfiConverterBool.read(from: &buf), 
@@ -3625,6 +3808,7 @@ public struct FfiConverterTypePlanDetailView: FfiConverterRustBuffer {
         FfiConverterSequenceTypeTaskDetailRowView.write(value.tasks, into: &buf)
         FfiConverterSequenceTypeRunRowView.write(value.runs, into: &buf)
         FfiConverterOptionString.write(value.activeRunId, into: &buf)
+        FfiConverterTypeRunConfigView.write(value.runConfig, into: &buf)
         FfiConverterBool.write(value.canStartRun, into: &buf)
         FfiConverterOptionString.write(value.startDisabledReason, into: &buf)
         FfiConverterBool.write(value.canCancelRun, into: &buf)
@@ -5054,6 +5238,88 @@ public func FfiConverterTypeRowActionView_lift(_ buf: RustBuffer) throws -> RowA
 }
 
 
+public struct RunConfigView: Equatable, Hashable {
+    public var loaded: Bool
+    public var driverId: String
+    public var drivers: [DriverChoiceView]
+    public var models: [ChoiceView]
+    public var efforts: [ChoiceView]
+    public var canEdit: Bool
+    public var disabledReason: String?
+    public var saving: Bool
+    public var driverWarning: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(loaded: Bool, driverId: String, drivers: [DriverChoiceView], models: [ChoiceView], efforts: [ChoiceView], canEdit: Bool, disabledReason: String?, saving: Bool, driverWarning: String?) {
+        self.loaded = loaded
+        self.driverId = driverId
+        self.drivers = drivers
+        self.models = models
+        self.efforts = efforts
+        self.canEdit = canEdit
+        self.disabledReason = disabledReason
+        self.saving = saving
+        self.driverWarning = driverWarning
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RunConfigView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRunConfigView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RunConfigView {
+        return
+            try RunConfigView(
+                loaded: FfiConverterBool.read(from: &buf), 
+                driverId: FfiConverterString.read(from: &buf), 
+                drivers: FfiConverterSequenceTypeDriverChoiceView.read(from: &buf), 
+                models: FfiConverterSequenceTypeChoiceView.read(from: &buf), 
+                efforts: FfiConverterSequenceTypeChoiceView.read(from: &buf), 
+                canEdit: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf), 
+                saving: FfiConverterBool.read(from: &buf), 
+                driverWarning: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RunConfigView, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.loaded, into: &buf)
+        FfiConverterString.write(value.driverId, into: &buf)
+        FfiConverterSequenceTypeDriverChoiceView.write(value.drivers, into: &buf)
+        FfiConverterSequenceTypeChoiceView.write(value.models, into: &buf)
+        FfiConverterSequenceTypeChoiceView.write(value.efforts, into: &buf)
+        FfiConverterBool.write(value.canEdit, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+        FfiConverterBool.write(value.saving, into: &buf)
+        FfiConverterOptionString.write(value.driverWarning, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRunConfigView_lift(_ buf: RustBuffer) throws -> RunConfigView {
+    return try FfiConverterTypeRunConfigView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeRunConfigView_lower(_ value: RunConfigView) -> RustBuffer {
+    return FfiConverterTypeRunConfigView.lower(value)
+}
+
+
 public struct RunRowView: Equatable, Hashable {
     public var id: String
     public var statusLabel: String
@@ -5153,6 +5419,7 @@ public struct RunView: Equatable, Hashable {
     public var runStatusLabel: String
     public var runTone: Tone
     public var runDetail: String?
+    public var billedAccount: String?
     public var isRunning: Bool
     public var tasks: [TaskRowView]
     public var logLines: [String]
@@ -5169,7 +5436,7 @@ public struct RunView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(planId: String, runId: String?, title: String, subtitle: String, progress: Float, runStatusLabel: String, runTone: Tone, runDetail: String?, isRunning: Bool, tasks: [TaskRowView], logLines: [String], logHidden: UInt64, banner: String?, bannerTone: Tone, canStart: Bool, startDisabledReason: String?, canCancel: Bool, cancelDisabledReason: String?, isLive: Bool, stale: Bool, loading: Bool) {
+    public init(planId: String, runId: String?, title: String, subtitle: String, progress: Float, runStatusLabel: String, runTone: Tone, runDetail: String?, billedAccount: String?, isRunning: Bool, tasks: [TaskRowView], logLines: [String], logHidden: UInt64, banner: String?, bannerTone: Tone, canStart: Bool, startDisabledReason: String?, canCancel: Bool, cancelDisabledReason: String?, isLive: Bool, stale: Bool, loading: Bool) {
         self.planId = planId
         self.runId = runId
         self.title = title
@@ -5178,6 +5445,7 @@ public struct RunView: Equatable, Hashable {
         self.runStatusLabel = runStatusLabel
         self.runTone = runTone
         self.runDetail = runDetail
+        self.billedAccount = billedAccount
         self.isRunning = isRunning
         self.tasks = tasks
         self.logLines = logLines
@@ -5217,6 +5485,7 @@ public struct FfiConverterTypeRunView: FfiConverterRustBuffer {
                 runStatusLabel: FfiConverterString.read(from: &buf), 
                 runTone: FfiConverterTypeTone.read(from: &buf), 
                 runDetail: FfiConverterOptionString.read(from: &buf), 
+                billedAccount: FfiConverterOptionString.read(from: &buf), 
                 isRunning: FfiConverterBool.read(from: &buf), 
                 tasks: FfiConverterSequenceTypeTaskRowView.read(from: &buf), 
                 logLines: FfiConverterSequenceString.read(from: &buf), 
@@ -5242,6 +5511,7 @@ public struct FfiConverterTypeRunView: FfiConverterRustBuffer {
         FfiConverterString.write(value.runStatusLabel, into: &buf)
         FfiConverterTypeTone.write(value.runTone, into: &buf)
         FfiConverterOptionString.write(value.runDetail, into: &buf)
+        FfiConverterOptionString.write(value.billedAccount, into: &buf)
         FfiConverterBool.write(value.isRunning, into: &buf)
         FfiConverterSequenceTypeTaskRowView.write(value.tasks, into: &buf)
         FfiConverterSequenceString.write(value.logLines, into: &buf)
@@ -5581,6 +5851,12 @@ public struct SettingsView: Equatable, Hashable {
     public var devicesEmptyMessage: String
     public var pairing: PairingView?
     public var phoneAccess: PhoneAccessView?
+    public var agents: [AgentRowView]
+    public var agentsLoaded: Bool
+    public var agentsRefreshing: Bool
+    public var canRefreshAgents: Bool
+    public var refreshAgentsDisabledReason: String?
+    public var agentsError: String?
     public var canPair: Bool
     public var pairDisabledReason: String?
     public var pairNeedsPhoneAccess: Bool
@@ -5591,7 +5867,7 @@ public struct SettingsView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], devicesEmptyMessage: String, pairing: PairingView?, phoneAccess: PhoneAccessView?, canPair: Bool, pairDisabledReason: String?, pairNeedsPhoneAccess: Bool, pairingBusy: Bool, devicesError: String?, devicesNotice: String?, worktrees: WorktreeSettingsView) {
+    public init(socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], devicesEmptyMessage: String, pairing: PairingView?, phoneAccess: PhoneAccessView?, agents: [AgentRowView], agentsLoaded: Bool, agentsRefreshing: Bool, canRefreshAgents: Bool, refreshAgentsDisabledReason: String?, agentsError: String?, canPair: Bool, pairDisabledReason: String?, pairNeedsPhoneAccess: Bool, pairingBusy: Bool, devicesError: String?, devicesNotice: String?, worktrees: WorktreeSettingsView) {
         self.socketPath = socketPath
         self.connectionLabel = connectionLabel
         self.connectionTone = connectionTone
@@ -5606,6 +5882,12 @@ public struct SettingsView: Equatable, Hashable {
         self.devicesEmptyMessage = devicesEmptyMessage
         self.pairing = pairing
         self.phoneAccess = phoneAccess
+        self.agents = agents
+        self.agentsLoaded = agentsLoaded
+        self.agentsRefreshing = agentsRefreshing
+        self.canRefreshAgents = canRefreshAgents
+        self.refreshAgentsDisabledReason = refreshAgentsDisabledReason
+        self.agentsError = agentsError
         self.canPair = canPair
         self.pairDisabledReason = pairDisabledReason
         self.pairNeedsPhoneAccess = pairNeedsPhoneAccess
@@ -5645,6 +5927,12 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
                 devicesEmptyMessage: FfiConverterString.read(from: &buf), 
                 pairing: FfiConverterOptionTypePairingView.read(from: &buf), 
                 phoneAccess: FfiConverterOptionTypePhoneAccessView.read(from: &buf), 
+                agents: FfiConverterSequenceTypeAgentRowView.read(from: &buf), 
+                agentsLoaded: FfiConverterBool.read(from: &buf), 
+                agentsRefreshing: FfiConverterBool.read(from: &buf), 
+                canRefreshAgents: FfiConverterBool.read(from: &buf), 
+                refreshAgentsDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                agentsError: FfiConverterOptionString.read(from: &buf), 
                 canPair: FfiConverterBool.read(from: &buf), 
                 pairDisabledReason: FfiConverterOptionString.read(from: &buf), 
                 pairNeedsPhoneAccess: FfiConverterBool.read(from: &buf), 
@@ -5670,6 +5958,12 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
         FfiConverterString.write(value.devicesEmptyMessage, into: &buf)
         FfiConverterOptionTypePairingView.write(value.pairing, into: &buf)
         FfiConverterOptionTypePhoneAccessView.write(value.phoneAccess, into: &buf)
+        FfiConverterSequenceTypeAgentRowView.write(value.agents, into: &buf)
+        FfiConverterBool.write(value.agentsLoaded, into: &buf)
+        FfiConverterBool.write(value.agentsRefreshing, into: &buf)
+        FfiConverterBool.write(value.canRefreshAgents, into: &buf)
+        FfiConverterOptionString.write(value.refreshAgentsDisabledReason, into: &buf)
+        FfiConverterOptionString.write(value.agentsError, into: &buf)
         FfiConverterBool.write(value.canPair, into: &buf)
         FfiConverterOptionString.write(value.pairDisabledReason, into: &buf)
         FfiConverterBool.write(value.pairNeedsPhoneAccess, into: &buf)
@@ -6523,10 +6817,11 @@ public struct TurnView: Equatable, Hashable {
     public var canRetry: Bool
     public var retryDisabledReason: String?
     public var createdAtMs: Int64
+    public var billedAccount: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, seq: Int64, prompt: String, statusLabel: String, tone: Tone, isRunning: Bool, items: [TurnItemView], streaming: Document?, usage: UsageView?, failure: String?, canRetry: Bool, retryDisabledReason: String?, createdAtMs: Int64) {
+    public init(id: String, seq: Int64, prompt: String, statusLabel: String, tone: Tone, isRunning: Bool, items: [TurnItemView], streaming: Document?, usage: UsageView?, failure: String?, canRetry: Bool, retryDisabledReason: String?, createdAtMs: Int64, billedAccount: String?) {
         self.id = id
         self.seq = seq
         self.prompt = prompt
@@ -6540,6 +6835,7 @@ public struct TurnView: Equatable, Hashable {
         self.canRetry = canRetry
         self.retryDisabledReason = retryDisabledReason
         self.createdAtMs = createdAtMs
+        self.billedAccount = billedAccount
     }
 
     
@@ -6570,7 +6866,8 @@ public struct FfiConverterTypeTurnView: FfiConverterRustBuffer {
                 failure: FfiConverterOptionString.read(from: &buf), 
                 canRetry: FfiConverterBool.read(from: &buf), 
                 retryDisabledReason: FfiConverterOptionString.read(from: &buf), 
-                createdAtMs: FfiConverterInt64.read(from: &buf)
+                createdAtMs: FfiConverterInt64.read(from: &buf), 
+                billedAccount: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -6588,6 +6885,7 @@ public struct FfiConverterTypeTurnView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.canRetry, into: &buf)
         FfiConverterOptionString.write(value.retryDisabledReason, into: &buf)
         FfiConverterInt64.write(value.createdAtMs, into: &buf)
+        FfiConverterOptionString.write(value.billedAccount, into: &buf)
     }
 }
 
@@ -8476,6 +8774,13 @@ public enum Intent: Equatable, Hashable {
     case savePlanProject
     case cancelPlanProject
     case loadMorePlans
+    case setPlanRunDriver(driver: String
+    )
+    case setPlanRunModel(model: String?
+    )
+    case setPlanRunEffort(effort: String?
+    )
+    case refreshAgents
     case startRun
     case cancelRun
     case setQuery(query: String
@@ -8520,6 +8825,8 @@ public enum Intent: Equatable, Hashable {
     case retryTurn(turnId: String
     )
     case setChatDraft(text: String
+    )
+    case setChatDriver(driver: String
     )
     case setChatModel(model: String
     )
@@ -8661,129 +8968,143 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         
         case 33: return .loadMorePlans
         
-        case 34: return .startRun
-        
-        case 35: return .cancelRun
-        
-        case 36: return .setQuery(query: try FfiConverterString.read(from: &buf)
+        case 34: return .setPlanRunDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 37: return .submitQuery
-        
-        case 38: return .startPairing
-        
-        case 39: return .dismissPairing
-        
-        case 40: return .revokeDevice(deviceId: try FfiConverterString.read(from: &buf)
+        case 35: return .setPlanRunModel(model: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 41: return .setPhoneAccess(enabled: try FfiConverterBool.read(from: &buf)
+        case 36: return .setPlanRunEffort(effort: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 42: return .setPhoneAddresses(bind: try FfiConverterString.read(from: &buf), advertise: try FfiConverterString.read(from: &buf)
+        case 37: return .refreshAgents
+        
+        case 38: return .startRun
+        
+        case 39: return .cancelRun
+        
+        case 40: return .setQuery(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 43: return .worktrees(input: try FfiConverterTypeWorktreeInput.read(from: &buf)
+        case 41: return .submitQuery
+        
+        case 42: return .startPairing
+        
+        case 43: return .dismissPairing
+        
+        case 44: return .revokeDevice(deviceId: try FfiConverterString.read(from: &buf)
         )
         
-        case 44: return .openChat(chatId: try FfiConverterOptionString.read(from: &buf)
+        case 45: return .setPhoneAccess(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 45: return .selectChat(chatId: try FfiConverterOptionString.read(from: &buf)
+        case 46: return .setPhoneAddresses(bind: try FfiConverterString.read(from: &buf), advertise: try FfiConverterString.read(from: &buf)
         )
         
-        case 46: return .renameChat(chatId: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
+        case 47: return .worktrees(input: try FfiConverterTypeWorktreeInput.read(from: &buf)
         )
         
-        case 47: return .pinChat(chatId: try FfiConverterString.read(from: &buf), pinned: try FfiConverterBool.read(from: &buf)
+        case 48: return .openChat(chatId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 48: return .deleteChat(chatId: try FfiConverterString.read(from: &buf)
+        case 49: return .selectChat(chatId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 49: return .undoDeleteChat
-        
-        case 50: return .loadMoreChats
-        
-        case 51: return .toggleArchivedChats
-        
-        case 52: return .chatRowAction(chatId: try FfiConverterString.read(from: &buf), action: try FfiConverterTypeRowAction.read(from: &buf)
+        case 50: return .renameChat(chatId: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
         )
         
-        case 53: return .chatShortcut(key: try FfiConverterString.read(from: &buf)
+        case 51: return .pinChat(chatId: try FfiConverterString.read(from: &buf), pinned: try FfiConverterBool.read(from: &buf)
         )
         
-        case 54: return .cancelRenameChat
-        
-        case 55: return .stopChat
-        
-        case 56: return .loadEarlierTurns
-        
-        case 57: return .editQueuedTurn(turnId: try FfiConverterString.read(from: &buf), prompt: try FfiConverterString.read(from: &buf)
+        case 52: return .deleteChat(chatId: try FfiConverterString.read(from: &buf)
         )
         
-        case 58: return .removeQueuedTurn(turnId: try FfiConverterString.read(from: &buf)
+        case 53: return .undoDeleteChat
+        
+        case 54: return .loadMoreChats
+        
+        case 55: return .toggleArchivedChats
+        
+        case 56: return .chatRowAction(chatId: try FfiConverterString.read(from: &buf), action: try FfiConverterTypeRowAction.read(from: &buf)
         )
         
-        case 59: return .sendQueuedTurnNow(turnId: try FfiConverterString.read(from: &buf)
+        case 57: return .chatShortcut(key: try FfiConverterString.read(from: &buf)
         )
         
-        case 60: return .retryTurn(turnId: try FfiConverterString.read(from: &buf)
+        case 58: return .cancelRenameChat
+        
+        case 59: return .stopChat
+        
+        case 60: return .loadEarlierTurns
+        
+        case 61: return .editQueuedTurn(turnId: try FfiConverterString.read(from: &buf), prompt: try FfiConverterString.read(from: &buf)
         )
         
-        case 61: return .setChatDraft(text: try FfiConverterString.read(from: &buf)
+        case 62: return .removeQueuedTurn(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 62: return .setChatModel(model: try FfiConverterString.read(from: &buf)
+        case 63: return .sendQueuedTurnNow(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 63: return .setChatEffort(effort: try FfiConverterString.read(from: &buf)
+        case 64: return .retryTurn(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 64: return .setChatAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 65: return .setChatDraft(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 65: return .toggleChatTarget(checkoutId: try FfiConverterString.read(from: &buf)
+        case 66: return .setChatDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 66: return .setChatPrimaryTarget(checkoutId: try FfiConverterString.read(from: &buf)
+        case 67: return .setChatModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 67: return .setChatTargetFilter(text: try FfiConverterString.read(from: &buf)
+        case 68: return .setChatEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 68: return .toggleChatTargetGroup(repositoryId: try FfiConverterOptionString.read(from: &buf)
+        case 69: return .setChatAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 69: return .setChatRemember(remember: try FfiConverterBool.read(from: &buf)
+        case 70: return .toggleChatTarget(checkoutId: try FfiConverterString.read(from: &buf)
         )
         
-        case 70: return .sendChat
-        
-        case 71: return .toggleChatDrawer
-        
-        case 72: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
+        case 71: return .setChatPrimaryTarget(checkoutId: try FfiConverterString.read(from: &buf)
         )
         
-        case 73: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
+        case 72: return .setChatTargetFilter(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 74: return .openCommander
-        
-        case 75: return .closeCommander
-        
-        case 76: return .toggleCommander
-        
-        case 77: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
+        case 73: return .toggleChatTargetGroup(repositoryId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 78: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
+        case 74: return .setChatRemember(remember: try FfiConverterBool.read(from: &buf)
         )
         
-        case 79: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
+        case 75: return .sendChat
+        
+        case 76: return .toggleChatDrawer
+        
+        case 77: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
         )
         
-        case 80: return .activateCommanderSelection
+        case 78: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
+        )
+        
+        case 79: return .openCommander
+        
+        case 80: return .closeCommander
+        
+        case 81: return .toggleCommander
+        
+        case 82: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 83: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
+        )
+        
+        case 84: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 85: return .activateCommanderSelection
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8950,227 +9271,251 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             writeInt(&buf, Int32(33))
         
         
-        case .startRun:
+        case let .setPlanRunDriver(driver):
             writeInt(&buf, Int32(34))
+            FfiConverterString.write(driver, into: &buf)
+            
+        
+        case let .setPlanRunModel(model):
+            writeInt(&buf, Int32(35))
+            FfiConverterOptionString.write(model, into: &buf)
+            
+        
+        case let .setPlanRunEffort(effort):
+            writeInt(&buf, Int32(36))
+            FfiConverterOptionString.write(effort, into: &buf)
+            
+        
+        case .refreshAgents:
+            writeInt(&buf, Int32(37))
+        
+        
+        case .startRun:
+            writeInt(&buf, Int32(38))
         
         
         case .cancelRun:
-            writeInt(&buf, Int32(35))
+            writeInt(&buf, Int32(39))
         
         
         case let .setQuery(query):
-            writeInt(&buf, Int32(36))
+            writeInt(&buf, Int32(40))
             FfiConverterString.write(query, into: &buf)
             
         
         case .submitQuery:
-            writeInt(&buf, Int32(37))
+            writeInt(&buf, Int32(41))
         
         
         case .startPairing:
-            writeInt(&buf, Int32(38))
+            writeInt(&buf, Int32(42))
         
         
         case .dismissPairing:
-            writeInt(&buf, Int32(39))
+            writeInt(&buf, Int32(43))
         
         
         case let .revokeDevice(deviceId):
-            writeInt(&buf, Int32(40))
+            writeInt(&buf, Int32(44))
             FfiConverterString.write(deviceId, into: &buf)
             
         
         case let .setPhoneAccess(enabled):
-            writeInt(&buf, Int32(41))
+            writeInt(&buf, Int32(45))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setPhoneAddresses(bind,advertise):
-            writeInt(&buf, Int32(42))
+            writeInt(&buf, Int32(46))
             FfiConverterString.write(bind, into: &buf)
             FfiConverterString.write(advertise, into: &buf)
             
         
         case let .worktrees(input):
-            writeInt(&buf, Int32(43))
+            writeInt(&buf, Int32(47))
             FfiConverterTypeWorktreeInput.write(input, into: &buf)
             
         
         case let .openChat(chatId):
-            writeInt(&buf, Int32(44))
+            writeInt(&buf, Int32(48))
             FfiConverterOptionString.write(chatId, into: &buf)
             
         
         case let .selectChat(chatId):
-            writeInt(&buf, Int32(45))
+            writeInt(&buf, Int32(49))
             FfiConverterOptionString.write(chatId, into: &buf)
             
         
         case let .renameChat(chatId,title):
-            writeInt(&buf, Int32(46))
+            writeInt(&buf, Int32(50))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterString.write(title, into: &buf)
             
         
         case let .pinChat(chatId,pinned):
-            writeInt(&buf, Int32(47))
+            writeInt(&buf, Int32(51))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterBool.write(pinned, into: &buf)
             
         
         case let .deleteChat(chatId):
-            writeInt(&buf, Int32(48))
+            writeInt(&buf, Int32(52))
             FfiConverterString.write(chatId, into: &buf)
             
         
         case .undoDeleteChat:
-            writeInt(&buf, Int32(49))
+            writeInt(&buf, Int32(53))
         
         
         case .loadMoreChats:
-            writeInt(&buf, Int32(50))
+            writeInt(&buf, Int32(54))
         
         
         case .toggleArchivedChats:
-            writeInt(&buf, Int32(51))
+            writeInt(&buf, Int32(55))
         
         
         case let .chatRowAction(chatId,action):
-            writeInt(&buf, Int32(52))
+            writeInt(&buf, Int32(56))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterTypeRowAction.write(action, into: &buf)
             
         
         case let .chatShortcut(key):
-            writeInt(&buf, Int32(53))
+            writeInt(&buf, Int32(57))
             FfiConverterString.write(key, into: &buf)
             
         
         case .cancelRenameChat:
-            writeInt(&buf, Int32(54))
+            writeInt(&buf, Int32(58))
         
         
         case .stopChat:
-            writeInt(&buf, Int32(55))
+            writeInt(&buf, Int32(59))
         
         
         case .loadEarlierTurns:
-            writeInt(&buf, Int32(56))
+            writeInt(&buf, Int32(60))
         
         
         case let .editQueuedTurn(turnId,prompt):
-            writeInt(&buf, Int32(57))
+            writeInt(&buf, Int32(61))
             FfiConverterString.write(turnId, into: &buf)
             FfiConverterString.write(prompt, into: &buf)
             
         
         case let .removeQueuedTurn(turnId):
-            writeInt(&buf, Int32(58))
+            writeInt(&buf, Int32(62))
             FfiConverterString.write(turnId, into: &buf)
             
         
         case let .sendQueuedTurnNow(turnId):
-            writeInt(&buf, Int32(59))
+            writeInt(&buf, Int32(63))
             FfiConverterString.write(turnId, into: &buf)
             
         
         case let .retryTurn(turnId):
-            writeInt(&buf, Int32(60))
+            writeInt(&buf, Int32(64))
             FfiConverterString.write(turnId, into: &buf)
             
         
         case let .setChatDraft(text):
-            writeInt(&buf, Int32(61))
+            writeInt(&buf, Int32(65))
             FfiConverterString.write(text, into: &buf)
             
         
+        case let .setChatDriver(driver):
+            writeInt(&buf, Int32(66))
+            FfiConverterString.write(driver, into: &buf)
+            
+        
         case let .setChatModel(model):
-            writeInt(&buf, Int32(62))
+            writeInt(&buf, Int32(67))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setChatEffort(effort):
-            writeInt(&buf, Int32(63))
+            writeInt(&buf, Int32(68))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setChatAccess(access):
-            writeInt(&buf, Int32(64))
+            writeInt(&buf, Int32(69))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .toggleChatTarget(checkoutId):
-            writeInt(&buf, Int32(65))
+            writeInt(&buf, Int32(70))
             FfiConverterString.write(checkoutId, into: &buf)
             
         
         case let .setChatPrimaryTarget(checkoutId):
-            writeInt(&buf, Int32(66))
+            writeInt(&buf, Int32(71))
             FfiConverterString.write(checkoutId, into: &buf)
             
         
         case let .setChatTargetFilter(text):
-            writeInt(&buf, Int32(67))
+            writeInt(&buf, Int32(72))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .toggleChatTargetGroup(repositoryId):
-            writeInt(&buf, Int32(68))
+            writeInt(&buf, Int32(73))
             FfiConverterOptionString.write(repositoryId, into: &buf)
             
         
         case let .setChatRemember(remember):
-            writeInt(&buf, Int32(69))
+            writeInt(&buf, Int32(74))
             FfiConverterBool.write(remember, into: &buf)
             
         
         case .sendChat:
-            writeInt(&buf, Int32(70))
+            writeInt(&buf, Int32(75))
         
         
         case .toggleChatDrawer:
-            writeInt(&buf, Int32(71))
+            writeInt(&buf, Int32(76))
         
         
         case let .setWidthClass(width):
-            writeInt(&buf, Int32(72))
+            writeInt(&buf, Int32(77))
             FfiConverterTypeWidthClass.write(width, into: &buf)
             
         
         case let .setUtcOffset(seconds):
-            writeInt(&buf, Int32(73))
+            writeInt(&buf, Int32(78))
             FfiConverterInt32.write(seconds, into: &buf)
             
         
         case .openCommander:
-            writeInt(&buf, Int32(74))
+            writeInt(&buf, Int32(79))
         
         
         case .closeCommander:
-            writeInt(&buf, Int32(75))
+            writeInt(&buf, Int32(80))
         
         
         case .toggleCommander:
-            writeInt(&buf, Int32(76))
+            writeInt(&buf, Int32(81))
         
         
         case let .setCommanderQuery(query):
-            writeInt(&buf, Int32(77))
+            writeInt(&buf, Int32(82))
             FfiConverterString.write(query, into: &buf)
             
         
         case let .moveCommanderSelection(delta):
-            writeInt(&buf, Int32(78))
+            writeInt(&buf, Int32(83))
             FfiConverterInt32.write(delta, into: &buf)
             
         
         case let .activateCommanderRow(rowId):
-            writeInt(&buf, Int32(79))
+            writeInt(&buf, Int32(84))
             FfiConverterString.write(rowId, into: &buf)
             
         
         case .activateCommanderSelection:
-            writeInt(&buf, Int32(80))
+            writeInt(&buf, Int32(85))
         
         }
     }
@@ -11245,6 +11590,31 @@ fileprivate struct FfiConverterSequenceTypeAccessChoiceView: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeAgentRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [AgentRowView]
+
+    public static func write(_ value: [AgentRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAgentRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AgentRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AgentRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAgentRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeChatRowView: FfiConverterRustBuffer {
     typealias SwiftType = [ChatRowView]
 
@@ -11412,6 +11782,31 @@ fileprivate struct FfiConverterSequenceTypeDeviceRowView: FfiConverterRustBuffer
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeDeviceRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDriverChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = [DriverChoiceView]
+
+    public static func write(_ value: [DriverChoiceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDriverChoiceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DriverChoiceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DriverChoiceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDriverChoiceView.read(from: &buf))
         }
         return seq
     }

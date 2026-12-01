@@ -7,6 +7,7 @@
 //! pull request and settles the run. A run whose driver is `stub` is executed by
 //! [`StubPlanRunner`] instead, which only moves task statuses.
 
+mod availability;
 mod config;
 mod forge;
 mod git;
@@ -26,6 +27,7 @@ use ot_store::domain::{JobId, PlanId, PlanRun, RunId, RunStatus};
 use ot_store::{NewRun, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
+pub use availability::{DriverCheck, RegistryCheck};
 pub use config::{RunConfig, RunConfigError};
 pub use forge::{
     BoxFuture, FakeForge, FakePullRequest, Forge, ForgeError, GhForge, PullRequestRequest,

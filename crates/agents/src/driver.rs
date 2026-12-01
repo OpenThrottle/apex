@@ -1,7 +1,7 @@
 //! The CLI-neutral driver contract.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ot_api::domain::{ChatAccess, DriverCapabilities, TokenUsage};
 use serde_json::Value;
@@ -12,8 +12,9 @@ pub use crate::child_env::HostEnv;
 /// Which conversation a run belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Session {
-    /// Start a conversation with this id. Claude takes the id up front; a CLI that assigns its own
-    /// reports it in [`AgentEvent::SessionStarted`].
+    /// Start a conversation, with this id if the CLI takes one up front (Claude does). It is a
+    /// hint: a CLI that assigns its own ([`SessionIds::Assigned`]) ignores it. Either way the id
+    /// to resume by is the one reported in [`AgentEvent::SessionStarted`].
     New(Uuid),
     /// Continue a conversation the CLI already knows, by the id it reported.
     Resume(String),
@@ -66,6 +67,26 @@ pub struct RunRequest {
 }
 
 impl RunRequest {
+    /// This request as a CLI with `traits` takes it: a system prompt it has no flag for becomes a
+    /// prefix of the prompt, and `cwd` leads the extra directories when the CLI needs it there
+    /// too. Unchanged for a driver with the default traits (Claude's).
+    #[must_use]
+    pub fn adapted(&self, traits: &DriverTraits) -> Self {
+        let mut request = self.clone();
+        if traits.system_prompt == SystemPrompt::PromptPrefix
+            && let Some(system) = request.append_system_prompt.take()
+        {
+            request.prompt = prefixed_prompt(&system, &self.prompt);
+        }
+        if traits.cwd_as_add_dir
+            && let Some(cwd) = &request.cwd
+            && !request.add_dirs.contains(cwd)
+        {
+            request.add_dirs.insert(0, cwd.clone());
+        }
+        request
+    }
+
     /// A new-session run of `prompt` with every option at its default.
     pub fn new(prompt: impl Into<String>, session: Uuid) -> Self {
         Self {
@@ -78,6 +99,107 @@ impl RunRequest {
             cwd: None,
             add_dirs: Vec::new(),
             partial: true,
+        }
+    }
+}
+
+/// `prompt` with `system` before it, for a CLI with no system-prompt flag.
+#[must_use]
+pub fn prefixed_prompt(system: &str, prompt: &str) -> String {
+    format!("{}\n\n{prompt}", system.trim_end())
+}
+
+/// The executable a driver runs, found lazily: a missing CLI makes its driver unavailable, never
+/// the daemon fail to start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Binary {
+    /// The name looked up on `PATH` (`claude`).
+    pub name: &'static str,
+    /// A variable naming the executable to run instead (`OT_CLAUDE_BIN`): a path, or a name to look
+    /// up on `PATH`. Tests point it at a fake.
+    pub override_env: &'static str,
+    /// The arguments that make it print its version (`--version`).
+    pub version_args: &'static [&'static str],
+}
+
+impl Binary {
+    /// The program to start: the override when it is set and not empty, else the name.
+    #[must_use]
+    pub fn program(&self) -> OsString {
+        std::env::var_os(self.override_env)
+            .filter(|program| !program.is_empty())
+            .unwrap_or_else(|| self.name.into())
+    }
+
+    /// Where [`Self::program`] is: itself when it is a path, else the first executable of that
+    /// name on `PATH`. `None` when it is not installed.
+    #[must_use]
+    pub fn resolve(&self) -> Option<PathBuf> {
+        let program = PathBuf::from(self.program());
+        if program.components().count() > 1 {
+            return is_executable(&program).then_some(program);
+        }
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join(&program))
+            .find(|candidate| is_executable(candidate))
+    }
+}
+
+/// A file someone may execute.
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        path.metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// Who picks a new conversation's id.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SessionIds {
+    /// The caller: the CLI takes [`Session::New`]'s id up front (Claude's `--session-id`).
+    #[default]
+    Requested,
+    /// The CLI assigns its own and reports it in its first event (Codex, agy); the requested id
+    /// is ignored.
+    Assigned,
+}
+
+/// How a CLI takes [`RunRequest::append_system_prompt`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SystemPrompt {
+    /// A flag of its own (Claude's `--append-system-prompt`).
+    #[default]
+    Flag,
+    /// No flag: it goes before the prompt ([`prefixed_prompt`]; agy).
+    PromptPrefix,
+}
+
+/// How a CLI is driven, where CLIs differ in ways the [`RunRequest`] does not express. The default
+/// is Claude's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriverTraits {
+    pub session_ids: SessionIds,
+    pub system_prompt: SystemPrompt,
+    /// `cwd` must also be passed as an extra directory, or the agent cannot write there (agy).
+    pub cwd_as_add_dir: bool,
+    /// Close stdin at once, so a CLI that waits on it (agy, for an OAuth code) fails instead of
+    /// hanging. Every driver so far wants it; with `false` stdin is a pipe nobody writes to.
+    pub close_stdin: bool,
+}
+
+impl Default for DriverTraits {
+    fn default() -> Self {
+        Self {
+            session_ids: SessionIds::default(),
+            system_prompt: SystemPrompt::default(),
+            cwd_as_add_dir: false,
+            close_stdin: true,
         }
     }
 }
@@ -170,6 +292,22 @@ pub trait AgentDriver: Send + Sync {
     /// What this driver supports: models, efforts, access modes and targets (ADR-24).
     fn capabilities(&self) -> DriverCapabilities;
 
+    /// The installed CLI it runs; `None` for a driver that needs none (a test fake), which is
+    /// always available.
+    fn binary(&self) -> Option<Binary> {
+        None
+    }
+
+    /// Where the account a run bills can be read from, for `agents.list`; unsupported by default.
+    fn account_source(&self) -> crate::AccountSource {
+        crate::AccountSource::Unsupported
+    }
+
+    /// How the CLI is driven where CLIs differ; Claude's by default.
+    fn traits(&self) -> DriverTraits {
+        DriverTraits::default()
+    }
+
     /// The process to start for `request`. Errors when the CLI cannot honour a request field.
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String>;
 
@@ -196,7 +334,70 @@ pub trait AgentDriver: Send + Sync {
 }
 
 /// Turns one run's stdout, line by line, into events.
+///
+/// The contract every driver keeps, and proves in its tests:
+/// - a run that ends with a terminal event yields exactly one [`AgentEvent::Finished`];
+/// - a subscription usage limit ends the run as `Finished { outcome: Outcome::UsageLimited(..) }`,
+///   never as an [`Outcome::Error`], so the loop can wait for the reset rather than fail the task
+///   ([`crate::testing::assert_usage_limited`] checks it).
 pub trait Decoder: Send {
     /// Events for one line. Non-JSON noise becomes [`AgentEvent::Other`].
     fn decode(&mut self, line: &str) -> Vec<AgentEvent>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> RunRequest {
+        RunRequest {
+            append_system_prompt: Some("Be terse.\n".to_owned()),
+            cwd: Some(PathBuf::from("/work")),
+            add_dirs: vec![PathBuf::from("/extra")],
+            ..RunRequest::new("hi", Uuid::nil())
+        }
+    }
+
+    #[test]
+    fn the_default_traits_leave_a_request_alone() {
+        assert_eq!(request().adapted(&DriverTraits::default()), request());
+    }
+
+    #[test]
+    fn a_system_prompt_without_a_flag_becomes_a_prefix() {
+        let traits = DriverTraits {
+            system_prompt: SystemPrompt::PromptPrefix,
+            ..DriverTraits::default()
+        };
+        let adapted = request().adapted(&traits);
+        assert_eq!(adapted.prompt, "Be terse.\n\nhi");
+        assert_eq!(adapted.append_system_prompt, None);
+        let none = RunRequest::new("hi", Uuid::nil()).adapted(&traits);
+        assert_eq!(none.prompt, "hi");
+    }
+
+    #[test]
+    fn cwd_leads_the_extra_directories_once() {
+        let traits = DriverTraits {
+            cwd_as_add_dir: true,
+            ..DriverTraits::default()
+        };
+        let adapted = request().adapted(&traits);
+        assert_eq!(
+            adapted.add_dirs,
+            [PathBuf::from("/work"), PathBuf::from("/extra")]
+        );
+        assert_eq!(adapted.adapted(&traits).add_dirs.len(), 2);
+    }
+
+    #[test]
+    fn an_empty_override_falls_back_to_the_name() {
+        let binary = Binary {
+            name: "ot-agent-cli",
+            override_env: "OT_SURELY_UNSET_AGENT_BIN",
+            version_args: &["--version"],
+        };
+        assert_eq!(binary.program(), "ot-agent-cli");
+        assert_eq!(binary.resolve(), None);
+    }
 }

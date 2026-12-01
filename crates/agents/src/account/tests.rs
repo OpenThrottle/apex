@@ -1,0 +1,334 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use ot_api::domain::{CredentialKind, LoginStatus};
+
+use super::*;
+use crate::antigravity::AntigravityDriver;
+use crate::claude::ClaudeDriver;
+use crate::codex::CodexDriver;
+
+/// A machine that is whatever the test says: env, files, and what each command prints.
+#[derive(Default)]
+struct Stub {
+    env: Vec<(OsString, OsString)>,
+    files: HashMap<PathBuf, String>,
+    /// (first argument, what the command prints); a command not listed cannot start.
+    commands: Vec<(&'static str, CommandOutput)>,
+    runs: AtomicUsize,
+    /// The environment the last command was started with.
+    last_env: Mutex<Vec<(OsString, OsString)>>,
+}
+
+impl Stub {
+    fn env(mut self, pairs: &[(&str, &str)]) -> Self {
+        self.env = pairs
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect();
+        self
+    }
+
+    fn file(mut self, path: &str, text: &str) -> Self {
+        self.files.insert(path.into(), text.to_owned());
+        self
+    }
+
+    fn prints(mut self, first_arg: &'static str, stdout: &str) -> Self {
+        let stdout = stdout.to_owned();
+        self.commands.push((
+            first_arg,
+            CommandOutput {
+                stdout,
+                stderr: String::new(),
+            },
+        ));
+        self
+    }
+}
+
+impl Host for Stub {
+    fn env(&self) -> Vec<(OsString, OsString)> {
+        self.env.clone()
+    }
+
+    fn read_to_string(&self, path: &Path) -> Option<String> {
+        self.files.get(path).cloned()
+    }
+
+    async fn run(
+        &self,
+        _: &Path,
+        args: &[&str],
+        env: &[(OsString, OsString)],
+        _: Duration,
+    ) -> Option<CommandOutput> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        *self.last_env.lock().expect("lock") = env.to_vec();
+        self.commands
+            .iter()
+            .find(|(first, _)| args.first() == Some(first))
+            .map(|(_, output)| output.clone())
+    }
+}
+
+const CLAUDE_LOGIN: &str = r#"{"loggedIn":true,"email":"Dev@Example.com","orgId":"org-1","orgName":"Org","subscriptionType":"max"}"#;
+
+fn claude() -> Box<dyn AgentDriver> {
+    Box::new(ClaudeDriver::default())
+}
+
+fn cli() -> Option<PathBuf> {
+    Some(PathBuf::from("/bin/cli"))
+}
+
+#[tokio::test]
+async fn claude_reports_the_cli_the_version_and_the_login() {
+    let host = Stub::default()
+        .env(&[("HOME", "/h")])
+        .prints("--version", "2.1.0 (Claude Code)\n")
+        .prints("auth", CLAUDE_LOGIN);
+    let status = inspect(&host, claude().as_ref(), cli()).await;
+    assert!(status.installed);
+    assert_eq!(status.path.as_deref(), Some("/bin/cli"));
+    assert_eq!(status.version.as_deref(), Some("2.1.0 (Claude Code)"));
+    assert_eq!(status.login, LoginStatus::Authenticated);
+    let identity = status.account.identity().expect("identified");
+    assert_eq!(identity.external_account_id, "org-1:dev@example.com");
+    assert_eq!(identity.plan.as_deref(), Some("max"));
+    assert_eq!(status.override_env.as_deref(), Some("OT_CLAUDE_BIN"));
+}
+
+#[tokio::test]
+async fn an_api_key_wins_and_its_value_never_reaches_the_probe() {
+    let host = Stub::default()
+        .env(&[("HOME", "/h"), ("ANTHROPIC_API_KEY", "sk-secret")])
+        .prints("--version", "2.1.0")
+        .prints("auth", CLAUDE_LOGIN);
+    let status = inspect(&host, claude().as_ref(), cli()).await;
+    let identity = status.account.identity().expect("identified");
+    assert_eq!(identity.credential_kind, CredentialKind::ApiKey);
+    assert_eq!(status.login, LoginStatus::Authenticated);
+    let env = host.last_env.lock().expect("lock");
+    assert!(env.iter().all(|(name, _)| name != "ANTHROPIC_API_KEY"));
+    assert!(env.iter().any(|(name, _)| name == "HOME"));
+}
+
+#[tokio::test]
+async fn the_probe_gets_the_allowlisted_environment_a_run_gets() {
+    let host = Stub::default()
+        .env(&[
+            ("HOME", "/h"),
+            ("CLAUDE_CONFIG_DIR", "/cfg"),
+            ("OPENTHROTTLE_TOKEN", "x"),
+            ("DATABASE_URL", "x"),
+        ])
+        .prints("auth", CLAUDE_LOGIN);
+    inspect(&host, claude().as_ref(), cli()).await;
+    let names: Vec<_> = host
+        .last_env
+        .lock()
+        .expect("lock")
+        .iter()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["CLAUDE_CONFIG_DIR", "HOME"]);
+}
+
+#[tokio::test]
+async fn a_probe_that_cannot_run_is_unknown_not_an_error() {
+    let status = inspect(&Stub::default(), claude().as_ref(), cli()).await;
+    assert!(status.installed);
+    assert_eq!(status.version, None);
+    assert_eq!(status.login, LoginStatus::Unknown);
+    assert_eq!(
+        status.account,
+        AgentAccount::unattributed(UnattributedReason::ProbeFailed)
+    );
+}
+
+#[tokio::test]
+async fn logged_out_is_unauthenticated() {
+    let host = Stub::default().prints("auth", r#"{"loggedIn":false}"#);
+    let status = inspect(&host, claude().as_ref(), cli()).await;
+    assert_eq!(status.login, LoginStatus::Unauthenticated);
+}
+
+#[tokio::test]
+async fn a_cli_that_is_not_installed_is_not_probed() {
+    let host = Stub::default().prints("auth", CLAUDE_LOGIN);
+    let status = inspect(&host, claude().as_ref(), None).await;
+    assert!(!status.installed);
+    assert_eq!((status.path, status.version), (None, None));
+    assert_eq!(status.login, LoginStatus::Unknown);
+    assert_eq!(host.runs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_version_printed_on_stderr_is_found_and_long_ones_are_cut() {
+    let mut host = Stub::default();
+    host.commands.push((
+        "--version",
+        CommandOutput {
+            stdout: "\n".to_owned(),
+            stderr: format!("codex-cli 0.9.0 {}\nsecond line", "x".repeat(300)),
+        },
+    ));
+    let status = inspect(&host, &CodexDriver::default(), cli()).await;
+    let version = status.version.expect("version");
+    assert!(version.starts_with("codex-cli 0.9.0 x") && version.chars().count() == VERSION_MAX);
+}
+
+#[tokio::test]
+async fn codex_reads_auth_json_under_codex_home_else_home() {
+    let json = r#"{"auth_mode":"chatgpt","tokens":{"account_id":"acct-1","id_token":"a.b.c"}}"#;
+    for (env, path) in [
+        (vec![("HOME", "/h")], "/h/.codex/auth.json"),
+        (
+            vec![("HOME", "/h"), ("CODEX_HOME", "/iso")],
+            "/iso/auth.json",
+        ),
+    ] {
+        let host = Stub::default().env(&env).file(path, json);
+        let status = inspect(&host, &CodexDriver::default(), cli()).await;
+        let identity = status.account.identity().expect(path);
+        assert_eq!(identity.external_account_id, "acct-1");
+        assert_eq!(identity.credential_kind, CredentialKind::Subscription);
+    }
+    let elsewhere = Stub::default()
+        .env(&[("HOME", "/h"), ("CODEX_HOME", "/iso")])
+        .file("/h/.codex/auth.json", json);
+    let status = inspect(&elsewhere, &CodexDriver::default(), cli()).await;
+    assert_eq!(status.login, LoginStatus::Unauthenticated);
+}
+
+#[tokio::test]
+async fn codex_openai_api_key_presence_wins() {
+    let host = Stub::default()
+        .env(&[("HOME", "/h"), ("OPENAI_API_KEY", "sk")])
+        .file("/h/.codex/auth.json", r#"{"tokens":{"account_id":"a"}}"#);
+    let status = inspect(&host, &CodexDriver::default(), cli()).await;
+    assert_eq!(
+        status.account.identity().map(|i| i.credential_kind),
+        Some(CredentialKind::ApiKey)
+    );
+}
+
+#[tokio::test]
+async fn antigravity_reads_the_active_google_account_and_either_key_wins() {
+    let accounts = r#"{"active":"Dev@Example.com"}"#;
+    let host = Stub::default()
+        .env(&[("HOME", "/h")])
+        .file("/h/.gemini/google_accounts.json", accounts);
+    let status = inspect(&host, &AntigravityDriver::default(), cli()).await;
+    assert_eq!(
+        status
+            .account
+            .identity()
+            .map(|i| i.external_account_id.as_str()),
+        Some("dev@example.com")
+    );
+    for key in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+        let host = Stub::default()
+            .env(&[("HOME", "/h"), (key, "k")])
+            .file("/h/.gemini/google_accounts.json", accounts);
+        let status = inspect(&host, &AntigravityDriver::default(), cli()).await;
+        assert_eq!(
+            status.account.identity().map(|i| i.credential_kind),
+            Some(CredentialKind::ApiKey),
+            "{key}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_driver_with_no_account_source_is_unsupported() {
+    struct Plain;
+    impl AgentDriver for Plain {
+        fn id(&self) -> &'static str {
+            "plain"
+        }
+        fn capabilities(&self) -> ot_api::domain::DriverCapabilities {
+            ClaudeDriver::default().capabilities()
+        }
+        fn command(&self, _: &crate::RunRequest) -> Result<crate::CommandSpec, String> {
+            Err(String::new())
+        }
+        fn decoder(&self) -> Box<dyn crate::Decoder> {
+            ClaudeDriver::default().decoder()
+        }
+    }
+    let status = inspect(&Stub::default(), &Plain, None).await;
+    assert!(status.installed, "a driver without a CLI is always there");
+    assert_eq!(
+        status.account,
+        AgentAccount::unattributed(UnattributedReason::Unsupported)
+    );
+    assert_eq!(status.login, LoginStatus::Unknown);
+}
+
+#[tokio::test]
+async fn statuses_are_cached_until_the_identity_environment_changes() {
+    let cache = StatusCache::default();
+    let driver = claude();
+    let host = Stub::default()
+        .env(&[("HOME", "/h")])
+        .prints("--version", "1")
+        .prints("auth", CLAUDE_LOGIN);
+    cache.status(&host, driver.as_ref(), cli()).await;
+    let first = host.runs.load(Ordering::SeqCst);
+    assert_eq!(first, 2);
+    cache.status(&host, driver.as_ref(), cli()).await;
+    assert_eq!(host.runs.load(Ordering::SeqCst), first, "served from cache");
+
+    for env in [
+        vec![("HOME", "/other")],
+        vec![("HOME", "/h"), ("CLAUDE_CONFIG_DIR", "/c")],
+        vec![("HOME", "/h"), ("ANTHROPIC_API_KEY", "k")],
+    ] {
+        let before = host.runs.load(Ordering::SeqCst);
+        let changed = Stub {
+            env: env
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect(),
+            commands: host.commands.clone(),
+            ..Stub::default()
+        };
+        let shared = &changed;
+        cache.status(shared, driver.as_ref(), cli()).await;
+        assert!(
+            changed.runs.load(Ordering::SeqCst) > 0,
+            "{env:?} probes again"
+        );
+        assert_eq!(host.runs.load(Ordering::SeqCst), before);
+    }
+}
+
+/// The real probe against this machine; prints only the non-secret shape. Run by hand:
+/// `cargo test -p ot-agents real_machine -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "probes the real CLIs on this machine"]
+async fn real_machine() {
+    let drivers = crate::Drivers::standard()
+        .with("codex", std::sync::Arc::new(CodexDriver::default()))
+        .with(
+            "antigravity",
+            std::sync::Arc::new(AntigravityDriver::default()),
+        );
+    for status in drivers.statuses().await {
+        let kind = status.account.identity().map(|who| who.credential_kind);
+        println!(
+            "{}: installed={} version={:?} login={:?} credential={:?} account={:?}",
+            status.id,
+            status.installed,
+            status.version,
+            status.login,
+            kind,
+            status
+                .account
+                .identity()
+                .map(|_| "identified")
+                .unwrap_or("unattributed"),
+        );
+    }
+}

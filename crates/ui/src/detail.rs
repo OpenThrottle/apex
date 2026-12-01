@@ -1,10 +1,11 @@
 //! The plan detail: fields, ordered tasks, runs, start and cancel.
 
 use dioxus::prelude::*;
-use ot_app_core::{Intent, PlanDetailView, PlanProjectEditView};
+use ot_app_core::{Intent, PlanDetailView, PlanProjectEditView, RunConfigView};
 
 use crate::badge::{Badge, BadgeSize};
 use crate::common::{ActionButton, Dot, Empty, Field, Pill, Progress, date_time, send};
+use crate::composer::Picker;
 use crate::markdown::Markdown;
 use crate::shell::ScreenBanner;
 
@@ -83,6 +84,7 @@ pub fn DetailScreen(view: PlanDetailView) -> Element {
             if let Some(edit) = &view.project_edit {
                 ProjectPicker { edit: edit.clone() }
             }
+            RunConfig { config: view.run_config.clone() }
             h3 { class: "section", "Tasks" }
             if view.tasks.is_empty() {
                 Empty { text: "This plan has no tasks yet" }
@@ -254,6 +256,70 @@ fn Check(shown: bool) -> Element {
         span { class: "check", aria_hidden: "true",
             if shown {
                 "✓"
+            }
+        }
+    }
+}
+
+/// Which agent runs the plan, on which model and effort. The models and efforts are the chosen
+/// driver's; a driver that cannot run is disabled and its option says why, with the fix.
+#[component]
+fn RunConfig(config: RunConfigView) -> Element {
+    let disabled = !config.can_edit;
+    rsx! {
+        h3 { class: "section", "Run configuration" }
+        section { class: "card pad",
+            div { class: "fields",
+                label { class: "field",
+                    div { class: "field-label", "Agent" }
+                    select {
+                        class: "select",
+                        aria_label: "Agent",
+                        disabled,
+                        onchange: move |event| send(Intent::SetPlanRunDriver { driver: event.value() }),
+                        for driver in config.drivers.iter() {
+                            option {
+                                key: "{driver.id}",
+                                value: "{driver.id}",
+                                selected: driver.selected,
+                                disabled: !driver.can_select,
+                                title: driver.disabled_reason.clone().unwrap_or_default(),
+                                if let Some(reason) = &driver.disabled_reason {
+                                    "{reason}"
+                                } else {
+                                    "{driver.name}"
+                                }
+                            }
+                        }
+                    }
+                }
+                label { class: "field",
+                    div { class: "field-label", "Model" }
+                    Picker {
+                        title: "Model",
+                        choices: config.models.clone(),
+                        disabled,
+                        onselect: move |model: String| {
+                            send(Intent::SetPlanRunModel { model: (!model.is_empty()).then_some(model) });
+                        },
+                    }
+                }
+                label { class: "field",
+                    div { class: "field-label", "Effort" }
+                    Picker {
+                        title: "Effort",
+                        choices: config.efforts.clone(),
+                        disabled,
+                        onselect: move |effort: String| {
+                            send(Intent::SetPlanRunEffort { effort: (!effort.is_empty()).then_some(effort) });
+                        },
+                    }
+                }
+            }
+            if let Some(warning) = &config.driver_warning {
+                div { class: "composer-error", "{warning}" }
+            } else if disabled && let Some(reason) = &config.disabled_reason {
+                div { class: "caption", "{reason}" }
             }
         }
     }
