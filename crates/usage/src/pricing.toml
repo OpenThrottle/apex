@@ -1,8 +1,14 @@
 # List prices for estimating what a model call cost, in USD per million tokens.
 #
-# Source: Anthropic's published model pricing (https://platform.claude.com/docs/en/about-claude/pricing),
-# read 2026-10-29, carried over from v1's anthropic-list-price table. An ESTIMATE at list price:
-# subscription plans do not pay per token, and server-tool fees (web search, web fetch) are left out.
+# Sources, each entry citing the one it came from:
+# - Claude: Anthropic's published model pricing (https://platform.claude.com/docs/en/about-claude/pricing),
+#   read 2026-10-29 and carried over from v1's anthropic-list-price table; claude-fable-5-2 read
+#   2026-12-01.
+# - Codex: OpenAI's Standard tier (https://developers.openai.com/api/docs/pricing), read 2026-12-01.
+#   OpenAI's "30m write" fills `cache_write_5m` and its "12h write" `cache_write_1h`: the Codex reader
+#   books every cache write as the short one.
+# An ESTIMATE at list price: subscription plans do not pay per token, and server-tool fees (web
+# search, web fetch) are left out.
 #
 # List a model by its exact id as the CLI writes it (`message.model`), never by a marketing name. A
 # dated id (`<id>-20261101`) matches its undated entry. A model missing here is unpriced: its calls
@@ -19,6 +25,17 @@ output = 50.0
 cache_read = 0.25
 cache_write_5m = 12.5
 cache_write_1h = 20.0
+
+# https://platform.claude.com/docs/en/about-claude/pricing (Claude Fable 5.2), read 2026-12-01. The
+# full context window is at standard pricing: no upper tier.
+[[models]]
+id = "claude-fable-5-2"
+provider = "claude"
+input = 8.0
+output = 40.0
+cache_read = 0.2
+cache_write_5m = 10.0
+cache_write_1h = 16.0
 
 [[models]]
 id = "claude-haiku-5-5"
@@ -72,3 +89,43 @@ output = 10.0
 cache_read = 0.1
 cache_write_5m = 2.5
 cache_write_1h = 4.0
+
+# https://developers.openai.com/api/docs/pricing (Standard) and
+# https://developers.openai.com/api/docs/models/gpt-5.6-terra, read 2026-12-01. A prompt over 272K
+# input tokens pays 2x input and cache rates and 1.5x output for the whole request.
+[[models]]
+id = "gpt-5.6-terra"
+provider = "codex"
+input = 2.0
+output = 12.0
+cache_read = 0.2
+cache_write_5m = 2.5
+cache_write_1h = 5.0
+threshold_tokens = 272000
+
+[models.above]
+input = 4.0
+output = 18.0
+cache_read = 0.4
+cache_write_5m = 5.0
+cache_write_1h = 10.0
+
+# https://developers.openai.com/api/docs/pricing (Standard) and
+# https://developers.openai.com/api/docs/models/gpt-6-luna, read 2026-12-01. Over 272K input tokens,
+# as for gpt-5.6-terra.
+[[models]]
+id = "gpt-6-luna"
+provider = "codex"
+input = 0.1
+output = 0.5
+cache_read = 0.01
+cache_write_5m = 0.125
+cache_write_1h = 0.25
+threshold_tokens = 272000
+
+[models.above]
+input = 0.2
+output = 0.75
+cache_read = 0.02
+cache_write_5m = 0.25
+cache_write_1h = 0.5

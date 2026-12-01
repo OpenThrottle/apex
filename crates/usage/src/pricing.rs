@@ -216,6 +216,44 @@ mod tests {
     }
 
     #[test]
+    fn fable_5_2_and_the_codex_models_are_priced() {
+        let pricing = Pricing::standard();
+        let tokens = CallTokens {
+            input: 1_000_000,
+            output: 1_000_000,
+            cache_read: 1_000_000,
+            cache_write_5m: 1_000_000,
+            cache_write_1h: 1_000_000,
+        };
+        let usd = |provider: &str, model: &str| pricing.estimate(provider, model, &tokens);
+        // $8 in, $40 out, $0.20 cache read, $10 / $16 cache writes.
+        assert!(usd("claude", "claude-fable-5-2").is_some_and(|usd| close(usd, 74.2)));
+        // Over 272K prompt tokens, so the upper tier: $4 in, $18 out, $0.40 read, $5 / $10 writes.
+        assert!(usd("codex", "gpt-5.6-terra").is_some_and(|usd| close(usd, 37.4)));
+        // Upper tier too: $0.20 in, $0.75 out, $0.02 read, $0.25 / $0.50 writes.
+        assert!(usd("codex", "gpt-6-luna").is_some_and(|usd| close(usd, 1.72)));
+        // A different model, not a dated gpt-6-luna.
+        assert_eq!(usd("codex", "gpt-6-luna-mini"), None);
+    }
+
+    #[test]
+    fn a_codex_prompt_over_272k_tokens_pays_the_upper_tier() {
+        let pricing = Pricing::standard();
+        let at = |input: u64, cache_read: u64| CallTokens {
+            input,
+            cache_read,
+            output: 10_000,
+            ..CallTokens::default()
+        };
+        // 272K exactly: $2 in, $12 out, $0.20 cached.
+        let short = pricing.estimate("codex", "gpt-5.6-terra", &at(72_000, 200_000));
+        assert!(short.is_some_and(|usd| close(usd, 0.144 + 0.12 + 0.04)));
+        // One token over: every token of the call at $4 in, $18 out, $0.40 cached.
+        let long = pricing.estimate("codex", "gpt-5.6-terra", &at(72_001, 200_000));
+        assert!(long.is_some_and(|usd| close(usd, 0.288_004 + 0.18 + 0.08)));
+    }
+
+    #[test]
     fn dated_ids_match_but_versions_do_not() {
         let pricing = Pricing::standard();
         let id = |model: &str| pricing.lookup("claude", model).map(|m| m.id.as_str());
