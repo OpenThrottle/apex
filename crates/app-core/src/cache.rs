@@ -1,7 +1,7 @@
 //! The offline cache (ADR-16): what the screens last loaded, kept in one JSON file in a directory
 //! the caller supplies, loaded at startup and shown stale until the daemon answers.
 //!
-//! It stores each screen's loaded data (plans with task statuses, plan details, run screens with
+//! It stores each screen's loaded data (the plans list's first page and counts, plan details, run screens with
 //! their log tail and output cursor) and the status-event cursor, not rendered views: the views
 //! are derived, so a restored screen behaves exactly like a loaded one, filters and all.
 
@@ -11,11 +11,11 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::detail::DetailSnapshot;
-use crate::plans::PlanSnapshot;
+use crate::plans::PlansSnapshot;
 use crate::run_screen::RunSnapshot;
 
 /// Bump when the stored shape changes: an older file is ignored, not misread.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The cache file's name inside the cache directory.
 pub const FILE: &str = "app-cache.json";
@@ -35,7 +35,8 @@ pub struct CacheData {
     pub saved_at: i64,
     /// The last status event seen: where to resume the event stream.
     pub cursor: Option<i64>,
-    pub plans: Vec<PlanSnapshot>,
+    /// The plans list's first page, with its filter and the per-status counts.
+    pub plans: PlansSnapshot,
     pub details: Vec<DetailSnapshot>,
     pub runs: Vec<RunSnapshot>,
 }

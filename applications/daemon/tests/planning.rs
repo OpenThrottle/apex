@@ -8,7 +8,7 @@ use ot_client::domain::{
     NewPlan, NewPlanTag, NewTask, Patch, PlanDraft, PlanId, PlanPatch, TaskDraft, TaskId,
     TaskPatch, WorkStatus,
 };
-use ot_client::{OtApiClient, codes};
+use ot_client::{Cursor, OtApiClient, codes};
 use serde_json::json;
 
 const FAST: Timing = Timing {
@@ -465,5 +465,61 @@ async fn plan_tags_travel_the_wire_with_create_and_create_many() -> anyhow::Resu
         .await;
     assert!(is_code(&refused, codes::INVALID), "{refused:?}");
     assert_eq!(client.plan_list().await?.len(), before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_page_walks_every_plan_over_the_socket_and_refuses_a_bad_cursor() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+
+    let mut drafts: Vec<_> = (0..5).map(|i| plan_draft(&format!("p{i}"))).collect();
+    drafts[0].status = Some(WorkStatus::Blocked);
+    client.plan_create_many(drafts).await?;
+    let first = client.plan_list().await?[0].clone();
+    let task = client
+        .task_create(NewTask::new(first.id, "only task"))
+        .await?;
+
+    let listed: Vec<_> = client.plan_list().await?.iter().map(|p| p.id).collect();
+    let mut walked = Vec::new();
+    let mut after = None;
+    loop {
+        let page = client.plan_page(after, Some(2), None).await?;
+        assert!(page.page.items.len() <= 2);
+        assert_eq!(
+            page.counts,
+            vec![(WorkStatus::Blocked, 1), (WorkStatus::Pending, 4)]
+        );
+        for item in &page.page.items {
+            let want = if item.plan.id == first.id {
+                vec![(task.id, WorkStatus::Pending)]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(item.tasks, want, "each plan carries its own tasks");
+        }
+        walked.extend(page.page.items.iter().map(|item| item.plan.id));
+        match page.page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(
+        walked, listed,
+        "the pages are the list, in order, once each"
+    );
+
+    let blocked = client
+        .plan_page(None, None, Some(vec![WorkStatus::Blocked]))
+        .await?;
+    assert_eq!(blocked.page.items.len(), 1);
+    assert_eq!(blocked.page.next, None);
+
+    let bad: Cursor = serde_json::from_value(json!("not-a-cursor"))?;
+    let refused = client.plan_page(Some(bad), None, None).await;
+    assert!(is_code(&refused, codes::INVALID), "{refused:?}");
     Ok(())
 }

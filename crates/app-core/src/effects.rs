@@ -9,7 +9,7 @@ use crate::app::{ConnectionEvent, Event};
 use crate::client::{AppClient, ClientFailure, FailureKind, OUTPUT_PAGE};
 use crate::detail;
 use crate::effect::Effect;
-use crate::plans::{self, PlanSnapshot};
+use crate::plans;
 use crate::run_screen::{self, TaskSnapshot};
 use crate::search;
 use crate::settings;
@@ -38,18 +38,29 @@ impl Out {
 /// the driver's own.
 pub(crate) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out) {
     match effect {
-        Effect::LoadPlans => match load_plans(client).await {
-            Ok((rows, partial)) => {
-                out.send(Event::Plans(plans::Event::Loaded(rows)));
-                if let Some(failure) = partial {
-                    out.send(Event::Plans(plans::Event::LoadFailed(failure)));
+        Effect::LoadPlans {
+            filter,
+            after,
+            generation,
+        } => {
+            let more = after.is_some();
+            let event = match client.plan_page(after, None, filter.statuses()).await {
+                Ok(page) => plans::Event::Loaded {
+                    generation,
+                    more,
+                    page,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    plans::Event::LoadFailed {
+                        generation,
+                        more,
+                        failure,
+                    }
                 }
-            }
-            Err(failure) => {
-                out.failed(&failure);
-                out.send(Event::Plans(plans::Event::LoadFailed(failure)));
-            }
-        },
+            };
+            out.send(Event::Plans(event));
+        }
         Effect::LoadPlan { plan_id } => {
             let event = match load_plan(client, plan_id).await {
                 Ok((plan, tasks, runs)) => detail::Event::Loaded {
@@ -237,46 +248,11 @@ pub(crate) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             out.send(Event::Settings(event));
         }
         Effect::Persist
+        | Effect::ReloadPlans
         | Effect::Reconnect
         | Effect::Debounce { .. }
         | Effect::Subscribe { .. } => {}
     }
-}
-
-/// Every plan with its tasks' statuses. A plan whose tasks fail to load stays in the list, without
-/// progress, and the failure comes back beside the rows: one bad row must not hide every plan.
-/// Only an unreachable daemon fails the whole load.
-async fn load_plans<C: AppClient>(
-    client: &C,
-) -> Result<(Vec<PlanSnapshot>, Option<ClientFailure>), ClientFailure> {
-    let mut rows = Vec::new();
-    let mut failed: Vec<(String, ClientFailure)> = Vec::new();
-    for plan in client.plan_list().await? {
-        let tasks = match client.task_list_by_plan(plan.id).await {
-            Ok(tasks) => tasks.iter().map(|t| (t.id, t.status)).collect(),
-            Err(failure) if failure.is_unreachable() => return Err(failure),
-            Err(failure) => {
-                failed.push((plan.title.clone(), failure));
-                Vec::new()
-            }
-        };
-        rows.push(PlanSnapshot { tasks, plan });
-    }
-    Ok((rows, partial_failure(failed)))
-}
-
-/// One failure for the plans whose tasks did not load, naming the first.
-fn partial_failure(failed: Vec<(String, ClientFailure)>) -> Option<ClientFailure> {
-    let count = failed.len();
-    let (title, first) = failed.into_iter().next()?;
-    let which = match count {
-        1 => format!("\u{201c}{title}\u{201d}"),
-        n => format!("{n} plans, including \u{201c}{title}\u{201d}"),
-    };
-    Some(ClientFailure::new(
-        first.kind,
-        format!("Could not load the tasks of {which}: {}", first.message),
-    ))
 }
 
 type Loaded = (

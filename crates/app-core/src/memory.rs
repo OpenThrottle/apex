@@ -2,15 +2,18 @@
 //! output, and switches to make it unreachable. It implements [`AppClient`], so it is the demo
 //! source for the UIs and the benchmark, and the fake the headless tests run the app against.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ot_client::domain::{
-    Device, DeviceId, Note, NoteId, OutputChunk, Plan, PlanId, PlanRun, RunId, RunStatus,
-    SearchHit, SearchMode, SearchResults, SearchSource, Task, TaskId, UnixMillis, WorkStatus,
+    Device, DeviceId, Note, NoteId, OutputChunk, Plan, PlanId, PlanListItem, PlanRun, RunId,
+    RunStatus, SearchHit, SearchMode, SearchResults, SearchSource, Task, TaskId, UnixMillis,
+    WorkStatus,
 };
-use ot_client::{PhoneAccess, PhoneAccessUpdate, TaskStatusChanged};
+use ot_client::{
+    Cursor, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, TaskStatusChanged, plan_page_limit,
+};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -71,6 +74,8 @@ struct State {
 struct Inner {
     state: Mutex<State>,
     reachable: AtomicBool,
+    /// `plan.page` calls answered, for tests that count round trips.
+    plan_pages: AtomicUsize,
     demo: Demo,
 }
 
@@ -83,6 +88,19 @@ pub struct MemoryDaemon {
 fn id(n: u128) -> Uuid {
     Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0000_0000 + n)
 }
+
+/// Older plans behind the seeds, so the demo's list runs to several pages (`plan.page` serves 100
+/// at a time) and paging can be tried by hand: 350 plans in all.
+const ARCHIVE_PLANS: usize = 344;
+
+const ARCHIVE_TOPICS: &[&str] = &[
+    "Dependency bumps",
+    "Flaky test sweep",
+    "Docs touch-ups",
+    "Clippy lint pass",
+    "Log noise cleanup",
+    "Schema tidy-up",
+];
 
 const BENCH_TITLES: &[&str] = &[
     "Spike: vertical backend slice on SQLite",
@@ -249,6 +267,7 @@ impl MemoryDaemon {
                     pairing_codes: 0,
                 }),
                 reachable: AtomicBool::new(true),
+                plan_pages: AtomicUsize::new(0),
                 demo: Demo::default(),
             }),
         }
@@ -399,6 +418,29 @@ impl MemoryDaemon {
                 seed.runs,
             );
         }
+        for k in 0..ARCHIVE_PLANS {
+            let status = match k % 4 {
+                0 | 1 => WorkStatus::Completed,
+                2 => WorkStatus::Canceled,
+                _ => WorkStatus::Skipped,
+            };
+            let title = format!(
+                "{} #{}",
+                ARCHIVE_TOPICS[k % ARCHIVE_TOPICS.len()],
+                ARCHIVE_PLANS - k
+            );
+            add(
+                &mut state,
+                PlanId::from(id(1_000_000 + k as u128)),
+                &title,
+                "Routine upkeep, kept for the record.",
+                status,
+                "chore",
+                48 + 6 * k as i64,
+                &[("Do it", status)],
+                &[],
+            );
+        }
         state.plans.sort_by_key(|p| std::cmp::Reverse(p.created_at));
         for (index, text) in [
             "Pairing: pin the daemon certificate on first connect, ask again if it changes.",
@@ -490,6 +532,12 @@ impl MemoryDaemon {
     #[must_use]
     pub fn subscriptions(&self) -> Vec<Option<i64>> {
         self.state().subscriptions.clone()
+    }
+
+    /// How many `plan.page` calls this daemon has answered.
+    #[must_use]
+    pub fn plan_page_calls(&self) -> usize {
+        self.inner.plan_pages.load(Ordering::SeqCst)
     }
 
     pub fn insert_plan(&self, plan: Plan, tasks: Vec<Task>) {
@@ -670,9 +718,58 @@ impl AppClient for MemoryDaemon {
         self.reach()
     }
 
-    async fn plan_list(&self) -> Fallible<Vec<Plan>> {
+    async fn plan_page(
+        &self,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+        statuses: Option<Vec<WorkStatus>>,
+    ) -> Fallible<PlanPage> {
         self.reach()?;
-        Ok(self.state().plans.clone())
+        self.inner.plan_pages.fetch_add(1, Ordering::SeqCst);
+        let after = after
+            .map(|cursor| cursor.decode::<PlanId>())
+            .transpose()
+            .map_err(|err| ClientFailure::new(FailureKind::Other, err.to_string()))?;
+        let limit = plan_page_limit(limit) as usize;
+        let state = self.state();
+        let mut plans: Vec<&Plan> = state
+            .plans
+            .iter()
+            .filter(|p| statuses.as_ref().is_none_or(|s| s.contains(&p.status)))
+            .filter(|p| after.is_none_or(|key| (p.created_at, p.id) < key))
+            .collect();
+        plans.sort_by_key(|p| std::cmp::Reverse((p.created_at, p.id)));
+        let next = (plans.len() > limit)
+            .then(|| plans[limit - 1])
+            .map(|p| Cursor::new(p.created_at, p.id));
+        plans.truncate(limit);
+        let items = plans
+            .into_iter()
+            .map(|plan| {
+                let mut tasks: Vec<&Task> = state
+                    .tasks
+                    .iter()
+                    .filter(|t| t.plan_id == plan.id)
+                    .collect();
+                tasks.sort_by_key(|t| (t.sort_order, t.created_at, t.id));
+                PlanListItem {
+                    plan: plan.clone(),
+                    tasks: tasks.iter().map(|t| (t.id, t.status)).collect(),
+                }
+            })
+            .collect();
+        let mut counts: Vec<(WorkStatus, u32)> = Vec::new();
+        for plan in &state.plans {
+            match counts.iter_mut().find(|(s, _)| *s == plan.status) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((plan.status, 1)),
+            }
+        }
+        counts.sort_by_key(|(s, _)| s.as_str());
+        Ok(PlanPage {
+            page: Page { items, next },
+            counts,
+        })
     }
 
     async fn plan_get(&self, id: PlanId) -> Fallible<Option<Plan>> {

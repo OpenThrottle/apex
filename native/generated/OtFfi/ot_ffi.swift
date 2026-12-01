@@ -2187,6 +2187,9 @@ public struct PlansView: Equatable, Hashable {
     public var filter: PlanFilter
     public var total: UInt32
     public var loading: Bool
+    public var hasMore: Bool
+    public var canLoadMore: Bool
+    public var loadingMore: Bool
     public var stale: Bool
     public var emptyMessage: String?
     public var banner: String?
@@ -2194,12 +2197,15 @@ public struct PlansView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(rows: [PlanRowView], filters: [FilterChipView], filter: PlanFilter, total: UInt32, loading: Bool, stale: Bool, emptyMessage: String?, banner: String?, bannerTone: Tone) {
+    public init(rows: [PlanRowView], filters: [FilterChipView], filter: PlanFilter, total: UInt32, loading: Bool, hasMore: Bool, canLoadMore: Bool, loadingMore: Bool, stale: Bool, emptyMessage: String?, banner: String?, bannerTone: Tone) {
         self.rows = rows
         self.filters = filters
         self.filter = filter
         self.total = total
         self.loading = loading
+        self.hasMore = hasMore
+        self.canLoadMore = canLoadMore
+        self.loadingMore = loadingMore
         self.stale = stale
         self.emptyMessage = emptyMessage
         self.banner = banner
@@ -2227,6 +2233,9 @@ public struct FfiConverterTypePlansView: FfiConverterRustBuffer {
                 filter: FfiConverterTypePlanFilter.read(from: &buf), 
                 total: FfiConverterUInt32.read(from: &buf), 
                 loading: FfiConverterBool.read(from: &buf), 
+                hasMore: FfiConverterBool.read(from: &buf), 
+                canLoadMore: FfiConverterBool.read(from: &buf), 
+                loadingMore: FfiConverterBool.read(from: &buf), 
                 stale: FfiConverterBool.read(from: &buf), 
                 emptyMessage: FfiConverterOptionString.read(from: &buf), 
                 banner: FfiConverterOptionString.read(from: &buf), 
@@ -2240,6 +2249,9 @@ public struct FfiConverterTypePlansView: FfiConverterRustBuffer {
         FfiConverterTypePlanFilter.write(value.filter, into: &buf)
         FfiConverterUInt32.write(value.total, into: &buf)
         FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterBool.write(value.hasMore, into: &buf)
+        FfiConverterBool.write(value.canLoadMore, into: &buf)
+        FfiConverterBool.write(value.loadingMore, into: &buf)
         FfiConverterBool.write(value.stale, into: &buf)
         FfiConverterOptionString.write(value.emptyMessage, into: &buf)
         FfiConverterOptionString.write(value.banner, into: &buf)
@@ -3715,6 +3727,7 @@ public enum Intent: Equatable, Hashable {
     case refresh
     case setPlanFilter(filter: PlanFilter
     )
+    case loadMorePlans
     case startRun
     case cancelRun
     case setQuery(query: String
@@ -3768,26 +3781,28 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         case 7: return .setPlanFilter(filter: try FfiConverterTypePlanFilter.read(from: &buf)
         )
         
-        case 8: return .startRun
+        case 8: return .loadMorePlans
         
-        case 9: return .cancelRun
+        case 9: return .startRun
         
-        case 10: return .setQuery(query: try FfiConverterString.read(from: &buf)
+        case 10: return .cancelRun
+        
+        case 11: return .setQuery(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 11: return .submitQuery
+        case 12: return .submitQuery
         
-        case 12: return .startPairing
+        case 13: return .startPairing
         
-        case 13: return .dismissPairing
+        case 14: return .dismissPairing
         
-        case 14: return .revokeDevice(deviceId: try FfiConverterString.read(from: &buf)
+        case 15: return .revokeDevice(deviceId: try FfiConverterString.read(from: &buf)
         )
         
-        case 15: return .setPhoneAccess(enabled: try FfiConverterBool.read(from: &buf)
+        case 16: return .setPhoneAccess(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 16: return .setPhoneAddresses(bind: try FfiConverterString.read(from: &buf), advertise: try FfiConverterString.read(from: &buf)
+        case 17: return .setPhoneAddresses(bind: try FfiConverterString.read(from: &buf), advertise: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -3833,43 +3848,47 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             FfiConverterTypePlanFilter.write(filter, into: &buf)
             
         
-        case .startRun:
+        case .loadMorePlans:
             writeInt(&buf, Int32(8))
         
         
-        case .cancelRun:
+        case .startRun:
             writeInt(&buf, Int32(9))
         
         
-        case let .setQuery(query):
+        case .cancelRun:
             writeInt(&buf, Int32(10))
+        
+        
+        case let .setQuery(query):
+            writeInt(&buf, Int32(11))
             FfiConverterString.write(query, into: &buf)
             
         
         case .submitQuery:
-            writeInt(&buf, Int32(11))
-        
-        
-        case .startPairing:
             writeInt(&buf, Int32(12))
         
         
-        case .dismissPairing:
+        case .startPairing:
             writeInt(&buf, Int32(13))
         
         
-        case let .revokeDevice(deviceId):
+        case .dismissPairing:
             writeInt(&buf, Int32(14))
+        
+        
+        case let .revokeDevice(deviceId):
+            writeInt(&buf, Int32(15))
             FfiConverterString.write(deviceId, into: &buf)
             
         
         case let .setPhoneAccess(enabled):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(16))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case let .setPhoneAddresses(bind,advertise):
-            writeInt(&buf, Int32(16))
+            writeInt(&buf, Int32(17))
             FfiConverterString.write(bind, into: &buf)
             FfiConverterString.write(advertise, into: &buf)
             

@@ -400,3 +400,150 @@ async fn the_database_refuses_a_malformed_tag() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// Drafts for `n` plans, created in one transaction so they all tie on `created_at`.
+fn drafts(n: usize, status: WorkStatus) -> Vec<PlanDraft> {
+    (0..n)
+        .map(|i| PlanDraft {
+            plan: new_plan(&format!("p{i}")),
+            status: Some(status),
+            summary: None,
+        })
+        .collect()
+}
+
+/// Every page from the start, `limit` at a time, as plan ids.
+async fn walk(
+    store: &Store,
+    limit: u32,
+    statuses: Option<&[WorkStatus]>,
+) -> anyhow::Result<Vec<PlanId>> {
+    let mut ids = Vec::new();
+    let mut after = None;
+    loop {
+        let page = store.page_plans(after, limit, statuses).await?;
+        assert!(
+            page.items.len() <= limit as usize,
+            "a page respects its limit"
+        );
+        ids.extend(page.items.iter().map(|item| item.plan.id));
+        match page.next {
+            Some(next) => after = Some(next),
+            None => return Ok(ids),
+        }
+    }
+}
+
+#[tokio::test]
+async fn pages_cover_every_plan_once_in_list_order_even_on_tied_times() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    store.create_plans(drafts(7, WorkStatus::Pending)).await?;
+    store.create_plan(new_plan("later")).await?;
+
+    let listed: Vec<_> = store
+        .list_plans()
+        .await?
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(listed.len(), 8);
+    for limit in [1, 2, 3, 8, 100] {
+        assert_eq!(walk(&store, limit, None).await?, listed, "limit {limit}");
+    }
+    let exact = store.page_plans(None, 8, None).await?;
+    assert_eq!(exact.items.len(), 8);
+    assert_eq!(exact.next, None, "a full last page has no next");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plan_created_between_pages_neither_repeats_nor_skips_a_row() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    store.create_plans(drafts(5, WorkStatus::Pending)).await?;
+    let before: Vec<_> = store
+        .list_plans()
+        .await?
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+
+    let first = store.page_plans(None, 2, None).await?;
+    store.create_plan(new_plan("mid-scroll")).await?;
+    let mut seen: Vec<_> = first.items.iter().map(|item| item.plan.id).collect();
+    let mut after = first.next;
+    while let Some(key) = after {
+        let page = store.page_plans(Some(key), 2, None).await?;
+        seen.extend(page.items.iter().map(|item| item.plan.id));
+        after = page.next;
+    }
+    assert_eq!(
+        seen, before,
+        "the new plan sorts before page one, so it is not in the walk"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_page_carries_task_statuses_and_whole_table_counts() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    store.create_plans(drafts(3, WorkStatus::Completed)).await?;
+    let open = store.create_plan(new_plan("open")).await?;
+    let a = store.create_task(new_task(open.id, "a")).await?;
+    let b = store.create_task(new_task(open.id, "b")).await?;
+    store
+        .update_task(
+            b.id,
+            TaskPatch {
+                status: Some(WorkStatus::Completed),
+                ..TaskPatch::default()
+            },
+        )
+        .await?;
+
+    let page = store.page_plans(None, 1, None).await?;
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].plan.id, open.id);
+    assert_eq!(
+        page.items[0].tasks,
+        vec![(a.id, WorkStatus::Pending), (b.id, WorkStatus::Completed)],
+        "tasks in run order"
+    );
+    assert_eq!(
+        page.counts,
+        vec![(WorkStatus::Completed, 3), (WorkStatus::Pending, 1)],
+        "counts cover the whole table, not the page"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_status_filter_pages_only_matching_plans() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    store.create_plans(drafts(4, WorkStatus::Completed)).await?;
+    store.create_plans(drafts(3, WorkStatus::Blocked)).await?;
+    store.create_plans(drafts(2, WorkStatus::Pending)).await?;
+
+    let finished = walk(&store, 2, Some(&[WorkStatus::Completed])).await?;
+    assert_eq!(finished.len(), 4);
+    let stuck_or_new = walk(&store, 2, Some(&[WorkStatus::Blocked, WorkStatus::Pending])).await?;
+    assert_eq!(stuck_or_new.len(), 5);
+    assert!(
+        walk(&store, 2, Some(&[])).await?.is_empty(),
+        "no statuses, no plans"
+    );
+
+    let page = store
+        .page_plans(None, 100, Some(&[WorkStatus::Blocked]))
+        .await?;
+    assert!(
+        page.items
+            .iter()
+            .all(|item| item.plan.status == WorkStatus::Blocked)
+    );
+    assert_eq!(
+        page.counts.iter().map(|(_, n)| n).sum::<u32>(),
+        9,
+        "counts ignore the filter"
+    );
+    Ok(())
+}

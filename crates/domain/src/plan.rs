@@ -5,7 +5,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Patch, PlanId, UnixMillis, WorkStatus};
+use crate::{Patch, PlanId, TaskId, UnixMillis, WorkStatus};
 
 /// A plan: a goal and the ordered tasks that reach it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +92,15 @@ pub struct PlanPatch {
     pub job_run_hooks: Patch<Value>,
     #[serde(default, skip_serializing_if = "Patch::is_keep")]
     pub repository_id: Patch<String>,
+}
+
+/// A plan as a list shows it: the plan, and each of its tasks' status in run order, which is
+/// enough for a progress count that `task.statusChanged` events can keep current by task id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanListItem {
+    pub plan: Plan,
+    pub tasks: Vec<(TaskId, WorkStatus)>,
 }
 
 /// A tag on a plan, as v1's `plan_tags` returns it.
