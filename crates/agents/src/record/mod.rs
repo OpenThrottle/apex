@@ -21,7 +21,7 @@ use tokio::process::Command;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use self::sanitize::{Sanitizer, find_leaks, host_paths, is_host_only_line};
+use self::sanitize::{Sanitizer, find_leaks, host_paths, host_paths_with, is_host_only_line};
 pub use self::scenario::{Scenario, Turn, scenarios};
 use crate::{AgentDriver, CommandSpec, RunRequest, Session};
 
@@ -75,6 +75,20 @@ pub async fn record_scenario(
         }
         std::fs::write(path, content)?;
     }
+    let mut extras = Vec::new();
+    if scenario.extra_dirs.len() > scenario::MAX_EXTRA_DIRS {
+        return Err(fail("too many extra directories".to_owned()));
+    }
+    for files in scenario.extra_dirs {
+        let dir = tempfile::Builder::new()
+            .prefix("ot-record-extra-")
+            .tempdir()?;
+        for (name, content) in *files {
+            std::fs::write(dir.path().join(name), content)?;
+        }
+        extras.push(dir);
+    }
+    let extra_paths: Vec<PathBuf> = extras.iter().map(|d| d.path().to_path_buf()).collect();
     if driver.id() == "claude" {
         // The recording host may set `permissions.defaultMode` (`auto`, say) in its user settings,
         // which would turn a default-posture run into something else. Project settings win over
@@ -86,7 +100,7 @@ pub async fn record_scenario(
             "{\"permissions\":{\"defaultMode\":\"default\"}}\n",
         )?;
     }
-    let mut sanitizer = Sanitizer::new(host_paths(cwd.path()));
+    let mut sanitizer = Sanitizer::new(host_paths_with(cwd.path(), &extra_paths));
     let model = scenario.model.unwrap_or(MODEL);
     let session = Uuid::now_v7();
     let mut pending: Vec<(PathBuf, String)> = Vec::new();
@@ -98,6 +112,11 @@ pub async fn record_scenario(
             effort: turn.effort.map(str::to_owned),
             append_system_prompt: turn.append_system_prompt.map(str::to_owned),
             cwd: Some(cwd.path().to_path_buf()),
+            add_dirs: if turn.add_dirs {
+                extra_paths.clone()
+            } else {
+                Vec::new()
+            },
             session: if index == 0 {
                 Session::New(session)
             } else {

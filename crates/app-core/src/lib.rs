@@ -12,7 +12,7 @@
 //!    UniFFI that is `AppHandle.daemon(..)` / `AppHandle.demo(..)` and an `AppViewListener`.
 //! 2. Render: the sink gets an [`AppView`] whenever something changed, at most once per 16 ms
 //!    frame, on a driver thread. Hop to the UI thread and replace the previous view; never
-//!    mutate it. `AppView::screen` is one of [`ScreenView`]'s six screens, `title`, `tab` and
+//!    mutate it. `AppView::screen` is one of [`ScreenView`]'s screens, `title`, `tab` and
 //!    `can_go_back` drive the chrome, and `connection` is the indicator.
 //! 3. Act: send an [`Intent`] (`Controller::intent`, or `AppHandle.send`). Intents carry the string
 //!    ids the views carry; the model decides what they mean and whether they are allowed. A button
@@ -32,14 +32,27 @@
 //! | search | [`search::SearchScreen`] | [`SearchView`] |
 //! | settings (phone access, devices, pairing a phone) | [`settings::SettingsScreen`] | [`SettingsView`] |
 //! | pairing this phone (iOS) | [`pairing::PairScreen`] | [`PairView`] |
+//! | chat sidebar | [`chat_list::ChatListScreen`] | [`ChatListView`] |
+//! | one conversation | [`conversation::ConversationScreen`] | [`ChatView`] |
+//! | its composer | [`composer::ComposerScreen`] | [`ComposerView`] (inside [`ChatView`]) |
+//!
+//! Chat (ADR-24) has one tab: [`ScreenView::ChatList`] carries the sidebar and, for a wide layout,
+//! the selected conversation beside it (`Intent::SelectChat`); a compact layout pushes the
+//! conversation over the list (`Intent::OpenChat`, [`ScreenView::Chat`]). Both views carry the
+//! sidebar, so either layout can draw both. The sidebar groups by age against a [`Clock`] and the
+//! UI's time zone (`Intent::SetUtcOffset`).
 //!
 //! Everything about the daemon goes through [`client::AppClient`], which the real client and
 //! [`memory::MemoryDaemon`] (the demo source, and the fake for tests) implement.
 
 pub mod app;
 pub mod cache;
+pub mod chat_list;
+pub mod chat_prefs;
 pub mod client;
 pub mod common;
+pub mod composer;
+pub mod conversation;
 pub mod detail;
 pub mod driver;
 pub mod effect;
@@ -61,7 +74,14 @@ pub use app::{
     App, AppConfig, AppView, ConnectionEvent, ConnectionStatus, ConnectionView, Event, Intent,
     ScreenView, Tab,
 };
-pub use common::{OFFLINE_REASON, Tone};
+pub use chat_list::{ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, UndoView};
+pub use chat_prefs::ChatPrefs;
+pub use common::{Clock, OFFLINE_REASON, Tone};
+pub use composer::{AccessChoiceView, ChoiceView, ComposerView, TargetChoiceView};
+pub use conversation::{
+    ChatPhase, ChatView, QueuedTurnView, ToolCallView, ToolCategory, TurnItemView, TurnView,
+    UsageView,
+};
 pub use detail::{PlanDetailView, RunRowView, TaskDetailRowView};
 pub use effect::Effect;
 pub use ot_client::domain;

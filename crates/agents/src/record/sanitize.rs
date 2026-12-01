@@ -2,7 +2,7 @@
 //! v1's `agentic-replay-testing` sanitizer (`sanitizer.ts`) for what Claude Code emits.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -106,7 +106,15 @@ fn spellings(path: &Path) -> Vec<String> {
 /// `<CWD>` and not `<TMP>/…`.
 #[must_use]
 pub fn host_paths(cwd: &Path) -> Vec<PathToken> {
+    host_paths_with(cwd, &[])
+}
+
+/// [`host_paths`] plus the run's extra directories, tokenized `<EXTRA1>`, `<EXTRA2>` … in order.
+#[must_use]
+pub fn host_paths_with(cwd: &Path, extras: &[PathBuf]) -> Vec<PathToken> {
+    const EXTRA: [&str; 3] = ["<EXTRA1>", "<EXTRA2>", "<EXTRA3>"];
     let mut entries = vec![(cwd.to_path_buf(), "<CWD>")];
+    entries.extend(extras.iter().zip(EXTRA).map(|(p, t)| (p.clone(), t)));
     entries.push((std::env::temp_dir(), "<TMP>"));
     if let Some(home) = std::env::var_os("HOME") {
         entries.push((home.into(), "<HOME>"));

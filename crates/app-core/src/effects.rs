@@ -5,8 +5,13 @@ use std::time::Instant;
 use ot_client::domain::PlanId;
 use tokio::sync::mpsc::UnboundedSender;
 
+use ot_client::domain::TurnEdit;
+
 use crate::app::{ConnectionEvent, Event};
+use crate::chat_list;
 use crate::client::{AppClient, ClientFailure, FailureKind, OUTPUT_PAGE};
+use crate::composer;
+use crate::conversation;
 use crate::detail;
 use crate::effect::Effect;
 use crate::plans;
@@ -247,12 +252,184 @@ pub(crate) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             };
             out.send(Event::Settings(event));
         }
+        Effect::LoadChats { after, generation } => {
+            let more = after.is_some();
+            let event = match client.chat_list(after, None).await {
+                Ok(page) => chat_list::Event::Loaded {
+                    generation,
+                    more,
+                    page,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    chat_list::Event::LoadFailed {
+                        generation,
+                        more,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::ChatList(event));
+        }
+        Effect::RenameChat { chat_id, title } => {
+            let result = client.chat_rename(chat_id, title).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::Updated { chat }
+            })));
+        }
+        Effect::PinChat { chat_id, pinned } => {
+            let result = client.chat_pin(chat_id, pinned).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::Updated { chat }
+            })));
+        }
+        Effect::DeleteChat { chat_id } => {
+            let result = client.chat_delete(chat_id).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::Deleted { chat }
+            })));
+        }
+        Effect::RestoreChat { chat_id } => {
+            let result = client.chat_restore(chat_id).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::Restored { chat }
+            })));
+        }
+        Effect::ExpireUndo { token, delay } => {
+            tokio::time::sleep(delay).await;
+            out.send(Event::ChatList(chat_list::Event::UndoExpired { token }));
+        }
+        Effect::LoadConversation {
+            chat_id,
+            before,
+            generation,
+        } => {
+            let loaded = async {
+                let chat = if before.is_none() {
+                    client.chat_get(chat_id).await?
+                } else {
+                    None
+                };
+                let page = client.chat_turns(chat_id, before, None).await?;
+                Ok::<_, ClientFailure>((chat, page))
+            }
+            .await;
+            let event = match loaded {
+                Ok((chat, page)) => conversation::Event::Loaded {
+                    generation,
+                    before,
+                    chat,
+                    page,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    conversation::Event::LoadFailed {
+                        generation,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Conversation(event));
+        }
+        Effect::CancelChat { chat_id } => match client.chat_cancel(chat_id).await {
+            Ok(Some(turn)) => out.send(Event::Conversation(conversation::Event::TurnChanged {
+                turn,
+            })),
+            Ok(None) => {}
+            Err(failure) => out.send(conversation_failed(out, &failure)),
+        },
+        Effect::EditQueuedTurn { turn_id, prompt } => {
+            let edit = TurnEdit {
+                prompt: Some(prompt),
+                ..TurnEdit::default()
+            };
+            out.send(match client.chat_queue_edit(turn_id, edit).await {
+                Ok(turn) => Event::Conversation(conversation::Event::TurnChanged { turn }),
+                Err(failure) => conversation_failed(out, &failure),
+            });
+        }
+        Effect::RemoveQueuedTurn { turn_id } => {
+            out.send(match client.chat_queue_remove(turn_id).await {
+                Ok(()) => Event::Conversation(conversation::Event::QueueRemoved { turn_id }),
+                Err(failure) => conversation_failed(out, &failure),
+            });
+        }
+        Effect::SendQueuedTurnNow { turn_id } => {
+            out.send(match client.chat_queue_send_now(turn_id).await {
+                Ok(turn) => Event::Conversation(conversation::Event::TurnChanged { turn }),
+                Err(failure) => conversation_failed(out, &failure),
+            });
+        }
+        Effect::LoadChatSetup => {
+            let loaded = async {
+                let capabilities = client.chat_capabilities().await?;
+                let checkouts = client.checkout_list().await?;
+                Ok::<_, ClientFailure>((capabilities, checkouts))
+            }
+            .await;
+            let event = match loaded {
+                Ok((capabilities, checkouts)) => composer::Event::SetupLoaded {
+                    capabilities,
+                    checkouts,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    composer::Event::SetupFailed { failure }
+                }
+            };
+            out.send(Event::Composer(event));
+        }
+        Effect::SendChat {
+            token,
+            chat_id,
+            prompt,
+            driver,
+            settings,
+        } => {
+            let result = client
+                .chat_send(chat_id, prompt, driver, Some(settings))
+                .await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::ChatSendFinished { token, result });
+        }
+        // The driver's own: streams and files.
         Effect::Persist
         | Effect::ReloadPlans
         | Effect::Reconnect
         | Effect::Debounce { .. }
-        | Effect::Subscribe { .. } => {}
+        | Effect::Subscribe { .. }
+        | Effect::SubscribeChatList { .. }
+        | Effect::SubscribeChat { .. }
+        | Effect::UnsubscribeChat
+        | Effect::SaveChatPrefs { .. } => {}
     }
+}
+
+/// A sidebar action's outcome as a list event.
+fn chat_action(
+    out: &Out,
+    result: Result<ot_client::domain::Chat, ClientFailure>,
+    ok: impl FnOnce(ot_client::domain::Chat) -> chat_list::Event,
+) -> chat_list::Event {
+    match result {
+        Ok(chat) => ok(chat),
+        Err(failure) => {
+            out.failed(&failure);
+            chat_list::Event::ActionFailed {
+                message: failure.display(),
+            }
+        }
+    }
+}
+
+/// A conversation action's failure as an event.
+fn conversation_failed(out: &Out, failure: &ClientFailure) -> Event {
+    out.failed(failure);
+    Event::Conversation(conversation::Event::ActionFailed {
+        message: failure.display(),
+    })
 }
 
 type Loaded = (

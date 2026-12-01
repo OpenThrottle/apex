@@ -3,6 +3,7 @@
 //! [`OtApiServer`] is implemented by `ot-service`; [`OtApiClient`] is implemented for every
 //! jsonrpsee client, so `ot-client` gets the typed methods for free (ADR-14).
 
+mod chat;
 mod error;
 mod event;
 mod page;
@@ -15,14 +16,20 @@ use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
-    Activity, ArtifactKind, Checkout, Device, DeviceId, JobId, LastActivity, MessageKind,
+    Activity, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
+    CheckoutId, Device, DeviceId, DriverCapabilities, JobId, LastActivity, MessageKind,
     MessageStatus, NewCheckout, NewNote, NewPlan, NewRepository, NewTask, Note, NoteId, NotePatch,
     OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, Repository,
     RepositoryId, ResolvedCheckout, RunId, RunSkill, RunStatus, SearchResults, SearchSource,
-    SessionId, Task, TaskDraft, TaskId, TaskPatch, UnixMillis, WorkArtifact, WorkSession,
+    SessionId, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, WorkArtifact, WorkSession,
     WorkStatus,
 };
 
+pub use chat::{
+    CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, ChatSent,
+    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, TurnSettings, chat_page_limit,
+    chat_turns_limit,
+};
 pub use error::{ApiError, codes};
 pub use event::TaskStatusChanged;
 pub use page::{Cursor, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PlanPage, plan_page_limit};
@@ -467,4 +474,131 @@ pub trait OtApi {
         plan_id: Option<PlanId>,
         since: Option<i64>,
     ) -> SubscriptionResult;
+
+    /// The agent drivers the daemon can run chats with and what each declares: models (with a
+    /// default), efforts, access modes, how many targets a turn may name and whether one is
+    /// required. A composer offers only what this lists.
+    #[method(name = "chat.capabilities")]
+    async fn chat_capabilities(&self) -> RpcResult<Vec<DriverCapabilities>>;
+
+    /// One page of the sidebar: pinned chats first, then the most recently active, soft-deleted
+    /// chats left out, each with whether a turn is running. Keyset paging as `plan.page`: pass a
+    /// page's `next` as `after`. `limit` defaults to [`CHAT_PAGE_DEFAULT`] and is clamped to
+    /// `1..=`[`CHAT_PAGE_MAX`].
+    #[method(name = "chat.list", param_kind = map)]
+    async fn chat_list(
+        &self,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> RpcResult<Page<ChatListItem>>;
+
+    /// A chat, soft-deleted or not, with its running flag; null when there is none.
+    #[method(name = "chat.get", param_kind = map)]
+    async fn chat_get(&self, id: ChatId) -> RpcResult<Option<ChatListItem>>;
+
+    /// Create an empty chat. `driver` defaults to `claude`; `model`, `effort` and `access`
+    /// default to the driver's defaults (`supervised`). Each is checked against the driver's
+    /// capabilities, and every target must be a registered checkout. Without a `title` the chat
+    /// is called "New chat" until its first prompt names it.
+    #[method(name = "chat.create", param_kind = map)]
+    async fn chat_create(
+        &self,
+        title: Option<String>,
+        driver: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        access: Option<ChatAccess>,
+        targets: Option<Vec<CheckoutId>>,
+    ) -> RpcResult<Chat>;
+
+    /// Rename a chat; the title is the user's from now on. Does not reorder the sidebar.
+    #[method(name = "chat.rename", param_kind = map)]
+    async fn chat_rename(&self, id: ChatId, title: String) -> RpcResult<Chat>;
+
+    /// Pin or unpin a chat. Does not change its `updatedAt`.
+    #[method(name = "chat.pin", param_kind = map)]
+    async fn chat_pin(&self, id: ChatId, pinned: bool) -> RpcResult<Chat>;
+
+    /// Soft-delete a chat (the sidebar drops it; `chat.restore` undoes it). Refused while a turn
+    /// of the chat is running.
+    #[method(name = "chat.delete", param_kind = map)]
+    async fn chat_delete(&self, id: ChatId) -> RpcResult<Chat>;
+
+    /// Undo a soft delete; the chat returns to its place.
+    #[method(name = "chat.restore", param_kind = map)]
+    async fn chat_restore(&self, id: ChatId) -> RpcResult<Chat>;
+
+    /// A window of a chat's turns, each with its events, oldest first. Without `before` it is the
+    /// newest turns; pass the previous window's `earlier` as `before` to load earlier ones.
+    /// `limit` defaults to [`CHAT_TURNS_DEFAULT`] and is clamped to `1..=`[`CHAT_TURNS_MAX`].
+    #[method(name = "chat.turns", param_kind = map)]
+    async fn chat_turns(
+        &self,
+        chat_id: ChatId,
+        before: Option<i64>,
+        limit: Option<u32>,
+    ) -> RpcResult<ChatTurnsPage>;
+
+    /// Send a prompt. With no `chatId` a chat is created first, titled from the prompt (cut to
+    /// about 80 characters at a word boundary). The turn runs now when the chat has no turn in
+    /// flight, and otherwise waits `QUEUED` behind it (see [`ChatSent::queued`]). `driver` (new
+    /// chats only; default `claude`) and each of `settings` (model, effort, access, targets)
+    /// default to the chat's last settings, or the driver's defaults for a new chat; every one
+    /// must be listed by the driver, and the targets must be registered checkouts, at most the
+    /// driver's maximum, at least one when it requires one. The chat remembers the settings used.
+    /// Clients send checkout ids, never paths: the daemon resolves them.
+    #[method(name = "chat.send", param_kind = map)]
+    async fn chat_send(
+        &self,
+        chat_id: Option<ChatId>,
+        prompt: String,
+        driver: Option<String>,
+        settings: Option<TurnSettings>,
+    ) -> RpcResult<ChatSent>;
+
+    /// Stop the chat's turn in flight: a running turn is flagged (`cancelRequestedAt`) and the
+    /// runner kills the agent and settles it `CANCELLED`; a turn about to run is cancelled at
+    /// once. Null when nothing is in flight. A cancelled turn pauses the queue until the user
+    /// sends again.
+    #[method(name = "chat.cancel", param_kind = map)]
+    async fn chat_cancel(&self, chat_id: ChatId) -> RpcResult<Option<ChatTurn>>;
+
+    /// Change a queued follow-up (prompt, model, effort, access, targets), checked as in
+    /// `chat.send`. Refused once the turn has started or is about to.
+    #[method(name = "chat.queue.edit", param_kind = map)]
+    async fn chat_queue_edit(&self, turn_id: ChatTurnId, edit: TurnEdit) -> RpcResult<ChatTurn>;
+
+    /// Remove a queued follow-up. Refused once the turn has started or is about to.
+    #[method(name = "chat.queue.remove", param_kind = map)]
+    async fn chat_queue_remove(&self, turn_id: ChatTurnId) -> RpcResult<()>;
+
+    /// Run a queued follow-up now: cancels the turn in flight, if any, and gives this one its job,
+    /// so it is the chat's next turn.
+    #[method(name = "chat.queue.sendNow", param_kind = map)]
+    async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> RpcResult<ChatTurn>;
+
+    /// Follow one chat. With `since` (the `id` of the last event seen, or a page's
+    /// `lastEventId`) every later stored event is replayed first, in order, then the running
+    /// turn's text so far arrives as a `snapshot`, then the stream goes live (`event`s and
+    /// `delta`s) with no event repeated or skipped. Without `since` it starts from now (plus the
+    /// snapshot, when joining mid-turn). Unknown chats are `NOT_FOUND`.
+    #[subscription(
+        name = "chat.subscribe" => "chat.event",
+        unsubscribe = "chat.unsubscribe",
+        item = ChatStreamEvent,
+        param_kind = map
+    )]
+    async fn chat_subscribe(&self, chat_id: ChatId, since: Option<i64>) -> SubscriptionResult;
+
+    /// Follow the sidebar: a [`ChatListItem`] each time a chat is created, renamed, pinned,
+    /// deleted, restored, or starts or ends a turn (its `running` flag and `updatedAt` move, so
+    /// the order does). Starts from now: list first, then subscribe. If the stream ends on its
+    /// own the client fell behind: list again and resubscribe.
+    #[subscription(
+        name = "chat.subscribeList" => "chat.listChanged",
+        unsubscribe = "chat.unsubscribeList",
+        item = ChatListItem,
+        param_kind = map
+    )]
+    async fn chat_subscribe_list(&self) -> SubscriptionResult;
 }

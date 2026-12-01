@@ -6,7 +6,10 @@
 //! flags, show the `*_disabled_reason`, and send `Intent`s. Colours and sizes come from the
 //! generated `tokens.css`.
 
+mod chat;
+mod chat_list;
 mod common;
+mod composer;
 mod detail;
 mod markdown;
 mod pairing;
@@ -89,6 +92,14 @@ pub fn App(launch: Launch) -> Element {
         for intent in launch.start_intents.iter().cloned() {
             controller.intent(intent);
         }
+        // "Today" starts at local midnight: tell the sidebar the local offset, seconds east of UTC.
+        let for_offset = controller.clone();
+        spawn(async move {
+            let mut offset = document::eval("dioxus.send(-new Date().getTimezoneOffset() * 60);");
+            if let Ok(seconds) = offset.recv::<i32>().await {
+                for_offset.intent(Intent::SetUtcOffset { seconds });
+            }
+        });
         spawn(async move {
             while let Some(next) = rx.recv().await {
                 view.set(Some(next));

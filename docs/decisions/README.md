@@ -27,3 +27,4 @@ Foundational decisions for apex, grilled and accepted on 2026-11-29 in OT plan `
 | [21](0021-local-logging-and-doctor.md) | Local logging and `ot doctor` |
 | [22](0022-swiftui-and-dioxus-both-kept.md) | Keep both UI frameworks: SwiftUI on Apple, Dioxus everywhere |
 | [23](0023-markdown-parser.md) | Parse Markdown with pulldown-cmark, plus a small linkify pass |
+| [24](0024-chat.md) | Chat comes into scope, owned by the daemon (amends 06) |

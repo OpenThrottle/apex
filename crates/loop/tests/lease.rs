@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use ot_agents::claude::ClaudeDecoder;
-use ot_agents::{AgentDriver, CommandSpec, Decoder, RunRequest};
+use ot_agents::{AgentDriver, CommandSpec, Decoder, DriverCapabilities, RunRequest};
 use ot_jobs::{Handler, Jobs};
 use ot_loop::{Drivers, FakeForge, PlanRunner, PlanRuns, RunnerConfig, StartOptions};
 use ot_store::Store;
@@ -26,6 +26,19 @@ struct Sleeper {
 impl AgentDriver for Sleeper {
     fn id(&self) -> &'static str {
         "sleeper"
+    }
+
+    fn capabilities(&self) -> DriverCapabilities {
+        DriverCapabilities {
+            id: "sleeper".to_owned(),
+            name: "Sleeper".to_owned(),
+            models: Vec::new(),
+            efforts: Vec::new(),
+            default_effort: String::new(),
+            access_modes: Vec::new(),
+            max_targets: 1,
+            target_required: false,
+        }
     }
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {

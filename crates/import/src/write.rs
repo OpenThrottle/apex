@@ -12,9 +12,13 @@ use std::collections::{HashMap, HashSet};
 use anyhow::Context;
 use ot_search::{Chunk, DIMS, Entity, Index};
 use ot_store::Store;
-use ot_store::domain::{SearchSource, TagDimension, TagSource, check_tag};
+use ot_store::domain::{
+    ChatAccess, ChatId, ChatTurn, ChatTurnId, SearchSource, TagDimension, TagSource, TurnStatus,
+    UnixMillis, check_tag,
+};
 use sqlx::SqliteConnection;
 
+use crate::chat;
 use crate::rows::{self, Shipped};
 use crate::summary::{Summary, TableSummary};
 use crate::v1::{self, Snapshot};
@@ -82,6 +86,9 @@ pub async fn import(store: &Store, snapshot: &Snapshot) -> anyhow::Result<Summar
     summary
         .tables
         .push(messages(&mut tx, snapshot, &known).await?);
+    let (conversations, conversation_messages) = chats(&mut tx, snapshot).await?;
+    summary.tables.push(conversations);
+    summary.tables.push(conversation_messages);
     tx.commit().await.context("committing the import")?;
 
     let (plan_vectors, task_vectors) = embeddings(store, snapshot, &known).await?;
@@ -755,6 +762,262 @@ async fn messages(
         table.imported += 1;
     }
     Ok(table)
+}
+
+/// v1 conversations and their messages onto `chats`, `chat_turns` and `chat_events`.
+///
+/// - A conversation keeps its v1 id. Title, pin, model and times are copied; `status = deleted`
+///   becomes `deleted_at` (v1's `deleted_at`, else its `updated_at`), `archived` is imported as an
+///   active chat (v2 has no archive). The title is final (`title_set_by_user`), a missing one is
+///   derived from the first prompt. Access is `supervised`, effort is unset, and `targets` is
+///   empty: v1's repository links do not name a checkout reliably.
+/// - The driver is the backend whose `<name>SessionId` the metadata holds, else v1's provider,
+///   else `claude`; `claudeSessionId` becomes `resume_session_id`.
+/// - Each `user` message and the `assistant` messages after it make one turn, whose id is the user
+///   message's v1 id, `seq` its order, status `COMPLETED` (`FAILED` when a reply records an error,
+///   `INTERRUPTED` when no reply was recorded). Its events are `turnAdded`, the reply's events
+///   (see [`chat`]), `turnUpdated`.
+/// - A re-run replaces the chat's turns and events outright: they are deleted and rewritten, so a
+///   chat continued in v2 loses those turns, as every imported row loses v2 edits (write rule 1).
+///
+/// Groups and attachments are not imported.
+async fn chats(
+    conn: &mut SqliteConnection,
+    snapshot: &Snapshot,
+) -> anyhow::Result<(TableSummary, TableSummary)> {
+    let mut chats = TableSummary::new("agent_conversations", snapshot.conversations.len());
+    let mut messages = TableSummary::new(
+        "agent_conversation_messages",
+        snapshot.conversation_messages.len(),
+    );
+    let by_chat = rows::group_by(&snapshot.conversation_messages, |m| {
+        m.conversation_id.clone()
+    });
+    let mut imported: HashSet<&str> = HashSet::new();
+    let (mut turn_count, mut event_count) = (0usize, 0usize);
+
+    for conversation in &snapshot.conversations {
+        let Ok(chat_id) = conversation.id.parse::<ChatId>() else {
+            chats.skip("id is not a UUID");
+            continue;
+        };
+        let metadata = conversation
+            .metadata
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let driver = chat::driver(conversation.model_provider.as_deref(), &metadata);
+        let resume = chat::resume_session(&driver, &metadata);
+        let model = conversation
+            .model_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty());
+        let mut in_order: Vec<&v1::ConversationMessage> = by_chat
+            .get(&conversation.id)
+            .map(|rows| rows.to_vec())
+            .unwrap_or_default();
+        in_order.sort_by(|a, b| (a.sort_order, &a.id).cmp(&(b.sort_order, &b.id)));
+        let (turns, left) = chat::pair(&in_order);
+
+        let title = conversation
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                turns
+                    .first()
+                    .map(|turn| ot_store::domain::derive_title(&turn.user.content))
+                    .filter(|title| !title.is_empty())
+            })
+            .unwrap_or_else(|| "Untitled chat".to_owned());
+        let deleted_at = (conversation.status == "deleted")
+            .then(|| conversation.deleted_at.unwrap_or(conversation.updated_at));
+
+        sqlx::query(
+            "INSERT INTO chats (id, title, title_set_by_user, pinned, driver, model, effort, access,
+                 targets, resume_session_id, deleted_at, created_at, updated_at)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, NULL, 'supervised', '[]', ?6, ?7, ?8, ?9)
+             ON CONFLICT (id) DO UPDATE SET title = excluded.title,
+                 title_set_by_user = excluded.title_set_by_user, pinned = excluded.pinned,
+                 driver = excluded.driver, model = excluded.model, effort = excluded.effort,
+                 access = excluded.access, targets = excluded.targets,
+                 resume_session_id = excluded.resume_session_id, deleted_at = excluded.deleted_at,
+                 created_at = excluded.created_at, updated_at = excluded.updated_at",
+        )
+        .bind(&conversation.id)
+        .bind(&title)
+        .bind(i64::from(conversation.pinned))
+        .bind(&driver)
+        .bind(model)
+        .bind(&resume)
+        .bind(deleted_at)
+        .bind(conversation.created_at)
+        .bind(conversation.updated_at)
+        .execute(&mut *conn)
+        .await
+        .with_context(|| format!("chat {}", conversation.id))?;
+        chats.imported += 1;
+        imported.insert(&conversation.id);
+
+        sqlx::query("DELETE FROM chat_events WHERE chat_id = ?1")
+            .bind(&conversation.id)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("DELETE FROM chat_turns WHERE chat_id = ?1")
+            .bind(&conversation.id)
+            .execute(&mut *conn)
+            .await?;
+
+        for (message, reason) in left {
+            let _ = message;
+            messages.skip(reason);
+        }
+        for (index, rows) in turns.iter().enumerate() {
+            let Ok(turn_id) = rows.user.id.parse::<ChatTurnId>() else {
+                messages.skip("id is not a UUID");
+                for _ in &rows.replies {
+                    messages.skip("its prompt was not imported");
+                }
+                continue;
+            };
+            let mut failure = None;
+            let mut cost = None;
+            let mut replies = Vec::new();
+            for message in &rows.replies {
+                let mapped = chat::reply(&message.content, message.tool_metadata.as_deref());
+                failure = failure.or(mapped.error.clone());
+                if let Some(c) = mapped.cost_usd {
+                    *cost.get_or_insert(0.0) += c;
+                }
+                replies.push((message.created_at, mapped.events));
+            }
+            let finished = rows.replies.last().map(|message| message.created_at);
+            let status = match (&failure, finished) {
+                (Some(_), _) => TurnStatus::Failed,
+                (None, Some(_)) => TurnStatus::Completed,
+                (None, None) => TurnStatus::Interrupted,
+            };
+            let turn = ChatTurn {
+                id: turn_id,
+                chat_id,
+                seq: i64::try_from(index)? + 1,
+                prompt: rows.user.content.clone(),
+                model: model.map(str::to_owned),
+                effort: None,
+                access: ChatAccess::Supervised,
+                targets: Vec::new(),
+                status,
+                job_id: None,
+                outcome: failure.or_else(|| {
+                    finished
+                        .is_none()
+                        .then(|| "no reply was recorded in v1".to_owned())
+                }),
+                cost_usd: cost,
+                created_at: UnixMillis(rows.user.created_at),
+                started_at: Some(UnixMillis(rows.user.created_at)),
+                finished_at: finished.map(UnixMillis),
+                cancel_requested_at: None,
+            };
+            let at = rows.user.created_at;
+            let finished_at = finished.unwrap_or(at);
+            sqlx::query(
+                "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,
+                     status, job_id, outcome, cost_usd, created_at, started_at, finished_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'supervised', '[]', ?6, NULL, ?7, ?8, ?9, ?10, ?11)",
+            )
+            .bind(turn.id.to_string())
+            .bind(&conversation.id)
+            .bind(turn.seq)
+            .bind(&turn.prompt)
+            .bind(&turn.model)
+            .bind(turn.status.as_str())
+            .bind(&turn.outcome)
+            .bind(turn.cost_usd)
+            .bind(at)
+            .bind(at)
+            .bind(finished)
+            .execute(&mut *conn)
+            .await
+            .with_context(|| format!("chat turn {}", rows.user.id))?;
+            turn_count += 1;
+            messages.imported += 1 + rows.replies.len();
+
+            // The turn as it was added: queued and unrun, as the daemon writes it.
+            let added = ChatTurn {
+                status: TurnStatus::Queued,
+                outcome: None,
+                cost_usd: None,
+                started_at: None,
+                finished_at: None,
+                ..turn.clone()
+            };
+            let turn_key = turn.id.to_string();
+            event_count += insert_event(
+                conn,
+                &conversation.id,
+                &turn_key,
+                "turnAdded",
+                &serde_json::json!({ "turn": added }),
+                at,
+            )
+            .await?;
+            for (reply_at, events) in &replies {
+                for event in events {
+                    event_count += insert_event(
+                        conn,
+                        &conversation.id,
+                        &turn_key,
+                        event.kind(),
+                        &serde_json::to_value(event)?,
+                        *reply_at,
+                    )
+                    .await?;
+                }
+            }
+            event_count += insert_event(
+                conn,
+                &conversation.id,
+                &turn_key,
+                "turnUpdated",
+                &serde_json::json!({ "turn": turn }),
+                finished_at,
+            )
+            .await?;
+        }
+    }
+    for message in &snapshot.conversation_messages {
+        if !imported.contains(message.conversation_id.as_str()) {
+            messages.skip("its conversation was not imported");
+        }
+    }
+    chats.detail = Some(format!("{turn_count} turns, {event_count} events written"));
+    Ok((chats, messages))
+}
+
+async fn insert_event(
+    conn: &mut SqliteConnection,
+    chat_id: &str,
+    turn_id: &str,
+    kind: &str,
+    payload: &serde_json::Value,
+    at: i64,
+) -> anyhow::Result<usize> {
+    sqlx::query(
+        "INSERT INTO chat_events (chat_id, turn_id, kind, payload, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(chat_id)
+    .bind(turn_id)
+    .bind(kind)
+    .bind(payload.to_string())
+    .bind(at)
+    .execute(conn)
+    .await
+    .context("chat event")?;
+    Ok(1)
 }
 
 /// Phase two: copy v1's stored vectors into the search index, for the plans and tasks that came

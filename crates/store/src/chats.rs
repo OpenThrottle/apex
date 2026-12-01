@@ -1,0 +1,1130 @@
+//! Chat (ADR-24): `chats`, `chat_turns` and `chat_events`.
+//!
+//! `chats.updated_at` moves only when a turn starts or ends, so pin, rename and delete never
+//! reorder the sidebar. A turn is a `chat_turn` job; a queued follow-up is a `QUEUED` turn
+//! without one. `chat_events` is both the chat's history and its subscription cursor.
+
+use std::collections::HashSet;
+
+use ot_api::domain::{
+    Chat, ChatAccess, ChatEvent, ChatId, ChatListItem, ChatTurn, ChatTurnId, CheckoutId, JobId,
+    NewChat, NewChatTurn, TurnEdit, TurnStatus, UnixMillis,
+};
+use sqlx::SqliteConnection;
+
+use crate::chat_hub::{ChatJoin, KIND_TURN_ADDED, KIND_TURN_REMOVED, KIND_TURN_UPDATED};
+use crate::{ChatStreamItem, Store, StoreError};
+
+/// The `jobs.kind` of the job that runs one chat turn. Its payload is
+/// `{"chatId": …, "turnId": …}`.
+pub const CHAT_TURN_JOB: &str = "chat_turn";
+
+/// The key of a chat in the sidebar's order: `(pinned, updated_at, id)`, all descending.
+pub type ChatPageKey = (bool, UnixMillis, ChatId);
+
+/// One page of the chat list, from [`Store::page_chats`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatPageRows {
+    /// Pinned chats first, then by `updated_at` newest first; soft-deleted chats left out.
+    pub items: Vec<Chat>,
+    /// The key to pass as `after` for the next page. `None` on the last page.
+    pub next: Option<ChatPageKey>,
+}
+
+/// One page of a chat's turns, from [`Store::page_chat_turns`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatTurnsPageRows {
+    /// The turns of the page, oldest first, with each turn's events (oldest first).
+    pub turns: Vec<(ChatTurn, Vec<ChatEvent>)>,
+    /// The `seq` to pass as `before` for the page of earlier turns. `None` when none are earlier.
+    pub earlier: Option<i64>,
+}
+
+struct ChatRow {
+    id: String,
+    title: String,
+    title_set_by_user: bool,
+    pinned: bool,
+    driver: String,
+    model: Option<String>,
+    effort: Option<String>,
+    access: String,
+    targets: String,
+    resume_session_id: Option<String>,
+    deleted_at: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
+}
+
+fn parse_targets(json: &str) -> Result<Vec<CheckoutId>, StoreError> {
+    serde_json::from_str(json).map_err(StoreError::corrupt)
+}
+
+fn targets_json(targets: &[CheckoutId]) -> Result<String, StoreError> {
+    serde_json::to_string(targets).map_err(StoreError::corrupt)
+}
+
+impl TryFrom<ChatRow> for Chat {
+    type Error = StoreError;
+
+    fn try_from(row: ChatRow) -> Result<Self, StoreError> {
+        Ok(Self {
+            id: row.id.parse().map_err(StoreError::corrupt)?,
+            title: row.title,
+            title_set_by_user: row.title_set_by_user,
+            pinned: row.pinned,
+            driver: row.driver,
+            model: row.model,
+            effort: row.effort,
+            access: row.access.parse().map_err(StoreError::corrupt)?,
+            targets: parse_targets(&row.targets)?,
+            resume_session_id: row.resume_session_id,
+            deleted_at: row.deleted_at.map(UnixMillis),
+            created_at: UnixMillis(row.created_at),
+            updated_at: UnixMillis(row.updated_at),
+        })
+    }
+}
+
+struct TurnRow {
+    id: String,
+    chat_id: String,
+    seq: i64,
+    prompt: String,
+    model: Option<String>,
+    effort: Option<String>,
+    access: String,
+    targets: String,
+    status: String,
+    job_id: Option<String>,
+    outcome: Option<String>,
+    cost_usd: Option<f64>,
+    created_at: i64,
+    started_at: Option<i64>,
+    finished_at: Option<i64>,
+    cancel_requested_at: Option<i64>,
+}
+
+impl TryFrom<TurnRow> for ChatTurn {
+    type Error = StoreError;
+
+    fn try_from(row: TurnRow) -> Result<Self, StoreError> {
+        Ok(Self {
+            id: row.id.parse().map_err(StoreError::corrupt)?,
+            chat_id: row.chat_id.parse().map_err(StoreError::corrupt)?,
+            seq: row.seq,
+            prompt: row.prompt,
+            model: row.model,
+            effort: row.effort,
+            access: row.access.parse().map_err(StoreError::corrupt)?,
+            targets: parse_targets(&row.targets)?,
+            status: row.status.parse().map_err(StoreError::corrupt)?,
+            job_id: row
+                .job_id
+                .map(|id| id.parse())
+                .transpose()
+                .map_err(StoreError::corrupt)?,
+            outcome: row.outcome,
+            cost_usd: row.cost_usd,
+            created_at: UnixMillis(row.created_at),
+            started_at: row.started_at.map(UnixMillis),
+            finished_at: row.finished_at.map(UnixMillis),
+            cancel_requested_at: row.cancel_requested_at.map(UnixMillis),
+        })
+    }
+}
+
+struct EventRow {
+    id: i64,
+    chat_id: String,
+    turn_id: Option<String>,
+    kind: String,
+    payload: String,
+    at: i64,
+}
+
+impl TryFrom<EventRow> for ChatEvent {
+    type Error = StoreError;
+
+    fn try_from(row: EventRow) -> Result<Self, StoreError> {
+        Ok(Self {
+            id: row.id,
+            chat_id: row.chat_id.parse().map_err(StoreError::corrupt)?,
+            turn_id: row
+                .turn_id
+                .map(|id| id.parse())
+                .transpose()
+                .map_err(StoreError::corrupt)?,
+            kind: row.kind,
+            payload: serde_json::from_str(&row.payload).map_err(StoreError::corrupt)?,
+            at: UnixMillis(row.at),
+        })
+    }
+}
+
+/// Insert one `chat_events` row on `conn`; the caller publishes it once its transaction commits.
+async fn insert_chat_event_in(
+    conn: &mut SqliteConnection,
+    chat_id: &str,
+    turn_id: Option<&str>,
+    kind: &str,
+    payload: &serde_json::Value,
+) -> Result<ChatEvent, StoreError> {
+    let payload = payload.to_string();
+    let now = UnixMillis::now().0;
+    let row = sqlx::query_as!(
+        EventRow,
+        r#"INSERT INTO chat_events (chat_id, turn_id, kind, payload, at)
+           VALUES (?1, ?2, ?3, ?4, ?5)
+           RETURNING id AS "id!", chat_id AS "chat_id!", turn_id, kind AS "kind!",
+                     payload AS "payload!", at AS "at!""#,
+        chat_id,
+        turn_id,
+        kind,
+        payload,
+        now,
+    )
+    .fetch_one(conn)
+    .await?;
+    ChatEvent::try_from(row)
+}
+
+/// Write the turn-change event for `turn` as it stands, in the caller's transaction.
+async fn turn_event_in(
+    conn: &mut SqliteConnection,
+    kind: &str,
+    turn: &ChatTurn,
+) -> Result<ChatEvent, StoreError> {
+    let payload = if kind == KIND_TURN_REMOVED {
+        serde_json::json!({ "turnId": turn.id })
+    } else {
+        serde_json::json!({ "turn": turn })
+    };
+    insert_chat_event_in(
+        conn,
+        &turn.chat_id.to_string(),
+        Some(&turn.id.to_string()),
+        kind,
+        &payload,
+    )
+    .await
+}
+
+async fn get_chat_in(conn: &mut SqliteConnection, id: &str) -> Result<Option<Chat>, StoreError> {
+    sqlx::query_as!(
+        ChatRow,
+        r#"SELECT id AS "id!", title AS "title!", title_set_by_user AS "title_set_by_user!: bool",
+                  pinned AS "pinned!: bool", driver AS "driver!", model, effort,
+                  access AS "access!", targets AS "targets!", resume_session_id, deleted_at,
+                  created_at AS "created_at!", updated_at AS "updated_at!"
+           FROM chats WHERE id = ?1"#,
+        id,
+    )
+    .fetch_optional(conn)
+    .await?
+    .map(Chat::try_from)
+    .transpose()
+}
+
+async fn get_turn_in(
+    conn: &mut SqliteConnection,
+    id: &str,
+) -> Result<Option<ChatTurn>, StoreError> {
+    sqlx::query_as!(
+        TurnRow,
+        r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!", model,
+                  effort, access AS "access!", targets AS "targets!", status AS "status!",
+                  job_id, outcome, cost_usd, created_at AS "created_at!", started_at, finished_at, cancel_requested_at
+           FROM chat_turns WHERE id = ?1"#,
+        id,
+    )
+    .fetch_optional(conn)
+    .await?
+    .map(ChatTurn::try_from)
+    .transpose()
+}
+
+/// Insert a `chat_turn` job on `conn`; claimable once the surrounding transaction commits.
+async fn insert_turn_job(
+    conn: &mut SqliteConnection,
+    chat_id: &str,
+    turn_id: &str,
+) -> Result<JobId, StoreError> {
+    let job_id = JobId::new_v7();
+    let id = job_id.to_string();
+    let payload = serde_json::json!({ "chatId": chat_id, "turnId": turn_id }).to_string();
+    let now = UnixMillis::now().0;
+    sqlx::query!(
+        "INSERT INTO jobs (id, kind, payload, run_after, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?4)",
+        id,
+        CHAT_TURN_JOB,
+        payload,
+        now,
+    )
+    .execute(conn)
+    .await?;
+    Ok(job_id)
+}
+
+async fn append_turn_in(
+    conn: &mut SqliteConnection,
+    new: &NewChatTurn,
+    enqueue: bool,
+) -> Result<ChatTurn, StoreError> {
+    let id = ChatTurnId::new_v7().to_string();
+    let chat_id = new.chat_id.to_string();
+    let access = new.access.as_str();
+    let targets = targets_json(&new.targets)?;
+    let now = UnixMillis::now().0;
+    let job_id = if enqueue {
+        Some(insert_turn_job(conn, &chat_id, &id).await?.to_string())
+    } else {
+        None
+    };
+    sqlx::query!(
+        "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,
+                                 job_id, created_at)
+         VALUES (?1, ?2,
+                 (SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_turns WHERE chat_id = ?2),
+                 ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        id,
+        chat_id,
+        new.prompt,
+        new.model,
+        new.effort,
+        access,
+        targets,
+        job_id,
+        now,
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(|err| StoreError::or_missing(err, "chat"))?;
+    get_turn_in(conn, &id)
+        .await?
+        .ok_or(StoreError::NotFound("turn"))
+}
+
+/// Whether a turn of the chat is in flight: `RUNNING`, or `QUEUED` with its job written.
+async fn chat_running_in(conn: &mut SqliteConnection, chat_id: &str) -> Result<bool, StoreError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM chat_turns
+                          WHERE chat_id = ?1
+                            AND (status = 'RUNNING'
+                                 OR (status = 'QUEUED' AND job_id IS NOT NULL))) AS "running!: bool""#,
+        chat_id,
+    )
+    .fetch_one(conn)
+    .await?)
+}
+
+/// Settle an open turn on `conn`, and move the chat's `updated_at`.
+async fn settle_turn_in(
+    conn: &mut SqliteConnection,
+    turn: &ChatTurn,
+    status: TurnStatus,
+    outcome: Option<&str>,
+    cost_usd: Option<f64>,
+) -> Result<ChatTurn, StoreError> {
+    let id = turn.id.to_string();
+    let chat_id = turn.chat_id.to_string();
+    let status = status.as_str();
+    let now = UnixMillis::now().0;
+    sqlx::query!(
+        "UPDATE chat_turns SET status = ?2, outcome = ?3, cost_usd = ?4, finished_at = ?5
+         WHERE id = ?1",
+        id,
+        status,
+        outcome,
+        cost_usd,
+        now,
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query!(
+        "UPDATE chats SET updated_at = ?2 WHERE id = ?1",
+        chat_id,
+        now
+    )
+    .execute(&mut *conn)
+    .await?;
+    get_turn_in(conn, &id)
+        .await?
+        .ok_or(StoreError::NotFound("turn"))
+}
+
+impl Store {
+    /// Create a chat. A chat is created active: not pinned, not deleted, `updated_at` = now.
+    pub async fn create_chat(&self, new: NewChat) -> Result<Chat, StoreError> {
+        let id = new.id.unwrap_or_else(ChatId::new_v7).to_string();
+        let access = new.access.as_str();
+        let targets = targets_json(&new.targets)?;
+        let now = UnixMillis::now().0;
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query!(
+            "INSERT INTO chats (id, title, title_set_by_user, driver, model, effort, access,
+                                targets, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+            id,
+            new.title,
+            new.title_set_by_user,
+            new.driver,
+            new.model,
+            new.effort,
+            access,
+            targets,
+            now,
+        )
+        .execute(&mut *conn)
+        .await?;
+        let chat = get_chat_in(&mut conn, &id)
+            .await?
+            .ok_or(StoreError::NotFound("chat"))?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// A chat by id, soft-deleted or not.
+    pub async fn get_chat(&self, id: ChatId) -> Result<Option<Chat>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        get_chat_in(&mut conn, &id.to_string()).await
+    }
+
+    /// One page of the sidebar: pinned first, then `updated_at` newest first, then id, leaving out
+    /// soft-deleted chats. Keyset paging from `after` (the previous page's `next`), at most
+    /// `limit` long. A chat that moves between page loads can repeat or be skipped only if it was
+    /// pinned or ran a turn meanwhile, which is the order the user sees changing.
+    pub async fn page_chats(
+        &self,
+        after: Option<ChatPageKey>,
+        limit: u32,
+    ) -> Result<ChatPageRows, StoreError> {
+        // No key starts before every row: pinned is 0 or 1 and no id sorts above "~".
+        let (after_pinned, after_at, after_id) = after
+            .map_or((2, i64::MAX, "~".to_owned()), |(pinned, at, id)| {
+                (i64::from(pinned), at.0, id.to_string())
+            });
+        // One row more than asked for says whether there is a next page.
+        let fetch = i64::from(limit) + 1;
+        let limit = usize::try_from(limit).map_err(StoreError::corrupt)?;
+        let mut items = sqlx::query_as!(
+            ChatRow,
+            r#"SELECT id AS "id!", title AS "title!",
+                      title_set_by_user AS "title_set_by_user!: bool",
+                      pinned AS "pinned!: bool", driver AS "driver!", model, effort,
+                      access AS "access!", targets AS "targets!", resume_session_id, deleted_at,
+                      created_at AS "created_at!", updated_at AS "updated_at!"
+               FROM chats
+               WHERE deleted_at IS NULL AND (pinned, updated_at, id) < (?1, ?2, ?3)
+               ORDER BY pinned DESC, updated_at DESC, id DESC
+               LIMIT ?4"#,
+            after_pinned,
+            after_at,
+            after_id,
+            fetch,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(Chat::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+        let next = if items.len() > limit {
+            items.truncate(limit);
+            items
+                .last()
+                .map(|chat| (chat.pinned, chat.updated_at, chat.id))
+        } else {
+            None
+        };
+        Ok(ChatPageRows { items, next })
+    }
+
+    /// Rename a chat; the title is the user's from now on. Leaves `updated_at` alone.
+    pub async fn rename_chat(&self, id: ChatId, title: &str) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        let renamed = sqlx::query!(
+            "UPDATE chats SET title = ?2, title_set_by_user = 1 WHERE id = ?1",
+            id,
+            title,
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        let chat = finish_chat_update(&mut conn, &id, renamed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Set the title derived from the first prompt, unless the user has named the chat; returns
+    /// the chat either way. Leaves `updated_at` alone.
+    pub async fn set_derived_title(&self, id: ChatId, title: &str) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query!(
+            "UPDATE chats SET title = ?2 WHERE id = ?1 AND title_set_by_user = 0",
+            id,
+            title,
+        )
+        .execute(&mut *conn)
+        .await?;
+        let chat = get_chat_in(&mut conn, &id)
+            .await?
+            .ok_or(StoreError::NotFound("chat"))?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Pin or unpin a chat. Leaves `updated_at` alone.
+    pub async fn pin_chat(&self, id: ChatId, pinned: bool) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!("UPDATE chats SET pinned = ?2 WHERE id = ?1", id, pinned)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Soft-delete a chat (a no-op when it already is). Leaves `updated_at` alone.
+    pub async fn delete_chat(&self, id: ChatId) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let now = UnixMillis::now().0;
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!(
+            "UPDATE chats SET deleted_at = COALESCE(deleted_at, ?2) WHERE id = ?1",
+            id,
+            now,
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Undo a soft delete. Leaves `updated_at` alone, so the chat returns to its place.
+    pub async fn restore_chat(&self, id: ChatId) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!("UPDATE chats SET deleted_at = NULL WHERE id = ?1", id)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Record the driver's session id the next turn resumes. Leaves `updated_at` alone.
+    pub async fn set_chat_resume_session(
+        &self,
+        id: ChatId,
+        session_id: &str,
+    ) -> Result<(), StoreError> {
+        let id = id.to_string();
+        let changed = sqlx::query!(
+            "UPDATE chats SET resume_session_id = ?2 WHERE id = ?1",
+            id,
+            session_id,
+        )
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        if changed == 0 {
+            return Err(StoreError::NotFound("chat"));
+        }
+        Ok(())
+    }
+
+    /// Append a turn at the end of the chat (`seq` = last + 1), `QUEUED`. With `enqueue`, its
+    /// `chat_turn` job is written in the same transaction and set as `job_id`; without, it waits
+    /// for [`Store::enqueue_turn_job`]. Does not touch `updated_at`: that moves when the turn
+    /// starts.
+    pub async fn append_turn(&self, new: NewChatTurn) -> Result<ChatTurn, StoreError> {
+        let mut tx = self.begin().await?;
+        let turn = append_turn_in(&mut tx, &new, new.enqueue).await?;
+        let event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
+        tx.commit().await?;
+        self.chat_hub.publish_event(event);
+        self.publish_chat_changed(turn.chat_id).await;
+        Ok(turn)
+    }
+
+    /// `chat.send`: append a turn that runs now when no turn of the chat is in flight (its job is
+    /// written, as with `enqueue`), and waits `QUEUED` behind the running one otherwise. The
+    /// decision and the write are one transaction, so two sends cannot both run now. `new.enqueue`
+    /// is ignored.
+    pub async fn send_chat_turn(&self, new: NewChatTurn) -> Result<ChatTurn, StoreError> {
+        let chat_id = new.chat_id.to_string();
+        let mut tx = self.begin().await?;
+        let busy = chat_running_in(&mut tx, &chat_id).await?;
+        let turn = append_turn_in(&mut tx, &new, !busy).await?;
+        let event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
+        tx.commit().await?;
+        self.chat_hub.publish_event(event);
+        self.publish_chat_changed(turn.chat_id).await;
+        Ok(turn)
+    }
+
+    /// Write the `chat_turn` job for a queued turn that has none (the queue's next turn, or
+    /// "send now"). Refused unless the turn is `QUEUED` without a job.
+    pub async fn enqueue_turn_job(&self, id: ChatTurnId) -> Result<ChatTurn, StoreError> {
+        let id = id.to_string();
+        let mut tx = self.begin().await?;
+        let turn = get_turn_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("turn"))?;
+        if turn.status != TurnStatus::Queued || turn.job_id.is_some() {
+            return Err(StoreError::Invalid(
+                "only a queued turn without a job can be enqueued".to_owned(),
+            ));
+        }
+        let job_id = insert_turn_job(&mut tx, &turn.chat_id.to_string(), &id)
+            .await?
+            .to_string();
+        sqlx::query!(
+            "UPDATE chat_turns SET job_id = ?2 WHERE id = ?1",
+            id,
+            job_id
+        )
+        .execute(&mut *tx)
+        .await?;
+        let turn = get_turn_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("turn"))?;
+        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        tx.commit().await?;
+        self.chat_hub.publish_event(event);
+        self.publish_chat_changed(turn.chat_id).await;
+        Ok(turn)
+    }
+
+    /// A turn by id.
+    pub async fn get_chat_turn(&self, id: ChatTurnId) -> Result<Option<ChatTurn>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        get_turn_in(&mut conn, &id.to_string()).await
+    }
+
+    /// Every turn of a chat, oldest first.
+    pub async fn list_chat_turns(&self, chat_id: ChatId) -> Result<Vec<ChatTurn>, StoreError> {
+        let chat_id = chat_id.to_string();
+        sqlx::query_as!(
+            TurnRow,
+            r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!",
+                      model, effort, access AS "access!", targets AS "targets!",
+                      status AS "status!", job_id, outcome, cost_usd,
+                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at
+               FROM chat_turns WHERE chat_id = ?1 ORDER BY seq"#,
+            chat_id,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(ChatTurn::try_from)
+        .collect()
+    }
+
+    /// The turn in flight, if any: `RUNNING`, or `QUEUED` with its job written (claimed soon).
+    /// A caller deciding whether a new prompt runs now or waits asks this.
+    pub async fn active_chat_turn(&self, chat_id: ChatId) -> Result<Option<ChatTurn>, StoreError> {
+        let chat_id = chat_id.to_string();
+        sqlx::query_as!(
+            TurnRow,
+            r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!",
+                      model, effort, access AS "access!", targets AS "targets!",
+                      status AS "status!", job_id, outcome, cost_usd,
+                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at
+               FROM chat_turns
+               WHERE chat_id = ?1
+                 AND (status = 'RUNNING' OR (status = 'QUEUED' AND job_id IS NOT NULL))
+               ORDER BY seq
+               LIMIT 1"#,
+            chat_id,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .map(ChatTurn::try_from)
+        .transpose()
+    }
+
+    /// The oldest waiting turn (lowest `seq`) with no job yet: the queue is FIFO.
+    pub async fn next_queued_turn(&self, chat_id: ChatId) -> Result<Option<ChatTurn>, StoreError> {
+        let chat_id = chat_id.to_string();
+        sqlx::query_as!(
+            TurnRow,
+            r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!",
+                      model, effort, access AS "access!", targets AS "targets!",
+                      status AS "status!", job_id, outcome, cost_usd,
+                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at
+               FROM chat_turns
+               WHERE chat_id = ?1 AND status = 'QUEUED' AND job_id IS NULL
+               ORDER BY seq
+               LIMIT 1"#,
+            chat_id,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .map(ChatTurn::try_from)
+        .transpose()
+    }
+
+    /// `QUEUED` to `RUNNING`: sets `started_at` and moves the chat's `updated_at`.
+    pub async fn start_chat_turn(&self, id: ChatTurnId) -> Result<ChatTurn, StoreError> {
+        let id = id.to_string();
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        let turn = get_turn_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("turn"))?;
+        if turn.status != TurnStatus::Queued {
+            return Err(StoreError::Invalid(format!(
+                "a {} turn cannot start",
+                turn.status
+            )));
+        }
+        sqlx::query!(
+            "UPDATE chat_turns SET status = 'RUNNING', started_at = ?2 WHERE id = ?1",
+            id,
+            now,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let chat_id = turn.chat_id.to_string();
+        sqlx::query!(
+            "UPDATE chats SET updated_at = ?2 WHERE id = ?1",
+            chat_id,
+            now
+        )
+        .execute(&mut *tx)
+        .await?;
+        let turn = get_turn_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("turn"))?;
+        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        tx.commit().await?;
+        self.chat_hub.publish_event(event);
+        self.publish_chat_changed(turn.chat_id).await;
+        Ok(turn)
+    }
+
+    /// Settle an open turn as `status` (`COMPLETED`, `FAILED`, `CANCELLED` or `INTERRUPTED`, from
+    /// `QUEUED` or `RUNNING`): sets `finished_at`, `outcome` and `cost_usd`, and moves the chat's
+    /// `updated_at`. A settled turn never changes, so settling it again is refused.
+    pub async fn finish_chat_turn(
+        &self,
+        id: ChatTurnId,
+        status: TurnStatus,
+        outcome: Option<&str>,
+        cost_usd: Option<f64>,
+    ) -> Result<ChatTurn, StoreError> {
+        if !status.is_settled() {
+            return Err(StoreError::Invalid(format!(
+                "a turn cannot finish as {status}"
+            )));
+        }
+        let id = id.to_string();
+        let mut tx = self.begin().await?;
+        let turn = get_turn_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("turn"))?;
+        if turn.status.is_settled() {
+            return Err(StoreError::Invalid(format!(
+                "the turn is already {}",
+                turn.status
+            )));
+        }
+        let turn = settle_turn_in(&mut tx, &turn, status, outcome, cost_usd).await?;
+        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        tx.commit().await?;
+        self.chat_hub.clear_turn(turn.chat_id, turn.id);
+        self.chat_hub.publish_event(event);
+        self.publish_chat_changed(turn.chat_id).await;
+        Ok(turn)
+    }
+
+    /// Change a turn that is still `QUEUED`; absent fields stay. Refused once it has started.
+    pub async fn edit_queued_turn(
+        &self,
+        id: ChatTurnId,
+        edit: TurnEdit,
+    ) -> Result<ChatTurn, StoreError> {
+        let id = id.to_string();
+        let mut tx = self.begin().await?;
+        let turn = get_turn_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("turn"))?;
+        if turn.status != TurnStatus::Queued {
+            return Err(StoreError::Invalid(
+                "only a queued turn can be edited".to_owned(),
+            ));
+        }
+        let prompt = edit.prompt.unwrap_or(turn.prompt);
+        let model = edit.model.unwrap_or(turn.model);
+        let effort = edit.effort.unwrap_or(turn.effort);
+        let access = edit.access.unwrap_or(turn.access).as_str();
+        let targets = targets_json(&edit.targets.unwrap_or(turn.targets))?;
+        sqlx::query!(
+            "UPDATE chat_turns SET prompt = ?2, model = ?3, effort = ?4, access = ?5, targets = ?6
+             WHERE id = ?1",
+            id,
+            prompt,
+            model,
+            effort,
+            access,
+            targets,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let turn = get_turn_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("turn"))?;
+        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        tx.commit().await?;
+        self.chat_hub.publish_event(event);
+        Ok(turn)
+    }
+
+    /// Delete a turn that is still `QUEUED`; returns it. Refused once it has started. A turn that
+    /// already has a job leaves that job behind for the caller to cancel.
+    pub async fn remove_queued_turn(&self, id: ChatTurnId) -> Result<ChatTurn, StoreError> {
+        let id = id.to_string();
+        let mut tx = self.begin().await?;
+        let turn = get_turn_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("turn"))?;
+        if turn.status != TurnStatus::Queued {
+            return Err(StoreError::Invalid(
+                "only a queued turn can be removed".to_owned(),
+            ));
+        }
+        sqlx::query!("DELETE FROM chat_turns WHERE id = ?1", id)
+            .execute(&mut *tx)
+            .await?;
+        let event = turn_event_in(&mut tx, KIND_TURN_REMOVED, &turn).await?;
+        tx.commit().await?;
+        self.chat_hub.publish_event(event);
+        Ok(turn)
+    }
+
+    /// Append one event to a chat's history and publish it to subscribers once it is committed.
+    /// `payload` is one complete `AgentEvent`, or a turn or queue change; text deltas are never
+    /// stored. The returned `id` is the subscription cursor. A [`crate::KIND_TEXT`] event
+    /// supersedes the buffered deltas of its turn.
+    pub async fn append_chat_event(
+        &self,
+        chat_id: ChatId,
+        turn_id: Option<ChatTurnId>,
+        kind: &str,
+        payload: &serde_json::Value,
+    ) -> Result<ChatEvent, StoreError> {
+        let chat_id = chat_id.to_string();
+        let turn_id = turn_id.map(|id| id.to_string());
+        let mut conn = self.pool.acquire().await?;
+        let event =
+            insert_chat_event_in(&mut conn, &chat_id, turn_id.as_deref(), kind, payload).await?;
+        self.chat_hub.publish_event(event.clone());
+        Ok(event)
+    }
+
+    /// Up to `limit` events of a chat with an id above `after`, oldest first. Pass 0 for all.
+    pub async fn chat_events_after(
+        &self,
+        chat_id: ChatId,
+        after: i64,
+        limit: i64,
+    ) -> Result<Vec<ChatEvent>, StoreError> {
+        let chat_id = chat_id.to_string();
+        sqlx::query_as!(
+            EventRow,
+            r#"SELECT id AS "id!", chat_id AS "chat_id!", turn_id, kind AS "kind!",
+                      payload AS "payload!", at AS "at!"
+               FROM chat_events
+               WHERE chat_id = ?1 AND id > ?2
+               ORDER BY id
+               LIMIT ?3"#,
+            chat_id,
+            after,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(ChatEvent::try_from)
+        .collect()
+    }
+}
+
+impl Store {
+    /// Ask the chat's in-flight turn to stop. A `RUNNING` turn gets `cancel_requested_at` (the
+    /// first request's time is kept) and the runner, which polls it, kills the agent and settles
+    /// the turn `CANCELLED`. A `QUEUED` turn whose job is written but not yet claimed is settled
+    /// `CANCELLED` here, and the runner must skip its job when it finds the turn settled. `None`
+    /// when no turn is in flight.
+    pub async fn request_chat_cancel(
+        &self,
+        chat_id: ChatId,
+    ) -> Result<Option<ChatTurn>, StoreError> {
+        let chat = chat_id.to_string();
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        let active = sqlx::query_scalar!(
+            r#"SELECT id AS "id!" FROM chat_turns
+               WHERE chat_id = ?1
+                 AND (status = 'RUNNING' OR (status = 'QUEUED' AND job_id IS NOT NULL))
+               ORDER BY seq
+               LIMIT 1"#,
+            chat,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(id) = active else {
+            return Ok(None);
+        };
+        let turn = get_turn_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("turn"))?;
+        let turn = if turn.status == TurnStatus::Running {
+            sqlx::query!(
+                "UPDATE chat_turns SET cancel_requested_at = COALESCE(cancel_requested_at, ?2)
+                 WHERE id = ?1",
+                id,
+                now,
+            )
+            .execute(&mut *tx)
+            .await?;
+            get_turn_in(&mut tx, &id)
+                .await?
+                .ok_or(StoreError::NotFound("turn"))?
+        } else {
+            settle_turn_in(
+                &mut tx,
+                &turn,
+                TurnStatus::Cancelled,
+                Some("cancelled before it started"),
+                None,
+            )
+            .await?
+        };
+        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        tx.commit().await?;
+        if turn.status.is_settled() {
+            self.chat_hub.clear_turn(turn.chat_id, turn.id);
+        }
+        self.chat_hub.publish_event(event);
+        self.publish_chat_changed(turn.chat_id).await;
+        Ok(Some(turn))
+    }
+
+    /// Record the settings the chat's composer last used, so reopening it preselects them. Leaves
+    /// `updated_at` alone.
+    pub async fn update_chat_settings(
+        &self,
+        id: ChatId,
+        model: Option<&str>,
+        effort: Option<&str>,
+        access: ChatAccess,
+        targets: &[CheckoutId],
+    ) -> Result<Chat, StoreError> {
+        let id = id.to_string();
+        let access = access.as_str();
+        let targets = targets_json(targets)?;
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!(
+            "UPDATE chats SET model = ?2, effort = ?3, access = ?4, targets = ?5 WHERE id = ?1",
+            id,
+            model,
+            effort,
+            access,
+            targets,
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        let chat = finish_chat_update(&mut conn, &id, changed).await?;
+        drop(conn);
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Whether a turn of the chat is in flight (`RUNNING`, or `QUEUED` with its job written).
+    pub async fn chat_is_running(&self, id: ChatId) -> Result<bool, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        chat_running_in(&mut conn, &id.to_string()).await
+    }
+
+    /// Which of `ids` have a turn in flight.
+    pub async fn running_chats(&self, ids: &[ChatId]) -> Result<HashSet<ChatId>, StoreError> {
+        let json = serde_json::to_string(ids).map_err(StoreError::corrupt)?;
+        sqlx::query_scalar!(
+            r#"SELECT DISTINCT chat_id AS "chat_id!" FROM chat_turns
+               WHERE chat_id IN (SELECT value FROM json_each(?1))
+                 AND (status = 'RUNNING' OR (status = 'QUEUED' AND job_id IS NOT NULL))"#,
+            json,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|id| id.parse().map_err(StoreError::corrupt))
+        .collect()
+    }
+
+    /// A chat with its running flag, soft-deleted or not.
+    pub async fn get_chat_item(&self, id: ChatId) -> Result<Option<ChatListItem>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        let key = id.to_string();
+        let Some(chat) = get_chat_in(&mut conn, &key).await? else {
+            return Ok(None);
+        };
+        let running = chat_running_in(&mut conn, &key).await?;
+        Ok(Some(ChatListItem { chat, running }))
+    }
+
+    /// Up to `limit` turns of a chat that come before `before` (a `seq`; none for the newest),
+    /// newest page first as a window: the turns are in `seq` order, each with its events. Page
+    /// backwards by passing `earlier` as the next `before`.
+    pub async fn page_chat_turns(
+        &self,
+        chat_id: ChatId,
+        before: Option<i64>,
+        limit: u32,
+    ) -> Result<ChatTurnsPageRows, StoreError> {
+        let chat = chat_id.to_string();
+        let before = before.unwrap_or(i64::MAX);
+        let fetch = i64::from(limit) + 1;
+        let limit = usize::try_from(limit).map_err(StoreError::corrupt)?;
+        let mut turns = sqlx::query_as!(
+            TurnRow,
+            r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!",
+                      model, effort, access AS "access!", targets AS "targets!",
+                      status AS "status!", job_id, outcome, cost_usd,
+                      created_at AS "created_at!", started_at, finished_at, cancel_requested_at
+               FROM chat_turns WHERE chat_id = ?1 AND seq < ?2
+               ORDER BY seq DESC
+               LIMIT ?3"#,
+            chat,
+            before,
+            fetch,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(ChatTurn::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+        let earlier = if turns.len() > limit {
+            turns.truncate(limit);
+            turns.last().map(|turn| turn.seq)
+        } else {
+            None
+        };
+        turns.reverse();
+        let ids = serde_json::to_string(&turns.iter().map(|turn| turn.id).collect::<Vec<_>>())
+            .map_err(StoreError::corrupt)?;
+        let events = sqlx::query_as!(
+            EventRow,
+            r#"SELECT id AS "id!", chat_id AS "chat_id!", turn_id, kind AS "kind!",
+                      payload AS "payload!", at AS "at!"
+               FROM chat_events
+               WHERE chat_id = ?1 AND turn_id IN (SELECT value FROM json_each(?2))
+               ORDER BY id"#,
+            chat,
+            ids,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(ChatEvent::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+        let turns = turns
+            .into_iter()
+            .map(|turn| {
+                let own = events
+                    .iter()
+                    .filter(|event| event.turn_id == Some(turn.id))
+                    .cloned()
+                    .collect();
+                (turn, own)
+            })
+            .collect();
+        Ok(ChatTurnsPageRows { turns, earlier })
+    }
+
+    /// The id of the chat's latest event, 0 when it has none: the `since` that starts a
+    /// subscription at "now".
+    pub async fn latest_chat_event_id(&self, chat_id: ChatId) -> Result<i64, StoreError> {
+        let chat = chat_id.to_string();
+        Ok(sqlx::query_scalar!(
+            r#"SELECT COALESCE(MAX(id), 0) AS "id!: i64" FROM chat_events WHERE chat_id = ?1"#,
+            chat,
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Publish a piece of the running turn's text to live subscribers and keep it for those who
+    /// join later. Never stored: the turn's complete `text` event supersedes it.
+    pub fn publish_delta(&self, chat_id: ChatId, turn_id: ChatTurnId, text: &str) {
+        self.chat_hub.publish_delta(chat_id, turn_id, text);
+    }
+
+    /// Start following a chat live (`chat.subscribe`): a receiver of everything published from
+    /// now, the running turn's text so far, and the event id up to which the table and the
+    /// buffer agree.
+    pub async fn join_chat(&self, chat_id: ChatId) -> ChatJoin {
+        if self.chat_hub.needs_seed() {
+            // Events from before this run were never published; start from what is stored. A
+            // failed read leaves it for the next join and replays nothing older than now.
+            match sqlx::query_scalar!(
+                r#"SELECT COALESCE(MAX(id), 0) AS "id!: i64" FROM chat_events"#
+            )
+            .fetch_one(&self.pool)
+            .await
+            {
+                Ok(latest) => self.chat_hub.seed(latest),
+                Err(err) => tracing::warn!(%err, "could not read the latest chat event"),
+            }
+        }
+        self.chat_hub.join(chat_id)
+    }
+
+    /// Follow the sidebar (`chat.subscribeList`): every [`ChatStreamItem`] from now on; take the
+    /// [`ChatStreamItem::ListChanged`] ones.
+    #[must_use]
+    pub fn subscribe_chat_list(&self) -> tokio::sync::broadcast::Receiver<ChatStreamItem> {
+        self.chat_hub.subscribe()
+    }
+
+    /// Tell sidebar subscribers the chat's row changed. Best effort: the write it follows has
+    /// committed, so a failure here is logged, not returned.
+    async fn publish_chat_changed(&self, id: ChatId) {
+        match self.get_chat_item(id).await {
+            Ok(Some(item)) => self.chat_hub.publish_list(item),
+            Ok(None) => {}
+            Err(err) => tracing::warn!(%err, chat = %id, "could not publish a chat change"),
+        }
+    }
+}
+
+/// After an UPDATE of one chat row: the chat, or `NotFound` when nothing matched.
+async fn finish_chat_update(
+    conn: &mut SqliteConnection,
+    id: &str,
+    changed: u64,
+) -> Result<Chat, StoreError> {
+    if changed == 0 {
+        return Err(StoreError::NotFound("chat"));
+    }
+    get_chat_in(conn, id)
+        .await?
+        .ok_or(StoreError::NotFound("chat"))
+}

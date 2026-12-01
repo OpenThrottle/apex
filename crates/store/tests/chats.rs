@@ -1,0 +1,338 @@
+//! Chat tables against a real SQLite file.
+
+use ot_api::domain::{
+    Chat, ChatAccess, ChatId, CheckoutId, NewChat, NewChatTurn, TurnEdit, TurnStatus,
+};
+use ot_store::{CHAT_TURN_JOB, Store, StoreError};
+use serde_json::json;
+
+async fn store() -> anyhow::Result<(tempfile::TempDir, Store)> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(&dir.path().join("otd.db")).await?;
+    Ok((dir, store))
+}
+
+fn new_chat(title: &str) -> NewChat {
+    NewChat {
+        id: None,
+        title: title.to_owned(),
+        title_set_by_user: false,
+        driver: "claude".to_owned(),
+        model: Some("sonnet".to_owned()),
+        effort: None,
+        access: ChatAccess::Supervised,
+        targets: vec![CheckoutId::new_v7()],
+    }
+}
+
+fn turn(chat_id: ChatId, prompt: &str, enqueue: bool) -> NewChatTurn {
+    NewChatTurn {
+        chat_id,
+        prompt: prompt.to_owned(),
+        model: None,
+        effort: None,
+        access: ChatAccess::Supervised,
+        targets: Vec::new(),
+        enqueue,
+    }
+}
+
+async fn tick() {
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+}
+
+#[tokio::test]
+async fn chats_round_trip() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let new = new_chat("hello");
+    let chat = store.create_chat(new.clone()).await?;
+    assert_eq!(chat.targets, new.targets);
+    assert!(!chat.pinned && chat.deleted_at.is_none() && !chat.title_set_by_user);
+    assert_eq!(store.get_chat(chat.id).await?, Some(chat));
+    Ok(())
+}
+
+#[tokio::test]
+async fn paging_is_pinned_first_then_newest_with_a_stable_cursor() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let mut ids = Vec::new();
+    for n in 0..5 {
+        ids.push(store.create_chat(new_chat(&format!("chat {n}"))).await?.id);
+        tick().await;
+    }
+    // Pin the oldest: it leads; the rest follow newest first.
+    store.pin_chat(ids[0], true).await?;
+    // Deleted chats are left out.
+    store.delete_chat(ids[2]).await?;
+
+    let first = store.page_chats(None, 2).await?;
+    let first_ids: Vec<_> = first.items.iter().map(|c| c.id).collect();
+    assert_eq!(first_ids, vec![ids[0], ids[4]]);
+    let second = store.page_chats(first.next, 2).await?;
+    let second_ids: Vec<_> = second.items.iter().map(|c| c.id).collect();
+    assert_eq!(second_ids, vec![ids[3], ids[1]]);
+    assert!(second.next.is_none());
+
+    // Exactly a page long has no next page.
+    let exact = store.page_chats(None, 4).await?;
+    assert_eq!(exact.items.len(), 4);
+    assert!(exact.next.is_none());
+
+    // A chat that runs a turn between page loads moves to the top of the unpinned chats: the
+    // pages after the cursor neither repeat it nor shift, and a fresh first page leads with it.
+    let moved = store.page_chats(first.next, 1).await?;
+    assert_eq!(moved.items[0].id, ids[3]);
+    tick().await;
+    let t = store.append_turn(turn(ids[1], "go", true)).await?;
+    store.start_chat_turn(t.id).await?;
+    assert!(store.page_chats(moved.next, 5).await?.items.is_empty());
+    let fresh = store.page_chats(None, 2).await?;
+    assert_eq!(
+        fresh.items.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![ids[0], ids[1]]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn soft_delete_and_restore_round_trip() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat("keep")).await?;
+
+    let deleted = store.delete_chat(chat.id).await?;
+    assert!(deleted.deleted_at.is_some());
+    assert!(store.page_chats(None, 10).await?.items.is_empty());
+    assert!(store.get_chat(chat.id).await?.is_some());
+
+    let restored = store.restore_chat(chat.id).await?;
+    assert_eq!(restored, chat);
+    assert_eq!(store.page_chats(None, 10).await?.items, vec![chat]);
+
+    assert!(matches!(
+        store.delete_chat(ChatId::new_v7()).await,
+        Err(StoreError::NotFound("chat"))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn pin_rename_and_delete_leave_updated_at_alone() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat("first prompt")).await?;
+    tick().await;
+
+    let pinned = store.pin_chat(chat.id, true).await?;
+    let renamed = store.rename_chat(chat.id, "mine").await?;
+    let derived = store.set_derived_title(chat.id, "ignored").await?;
+    let deleted = store.delete_chat(chat.id).await?;
+    store.restore_chat(chat.id).await?;
+
+    assert!(pinned.pinned);
+    assert!(renamed.title_set_by_user);
+    assert_eq!(derived.title, "mine");
+    assert_eq!(deleted.updated_at, chat.updated_at);
+    let now: Chat = store.get_chat(chat.id).await?.expect("exists");
+    assert_eq!(now.updated_at, chat.updated_at);
+    assert_eq!(now.created_at, chat.created_at);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_turn_starting_or_ending_moves_updated_at() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat("c")).await?;
+    tick().await;
+
+    let queued = store.append_turn(turn(chat.id, "a", true)).await?;
+    assert_eq!(queued.status, TurnStatus::Queued);
+    let job = queued.job_id.expect("job written");
+    let kind: String = sqlx_kind(&store, job.to_string()).await?;
+    assert_eq!(kind, CHAT_TURN_JOB);
+    let unchanged = store.get_chat(chat.id).await?.expect("exists");
+    assert_eq!(unchanged.updated_at, chat.updated_at);
+
+    let running = store.start_chat_turn(queued.id).await?;
+    assert_eq!(running.status, TurnStatus::Running);
+    let started = store.get_chat(chat.id).await?.expect("exists").updated_at;
+    assert!(started > chat.updated_at);
+    assert!(matches!(
+        store.start_chat_turn(queued.id).await,
+        Err(StoreError::Invalid(_))
+    ));
+
+    tick().await;
+    let done = store
+        .finish_chat_turn(queued.id, TurnStatus::Completed, Some("ok"), Some(0.25))
+        .await?;
+    assert_eq!(done.cost_usd, Some(0.25));
+    assert!(done.finished_at.is_some());
+    assert!(store.get_chat(chat.id).await?.expect("exists").updated_at > started);
+    assert!(matches!(
+        store
+            .finish_chat_turn(queued.id, TurnStatus::Failed, None, None)
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    Ok(())
+}
+
+async fn sqlx_kind(store: &Store, id: String) -> anyhow::Result<String> {
+    let kind: (String,) = sqlx::query_as("SELECT kind FROM jobs WHERE id = ?1")
+        .bind(id)
+        .fetch_one(store.pool())
+        .await?;
+    Ok(kind.0)
+}
+
+#[tokio::test]
+async fn queued_turns_come_out_in_fifo_order_and_can_be_edited_or_removed() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat("c")).await?;
+    let running = store.append_turn(turn(chat.id, "one", true)).await?;
+    store.start_chat_turn(running.id).await?;
+    let two = store.append_turn(turn(chat.id, "two", false)).await?;
+    let three = store.append_turn(turn(chat.id, "three", false)).await?;
+    let four = store.append_turn(turn(chat.id, "four", false)).await?;
+    assert_eq!([running.seq, two.seq, three.seq, four.seq], [1, 2, 3, 4]);
+    assert!(two.job_id.is_none());
+    assert_eq!(
+        store.active_chat_turn(chat.id).await?.map(|t| t.id),
+        Some(running.id)
+    );
+
+    assert_eq!(
+        store.next_queued_turn(chat.id).await?.map(|t| t.id),
+        Some(two.id)
+    );
+    let edited = store
+        .edit_queued_turn(
+            two.id,
+            TurnEdit {
+                prompt: Some("two, revised".to_owned()),
+                access: Some(ChatAccess::FullAccess),
+                ..TurnEdit::default()
+            },
+        )
+        .await?;
+    assert_eq!(edited.prompt, "two, revised");
+    assert_eq!(edited.access, ChatAccess::FullAccess);
+    assert_eq!(edited.seq, 2);
+
+    store.remove_queued_turn(two.id).await?;
+    assert_eq!(
+        store.next_queued_turn(chat.id).await?.map(|t| t.id),
+        Some(three.id)
+    );
+    // Seq is never reused by a later turn.
+    let five = store.append_turn(turn(chat.id, "five", false)).await?;
+    assert_eq!(five.seq, 5);
+
+    // Starting the next one gives it a job; only then is it active.
+    store
+        .finish_chat_turn(running.id, TurnStatus::Completed, None, None)
+        .await?;
+    let next = store.enqueue_turn_job(three.id).await?;
+    assert!(next.job_id.is_some());
+    assert!(matches!(
+        store.enqueue_turn_job(three.id).await,
+        Err(StoreError::Invalid(_))
+    ));
+    store.start_chat_turn(three.id).await?;
+    assert!(matches!(
+        store.edit_queued_turn(three.id, TurnEdit::default()).await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        store.remove_queued_turn(three.id).await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert_eq!(
+        store.next_queued_turn(chat.id).await?.map(|t| t.id),
+        Some(four.id)
+    );
+    assert_eq!(store.list_chat_turns(chat.id).await?.len(), 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn events_come_back_after_a_cursor() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat("c")).await?;
+    let other = store.create_chat(new_chat("d")).await?;
+    let t = store.append_turn(turn(chat.id, "a", true)).await?;
+
+    let e1 = store
+        .append_chat_event(chat.id, Some(t.id), "text", &json!({"text": "hi"}))
+        .await?;
+    store
+        .append_chat_event(other.id, None, "text", &json!({}))
+        .await?;
+    let e2 = store
+        .append_chat_event(chat.id, None, "queueChanged", &json!({"n": 1}))
+        .await?;
+    let e3 = store
+        .append_chat_event(chat.id, Some(t.id), "finished", &json!({}))
+        .await?;
+    assert!(e1.id < e2.id && e2.id < e3.id);
+    assert_eq!(e1.payload, json!({"text": "hi"}));
+
+    let all = store.chat_events_after(chat.id, 0, 100).await?;
+    // The append wrote the turn's own turnAdded first.
+    assert_eq!(all[0].kind, "turnAdded");
+    assert_eq!(
+        all.iter().skip(1).map(|e| e.id).collect::<Vec<_>>(),
+        [e1.id, e2.id, e3.id]
+    );
+    let after = store.chat_events_after(chat.id, e1.id, 100).await?;
+    assert_eq!(
+        after.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
+        ["queueChanged", "finished"]
+    );
+    let limited = store.chat_events_after(chat.id, 0, 1).await?;
+    assert_eq!(limited.len(), 1);
+    assert!(
+        store
+            .chat_events_after(chat.id, e3.id, 100)
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_changes_write_their_event_in_causal_order() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat("t")).await?;
+    let sent = store.send_chat_turn(turn(chat.id, "one", false)).await?;
+    let queued = store.send_chat_turn(turn(chat.id, "two", false)).await?;
+    let edited = store
+        .edit_queued_turn(
+            queued.id,
+            TurnEdit {
+                prompt: Some("three".to_owned()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    store.remove_queued_turn(queued.id).await?;
+    let started = store.start_chat_turn(sent.id).await?;
+
+    let events = store.chat_events_after(chat.id, 0, 100).await?;
+    let kinds: Vec<_> = events.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "turnAdded",
+            "turnAdded",
+            "turnUpdated",
+            "turnRemoved",
+            "turnUpdated"
+        ]
+    );
+    assert!(events.windows(2).all(|w| w[0].id < w[1].id));
+    assert_eq!(events[0].payload, json!({ "turn": sent }));
+    assert_eq!(events[2].payload, json!({ "turn": edited }));
+    assert_eq!(events[3].payload, json!({ "turnId": queued.id }));
+    assert_eq!(events[4].payload, json!({ "turn": started }));
+    Ok(())
+}

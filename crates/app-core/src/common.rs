@@ -1,6 +1,8 @@
 //! Small pieces every screen shares: tones, labels, progress text.
 
-use ot_client::domain::{RunStatus, WorkStatus};
+use std::sync::Arc;
+
+use ot_client::domain::{RunStatus, UnixMillis, WorkStatus};
 use serde::{Deserialize, Serialize};
 
 /// Why a write intent is disabled while the daemon cannot be reached (ADR-16: the phone is a
@@ -82,4 +84,57 @@ pub(crate) fn progress(done: usize, total: usize) -> (String, f32) {
             done as f32 / total as f32,
         )
     }
+}
+
+/// Where "now" comes from. Screens that group by age (the chat sidebar) read it, so tests inject
+/// a fixed one instead of the system clock.
+#[derive(Clone)]
+pub struct Clock(Arc<dyn Fn() -> i64 + Send + Sync>);
+
+impl Clock {
+    /// The system clock.
+    #[must_use]
+    pub fn system() -> Self {
+        Self(Arc::new(|| UnixMillis::now().0))
+    }
+
+    /// A clock that always reads `now_ms` (Unix milliseconds).
+    #[must_use]
+    pub fn fixed(now_ms: i64) -> Self {
+        Self(Arc::new(move || now_ms))
+    }
+
+    /// A clock that calls `now`.
+    #[must_use]
+    pub fn from_fn(now: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
+        Self(Arc::new(now))
+    }
+
+    /// Unix milliseconds now.
+    #[must_use]
+    pub fn now_ms(&self) -> i64 {
+        (self.0)()
+    }
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self::system()
+    }
+}
+
+impl std::fmt::Debug for Clock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Clock")
+    }
+}
+
+/// `text` cut to at most `max` characters, with an ellipsis note of how much was dropped.
+pub(crate) fn clip(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(max).collect();
+    format!("{kept}… ({} more characters)", count - max)
 }

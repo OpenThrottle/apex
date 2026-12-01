@@ -260,6 +260,39 @@ pub struct Message {
     pub updated_at: i64,
 }
 
+/// A v1 chat conversation (`agent_conversations`). `group_id`, `plan_id` and `project_id` are not
+/// read: groups are out of scope, and v1's links do not map onto v2 checkouts.
+#[derive(Clone, Debug)]
+pub struct Conversation {
+    pub id: String,
+    pub title: Option<String>,
+    /// `active`, `archived` or `deleted`.
+    pub status: String,
+    pub pinned: bool,
+    /// The router LLM's provider snapshot (not necessarily the chat backend).
+    pub model_provider: Option<String>,
+    pub model_name: Option<String>,
+    /// The conversation's metadata envelope as JSON text (`claudeSessionId` and the like).
+    pub metadata: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+}
+
+/// One message of a conversation (`agent_conversation_messages`). Attachments are not read.
+#[derive(Clone, Debug)]
+pub struct ConversationMessage {
+    pub id: String,
+    pub conversation_id: String,
+    /// `user`, `assistant`, `system` or `tool`; v1 writes the first two.
+    pub role: String,
+    pub content: String,
+    pub sort_order: i64,
+    /// An assistant row's `{ "events": [...] }` audit of non-text chunks, as JSON text.
+    pub tool_metadata: Option<String>,
+    pub created_at: i64,
+}
+
 /// One stored embedding: the chunk text and its vector, of a plan or a task.
 #[derive(Clone, Debug)]
 pub struct Embedding {
@@ -286,6 +319,8 @@ pub struct Snapshot {
     pub output: Vec<Output>,
     pub notes: Vec<Note>,
     pub messages: Vec<Message>,
+    pub conversations: Vec<Conversation>,
+    pub conversation_messages: Vec<ConversationMessage>,
     pub plan_embeddings: Vec<Embedding>,
     pub task_embeddings: Vec<Embedding>,
 }
@@ -598,6 +633,56 @@ pub async fn read(pool: &PgPool) -> anyhow::Result<Snapshot> {
             delivered_at: row.try_get("delivered_at")?,
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
+        });
+    }
+
+    for row in sqlx::query(concat!(
+        "SELECT id::text AS id, title, status, pinned, model_provider, model_name, ",
+        "metadata::text AS metadata, ",
+        ms!("created_at"),
+        " AS created_at, ",
+        ms!("updated_at"),
+        " AS updated_at, ",
+        ms!("deleted_at"),
+        " AS deleted_at FROM agent_conversations ORDER BY created_at, id"
+    ))
+    .fetch_all(pool)
+    .await
+    .context("reading agent_conversations")?
+    {
+        snapshot.conversations.push(Conversation {
+            id: row.try_get("id")?,
+            title: row.try_get("title")?,
+            status: row.try_get("status")?,
+            pinned: row.try_get("pinned")?,
+            model_provider: row.try_get("model_provider")?,
+            model_name: row.try_get("model_name")?,
+            metadata: row.try_get("metadata")?,
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+            deleted_at: row.try_get("deleted_at")?,
+        });
+    }
+
+    for row in sqlx::query(concat!(
+        "SELECT id::text AS id, conversation_id::text AS conversation_id, role, content, ",
+        "sort_order, tool_metadata::text AS tool_metadata, ",
+        ms!("created_at"),
+        " AS created_at ",
+        "FROM agent_conversation_messages ORDER BY conversation_id, sort_order"
+    ))
+    .fetch_all(pool)
+    .await
+    .context("reading agent_conversation_messages")?
+    {
+        snapshot.conversation_messages.push(ConversationMessage {
+            id: row.try_get("id")?,
+            conversation_id: row.try_get("conversation_id")?,
+            role: row.try_get("role")?,
+            content: row.try_get("content")?,
+            sort_order: i64::from(row.try_get::<i32, _>("sort_order")?),
+            tool_metadata: row.try_get("tool_metadata")?,
+            created_at: row.try_get("created_at")?,
         });
     }
 

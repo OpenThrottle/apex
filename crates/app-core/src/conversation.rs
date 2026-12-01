@@ -1,0 +1,1714 @@
+//! One chat's conversation (ADR-24): the thread of turns folded from the daemon's stored events and
+//! live deltas, the run phase, Stop, "load earlier", the queue of follow-ups and Retry.
+//!
+//! The thread loads with `chat.turns`, then follows `chat.subscribe` from the page's
+//! `lastEventId`, merging by event id so nothing falls between the two or shows twice. A text delta
+//! appends to the running turn's partial text, a snapshot replaces it, and the stored `text` event
+//! supersedes it. Assistant text is parsed with `ot-markdown`, the same typed tree the description
+//! screens use.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use ot_client::domain::{
+    Chat, ChatAgentEvent, ChatEvent, ChatId, ChatListItem, ChatRunOutcome, ChatTurn, ChatTurnId,
+    TurnStatus,
+};
+use ot_client::{ChatSent, ChatStreamEvent, ChatTurnsPage, TurnSettings};
+use ot_markdown::Document;
+use serde_json::Value;
+
+use crate::client::ClientFailure;
+use crate::common::{OFFLINE_REASON, Tone, clip};
+use crate::composer::ComposerView;
+use crate::effect::Effect;
+
+/// How long before a stream that ended on its own is followed again.
+pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
+
+/// The token of a `chat.send` the conversation makes itself (Retry): the composer's start at 1.
+pub const RETRY_TOKEN: u64 = 0;
+
+/// The longest tool input or output a view carries.
+const TOOL_TEXT_MAX: usize = 4000;
+/// The longest one-line summary of a tool call.
+const SUMMARY_MAX: usize = 200;
+
+/// What the agent is doing now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatPhase {
+    /// Loading the thread or establishing the live stream.
+    Connecting,
+    /// A turn is running and nothing has been written yet (or the agent is thinking).
+    Thinking,
+    RunningTool,
+    /// Assistant text is streaming in.
+    Writing,
+    Idle,
+}
+
+/// What kind of work a tool call is, from its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToolCategory {
+    Command,
+    Edit,
+    Read,
+    Search,
+    Web,
+    Other,
+}
+
+impl ToolCategory {
+    /// The category of the tool named `name` (the agent's own names, e.g. `Bash`, `Edit`).
+    #[must_use]
+    pub fn of_tool(name: &str) -> Self {
+        match name.to_ascii_lowercase().as_str() {
+            "bash" | "bashoutput" | "killshell" | "killbash" | "shell" => Self::Command,
+            "edit" | "write" | "multiedit" | "notebookedit" => Self::Edit,
+            "read" | "ls" | "notebookread" => Self::Read,
+            "grep" | "glob" | "toolsearch" => Self::Search,
+            "webfetch" | "websearch" => Self::Web,
+            _ => Self::Other,
+        }
+    }
+
+    fn label(self, count: usize) -> String {
+        let one = count == 1;
+        match self {
+            Self::Command if one => "Ran a command".to_owned(),
+            Self::Command => format!("Ran {count} commands"),
+            Self::Edit if one => "Made an edit".to_owned(),
+            Self::Edit => format!("Made {count} edits"),
+            Self::Read if one => "Read a file".to_owned(),
+            Self::Read => format!("Read {count} files"),
+            Self::Search if one => "Ran a search".to_owned(),
+            Self::Search => format!("Ran {count} searches"),
+            Self::Web if one => "Made a web request".to_owned(),
+            Self::Web => format!("Made {count} web requests"),
+            Self::Other if one => "Used a tool".to_owned(),
+            Self::Other => format!("Used {count} tools"),
+        }
+    }
+}
+
+/// What can happen to the conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// The conversation came into view: load it.
+    Opened,
+    /// Load the newest turns again and follow from there (after a reconnect).
+    Refresh,
+    LoadEarlier,
+    /// `chat.turns` answered. `generation` and `before` echo [`Effect::LoadConversation`]; `chat`
+    /// is the chat's row, read with a first load.
+    Loaded {
+        generation: u64,
+        before: Option<i64>,
+        chat: Option<ChatListItem>,
+        page: ChatTurnsPage,
+    },
+    LoadFailed {
+        generation: u64,
+        failure: ClientFailure,
+    },
+    /// The live stream is established. `generation` echoes [`Effect::SubscribeChat`].
+    StreamStarted {
+        generation: u64,
+    },
+    StreamFailed {
+        generation: u64,
+        failure: ClientFailure,
+    },
+    StreamEnded {
+        generation: u64,
+    },
+    Streamed {
+        generation: u64,
+        item: ChatStreamEvent,
+    },
+    StopTapped,
+    QueueEditTapped {
+        turn_id: ChatTurnId,
+        prompt: String,
+    },
+    QueueRemoveTapped {
+        turn_id: ChatTurnId,
+    },
+    QueueSendNowTapped {
+        turn_id: ChatTurnId,
+    },
+    RetryTapped {
+        turn_id: ChatTurnId,
+    },
+    /// A call changed a turn (stop, edit, send now).
+    TurnChanged {
+        turn: ChatTurn,
+    },
+    QueueRemoved {
+        turn_id: ChatTurnId,
+    },
+    /// A `chat.send` went through (the composer's, or Retry's): the new turn, and for a new chat
+    /// the chat itself, which this conversation then adopts.
+    Sent {
+        sent: ChatSent,
+    },
+    ActionFailed {
+        message: Option<String>,
+    },
+}
+
+/// A tool call with its result, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolCallView {
+    pub id: String,
+    pub name: String,
+    pub category: ToolCategory,
+    /// One line: the command, the path, the pattern or the URL.
+    pub summary: String,
+    /// The call's input as pretty JSON.
+    pub input: String,
+    pub output: Option<String>,
+    pub is_error: bool,
+    /// No result yet.
+    pub pending: bool,
+}
+
+/// How a turn ended, for its footer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageView {
+    /// "$0.12", when the agent reported a cost.
+    pub cost_label: Option<String>,
+    pub cost_usd: Option<f64>,
+    /// How many agent turns the run took.
+    pub agent_turns: Option<u32>,
+    /// "$0.12 · 3 steps".
+    pub label: String,
+}
+
+/// One part of a turn's reply, in the order it happened.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TurnItemView {
+    Text {
+        doc: Document,
+    },
+    /// Collapsible: collapsed by default once the turn is over.
+    Thinking {
+        text: String,
+    },
+    /// Consecutive tool calls of one category.
+    Tools {
+        category: ToolCategory,
+        label: String,
+        calls: Vec<ToolCallView>,
+    },
+    PermissionDenied {
+        tool: String,
+        message: String,
+    },
+}
+
+/// One prompt and its reply.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnView {
+    pub id: String,
+    pub seq: i64,
+    pub prompt: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub is_running: bool,
+    pub items: Vec<TurnItemView>,
+    /// The running turn's text so far, until its stored text arrives.
+    pub streaming: Option<Document>,
+    pub usage: Option<UsageView>,
+    /// Why the turn did not finish, when it did not.
+    pub failure: Option<String>,
+    pub can_retry: bool,
+    pub retry_disabled_reason: Option<String>,
+    pub created_at_ms: i64,
+}
+
+/// A follow-up waiting behind the running turn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueuedTurnView {
+    pub id: String,
+    pub prompt: String,
+    pub can_edit: bool,
+    pub can_remove: bool,
+    pub can_send_now: bool,
+    pub disabled_reason: Option<String>,
+}
+
+/// The conversation with its composer, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatView {
+    /// `None` for a chat not started yet.
+    pub chat_id: Option<String>,
+    pub title: String,
+    pub is_new: bool,
+    pub turns: Vec<TurnView>,
+    pub queued: Vec<QueuedTurnView>,
+    /// Why queued follow-ups are not running, when they are not.
+    pub queue_note: Option<String>,
+    pub phase: ChatPhase,
+    /// "Thinking…", "Running Bash…", "Writing…", or empty when idle.
+    pub phase_label: String,
+    pub loading: bool,
+    pub can_load_earlier: bool,
+    pub loading_earlier: bool,
+    pub can_stop: bool,
+    pub stop_disabled_reason: Option<String>,
+    pub stale: bool,
+    pub empty_message: Option<String>,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+    pub composer: ComposerView,
+}
+
+#[derive(Debug)]
+struct ToolResult {
+    output: String,
+    is_error: bool,
+}
+
+#[derive(Debug)]
+enum Item {
+    Text {
+        event_id: i64,
+        doc: Document,
+    },
+    Thinking {
+        event_id: i64,
+        text: String,
+    },
+    Tool {
+        event_id: i64,
+        call_id: String,
+        name: String,
+        input: Value,
+        result: Option<ToolResult>,
+    },
+    Denied {
+        event_id: i64,
+        tool: String,
+        message: String,
+    },
+    Finished {
+        event_id: i64,
+        outcome: ChatRunOutcome,
+        cost_usd: Option<f64>,
+        turns: Option<u32>,
+    },
+}
+
+impl Item {
+    const fn event_id(&self) -> i64 {
+        match self {
+            Self::Text { event_id, .. }
+            | Self::Thinking { event_id, .. }
+            | Self::Tool { event_id, .. }
+            | Self::Denied { event_id, .. }
+            | Self::Finished { event_id, .. } => *event_id,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct TurnState {
+    turn: ChatTurn,
+    items: Vec<Item>,
+    /// The running text so far, from deltas no stored `text` event has superseded.
+    partial: Option<String>,
+}
+
+impl TurnState {
+    fn new(turn: ChatTurn) -> Self {
+        Self {
+            turn,
+            items: Vec::new(),
+            partial: None,
+        }
+    }
+
+    /// Waiting behind another turn: not started and with no job yet.
+    fn is_waiting(&self) -> bool {
+        self.turn.status == TurnStatus::Queued && self.turn.job_id.is_none()
+    }
+
+    /// Running, or about to (its job is written).
+    fn is_open(&self) -> bool {
+        match self.turn.status {
+            TurnStatus::Running => true,
+            TurnStatus::Queued => self.turn.job_id.is_some(),
+            _ => false,
+        }
+    }
+
+    fn push(&mut self, event_id: i64, event: ChatAgentEvent) {
+        let at = self.items.partition_point(|i| i.event_id() <= event_id);
+        match event {
+            ChatAgentEvent::Text { text } => {
+                self.partial = None;
+                self.items.insert(
+                    at,
+                    Item::Text {
+                        event_id,
+                        doc: ot_markdown::parse(&text),
+                    },
+                );
+            }
+            ChatAgentEvent::Thinking { text } => {
+                self.items.insert(at, Item::Thinking { event_id, text });
+            }
+            ChatAgentEvent::ToolCall { id, name, input } => self.items.insert(
+                at,
+                Item::Tool {
+                    event_id,
+                    call_id: id,
+                    name,
+                    input,
+                    result: None,
+                },
+            ),
+            ChatAgentEvent::ToolResult {
+                id,
+                output,
+                is_error,
+            } => {
+                let result = ToolResult { output, is_error };
+                let call = self.items.iter_mut().find_map(|item| match item {
+                    Item::Tool {
+                        call_id,
+                        result: slot,
+                        ..
+                    } if *call_id == id => Some(slot),
+                    _ => None,
+                });
+                match call {
+                    Some(slot) => *slot = Some(result),
+                    // The call was in a window that is not loaded: show the result alone.
+                    None => self.items.insert(
+                        at,
+                        Item::Tool {
+                            event_id,
+                            call_id: id,
+                            name: "Tool".to_owned(),
+                            input: Value::Null,
+                            result: Some(result),
+                        },
+                    ),
+                }
+            }
+            ChatAgentEvent::PermissionDenied { tool, message } => self.items.insert(
+                at,
+                Item::Denied {
+                    event_id,
+                    tool,
+                    message,
+                },
+            ),
+            ChatAgentEvent::SessionStarted { .. } => {}
+            ChatAgentEvent::Finished {
+                outcome,
+                cost_usd,
+                turns,
+                ..
+            } => self.items.insert(
+                at,
+                Item::Finished {
+                    event_id,
+                    outcome,
+                    cost_usd,
+                    turns,
+                },
+            ),
+        }
+    }
+
+    fn finished(&self) -> Option<(&ChatRunOutcome, Option<f64>, Option<u32>)> {
+        self.items.iter().rev().find_map(|item| match item {
+            Item::Finished {
+                outcome,
+                cost_usd,
+                turns,
+                ..
+            } => Some((outcome, *cost_usd, *turns)),
+            _ => None,
+        })
+    }
+}
+
+/// The conversation's model.
+#[derive(Debug)]
+pub struct ConversationScreen {
+    chat_id: Option<ChatId>,
+    chat: Option<Chat>,
+    turns: Vec<TurnState>,
+    /// Ids of the events folded in, so replays and overlaps never apply twice.
+    applied: HashSet<i64>,
+    /// Pass as `before` to load earlier turns; `None` once the first turn is loaded.
+    earlier: Option<i64>,
+    /// Where the live stream resumes: the newest event id seen.
+    cursor: i64,
+    generation: u64,
+    stream_generation: u64,
+    loading: bool,
+    loading_earlier: bool,
+    loaded: bool,
+    stream_up: bool,
+    online: bool,
+    retrying: bool,
+    error: Option<String>,
+}
+
+fn upsert_by_seq(turns: &mut Vec<TurnState>, turn: ChatTurn) {
+    if let Some(existing) = turns.iter_mut().find(|t| t.turn.id == turn.id) {
+        if turn.status.is_settled() {
+            existing.partial = None;
+        }
+        existing.turn = turn;
+        return;
+    }
+    let at = turns.partition_point(|t| t.turn.seq <= turn.seq);
+    turns.insert(at, TurnState::new(turn));
+}
+
+impl ConversationScreen {
+    /// A conversation with chat `chat_id`, or a chat not started yet (`None`). `known` is the
+    /// chat's sidebar row, when it is on hand.
+    #[must_use]
+    pub fn new(chat_id: Option<ChatId>, known: Option<&ChatListItem>) -> Self {
+        Self {
+            chat_id,
+            chat: known.map(|item| item.chat.clone()),
+            turns: Vec::new(),
+            applied: HashSet::new(),
+            earlier: None,
+            cursor: 0,
+            generation: 0,
+            stream_generation: 0,
+            loading: false,
+            loading_earlier: false,
+            loaded: chat_id.is_none(),
+            stream_up: false,
+            online: false,
+            retrying: false,
+            error: None,
+        }
+    }
+
+    /// Number this conversation's loads and streams from `epoch << 24`, so an answer for an
+    /// earlier conversation of the app can never match this one's.
+    #[must_use]
+    pub const fn with_epoch(mut self, epoch: u64) -> Self {
+        self.generation = epoch << 24;
+        self.stream_generation = epoch << 24;
+        self
+    }
+
+    #[must_use]
+    pub const fn chat_id(&self) -> Option<ChatId> {
+        self.chat_id
+    }
+
+    /// The chat's row as last read, with the settings of its last turn.
+    #[must_use]
+    pub const fn chat(&self) -> Option<&Chat> {
+        self.chat.as_ref()
+    }
+
+    /// A turn is running or about to: sends from the composer will queue.
+    #[must_use]
+    pub fn has_open_turn(&self) -> bool {
+        self.turns.iter().any(TurnState::is_open)
+    }
+
+    pub(crate) fn set_online(&mut self, online: bool) {
+        self.online = online;
+        if !online {
+            self.loading = false;
+            self.loading_earlier = false;
+            self.stream_up = false;
+            self.retrying = false;
+        }
+    }
+
+    fn open_turn(&self) -> Option<&TurnState> {
+        self.turns.iter().rev().find(|t| t.is_open())
+    }
+
+    fn waiting(&self, turn_id: ChatTurnId) -> bool {
+        self.turns
+            .iter()
+            .any(|t| t.turn.id == turn_id && t.is_waiting())
+    }
+
+    fn load(&mut self) -> Vec<Effect> {
+        let Some(chat_id) = self.chat_id else {
+            return vec![Effect::UnsubscribeChat];
+        };
+        if !self.online {
+            return Vec::new();
+        }
+        self.generation += 1;
+        self.loading = true;
+        self.loading_earlier = false;
+        vec![Effect::LoadConversation {
+            chat_id,
+            before: None,
+            generation: self.generation,
+        }]
+    }
+
+    fn subscribe(&mut self, delay: Duration) -> Vec<Effect> {
+        let Some(chat_id) = self.chat_id else {
+            return Vec::new();
+        };
+        self.stream_generation += 1;
+        self.stream_up = false;
+        vec![Effect::SubscribeChat {
+            chat_id,
+            since: Some(self.cursor),
+            generation: self.stream_generation,
+            delay,
+        }]
+    }
+
+    fn apply_event(&mut self, event: &ChatEvent) {
+        if !self.applied.insert(event.id) {
+            return;
+        }
+        match event.kind.as_str() {
+            "turnAdded" | "turnUpdated" => {
+                if let Some(turn) = event
+                    .payload
+                    .get("turn")
+                    .and_then(|t| serde_json::from_value::<ChatTurn>(t.clone()).ok())
+                {
+                    upsert_by_seq(&mut self.turns, turn);
+                }
+            }
+            "turnRemoved" => {
+                if let Some(id) = event
+                    .payload
+                    .get("turnId")
+                    .and_then(|id| serde_json::from_value::<ChatTurnId>(id.clone()).ok())
+                {
+                    self.turns.retain(|t| t.turn.id != id);
+                }
+            }
+            kind => {
+                let mut payload = event.payload.clone();
+                if let Value::Object(map) = &mut payload {
+                    map.entry("kind")
+                        .or_insert_with(|| Value::String(kind.to_owned()));
+                }
+                let (Ok(agent), Some(turn_id)) = (
+                    serde_json::from_value::<ChatAgentEvent>(payload),
+                    event.turn_id,
+                ) else {
+                    return;
+                };
+                if let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id) {
+                    turn.push(event.id, agent);
+                }
+            }
+        }
+    }
+
+    pub fn update(&mut self, event: Event) -> Vec<Effect> {
+        match event {
+            Event::Opened | Event::Refresh => self.load(),
+            Event::LoadEarlier => match (self.chat_id, self.earlier) {
+                (Some(chat_id), Some(before))
+                    if self.online && !self.loading_earlier && !self.loading =>
+                {
+                    self.generation += 1;
+                    self.loading_earlier = true;
+                    vec![Effect::LoadConversation {
+                        chat_id,
+                        before: Some(before),
+                        generation: self.generation,
+                    }]
+                }
+                _ => Vec::new(),
+            },
+            Event::Loaded {
+                generation,
+                before,
+                chat,
+                page,
+            } => {
+                if generation != self.generation {
+                    return Vec::new();
+                }
+                self.error = None;
+                if let Some(item) = chat {
+                    self.chat = Some(item.chat);
+                }
+                for turn in page.turns {
+                    upsert_by_seq(&mut self.turns, turn.turn);
+                    for event in &turn.events {
+                        self.apply_event(event);
+                    }
+                }
+                if before.is_some() {
+                    self.loading_earlier = false;
+                    self.earlier = page.earlier;
+                    return Vec::new();
+                }
+                self.loading = false;
+                if !self.loaded {
+                    self.earlier = page.earlier;
+                }
+                self.loaded = true;
+                self.cursor = self.cursor.max(page.last_event_id);
+                self.subscribe(Duration::ZERO)
+            }
+            Event::LoadFailed {
+                generation,
+                failure,
+            } => {
+                if generation == self.generation {
+                    self.loading = false;
+                    self.loading_earlier = false;
+                    self.error = failure.display();
+                }
+                Vec::new()
+            }
+            Event::StreamStarted { generation } => {
+                if generation == self.stream_generation {
+                    self.stream_up = true;
+                }
+                Vec::new()
+            }
+            Event::StreamFailed {
+                generation,
+                failure,
+            } => {
+                if generation == self.stream_generation {
+                    self.stream_up = false;
+                    self.error = failure.display();
+                }
+                Vec::new()
+            }
+            Event::StreamEnded { generation } => {
+                if generation == self.stream_generation && self.online {
+                    self.subscribe(RESUBSCRIBE_DELAY)
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::Streamed { generation, item } => {
+                if generation == self.stream_generation {
+                    self.stream_item(item);
+                }
+                Vec::new()
+            }
+            Event::StopTapped => match self.chat_id {
+                Some(chat_id) if self.online && self.can_stop() => {
+                    vec![Effect::CancelChat { chat_id }]
+                }
+                _ => Vec::new(),
+            },
+            Event::QueueEditTapped { turn_id, prompt } => {
+                let prompt = prompt.trim().to_owned();
+                if self.online && self.waiting(turn_id) && !prompt.is_empty() {
+                    vec![Effect::EditQueuedTurn { turn_id, prompt }]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::QueueRemoveTapped { turn_id } => {
+                if self.online && self.waiting(turn_id) {
+                    vec![Effect::RemoveQueuedTurn { turn_id }]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::QueueSendNowTapped { turn_id } => {
+                if self.online && self.waiting(turn_id) {
+                    vec![Effect::SendQueuedTurnNow { turn_id }]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::RetryTapped { turn_id } => {
+                let Some(chat_id) = self.chat_id else {
+                    return Vec::new();
+                };
+                let Some(turn) = self
+                    .turns
+                    .iter()
+                    .find(|t| t.turn.id == turn_id)
+                    .filter(|t| self.can_retry(t))
+                    .map(|t| &t.turn)
+                else {
+                    return Vec::new();
+                };
+                let effect = Effect::SendChat {
+                    token: RETRY_TOKEN,
+                    chat_id: Some(chat_id),
+                    prompt: turn.prompt.clone(),
+                    driver: None,
+                    settings: TurnSettings {
+                        model: turn.model.clone(),
+                        effort: turn.effort.clone(),
+                        access: Some(turn.access),
+                        targets: (!turn.targets.is_empty()).then(|| turn.targets.clone()),
+                    },
+                };
+                self.retrying = true;
+                vec![effect]
+            }
+            Event::TurnChanged { turn } => {
+                if Some(turn.chat_id) == self.chat_id {
+                    self.error = None;
+                    upsert_by_seq(&mut self.turns, turn);
+                }
+                Vec::new()
+            }
+            Event::QueueRemoved { turn_id } => {
+                self.turns.retain(|t| t.turn.id != turn_id);
+                Vec::new()
+            }
+            Event::Sent { sent } => {
+                self.retrying = false;
+                self.error = None;
+                match self.chat_id {
+                    None => {
+                        self.chat_id = Some(sent.chat.id);
+                        self.chat = Some(sent.chat);
+                        self.loaded = true;
+                        self.earlier = None;
+                        self.cursor = 0;
+                        upsert_by_seq(&mut self.turns, sent.turn);
+                        self.subscribe(Duration::ZERO)
+                    }
+                    Some(id) if id == sent.chat.id => {
+                        self.chat = Some(sent.chat);
+                        upsert_by_seq(&mut self.turns, sent.turn);
+                        Vec::new()
+                    }
+                    Some(_) => Vec::new(),
+                }
+            }
+            Event::ActionFailed { message } => {
+                self.retrying = false;
+                self.error = message;
+                Vec::new()
+            }
+        }
+    }
+
+    fn stream_item(&mut self, item: ChatStreamEvent) {
+        match item {
+            ChatStreamEvent::Event { event } => {
+                self.cursor = self.cursor.max(event.id);
+                self.apply_event(&event);
+            }
+            ChatStreamEvent::Delta {
+                chat_id,
+                turn_id,
+                text,
+            } => {
+                if Some(chat_id) == self.chat_id
+                    && let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id)
+                {
+                    turn.partial.get_or_insert_with(String::new).push_str(&text);
+                }
+            }
+            ChatStreamEvent::Snapshot {
+                chat_id,
+                turn_id,
+                text,
+            } => {
+                if Some(chat_id) == self.chat_id
+                    && let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id)
+                {
+                    turn.partial = (!text.is_empty()).then_some(text);
+                }
+            }
+        }
+    }
+
+    fn can_stop(&self) -> bool {
+        self.open_turn()
+            .is_some_and(|t| t.turn.cancel_requested_at.is_none())
+    }
+
+    /// Only the newest turn, once settled badly and with nothing running, can be retried.
+    fn can_retry(&self, state: &TurnState) -> bool {
+        self.online
+            && !self.retrying
+            && !self.has_open_turn()
+            && matches!(
+                state.turn.status,
+                TurnStatus::Failed | TurnStatus::Interrupted
+            )
+            && self
+                .turns
+                .iter()
+                .rev()
+                .find(|t| !t.is_waiting())
+                .is_some_and(|last| last.turn.id == state.turn.id)
+    }
+
+    fn phase(&self) -> (ChatPhase, String) {
+        if self.chat_id.is_some() && self.online && (!self.loaded || !self.stream_up) {
+            return (ChatPhase::Connecting, "Connecting…".to_owned());
+        }
+        let Some(turn) = self.open_turn() else {
+            return (ChatPhase::Idle, String::new());
+        };
+        if turn.partial.as_deref().is_some_and(|p| !p.is_empty()) {
+            return (ChatPhase::Writing, "Writing…".to_owned());
+        }
+        match turn.items.last() {
+            Some(Item::Tool {
+                name, result: None, ..
+            }) => (ChatPhase::RunningTool, format!("Running {name}…")),
+            _ => (ChatPhase::Thinking, "Thinking…".to_owned()),
+        }
+    }
+
+    fn turn_view(&self, state: &TurnState) -> TurnView {
+        let turn = &state.turn;
+        let (status_label, tone) = match turn.status {
+            TurnStatus::Queued => ("Starting", Tone::Neutral),
+            TurnStatus::Running => ("Running", Tone::Active),
+            TurnStatus::Completed => ("Done", Tone::Success),
+            TurnStatus::Failed => ("Failed", Tone::Danger),
+            TurnStatus::Cancelled => ("Stopped", Tone::Warning),
+            TurnStatus::Interrupted => ("Interrupted", Tone::Warning),
+        };
+        let mut items: Vec<TurnItemView> = Vec::new();
+        for item in &state.items {
+            match item {
+                Item::Text { doc, .. } => items.push(TurnItemView::Text { doc: doc.clone() }),
+                Item::Thinking { text, .. } => {
+                    items.push(TurnItemView::Thinking { text: text.clone() });
+                }
+                Item::Tool {
+                    call_id,
+                    name,
+                    input,
+                    result,
+                    ..
+                } => {
+                    let category = ToolCategory::of_tool(name);
+                    let call = ToolCallView {
+                        id: call_id.clone(),
+                        name: name.clone(),
+                        category,
+                        summary: tool_summary(category, input),
+                        input: if input.is_null() {
+                            String::new()
+                        } else {
+                            clip(
+                                &serde_json::to_string_pretty(input).unwrap_or_default(),
+                                TOOL_TEXT_MAX,
+                            )
+                        },
+                        output: result.as_ref().map(|r| clip(&r.output, TOOL_TEXT_MAX)),
+                        is_error: result.as_ref().is_some_and(|r| r.is_error),
+                        pending: result.is_none(),
+                    };
+                    match items.last_mut() {
+                        Some(TurnItemView::Tools {
+                            category: last,
+                            label,
+                            calls,
+                        }) if *last == category => {
+                            calls.push(call);
+                            *label = category.label(calls.len());
+                        }
+                        _ => items.push(TurnItemView::Tools {
+                            category,
+                            label: category.label(1),
+                            calls: vec![call],
+                        }),
+                    }
+                }
+                Item::Denied { tool, message, .. } => items.push(TurnItemView::PermissionDenied {
+                    tool: tool.clone(),
+                    message: message.clone(),
+                }),
+                Item::Finished { .. } => {}
+            }
+        }
+        let finished = state.finished();
+        let cost = finished.and_then(|(_, cost, _)| cost).or(turn.cost_usd);
+        let agent_turns = finished.and_then(|(_, _, turns)| turns);
+        let usage = (cost.is_some() || agent_turns.is_some()).then(|| {
+            let cost_label = cost.map(|c| {
+                if c >= 0.01 {
+                    format!("${c:.2}")
+                } else {
+                    format!("${c:.4}")
+                }
+            });
+            let steps = agent_turns.map(|n| format!("{n} step{}", if n == 1 { "" } else { "s" }));
+            UsageView {
+                label: [cost_label.clone(), steps]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+                cost_label,
+                cost_usd: cost,
+                agent_turns,
+            }
+        });
+        let failure = match finished.map(|(outcome, ..)| outcome) {
+            Some(ChatRunOutcome::Error { message }) => Some(message.clone()),
+            Some(ChatRunOutcome::UsageLimited { window, .. }) => Some(match window {
+                Some(window) => format!("Usage limit reached ({window})"),
+                None => "Usage limit reached".to_owned(),
+            }),
+            _ => None,
+        }
+        .or_else(|| match turn.status {
+            TurnStatus::Failed => Some(
+                turn.outcome
+                    .clone()
+                    .unwrap_or_else(|| "The turn failed".to_owned()),
+            ),
+            TurnStatus::Interrupted => {
+                Some("The daemon stopped while this ran. Retry to run it again.".to_owned())
+            }
+            _ => None,
+        });
+        let can_retry = self.can_retry(state);
+        TurnView {
+            id: turn.id.to_string(),
+            seq: turn.seq,
+            prompt: turn.prompt.clone(),
+            status_label: status_label.to_owned(),
+            tone,
+            is_running: state.is_open(),
+            items,
+            streaming: state
+                .partial
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .map(ot_markdown::parse),
+            usage,
+            failure,
+            can_retry,
+            retry_disabled_reason: (matches!(
+                turn.status,
+                TurnStatus::Failed | TurnStatus::Interrupted
+            ) && !can_retry
+                && !self.online)
+                .then(|| OFFLINE_REASON.to_owned()),
+            created_at_ms: turn.created_at.0,
+        }
+    }
+
+    /// The conversation as a UI draws it. `list_title` is the sidebar's current title for the
+    /// chat (a rename shows at once); `composer` is the composer's view.
+    #[must_use]
+    pub fn view(&self, list_title: Option<&str>, composer: ComposerView) -> ChatView {
+        let (phase, phase_label) = self.phase();
+        let title = list_title
+            .filter(|t| !t.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                self.chat
+                    .as_ref()
+                    .map(|c| c.title.clone())
+                    .filter(|t| !t.trim().is_empty())
+            })
+            .unwrap_or_else(|| "New chat".to_owned());
+        let queued: Vec<QueuedTurnView> = self
+            .turns
+            .iter()
+            .filter(|t| t.is_waiting())
+            .map(|t| QueuedTurnView {
+                id: t.turn.id.to_string(),
+                prompt: t.turn.prompt.clone(),
+                can_edit: self.online,
+                can_remove: self.online,
+                can_send_now: self.online,
+                disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),
+            })
+            .collect();
+        let queue_note = (!queued.is_empty() && !self.has_open_turn()).then(|| {
+            "Queued messages are paused: send a message or choose Send now to continue".to_owned()
+        });
+        let can_stop = self.online && self.can_stop();
+        let thread: Vec<TurnView> = self
+            .turns
+            .iter()
+            .filter(|t| !t.is_waiting())
+            .map(|t| self.turn_view(t))
+            .collect();
+        let empty_message = (thread.is_empty() && queued.is_empty() && !self.loading).then(|| {
+            if self.chat_id.is_none() {
+                "What would you like to work on?".to_owned()
+            } else if self.loaded {
+                "No messages yet".to_owned()
+            } else {
+                "Loading…".to_owned()
+            }
+        });
+        ChatView {
+            chat_id: self.chat_id.map(|id| id.to_string()),
+            title,
+            is_new: self.chat_id.is_none(),
+            turns: thread,
+            queued,
+            queue_note,
+            phase,
+            phase_label,
+            loading: self.loading,
+            can_load_earlier: self.earlier.is_some() && self.online && !self.loading_earlier,
+            loading_earlier: self.loading_earlier,
+            can_stop,
+            stop_disabled_reason: (!self.online && self.open_turn().is_some())
+                .then(|| OFFLINE_REASON.to_owned()),
+            stale: !self.online && self.chat_id.is_some(),
+            empty_message,
+            banner: self.error.clone(),
+            banner_tone: Tone::Danger,
+            composer,
+        }
+    }
+}
+
+fn tool_summary(category: ToolCategory, input: &Value) -> String {
+    let field = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| input.get(*key).and_then(Value::as_str))
+    };
+    let named = match category {
+        ToolCategory::Command => field(&["command"]),
+        ToolCategory::Edit | ToolCategory::Read => field(&["file_path", "path", "notebook_path"]),
+        ToolCategory::Search => field(&["pattern", "query", "path"]),
+        ToolCategory::Web => field(&["url", "query"]),
+        ToolCategory::Other => None,
+    };
+    let any = || {
+        input
+            .as_object()
+            .and_then(|map| map.values().find_map(Value::as_str))
+    };
+    let text = named.or_else(any).unwrap_or_default();
+    clip(text.lines().next().unwrap_or_default(), SUMMARY_MAX)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use ot_client::domain::{ChatAccess, JobId, UnixMillis};
+    use serde_json::json;
+
+    use super::*;
+    use crate::chat_list::tests::chat;
+
+    pub(crate) fn turn(chat_id: ChatId, seq: i64, status: TurnStatus, prompt: &str) -> ChatTurn {
+        ChatTurn {
+            id: ChatTurnId::new_v7(),
+            chat_id,
+            seq,
+            prompt: prompt.to_owned(),
+            model: Some("opus".to_owned()),
+            effort: Some("high".to_owned()),
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+            status,
+            job_id: (status != TurnStatus::Queued).then(JobId::new_v7),
+            outcome: None,
+            cost_usd: None,
+            created_at: UnixMillis(seq * 1000),
+            started_at: None,
+            finished_at: None,
+            cancel_requested_at: None,
+        }
+    }
+
+    pub(crate) fn event(id: i64, turn: &ChatTurn, kind: &str, payload: Value) -> ChatEvent {
+        ChatEvent {
+            id,
+            chat_id: turn.chat_id,
+            turn_id: Some(turn.id),
+            kind: kind.to_owned(),
+            payload,
+            at: UnixMillis(id),
+        }
+    }
+
+    fn tool_call(id: i64, turn: &ChatTurn, call: &str, name: &str, input: Value) -> ChatEvent {
+        event(
+            id,
+            turn,
+            "toolCall",
+            json!({"kind": "toolCall", "id": call, "name": name, "input": input}),
+        )
+    }
+
+    fn tool_result(id: i64, turn: &ChatTurn, call: &str, output: &str) -> ChatEvent {
+        event(
+            id,
+            turn,
+            "toolResult",
+            json!({"kind": "toolResult", "id": call, "output": output, "isError": false}),
+        )
+    }
+
+    fn text(id: i64, turn: &ChatTurn, text: &str) -> ChatEvent {
+        event(id, turn, "text", json!({"kind": "text", "text": text}))
+    }
+
+    fn online(chat: &Chat) -> ConversationScreen {
+        let mut screen = ConversationScreen::new(Some(chat.id), None);
+        screen.set_online(true);
+        screen
+    }
+
+    fn page(
+        turns: Vec<(ChatTurn, Vec<ChatEvent>)>,
+        earlier: Option<i64>,
+        last: i64,
+    ) -> ChatTurnsPage {
+        ChatTurnsPage {
+            turns: turns
+                .into_iter()
+                .map(|(turn, events)| ot_client::ChatTurnEvents { turn, events })
+                .collect(),
+            earlier,
+            last_event_id: last,
+        }
+    }
+
+    fn open(screen: &mut ConversationScreen, page: ChatTurnsPage) -> Vec<Effect> {
+        screen.update(Event::Opened);
+        let generation = screen.generation;
+        screen.update(Event::Loaded {
+            generation,
+            before: None,
+            chat: None,
+            page,
+        })
+    }
+
+    fn view(screen: &ConversationScreen) -> ChatView {
+        screen.view(None, ComposerView::default())
+    }
+
+    fn stream(screen: &mut ConversationScreen, item: ChatStreamEvent) {
+        let generation = screen.stream_generation;
+        screen.update(Event::Streamed { generation, item });
+    }
+
+    fn started(screen: &mut ConversationScreen) {
+        let generation = screen.stream_generation;
+        screen.update(Event::StreamStarted { generation });
+    }
+
+    #[test]
+    fn it_loads_the_newest_turns_then_follows_the_stream_from_the_last_event_id() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        assert_eq!(
+            screen.update(Event::Opened),
+            [Effect::LoadConversation {
+                chat_id: chat.id,
+                before: None,
+                generation: 1
+            }]
+        );
+        assert_eq!(view(&screen).phase, ChatPhase::Connecting);
+        let t1 = turn(chat.id, 1, TurnStatus::Completed, "hello");
+        let events = vec![text(5, &t1, "Hi **there**")];
+        let effects = screen.update(Event::Loaded {
+            generation: 1,
+            before: None,
+            chat: None,
+            page: page(vec![(t1, events)], Some(1), 9),
+        });
+        assert_eq!(
+            effects,
+            [Effect::SubscribeChat {
+                chat_id: chat.id,
+                since: Some(9),
+                generation: 1,
+                delay: Duration::ZERO
+            }]
+        );
+        started(&mut screen);
+        let v = view(&screen);
+        assert_eq!(v.phase, ChatPhase::Idle);
+        assert!(v.can_load_earlier);
+        assert_eq!(v.turns.len(), 1);
+        assert!(matches!(
+            &v.turns[0].items[0],
+            TurnItemView::Text { doc } if !doc.is_empty()
+        ));
+        assert_eq!(v.turns[0].status_label, "Done");
+        // A stale load is dropped.
+        assert_eq!(
+            screen.update(Event::Loaded {
+                generation: 0,
+                before: None,
+                chat: None,
+                page: page(vec![], None, 0)
+            }),
+            []
+        );
+    }
+
+    #[test]
+    fn events_merge_by_id_without_repeats_and_deltas_are_superseded_by_the_stored_text() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let running = turn(chat.id, 1, TurnStatus::Running, "go");
+        let overlap = text(7, &running, "Part one.");
+        open(
+            &mut screen,
+            page(vec![(running.clone(), vec![overlap.clone()])], None, 6),
+        );
+        started(&mut screen);
+
+        // The replay repeats event 7: nothing doubles.
+        stream(&mut screen, ChatStreamEvent::Event { event: overlap });
+        assert_eq!(view(&screen).turns[0].items.len(), 1);
+
+        // Live text: a snapshot replaces, deltas append, the stored text supersedes both.
+        stream(
+            &mut screen,
+            ChatStreamEvent::Snapshot {
+                chat_id: chat.id,
+                turn_id: running.id,
+                text: "Par".to_owned(),
+            },
+        );
+        for piece in ["t t", "wo"] {
+            stream(
+                &mut screen,
+                ChatStreamEvent::Delta {
+                    chat_id: chat.id,
+                    turn_id: running.id,
+                    text: piece.to_owned(),
+                },
+            );
+        }
+        let v = view(&screen);
+        assert_eq!(v.phase, ChatPhase::Writing);
+        assert_eq!(
+            v.turns[0]
+                .streaming
+                .as_ref()
+                .map(ot_markdown::to_plain_text)
+                .as_deref(),
+            Some("Part two")
+        );
+        stream(
+            &mut screen,
+            ChatStreamEvent::Event {
+                event: text(8, &running, "Part two."),
+            },
+        );
+        let v = view(&screen);
+        assert!(v.turns[0].streaming.is_none());
+        assert_eq!(v.turns[0].items.len(), 2);
+        assert_eq!(v.phase, ChatPhase::Thinking);
+        assert_eq!(screen.cursor, 8);
+    }
+
+    #[test]
+    fn tool_calls_pair_with_results_and_group_by_category() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "fix it");
+        let events = vec![
+            event(
+                1,
+                &t,
+                "thinking",
+                json!({"kind": "thinking", "text": "hmm"}),
+            ),
+            tool_call(2, &t, "a", "Read", json!({"file_path": "src/lib.rs"})),
+            tool_call(3, &t, "b", "Read", json!({"file_path": "src/app.rs"})),
+            tool_result(4, &t, "a", "contents a"),
+            event(
+                5,
+                &t,
+                "permissionDenied",
+                json!({"kind": "permissionDenied", "tool": "Bash", "message": "not allowed"}),
+            ),
+            tool_call(
+                6,
+                &t,
+                "c",
+                "Bash",
+                json!({"command": "cargo test\nsecond line"}),
+            ),
+        ];
+        open(&mut screen, page(vec![(t.clone(), events)], None, 6));
+        started(&mut screen);
+        let v = view(&screen);
+        let items = &v.turns[0].items;
+        assert!(matches!(&items[0], TurnItemView::Thinking { text } if text == "hmm"));
+        let TurnItemView::Tools {
+            category,
+            label,
+            calls,
+        } = &items[1]
+        else {
+            panic!("expected a tool group, got {:?}", items[1]);
+        };
+        assert_eq!(
+            (*category, label.as_str(), calls.len()),
+            (ToolCategory::Read, "Read 2 files", 2)
+        );
+        assert_eq!(calls[0].summary, "src/lib.rs");
+        assert_eq!(calls[0].output.as_deref(), Some("contents a"));
+        assert!(!calls[0].pending && calls[1].pending);
+        assert!(matches!(&items[2], TurnItemView::PermissionDenied { tool, .. } if tool == "Bash"));
+        let TurnItemView::Tools {
+            category, calls, ..
+        } = &items[3]
+        else {
+            panic!("expected a second group");
+        };
+        assert_eq!(*category, ToolCategory::Command);
+        assert_eq!(calls[0].summary, "cargo test");
+        assert_eq!(v.phase, ChatPhase::RunningTool);
+        assert_eq!(v.phase_label, "Running Bash…");
+
+        // The result arrives live and the phase moves on.
+        stream(
+            &mut screen,
+            ChatStreamEvent::Event {
+                event: tool_result(7, &t, "c", "ok"),
+            },
+        );
+        assert_eq!(view(&screen).phase, ChatPhase::Thinking);
+    }
+
+    #[test]
+    fn tool_categories_come_from_the_tool_name() {
+        use ToolCategory::{Command, Edit, Other, Read, Search, Web};
+        for (name, want) in [
+            ("Bash", Command),
+            ("Edit", Edit),
+            ("Write", Edit),
+            ("MultiEdit", Edit),
+            ("Read", Read),
+            ("Grep", Search),
+            ("Glob", Search),
+            ("WebFetch", Web),
+            ("WebSearch", Web),
+            ("mcp__thing__go", Other),
+            ("Task", Other),
+        ] {
+            assert_eq!(ToolCategory::of_tool(name), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_finished_turn_shows_usage_and_a_failed_one_can_be_retried_with_its_settings() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let ok = turn(chat.id, 1, TurnStatus::Completed, "first");
+        let mut failed = turn(chat.id, 2, TurnStatus::Failed, "second");
+        failed.targets = vec![ot_client::domain::CheckoutId::new_v7()];
+        let events_ok = vec![event(
+            1,
+            &ok,
+            "finished",
+            json!({"kind": "finished", "outcome": {"status": "success"}, "costUsd": 0.1234, "turns": 3}),
+        )];
+        let events_failed = vec![event(
+            2,
+            &failed,
+            "finished",
+            json!({"kind": "finished", "outcome": {"status": "error", "message": "boom"}}),
+        )];
+        open(
+            &mut screen,
+            page(
+                vec![(ok, events_ok), (failed.clone(), events_failed)],
+                None,
+                2,
+            ),
+        );
+        started(&mut screen);
+        let v = view(&screen);
+        assert_eq!(
+            v.turns[0].usage.as_ref().map(|u| u.label.as_str()),
+            Some("$0.12 · 3 steps")
+        );
+        assert!(!v.turns[0].can_retry, "only the newest turn");
+        assert_eq!(v.turns[1].failure.as_deref(), Some("boom"));
+        assert!(v.turns[1].can_retry);
+
+        let effects = screen.update(Event::RetryTapped { turn_id: failed.id });
+        assert_eq!(
+            effects,
+            [Effect::SendChat {
+                token: RETRY_TOKEN,
+                chat_id: Some(chat.id),
+                prompt: "second".to_owned(),
+                driver: None,
+                settings: TurnSettings {
+                    model: Some("opus".to_owned()),
+                    effort: Some("high".to_owned()),
+                    access: Some(ChatAccess::Supervised),
+                    targets: Some(failed.targets.clone()),
+                },
+            }]
+        );
+        assert_eq!(
+            screen.update(Event::RetryTapped { turn_id: failed.id }),
+            [],
+            "once"
+        );
+
+        // The retry is a new turn behind the failed one; the failed one is no longer the newest.
+        let retry = turn(chat.id, 3, TurnStatus::Running, "second");
+        screen.update(Event::Sent {
+            sent: ChatSent {
+                chat: chat.clone(),
+                turn: retry,
+                queued: false,
+            },
+        });
+        let v = view(&screen);
+        assert_eq!(v.turns.len(), 3);
+        assert!(!v.turns[1].can_retry && v.turns[2].is_running);
+    }
+
+    #[test]
+    fn queued_turns_form_a_strip_with_edit_remove_and_send_now() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let running = turn(chat.id, 1, TurnStatus::Running, "long job");
+        let waiting = turn(chat.id, 2, TurnStatus::Queued, "then this");
+        open(
+            &mut screen,
+            page(vec![(running, vec![]), (waiting.clone(), vec![])], None, 3),
+        );
+        started(&mut screen);
+        let v = view(&screen);
+        assert_eq!(v.turns.len(), 1, "the queued turn is not in the thread");
+        assert_eq!(v.queued.len(), 1);
+        assert_eq!(v.queued[0].prompt, "then this");
+        assert!(v.queue_note.is_none());
+        assert!(v.can_stop);
+
+        assert_eq!(
+            screen.update(Event::QueueEditTapped {
+                turn_id: waiting.id,
+                prompt: "  then that ".to_owned()
+            }),
+            [Effect::EditQueuedTurn {
+                turn_id: waiting.id,
+                prompt: "then that".to_owned()
+            }]
+        );
+        assert_eq!(
+            screen.update(Event::QueueSendNowTapped {
+                turn_id: waiting.id
+            }),
+            [Effect::SendQueuedTurnNow {
+                turn_id: waiting.id
+            }]
+        );
+        assert_eq!(
+            screen.update(Event::QueueRemoveTapped {
+                turn_id: waiting.id
+            }),
+            [Effect::RemoveQueuedTurn {
+                turn_id: waiting.id
+            }]
+        );
+        let mut edited = waiting.clone();
+        edited.prompt = "then that".to_owned();
+        screen.update(Event::TurnChanged { turn: edited });
+        assert_eq!(view(&screen).queued[0].prompt, "then that");
+        screen.update(Event::QueueRemoved {
+            turn_id: waiting.id,
+        });
+        assert!(view(&screen).queued.is_empty());
+
+        // The running turn ends badly: queued follow-ups wait for the user.
+        let chat_id = chat.id;
+        let mut failed = turn(chat_id, 1, TurnStatus::Failed, "long job");
+        failed.id = screen.turns[0].turn.id;
+        let again = turn(chat_id, 2, TurnStatus::Queued, "left over");
+        screen.update(Event::TurnChanged { turn: failed });
+        screen.update(Event::TurnChanged { turn: again });
+        let v = view(&screen);
+        assert!(v.queue_note.is_some());
+        assert!(!v.can_stop);
+    }
+
+    #[test]
+    fn stop_asks_the_daemon_once_the_turn_is_not_already_stopping() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let mut running = turn(chat.id, 1, TurnStatus::Running, "go");
+        open(&mut screen, page(vec![(running.clone(), vec![])], None, 1));
+        assert_eq!(
+            screen.update(Event::StopTapped),
+            [Effect::CancelChat { chat_id: chat.id }]
+        );
+        running.cancel_requested_at = Some(UnixMillis(5));
+        screen.update(Event::TurnChanged {
+            turn: running.clone(),
+        });
+        assert!(!view(&screen).can_stop);
+        assert_eq!(screen.update(Event::StopTapped), []);
+        running.status = TurnStatus::Cancelled;
+        screen.update(Event::TurnChanged { turn: running });
+        let v = view(&screen);
+        assert_eq!(v.turns[0].status_label, "Stopped");
+        assert!(!screen.has_open_turn());
+    }
+
+    #[test]
+    fn load_earlier_prepends_older_turns_and_ends_at_the_first_turn() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let newer = turn(chat.id, 3, TurnStatus::Completed, "three");
+        open(&mut screen, page(vec![(newer, vec![])], Some(3), 10));
+        let effects = screen.update(Event::LoadEarlier);
+        assert_eq!(
+            effects,
+            [Effect::LoadConversation {
+                chat_id: chat.id,
+                before: Some(3),
+                generation: 2
+            }]
+        );
+        assert_eq!(screen.update(Event::LoadEarlier), [], "one at a time");
+        let two = turn(chat.id, 2, TurnStatus::Completed, "two");
+        let one = turn(chat.id, 1, TurnStatus::Completed, "one");
+        let effects = screen.update(Event::Loaded {
+            generation: 2,
+            before: Some(3),
+            chat: None,
+            page: page(vec![(one, vec![]), (two, vec![])], None, 10),
+        });
+        assert_eq!(effects, [], "earlier pages do not resubscribe");
+        let v = view(&screen);
+        assert_eq!(
+            v.turns
+                .iter()
+                .map(|t| t.prompt.as_str())
+                .collect::<Vec<_>>(),
+            ["one", "two", "three"]
+        );
+        assert!(!v.can_load_earlier);
+    }
+
+    #[test]
+    fn a_new_chat_adopts_the_chat_its_first_send_created_and_follows_it() {
+        let mut screen = ConversationScreen::new(None, None);
+        screen.set_online(true);
+        assert_eq!(screen.update(Event::Opened), [Effect::UnsubscribeChat]);
+        let v = view(&screen);
+        assert!(v.is_new);
+        assert_eq!(v.title, "New chat");
+        assert_eq!(
+            v.empty_message.as_deref(),
+            Some("What would you like to work on?")
+        );
+
+        let created = chat("Fix the build", 5, false);
+        let first = turn(created.id, 1, TurnStatus::Running, "fix the build");
+        let effects = screen.update(Event::Sent {
+            sent: ChatSent {
+                chat: created.clone(),
+                turn: first,
+                queued: false,
+            },
+        });
+        assert_eq!(
+            effects,
+            [Effect::SubscribeChat {
+                chat_id: created.id,
+                since: Some(0),
+                generation: 1,
+                delay: Duration::ZERO
+            }]
+        );
+        let v = view(&screen);
+        assert!(!v.is_new);
+        assert_eq!(v.title, "Fix the build");
+        assert_eq!(v.turns.len(), 1);
+        assert_eq!(v.chat_id, Some(created.id.to_string()));
+    }
+
+    #[test]
+    fn the_stream_resubscribes_after_it_ends_and_turn_events_keep_the_thread_in_step() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        open(&mut screen, page(vec![], None, 4));
+        started(&mut screen);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        let added = ChatEvent {
+            id: 5,
+            chat_id: chat.id,
+            turn_id: Some(t.id),
+            kind: "turnAdded".to_owned(),
+            payload: json!({"turn": t}),
+            at: UnixMillis(5),
+        };
+        stream(&mut screen, ChatStreamEvent::Event { event: added });
+        assert_eq!(view(&screen).turns.len(), 1);
+        let mut done = t.clone();
+        done.status = TurnStatus::Completed;
+        let updated = ChatEvent {
+            id: 6,
+            kind: "turnUpdated".to_owned(),
+            payload: json!({"turn": done}),
+            ..event(6, &t, "x", json!({}))
+        };
+        stream(&mut screen, ChatStreamEvent::Event { event: updated });
+        assert_eq!(view(&screen).turns[0].status_label, "Done");
+        let removed = ChatEvent {
+            kind: "turnRemoved".to_owned(),
+            payload: json!({"turnId": t.id}),
+            ..event(7, &t, "x", json!({}))
+        };
+        stream(&mut screen, ChatStreamEvent::Event { event: removed });
+        assert!(view(&screen).turns.is_empty());
+
+        let generation = screen.stream_generation;
+        let effects = screen.update(Event::StreamEnded { generation });
+        assert_eq!(
+            effects,
+            [Effect::SubscribeChat {
+                chat_id: chat.id,
+                since: Some(7),
+                generation: generation + 1,
+                delay: RESUBSCRIBE_DELAY
+            }]
+        );
+        assert_eq!(
+            screen.update(Event::StreamEnded { generation }),
+            [],
+            "stale"
+        );
+    }
+
+    #[test]
+    fn offline_the_conversation_keeps_its_thread_and_refuses_actions() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        open(&mut screen, page(vec![(t.clone(), vec![])], Some(1), 2));
+        started(&mut screen);
+        screen.set_online(false);
+        let v = view(&screen);
+        assert!(v.stale && !v.can_stop && !v.can_load_earlier);
+        assert_eq!(v.stop_disabled_reason.as_deref(), Some(OFFLINE_REASON));
+        assert_eq!(v.turns.len(), 1);
+        assert_eq!(screen.update(Event::StopTapped), []);
+        assert_eq!(screen.update(Event::Refresh), []);
+        screen.set_online(true);
+        assert_eq!(screen.update(Event::Refresh).len(), 1);
+    }
+}

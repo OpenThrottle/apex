@@ -5,12 +5,13 @@ use std::future::Future;
 use std::sync::Arc;
 
 use ot_client::domain::{
-    Device, DeviceId, OutputChunk, Plan, PlanId, PlanRun, RunId, SearchResults, Task, TaskId,
-    WorkStatus,
+    Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, Device, DeviceId,
+    DriverCapabilities, OutputChunk, Plan, PlanId, PlanRun, RunId, SearchResults, Task, TaskId,
+    TurnEdit, WorkStatus,
 };
 use ot_client::{
-    Cursor, OtApiClient, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    TaskStatusChanged, codes,
+    ChatSent, ChatStreamEvent, ChatTurnsPage, Cursor, OtApiClient, Page, PairingInvite,
+    PhoneAccess, PhoneAccessUpdate, PlanPage, TaskStatusChanged, TurnSettings, codes,
 };
 use tokio::sync::mpsc;
 
@@ -77,6 +78,13 @@ pub type Fallible<T> = Result<T, ClientFailure>;
 /// connection broke, or the daemon went away).
 pub type StatusStream = mpsc::UnboundedReceiver<TaskStatusChanged>;
 
+/// One chat's live stream: stored events, text deltas and snapshots. The channel closing means
+/// the stream ended.
+pub type ChatStream = mpsc::UnboundedReceiver<ChatStreamEvent>;
+
+/// The sidebar's live changes. The channel closing means the stream ended.
+pub type ChatListStream = mpsc::UnboundedReceiver<ChatListItem>;
+
 /// The daemon calls the screen models use.
 pub trait AppClient: Send + Sync + 'static {
     fn ping(&self) -> impl Future<Output = Fallible<()>> + Send;
@@ -121,6 +129,61 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         since: Option<i64>,
     ) -> impl Future<Output = Fallible<StatusStream>> + Send;
+
+    // ----- chat (ADR-24) -----
+
+    /// What each agent driver offers: models, efforts, access modes, target limits.
+    fn chat_capabilities(&self) -> impl Future<Output = Fallible<Vec<DriverCapabilities>>> + Send;
+    /// Every registered checkout, for the composer's targets.
+    fn checkout_list(&self) -> impl Future<Output = Fallible<Vec<Checkout>>> + Send;
+    /// One page of the sidebar (`chat.list`).
+    fn chat_list(
+        &self,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> impl Future<Output = Fallible<Page<ChatListItem>>> + Send;
+    fn chat_get(&self, id: ChatId) -> impl Future<Output = Fallible<Option<ChatListItem>>> + Send;
+    fn chat_rename(&self, id: ChatId, title: String)
+    -> impl Future<Output = Fallible<Chat>> + Send;
+    fn chat_pin(&self, id: ChatId, pinned: bool) -> impl Future<Output = Fallible<Chat>> + Send;
+    fn chat_delete(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    fn chat_restore(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// A window of a chat's turns with their events, oldest first.
+    fn chat_turns(
+        &self,
+        chat_id: ChatId,
+        before: Option<i64>,
+        limit: Option<u32>,
+    ) -> impl Future<Output = Fallible<ChatTurnsPage>> + Send;
+    fn chat_send(
+        &self,
+        chat_id: Option<ChatId>,
+        prompt: String,
+        driver: Option<String>,
+        settings: Option<TurnSettings>,
+    ) -> impl Future<Output = Fallible<ChatSent>> + Send;
+    fn chat_cancel(
+        &self,
+        chat_id: ChatId,
+    ) -> impl Future<Output = Fallible<Option<ChatTurn>>> + Send;
+    fn chat_queue_edit(
+        &self,
+        turn_id: ChatTurnId,
+        edit: TurnEdit,
+    ) -> impl Future<Output = Fallible<ChatTurn>> + Send;
+    fn chat_queue_remove(&self, turn_id: ChatTurnId) -> impl Future<Output = Fallible<()>> + Send;
+    fn chat_queue_send_now(
+        &self,
+        turn_id: ChatTurnId,
+    ) -> impl Future<Output = Fallible<ChatTurn>> + Send;
+    /// Follow one chat, replaying stored events after `since` first.
+    fn subscribe_chat(
+        &self,
+        chat_id: ChatId,
+        since: Option<i64>,
+    ) -> impl Future<Output = Fallible<ChatStream>> + Send;
+    /// Follow the sidebar.
+    fn subscribe_chat_list(&self) -> impl Future<Output = Fallible<ChatListStream>> + Send;
 }
 
 /// Makes (and re-makes) the connection to a daemon.
@@ -245,6 +308,127 @@ impl AppClient for ot_client::Client {
         tokio::spawn(async move {
             while let Some(Ok(change)) = changes.next().await {
                 if tx.send(change).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn chat_capabilities(&self) -> Fallible<Vec<DriverCapabilities>> {
+        OtApiClient::chat_capabilities(self).await.map_err(failure)
+    }
+
+    async fn checkout_list(&self) -> Fallible<Vec<Checkout>> {
+        OtApiClient::checkout_list(self, None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_list(
+        &self,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> Fallible<Page<ChatListItem>> {
+        OtApiClient::chat_list(self, after, limit)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_get(&self, id: ChatId) -> Fallible<Option<ChatListItem>> {
+        OtApiClient::chat_get(self, id).await.map_err(failure)
+    }
+
+    async fn chat_rename(&self, id: ChatId, title: String) -> Fallible<Chat> {
+        OtApiClient::chat_rename(self, id, title)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_pin(&self, id: ChatId, pinned: bool) -> Fallible<Chat> {
+        OtApiClient::chat_pin(self, id, pinned)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_delete(&self, id: ChatId) -> Fallible<Chat> {
+        OtApiClient::chat_delete(self, id).await.map_err(failure)
+    }
+
+    async fn chat_restore(&self, id: ChatId) -> Fallible<Chat> {
+        OtApiClient::chat_restore(self, id).await.map_err(failure)
+    }
+
+    async fn chat_turns(
+        &self,
+        chat_id: ChatId,
+        before: Option<i64>,
+        limit: Option<u32>,
+    ) -> Fallible<ChatTurnsPage> {
+        OtApiClient::chat_turns(self, chat_id, before, limit)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_send(
+        &self,
+        chat_id: Option<ChatId>,
+        prompt: String,
+        driver: Option<String>,
+        settings: Option<TurnSettings>,
+    ) -> Fallible<ChatSent> {
+        OtApiClient::chat_send(self, chat_id, prompt, driver, settings)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_cancel(&self, chat_id: ChatId) -> Fallible<Option<ChatTurn>> {
+        OtApiClient::chat_cancel(self, chat_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_queue_edit(&self, turn_id: ChatTurnId, edit: TurnEdit) -> Fallible<ChatTurn> {
+        OtApiClient::chat_queue_edit(self, turn_id, edit)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_queue_remove(&self, turn_id: ChatTurnId) -> Fallible<()> {
+        OtApiClient::chat_queue_remove(self, turn_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> Fallible<ChatTurn> {
+        OtApiClient::chat_queue_send_now(self, turn_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn subscribe_chat(&self, chat_id: ChatId, since: Option<i64>) -> Fallible<ChatStream> {
+        let mut events = OtApiClient::chat_subscribe(self, chat_id, since)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(event)) = events.next().await {
+                if tx.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn subscribe_chat_list(&self) -> Fallible<ChatListStream> {
+        let mut items = OtApiClient::chat_subscribe_list(self)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(item)) = items.next().await {
+                if tx.send(item).is_err() {
                     break;
                 }
             }

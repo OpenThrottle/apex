@@ -6,6 +6,8 @@
 //! wake-up; a subscriber that was away or lagged replays from the table (`events_after`).
 
 mod activity;
+mod chat_hub;
+mod chats;
 mod db;
 mod devices;
 mod error;
@@ -28,6 +30,11 @@ use ot_api::TaskStatusChanged;
 use sqlx::SqlitePool;
 use tokio::sync::{Notify, broadcast};
 
+pub use chat_hub::{
+    BufferedText, ChatJoin, ChatStreamItem, KIND_TEXT, KIND_TURN_ADDED, KIND_TURN_REMOVED,
+    KIND_TURN_UPDATED,
+};
+pub use chats::{CHAT_TURN_JOB, ChatPageKey, ChatPageRows, ChatTurnsPageRows};
 pub use db::open_pool;
 pub use error::StoreError;
 pub use events::EVENT_RETENTION_DAYS;
@@ -44,6 +51,8 @@ const EVENT_BUFFER: usize = 1024;
 pub struct Store {
     pool: SqlitePool,
     events: broadcast::Sender<TaskStatusChanged>,
+    /// The chat live channel and its delta buffers (ADR-24).
+    chat_hub: Arc<chat_hub::ChatHub>,
     /// Woken after a write that changed indexed text; see [`Store::search_wake`].
     search_wake: Arc<Notify>,
 }
@@ -61,6 +70,7 @@ impl Store {
         Self {
             pool,
             events,
+            chat_hub: Arc::new(chat_hub::ChatHub::new()),
             search_wake: Arc::new(Notify::new()),
         }
     }

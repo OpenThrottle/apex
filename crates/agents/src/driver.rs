@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use ot_api::domain::{ChatAccess, DriverCapabilities};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -27,8 +28,19 @@ pub enum PermissionMode {
     Default,
     /// File edits allowed; other actions as default.
     AcceptEdits,
-    /// Everything allowed. Only inside an isolated worktree.
+    /// Everything allowed. Plan runs use it only inside an isolated worktree; chat may use it on
+    /// any checkout, primary included, because a person is watching (ADR-24).
     Bypass,
+}
+
+impl From<ChatAccess> for PermissionMode {
+    fn from(access: ChatAccess) -> Self {
+        match access {
+            ChatAccess::Supervised => Self::Default,
+            ChatAccess::AutoAcceptEdits => Self::AcceptEdits,
+            ChatAccess::FullAccess => Self::Bypass,
+        }
+    }
 }
 
 /// One run of an agent CLI, in terms every CLI shares.
@@ -44,6 +56,8 @@ pub struct RunRequest {
     /// Text appended to the CLI's system prompt.
     pub append_system_prompt: Option<String>,
     pub cwd: Option<PathBuf>,
+    /// Extra directories the agent may read and write besides `cwd` (Claude's `--add-dir`).
+    pub add_dirs: Vec<PathBuf>,
     /// Stream partial text as it is generated (more events, livelier UI).
     pub partial: bool,
 }
@@ -59,6 +73,7 @@ impl RunRequest {
             effort: None,
             append_system_prompt: None,
             cwd: None,
+            add_dirs: Vec::new(),
             partial: true,
         }
     }
@@ -142,6 +157,9 @@ pub enum AgentEvent {
 pub trait AgentDriver: Send + Sync {
     /// A stable id, e.g. `claude`.
     fn id(&self) -> &'static str;
+
+    /// What this driver supports: models, efforts, access modes and targets (ADR-24).
+    fn capabilities(&self) -> DriverCapabilities;
 
     /// The process to start for `request`. Errors when the CLI cannot honour a request field.
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String>;

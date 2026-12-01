@@ -22,7 +22,7 @@ use crate::workspace;
 
 /// Each workspace crate, and the crates it may depend on directly. The rest of what it may use is
 /// the transitive closure. Mirrors the dependency direction in AGENTS.md § Layout:
-/// `domain ← api ← {store, jobs, search, agents} ← loop ← service ← daemon`,
+/// `domain ← api ← {store, jobs, search, agents} ← {loop, chat} ← service ← daemon`,
 /// `api ← client ← app-core ← ui ← app`, `ffi ← {app-core, client}`.
 pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-domain", &[]),
@@ -40,7 +40,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
         "ot-loop",
         &["ot-store", "ot-jobs", "ot-search", "ot-agents"],
     ),
-    ("ot-service", &["ot-loop"]),
+    // Chat turns (ADR-24): a sibling of ot-loop, never on it.
+    ("ot-chat", &["ot-store", "ot-jobs", "ot-agents"]),
+    ("ot-service", &["ot-loop", "ot-chat"]),
     ("otd", &["ot-service"]),
     ("ot-client", &["ot-api"]),
     ("ot-app-core", &["ot-client", "ot-markdown"]),

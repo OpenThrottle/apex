@@ -1,0 +1,26 @@
+[package]
+name = "ot-chat"
+description = "Chat turns (ADR-24): the chat_turn job over jobs and agents."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ot-agents.workspace = true
+ot-jobs.workspace = true
+ot-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+tempfile.workspace = true

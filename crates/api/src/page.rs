@@ -51,6 +51,43 @@ impl Cursor {
     }
 }
 
+impl Cursor {
+    /// The cursor for the chat list page after the row keyed `(pinned, at, id)`.
+    #[must_use]
+    pub fn for_chat(pinned: bool, at: UnixMillis, id: impl Display) -> Self {
+        Self(to_hex(
+            format!("{}:{}:{id}", u8::from(pinned), at.0).as_bytes(),
+        ))
+    }
+
+    /// The `(pinned, updated_at, id)` this chat list cursor holds. A cursor no page produced is
+    /// [`ApiError::Invalid`].
+    pub fn decode_chat<Id: FromStr>(&self) -> Result<(bool, UnixMillis, Id), ApiError> {
+        let malformed = || {
+            ApiError::Invalid(
+                "`after` is malformed: pass back a page's `next` as it came".to_owned(),
+            )
+        };
+        let text =
+            String::from_utf8(from_hex(&self.0).ok_or_else(malformed)?).map_err(|_| malformed())?;
+        let mut parts = text.splitn(3, ':');
+        let pinned = match parts.next() {
+            Some("0") => false,
+            Some("1") => true,
+            _ => return Err(malformed()),
+        };
+        let at = parts
+            .next()
+            .and_then(|at| at.parse().ok())
+            .ok_or_else(malformed)?;
+        let id = parts
+            .next()
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(malformed)?;
+        Ok((pinned, UnixMillis(at), id))
+    }
+}
+
 fn from_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
@@ -92,6 +129,19 @@ mod tests {
             cursor.decode::<PlanId>()?,
             (UnixMillis(1_764_000_000_123), id)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_chat_cursor_round_trips_and_is_not_a_plan_cursor() -> Result<(), ApiError> {
+        let id = ot_domain::ChatId::new_v7();
+        let cursor = Cursor::for_chat(true, UnixMillis(42), id);
+        assert_eq!(
+            cursor.decode_chat::<ot_domain::ChatId>()?,
+            (true, UnixMillis(42), id)
+        );
+        let plan = Cursor::new(UnixMillis(42), PlanId::new_v7());
+        assert!(plan.decode_chat::<ot_domain::ChatId>().is_err());
         Ok(())
     }
 

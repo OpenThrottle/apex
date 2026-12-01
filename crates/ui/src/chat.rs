@@ -1,0 +1,321 @@
+//! One conversation (ADR-24): the thread of turns, the run-phase strip with Stop, the queue
+//! strip and the composer. Which buttons work, what they say and why one is disabled all come
+//! from the `ChatView`; this file draws it and sends intents.
+
+use dioxus::prelude::*;
+use ot_app_core::{
+    ChatPhase, ChatView, Intent, QueuedTurnView, Tone, ToolCallView, ToolCategory, TurnItemView,
+    TurnView,
+};
+
+use crate::common::{Banner, Dot, Empty, Icon, Pill, send};
+use crate::composer::Composer;
+use crate::markdown::Markdown;
+
+const ICON_STOP: &str = "M7 7h10v10H7z";
+const ICON_RETRY: &str = "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5";
+const ICON_WARN: &str = "M12 3l10 18H2zM12 10v5M12 18h.01";
+const ICON_CHECK: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM8 12l3 3 5-6";
+const ICON_CLOCK: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 7v5l3 2";
+const ICON_EDIT: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
+const ICON_NOW: &str = "M12 19V5M5 12l7-7 7 7";
+const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
+
+const fn category_icon(category: ToolCategory) -> &'static str {
+    match category {
+        ToolCategory::Command => "M4 17l6-6-6-6M12 19h8",
+        ToolCategory::Edit => ICON_EDIT,
+        ToolCategory::Read => {
+            "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5"
+        }
+        ToolCategory::Search => "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4",
+        ToolCategory::Web => {
+            "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"
+        }
+        ToolCategory::Other => {
+            "M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"
+        }
+    }
+}
+
+#[component]
+pub fn ChatScreen(view: ChatView, online: bool) -> Element {
+    let key = view.chat_id.clone().unwrap_or_else(|| "new".to_owned());
+    rsx! {
+        div { class: "chat",
+            Thread { view: view.clone() }
+            if !online {
+                div { class: "chat-offline", "You are offline. Chats are read-only until the daemon is back." }
+            }
+            if view.phase != ChatPhase::Idle || view.can_stop {
+                PhaseStrip { view: view.clone() }
+            }
+            if !view.queued.is_empty() {
+                QueueStrip { view: view.clone() }
+            }
+            // Keyed by chat, so switching chats starts the composer's typing state afresh.
+            Composer { key: "{key}", composer: view.composer.clone(), online }
+        }
+    }
+}
+
+#[component]
+fn Thread(view: ChatView) -> Element {
+    rsx! {
+        // column-reverse keeps the newest content in view without any scrolling code.
+        div { class: "thread",
+            div { class: "thread-inner",
+                if let Some(banner) = &view.banner {
+                    Banner { text: banner.clone(), tone: view.banner_tone }
+                }
+                if view.loading_earlier {
+                    div { class: "list-footer", span { class: "spinner", "Loading earlier…" } }
+                } else if view.can_load_earlier {
+                    div { class: "list-footer",
+                        button { class: "btn", onclick: move |_| send(Intent::LoadEarlierTurns), "Load earlier" }
+                    }
+                }
+                if view.turns.is_empty() {
+                    if view.loading {
+                        div { class: "empty", "Loading…" }
+                    } else {
+                        Empty {
+                            text: view.empty_message.clone().unwrap_or_else(|| {
+                                "Ask the agent anything. It runs in the targets you pick below.".to_owned()
+                            }),
+                        }
+                    }
+                }
+                for turn in view.turns.iter() {
+                    Turn { key: "{turn.id}", turn: turn.clone() }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Turn(turn: TurnView) -> Element {
+    let show_status = turn.is_running || matches!(turn.tone, Tone::Danger | Tone::Warning);
+    let id = turn.id.clone();
+    rsx! {
+        article { class: "turn",
+            div { class: "bubble-row",
+                div { class: "bubble", "{turn.prompt}" }
+            }
+            for (n, item) in turn.items.iter().enumerate() {
+                Item { key: "{n}", item: item.clone() }
+            }
+            if let Some(doc) = &turn.streaming {
+                Markdown { doc: doc.clone() }
+            }
+            if let Some(failure) = &turn.failure {
+                div { class: "failure",
+                    Banner { text: failure.clone(), tone: Tone::Danger }
+                    if turn.can_retry || turn.retry_disabled_reason.is_some() {
+                        div { class: "failure-actions",
+                            button {
+                                class: "btn",
+                                disabled: !turn.can_retry,
+                                onclick: move |_| send(Intent::RetryTurn { turn_id: id.clone() }),
+                                Icon { d: ICON_RETRY }
+                                "Retry"
+                            }
+                            if !turn.can_retry && let Some(reason) = &turn.retry_disabled_reason {
+                                span { class: "caption", "{reason}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if show_status || turn.usage.is_some() {
+                div { class: "turn-footer",
+                    if show_status {
+                        Pill { label: turn.status_label.clone(), tone: turn.tone }
+                    }
+                    if let Some(usage) = &turn.usage {
+                        span { class: "caption", "{usage.label}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Item(item: TurnItemView) -> Element {
+    match item {
+        TurnItemView::Text { doc } => rsx! { Markdown { doc } },
+        TurnItemView::Thinking { text } => rsx! {
+            details { class: "thinking",
+                summary { "Thinking" }
+                div { class: "thinking-text", "{text}" }
+            }
+        },
+        TurnItemView::Tools { label, calls, .. } => rsx! {
+            div { class: "tools",
+                if calls.len() > 1 {
+                    div { class: "caption", "{label}" }
+                }
+                for call in calls.iter() {
+                    ToolCall { key: "{call.id}", call: call.clone() }
+                }
+            }
+        },
+        TurnItemView::PermissionDenied { tool, message } => rsx! {
+            div { class: "denied", role: "note",
+                Icon { d: ICON_WARN }
+                span { "{tool}: {message}" }
+            }
+        },
+    }
+}
+
+#[component]
+fn ToolCall(call: ToolCallView) -> Element {
+    rsx! {
+        details { class: "tool",
+            summary {
+                Icon { d: category_icon(call.category), class: "tool-icon" }
+                span { class: "tool-name", "{call.name}" }
+                span { class: "tool-summary", "{call.summary}" }
+                if call.pending {
+                    Dot { tone: Tone::Active, active: true }
+                } else if call.is_error {
+                    Pill { label: "Failed", tone: Tone::Danger }
+                } else {
+                    Icon { d: ICON_CHECK, class: "tool-done" }
+                }
+            }
+            div { class: "tool-body",
+                Code { title: "Input", text: call.input.clone(), error: false }
+                if let Some(output) = &call.output {
+                    Code { title: "Output", text: output.clone(), error: call.is_error }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Code(title: &'static str, text: String, error: bool) -> Element {
+    let class = if error { "code error" } else { "code" };
+    rsx! {
+        div { class: "code-block",
+            div { class: "caption code-title", "{title}" }
+            pre { class: "{class}", "{text}" }
+        }
+    }
+}
+
+#[component]
+fn PhaseStrip(view: ChatView) -> Element {
+    rsx! {
+        div { class: "phase",
+            if view.phase != ChatPhase::Idle {
+                Dot { tone: Tone::Active, active: true }
+                span { class: "muted", "{view.phase_label}" }
+            }
+            span { class: "spacer" }
+            button {
+                class: "btn",
+                disabled: !view.can_stop,
+                title: view.stop_disabled_reason.clone().unwrap_or_else(|| "Stop the running turn (Esc)".to_owned()),
+                onclick: move |_| send(Intent::StopChat),
+                Icon { d: ICON_STOP, filled: true }
+                "Stop"
+            }
+        }
+    }
+}
+
+#[component]
+fn QueueStrip(view: ChatView) -> Element {
+    rsx! {
+        div { class: "queue",
+            div { class: "caption queue-title", "Queued" }
+            for turn in view.queued.iter() {
+                QueuedRow { key: "{turn.id}", turn: turn.clone() }
+            }
+            if let Some(note) = &view.queue_note {
+                div { class: "caption", "{note}" }
+            }
+        }
+    }
+}
+
+#[component]
+fn QueuedRow(turn: QueuedTurnView) -> Element {
+    let mut editing = use_signal(|| false);
+    let mut draft = use_signal(String::new);
+    let (id, prompt) = (turn.id.clone(), turn.prompt.clone());
+    let mut save = {
+        let (id, prompt) = (id.clone(), prompt.clone());
+        move || {
+            editing.set(false);
+            let new = draft.peek().trim().to_owned();
+            if !new.is_empty() && new != prompt {
+                send(Intent::EditQueuedTurn {
+                    turn_id: id.clone(),
+                    prompt: new,
+                });
+            }
+        }
+    };
+    let mut save_on_click = save.clone();
+    rsx! {
+        div { class: "queued",
+            Icon { d: ICON_CLOCK, class: "muted" }
+            if editing() {
+                input {
+                    class: "input",
+                    aria_label: "Queued message",
+                    value: "{draft}",
+                    onmounted: move |event| async move {
+                        let _ = event.set_focus(true).await;
+                    },
+                    oninput: move |event| draft.set(event.value()),
+                    onkeydown: move |event| match event.key() {
+                        Key::Enter => save(),
+                        Key::Escape => editing.set(false),
+                        _ => {}
+                    },
+                }
+                button { class: "link", onclick: move |_| save_on_click(), "Save" }
+                button { class: "link", onclick: move |_| editing.set(false), "Cancel" }
+            } else {
+                span { class: "queued-text", "{turn.prompt}" }
+                button {
+                    class: "icon-btn",
+                    aria_label: "Edit queued message",
+                    title: "Edit",
+                    disabled: !turn.can_edit,
+                    onclick: move |_| {
+                        draft.set(prompt.clone());
+                        editing.set(true);
+                    },
+                    Icon { d: ICON_EDIT }
+                }
+                button {
+                    class: "icon-btn",
+                    aria_label: "Send now",
+                    title: turn.disabled_reason.clone().unwrap_or_else(|| "Send now".to_owned()),
+                    disabled: !turn.can_send_now,
+                    onclick: {
+                        let id = id.clone();
+                        move |_| send(Intent::SendQueuedTurnNow { turn_id: id.clone() })
+                    },
+                    Icon { d: ICON_NOW }
+                }
+                button {
+                    class: "icon-btn",
+                    aria_label: "Remove from queue",
+                    title: "Remove",
+                    disabled: !turn.can_remove,
+                    onclick: move |_| send(Intent::RemoveQueuedTurn { turn_id: id.clone() }),
+                    Icon { d: ICON_REMOVE }
+                }
+            }
+        }
+    }
+}

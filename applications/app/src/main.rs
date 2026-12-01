@@ -9,8 +9,10 @@
 //!   on the daemon's machine (phone access must be on there): the credentials are saved and the
 //!   code is not needed again. `OT_DEVICE_NAME` names this machine. Anything else shows demo
 //!   data, and always does on iOS for now. See `docs/remote-access.md`.
-//! - `OT_APP_START_TAB=plans|search|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
+//! - `OT_APP_START_TAB=plans|chats|search|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
 //!   for its live run) and `OT_APP_QUERY=<text>` open that first (screenshots, demos).
+//! - `OT_APP_OPEN_CHAT=<chat id>` (or `new`) also opens a chat beside the chat list (screenshots,
+//!   demos; the demo's seeded ids run `00000000-0000-7000-8000-0000000103e9` upward).
 //! - The text size (View menu, Cmd/Ctrl +, −, 0) is kept in `~/.openthrottle/apex/app-prefs.json`.
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
 
@@ -70,6 +72,7 @@ fn start_intents() -> Vec<Intent> {
         let tab = match tab.as_str() {
             "search" => Tab::Search,
             "settings" => Tab::Settings,
+            "chats" => Tab::Chats,
             _ => Tab::Plans,
         };
         intents.push(Intent::OpenTab { tab });
@@ -84,6 +87,11 @@ fn start_intents() -> Vec<Intent> {
                 run_id: None,
             });
         }
+    }
+    if let Some(chat) = var("OT_APP_OPEN_CHAT") {
+        intents.push(Intent::SelectChat {
+            chat_id: (chat != "new").then_some(chat),
+        });
     }
     if let Some(query) = var("OT_APP_QUERY") {
         intents.push(Intent::SetQuery { query });

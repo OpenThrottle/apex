@@ -18,6 +18,7 @@ ot-jobs = { path = "crates/jobs" }
 ot-search = { path = "crates/search" }
 ot-import = { path = "crates/import" }
 ot-agents = { path = "crates/agents" }
+ot-chat = { path = "crates/chat" }
 ot-loop = { path = "crates/loop" }
 ot-service = { path = "crates/service" }
 ot-client = { path = "crates/client" }

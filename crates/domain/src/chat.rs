@@ -1,0 +1,497 @@
+//! Chat (ADR-24): conversations with an agent outside a plan run.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{ChatId, ChatTurnId, CheckoutId, JobId, UnixMillis};
+
+/// A stored chat value that is not one of the known names.
+#[derive(Debug, thiserror::Error)]
+#[error("not a known {what}: {value:?}")]
+pub struct ChatParseError {
+    what: &'static str,
+    value: String,
+}
+
+/// How much the agent may do without asking. Stored and sent in camelCase, as v1 names them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatAccess {
+    /// A refused tool shows as a PermissionDenied event.
+    #[default]
+    Supervised,
+    AutoAcceptEdits,
+    FullAccess,
+}
+
+impl ChatAccess {
+    /// Every mode, in declaration order.
+    pub const ALL: [Self; 3] = [Self::Supervised, Self::AutoAcceptEdits, Self::FullAccess];
+
+    /// The stored and wire form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Supervised => "supervised",
+            Self::AutoAcceptEdits => "autoAcceptEdits",
+            Self::FullAccess => "fullAccess",
+        }
+    }
+}
+
+impl FromStr for ChatAccess {
+    type Err = ChatParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|access| access.as_str() == s)
+            .ok_or_else(|| ChatParseError {
+                what: "chat access",
+                value: s.to_owned(),
+            })
+    }
+}
+
+impl fmt::Display for ChatAccess {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Where a chat turn is. `Queued` and `Running` are open; the rest are settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TurnStatus {
+    Queued,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+    /// The daemon died mid-turn; the prompt is not re-run on its own.
+    Interrupted,
+}
+
+impl TurnStatus {
+    /// Every status, in declaration order.
+    pub const ALL: [Self; 6] = [
+        Self::Queued,
+        Self::Running,
+        Self::Completed,
+        Self::Failed,
+        Self::Cancelled,
+        Self::Interrupted,
+    ];
+
+    /// The stored and wire form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "QUEUED",
+            Self::Running => "RUNNING",
+            Self::Completed => "COMPLETED",
+            Self::Failed => "FAILED",
+            Self::Cancelled => "CANCELLED",
+            Self::Interrupted => "INTERRUPTED",
+        }
+    }
+
+    /// Whether the turn is over.
+    #[must_use]
+    pub const fn is_settled(self) -> bool {
+        !matches!(self, Self::Queued | Self::Running)
+    }
+}
+
+impl FromStr for TurnStatus {
+    type Err = ChatParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == s)
+            .ok_or_else(|| ChatParseError {
+                what: "turn status",
+                value: s.to_owned(),
+            })
+    }
+}
+
+impl fmt::Display for TurnStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One model a driver offers, by the id its CLI takes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOption {
+    /// What the CLI's model flag takes (`opus`).
+    pub id: String,
+    /// What the composer shows (`Opus`).
+    pub name: String,
+    /// Whether the composer preselects it.
+    pub is_default: bool,
+}
+
+/// What one agent driver supports, in terms no CLI owns (ADR-24). The composer offers only what
+/// this lists, so a new driver brings its own table.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverCapabilities {
+    /// The driver's stable id, such as `claude`.
+    pub id: String,
+    /// What the composer shows, such as `Claude Code`.
+    pub name: String,
+    pub models: Vec<ModelOption>,
+    /// The efforts in the CLI's own vocabulary, lowest first.
+    pub efforts: Vec<String>,
+    /// The effort the composer preselects; one of `efforts`.
+    pub default_effort: String,
+    /// The access modes the driver can honour.
+    pub access_modes: Vec<ChatAccess>,
+    /// The most targets (checkouts) one turn may name.
+    pub max_targets: u32,
+    /// Whether a chat needs at least one target.
+    pub target_required: bool,
+}
+
+/// A chat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chat {
+    pub id: ChatId,
+    pub title: String,
+    /// Once true, the title is no longer derived from the first prompt.
+    pub title_set_by_user: bool,
+    pub pinned: bool,
+    /// The agent driver, such as `claude`.
+    pub driver: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub access: ChatAccess,
+    /// Registered checkout ids, ordered; the first is the working directory.
+    pub targets: Vec<CheckoutId>,
+    /// The driver's session id, for resuming the next turn.
+    pub resume_session_id: Option<String>,
+    /// Set while the chat is soft-deleted.
+    pub deleted_at: Option<UnixMillis>,
+    pub created_at: UnixMillis,
+    /// Moves only when a turn starts or ends.
+    pub updated_at: UnixMillis,
+}
+
+/// A chat as the sidebar shows it: the row plus whether a turn is in flight.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatListItem {
+    pub chat: Chat,
+    /// A turn is running, or queued with its job written (about to run).
+    pub running: bool,
+}
+
+/// The title a chat gets from its first prompt: whitespace collapsed, cut to at most
+/// [`DERIVED_TITLE_MAX`] characters at a word boundary (a single longer word is cut mid-word).
+/// Empty when the prompt has no words.
+#[must_use]
+pub fn derive_title(prompt: &str) -> String {
+    let mut title = String::new();
+    for word in prompt.split_whitespace() {
+        let extra = usize::from(!title.is_empty()) + word.chars().count();
+        if title.chars().count() + extra > DERIVED_TITLE_MAX {
+            if title.is_empty() {
+                title.extend(word.chars().take(DERIVED_TITLE_MAX));
+            }
+            break;
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+    }
+    title
+}
+
+/// The longest derived chat title, in characters.
+pub const DERIVED_TITLE_MAX: usize = 80;
+
+/// What a caller supplies to create a chat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewChat {
+    #[serde(default)]
+    pub id: Option<ChatId>,
+    pub title: String,
+    /// True when the user named it; false for a title derived from the prompt.
+    #[serde(default)]
+    pub title_set_by_user: bool,
+    pub driver: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub access: ChatAccess,
+    #[serde(default)]
+    pub targets: Vec<CheckoutId>,
+}
+
+/// One prompt and its run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTurn {
+    pub id: ChatTurnId,
+    pub chat_id: ChatId,
+    /// 1, 2, 3 ... within the chat.
+    pub seq: i64,
+    pub prompt: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub access: ChatAccess,
+    pub targets: Vec<CheckoutId>,
+    pub status: TurnStatus,
+    /// The `chat_turn` job; none while the turn waits in the queue.
+    pub job_id: Option<JobId>,
+    /// How it ended, when that is worth saying (a failure's cause).
+    pub outcome: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub created_at: UnixMillis,
+    pub started_at: Option<UnixMillis>,
+    pub finished_at: Option<UnixMillis>,
+    /// Set by `chat.cancel` on a running turn: the runner sees it, kills the agent and settles
+    /// the turn `CANCELLED`. The first request's time is kept.
+    pub cancel_requested_at: Option<UnixMillis>,
+}
+
+/// A turn to append. `enqueue` also writes its `chat_turn` job, in the same transaction; leave it
+/// false for a follow-up that waits behind a running turn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewChatTurn {
+    pub chat_id: ChatId,
+    pub prompt: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub access: ChatAccess,
+    #[serde(default)]
+    pub targets: Vec<CheckoutId>,
+    #[serde(default)]
+    pub enqueue: bool,
+}
+
+/// A change to a queued turn; absent fields stay as they are. `model` and `effort` replace the
+/// stored value, so `Some(None)` clears one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnEdit {
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub model: Option<Option<String>>,
+    #[serde(default)]
+    pub effort: Option<Option<String>>,
+    #[serde(default)]
+    pub access: Option<ChatAccess>,
+    #[serde(default)]
+    pub targets: Option<Vec<CheckoutId>>,
+}
+
+/// One row of a chat's history. `id` is the subscription cursor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatEvent {
+    pub id: i64,
+    pub chat_id: ChatId,
+    /// None for events about the chat itself.
+    pub turn_id: Option<ChatTurnId>,
+    /// `text`, `toolCall`, `turnStarted`, `queueChanged` ...; the runner and API own the names.
+    pub kind: String,
+    pub payload: serde_json::Value,
+    pub at: UnixMillis,
+}
+
+/// How an agent run ended, as a chat event carries it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ChatRunOutcome {
+    Success,
+    /// The CLI reported an error; `message` is for people.
+    Error {
+        message: String,
+    },
+    /// A subscription usage limit stopped the run. `resets_at` is Unix seconds.
+    UsageLimited {
+        window: Option<String>,
+        resets_at: Option<i64>,
+    },
+}
+
+/// One complete agent event as stored in `chat_events.payload` (ADR-24). The row's `kind` column
+/// holds [`ChatAgentEvent::kind`], and the payload is this value as JSON: an object tagged by
+/// `kind` too, with camelCase fields, so a client can decode a payload without the row.
+///
+/// | kind | fields |
+/// | --- | --- |
+/// | `text` | `text` (supersedes the live deltas before it) |
+/// | `thinking` | `text` |
+/// | `toolCall` | `id`, `name`, `input` (JSON) |
+/// | `toolResult` | `id`, `output`, `isError` |
+/// | `permissionDenied` | `tool`, `message` |
+/// | `sessionStarted` | `sessionId`, `model?` |
+/// | `finished` | `outcome` (`{status: success}`, `{status: error, message}` or `{status: usageLimited, window?, resetsAt?}`), `result?`, `costUsd?`, `turns?` |
+///
+/// Text deltas are never stored; `turnAdded`, `turnUpdated` and `turnRemoved` are the API's and
+/// the runner's turn changes, not agent events.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ChatAgentEvent {
+    Text {
+        text: String,
+    },
+    Thinking {
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    ToolResult {
+        id: String,
+        output: String,
+        is_error: bool,
+    },
+    PermissionDenied {
+        tool: String,
+        message: String,
+    },
+    SessionStarted {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+    Finished {
+        outcome: ChatRunOutcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_usd: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turns: Option<u32>,
+    },
+}
+
+impl ChatAgentEvent {
+    /// The `chat_events.kind` this event is stored under.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Text { .. } => "text",
+            Self::Thinking { .. } => "thinking",
+            Self::ToolCall { .. } => "toolCall",
+            Self::ToolResult { .. } => "toolResult",
+            Self::PermissionDenied { .. } => "permissionDenied",
+            Self::SessionStarted { .. } => "sessionStarted",
+            Self::Finished { .. } => "finished",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_and_status_round_trip() -> Result<(), ChatParseError> {
+        for access in ChatAccess::ALL {
+            assert_eq!(access.as_str().parse::<ChatAccess>()?, access);
+        }
+        for status in TurnStatus::ALL {
+            assert_eq!(status.as_str().parse::<TurnStatus>()?, status);
+        }
+        assert!("root".parse::<ChatAccess>().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn serde_forms_match_the_stored_forms() -> Result<(), serde_json::Error> {
+        for access in ChatAccess::ALL {
+            assert_eq!(
+                serde_json::to_string(&access)?,
+                format!("\"{}\"", access.as_str())
+            );
+        }
+        for status in TurnStatus::ALL {
+            assert_eq!(
+                serde_json::to_string(&status)?,
+                format!("\"{}\"", status.as_str())
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn titles_are_cut_at_a_word_boundary() {
+        assert_eq!(derive_title("  fix   the\n build  "), "fix the build");
+        assert_eq!(derive_title(" \n "), "");
+        let long = "word ".repeat(40);
+        let title = derive_title(&long);
+        assert!(title.chars().count() <= DERIVED_TITLE_MAX);
+        assert!(title.ends_with("word") && title.len() > 70, "{title:?}");
+        let one = "x".repeat(200);
+        assert_eq!(derive_title(&one).chars().count(), DERIVED_TITLE_MAX);
+    }
+
+    #[test]
+    fn agent_events_have_a_stable_wire_shape() -> Result<(), serde_json::Error> {
+        let event = ChatAgentEvent::ToolResult {
+            id: "t1".to_owned(),
+            output: "ok".to_owned(),
+            is_error: false,
+        };
+        let json = serde_json::to_value(&event)?;
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "toolResult", "id": "t1", "output": "ok", "isError": false})
+        );
+        assert_eq!(json["kind"], event.kind());
+        let finished = ChatAgentEvent::Finished {
+            outcome: ChatRunOutcome::Error {
+                message: "boom".to_owned(),
+            },
+            result: None,
+            cost_usd: Some(0.5),
+            turns: None,
+        };
+        let json = serde_json::to_value(&finished)?;
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "finished", "outcome": {"status": "error", "message": "boom"}, "costUsd": 0.5})
+        );
+        assert_eq!(serde_json::from_value::<ChatAgentEvent>(json)?, finished);
+        Ok(())
+    }
+
+    #[test]
+    fn only_queued_and_running_are_open() {
+        let open: Vec<_> = TurnStatus::ALL
+            .into_iter()
+            .filter(|status| !status.is_settled())
+            .collect();
+        assert_eq!(open, [TurnStatus::Queued, TurnStatus::Running]);
+    }
+}

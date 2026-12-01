@@ -4246,6 +4246,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ot-chat"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "ot-agents",
+ "ot-jobs",
+ "ot-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ot-client"
 version = "0.0.0"
 dependencies = [
@@ -4393,6 +4410,7 @@ dependencies = [
  "hyper",
  "jsonrpsee",
  "ot-api",
+ "ot-chat",
  "ot-jobs",
  "ot-loop",
  "ot-store",

@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use ot_api::OtApiServer as _;
 use ot_api::domain::DeviceId;
+use ot_chat::{CHAT_TURN_JOB, ChatConfig, ChatRunner};
 use ot_jobs::KindFilter;
 use ot_jobs::{Jobs, JobsError, Worker, WorkerConfig};
 use ot_loop::{
@@ -34,6 +35,18 @@ use crate::phone::PhoneState;
 pub use ot_loop::HookConfig;
 pub use serve::{Listeners, ServeError, Serving, TcpListen, serve};
 pub use tls::{TlsError, TlsIdentity, load_or_create as load_tls_identity};
+
+/// How many chat turns may run at once.
+const CHAT_LANES: usize = 4;
+
+/// Run every worker until shutdown.
+async fn run_lanes<H: ot_jobs::Handler>(workers: Vec<Worker<H>>, shutdown: watch::Receiver<bool>) {
+    let mut lanes = tokio::task::JoinSet::new();
+    for worker in workers {
+        lanes.spawn(worker.run(shutdown.clone()));
+    }
+    while lanes.join_next().await.is_some() {}
+}
 
 /// Where finished runs' branches go.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -134,6 +147,8 @@ pub struct Service {
     jobs: Jobs,
     search: Search,
     search_queue: SearchQueue,
+    /// The agent drivers; `chat.capabilities` reads what they declare.
+    drivers: Drivers,
     config: Config,
     db_path: PathBuf,
     started_at: UnixMillis,
@@ -168,6 +183,7 @@ impl Service {
             jobs,
             search,
             search_queue,
+            drivers: Drivers::standard(),
             config,
             db_path: path.to_owned(),
             started_at: UnixMillis::now(),
@@ -178,6 +194,13 @@ impl Service {
             phone: Arc::new(PhoneState::load(path.with_file_name(phone::FILE))),
             revoked: broadcast::channel(64).0,
         })
+    }
+
+    /// The store behind the service, for the parts of the daemon that write alongside it (the
+    /// chat runner publishes deltas and events through it).
+    #[must_use]
+    pub const fn store(&self) -> &Store {
+        &self.store
     }
 
     /// The folder holding the TLS certificate and key.
@@ -285,16 +308,31 @@ impl Service {
             plan_runs: PlanRunner::new(
                 self.store.clone(),
                 runner_config,
-                Drivers::standard(),
+                self.drivers.clone(),
                 forge,
+            ),
+            chats: ChatRunner::new(
+                self.store.clone(),
+                self.drivers.clone(),
+                ChatConfig::default(),
             ),
             harvests: HarvestRunner::new(self.store.clone()),
             search: self.search.clone(),
         });
         // Two lanes over the one queue: a plan run can take hours, and indexing must not wait
         // behind it, so search jobs have a worker of their own.
-        let worker = Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
-            .with_kinds(KindFilter::Except(vec![SEARCH_INDEX.to_owned()]));
+        let worker =
+            Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker).with_kinds(
+                KindFilter::Except(vec![SEARCH_INDEX.to_owned(), CHAT_TURN_JOB.to_owned()]),
+            );
+        // Chat turns get lanes of their own too, so a chat never waits behind a plan run. A turn
+        // that waits behind another of its chat (send-now) holds a lane, hence more than one.
+        let chat_workers: Vec<_> = (0..CHAT_LANES)
+            .map(|_| {
+                Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
+                    .with_kinds(KindFilter::Only(vec![CHAT_TURN_JOB.to_owned()]))
+            })
+            .collect();
         let search_worker = Worker::new(self.jobs.clone(), handler, self.config.worker)
             .with_kinds(KindFilter::Only(vec![SEARCH_INDEX.to_owned()]));
         // Neither has claimed anything yet, so this releases only what a dead daemon left.
@@ -327,8 +365,10 @@ impl Service {
         let wake_shutdown = shutdown.clone();
         let search_shutdown = shutdown.clone();
         let wake_service = self.clone();
+        let chat_shutdown = shutdown.clone();
         Ok(tokio::spawn(async move {
             tokio::join!(
+                run_lanes(chat_workers, chat_shutdown),
                 worker.run(shutdown),
                 search_worker.run(search_shutdown),
                 service.sweep_loop(sweep_shutdown),

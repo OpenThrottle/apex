@@ -28,7 +28,10 @@ fn recordings() -> anyhow::Result<Vec<Recording>> {
         .filter(|p| p.extension().is_some_and(|e| e == "ndjson"))
         .map(|p| Recording::load(p))
         .collect::<Result<_, _>>()?;
-    anyhow::ensure!(recordings.len() >= 11, "expected the 11 v1 scenarios");
+    anyhow::ensure!(
+        recordings.len() >= 13,
+        "expected the 11 v1 scenarios and the chat ones"
+    );
     Ok(recordings)
 }
 
@@ -159,6 +162,14 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 permission: PermissionMode::Bypass,
                 ..request(&prompt)
             },
+            "multi-dir" => RunRequest {
+                add_dirs: vec![PathBuf::from("<EXTRA1>")],
+                ..request(&prompt)
+            },
+            "full-access" => RunRequest {
+                permission: ot_api::domain::ChatAccess::FullAccess.into(),
+                ..request(&prompt)
+            },
             "error" => RunRequest {
                 model: Some("not-a-real-model".to_owned()),
                 ..request(&prompt)
@@ -250,6 +261,32 @@ fn scenarios_decode_to_the_right_events() -> anyhow::Result<()> {
     assert!(thinking.iter().any(
         |e| matches!(e, AgentEvent::Other { raw, .. } if raw["subtype"] == "thinking_tokens")
     ));
+
+    // An extra directory is readable: the Read of a file there succeeds and the reply is its
+    // heading.
+    let multi = decode(&recording("multi-dir")?);
+    assert!(multi.iter().any(
+        |e| matches!(e, AgentEvent::ToolResult { is_error: false, output, .. } if output.contains("Extra directory notes"))
+    ));
+    assert!(
+        !multi
+            .iter()
+            .any(|e| matches!(e, AgentEvent::PermissionDenied { .. }))
+    );
+    assert_eq!(finished(&multi).map(|f| f.0), Some(&Outcome::Success));
+
+    // Full access: the shell write runs with no denial.
+    let full = decode(&recording("full-access")?);
+    assert!(
+        full.iter()
+            .any(|e| matches!(e, AgentEvent::ToolCall { name, .. } if name == "Bash"))
+    );
+    assert!(
+        !full
+            .iter()
+            .any(|e| matches!(e, AgentEvent::PermissionDenied { .. }))
+    );
+    assert_eq!(finished(&full).map(|f| f.0), Some(&Outcome::Success));
 
     let resumed = decode(&recording("resume.turn-2")?);
     assert_eq!(finished(&resumed).and_then(|f| f.1), Some("heron"));

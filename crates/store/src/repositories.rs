@@ -273,6 +273,27 @@ impl Store {
         list_checkouts_in(&mut conn, repository_id.as_deref(), None).await
     }
 
+    /// A checkout by id.
+    pub async fn get_checkout(&self, id: CheckoutId) -> Result<Option<Checkout>, StoreError> {
+        let id = id.to_string();
+        sqlx::query_as!(
+            CheckoutRow,
+            r#"SELECT c.id, c.repository_id, c.kind, c.path, c.branch, c.display_name,
+                      c.foreign_skill_injection_enabled AS "foreign_skill_injection_enabled!: bool",
+                      EXISTS (SELECT 1 FROM plan_runs r
+                              WHERE r.settled_at IS NULL
+                                AND (r.checkout_id = c.id OR r.checkout = c.path)) AS "busy!: bool",
+                      c.created_at, c.updated_at
+               FROM repository_checkouts c
+               WHERE c.id = ?1"#,
+            id,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .map(Checkout::try_from)
+        .transpose()
+    }
+
     /// The checkout (and its repository) a path is inside: the registered checkout whose path is
     /// the path or contains it, the longest such path winning. `None` when no checkout does.
     pub async fn resolve_checkout(

@@ -30,6 +30,11 @@ struct OpenThrottleApp: App {
         #if os(macOS)
         .defaultSize(width: 1000, height: 720)
         .commands {
+            CommandGroup(after: .newItem) {
+                Button("New Chat") { model.send(.selectChat(chatId: nil)) }
+                    .keyboardShortcut("n", modifiers: .command)
+                    .disabled(model.view?.tab != .chats)
+            }
             CommandGroup(after: .toolbar) {
                 Button("Increase Text Size") { step(textScaleIncreased) }
                     .keyboardShortcut("+", modifiers: .command)

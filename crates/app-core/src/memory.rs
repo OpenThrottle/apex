@@ -2,22 +2,29 @@
 //! output, and switches to make it unreachable. It implements [`AppClient`], so it is the demo
 //! source for the UIs and the benchmark, and the fake the headless tests run the app against.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ot_client::domain::{
-    Device, DeviceId, Note, NoteId, OutputChunk, Plan, PlanId, PlanListItem, PlanRun, RunId,
-    RunStatus, SearchHit, SearchMode, SearchResults, SearchSource, Task, TaskId, UnixMillis,
-    WorkStatus,
+    Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, Device, DeviceId,
+    DriverCapabilities, Note, NoteId, OutputChunk, Plan, PlanId, PlanListItem, PlanRun, RunId,
+    RunStatus, SearchHit, SearchMode, SearchResults, SearchSource, Task, TaskId, TurnEdit,
+    UnixMillis, WorkStatus,
 };
 use ot_client::{
-    Cursor, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, TaskStatusChanged, plan_page_limit,
+    ChatSent, ChatTurnsPage, Cursor, Page, PhoneAccess, PhoneAccessUpdate, PlanPage,
+    TaskStatusChanged, TurnSettings, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::client::{AppClient, ClientFailure, Connector, FailureKind, Fallible, StatusStream};
+use crate::client::{
+    AppClient, ChatListStream, ChatStream, ClientFailure, Connector, FailureKind, Fallible,
+    StatusStream,
+};
+
+mod chat;
 
 /// The simulated run of the demo's benchmark plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +75,7 @@ struct State {
     /// Why the next change to phone access is refused, when it is (a phone, or `--tcp`).
     phone_refusal: Option<String>,
     pairing_codes: u32,
+    chat: chat::ChatState,
 }
 
 #[derive(Debug)]
@@ -76,6 +84,8 @@ struct Inner {
     reachable: AtomicBool,
     /// `plan.page` calls answered, for tests that count round trips.
     plan_pages: AtomicUsize,
+    /// How long the simulated chat turn waits between steps, in milliseconds.
+    chat_step_ms: AtomicU64,
     demo: Demo,
 }
 
@@ -265,9 +275,11 @@ impl MemoryDaemon {
                     },
                     phone_refusal: None,
                     pairing_codes: 0,
+                    chat: chat::ChatState::default(),
                 }),
                 reachable: AtomicBool::new(true),
                 plan_pages: AtomicUsize::new(0),
+                chat_step_ms: AtomicU64::new(40),
                 demo: Demo::default(),
             }),
         }
@@ -282,6 +294,7 @@ impl MemoryDaemon {
             inner.demo = demo.clone();
         }
         daemon.seed(&demo);
+        daemon.seed_chats();
         if demo.autostart {
             daemon.start_simulated_run(daemon.bench_plan_id());
         }
@@ -469,7 +482,16 @@ impl MemoryDaemon {
         self.inner.reachable.store(reachable, Ordering::SeqCst);
         if !reachable {
             self.state().watchers.clear();
+            self.drop_chat_watchers();
         }
+    }
+
+    /// How long the simulated chat turn waits between its steps (40 ms by default).
+    pub fn set_chat_step(&self, step: Duration) {
+        self.inner.chat_step_ms.store(
+            u64::try_from(step.as_millis()).unwrap_or(u64::MAX),
+            Ordering::SeqCst,
+        );
     }
 
     /// Pair a phone as the real flow ends: the device appears in the list.
@@ -1021,6 +1043,101 @@ impl AppClient for MemoryDaemon {
         }
         state.watchers.push(tx);
         Ok(rx)
+    }
+
+    async fn chat_capabilities(&self) -> Fallible<Vec<DriverCapabilities>> {
+        self.reach()?;
+        Ok(self.chat_capabilities_now())
+    }
+
+    async fn checkout_list(&self) -> Fallible<Vec<Checkout>> {
+        self.reach()?;
+        Ok(self.checkouts_now())
+    }
+
+    async fn chat_list(
+        &self,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> Fallible<Page<ChatListItem>> {
+        self.reach()?;
+        self.chat_page(after, limit)
+    }
+
+    async fn chat_get(&self, id: ChatId) -> Fallible<Option<ChatListItem>> {
+        self.reach()?;
+        Ok(self.chat_row(id))
+    }
+
+    async fn chat_rename(&self, id: ChatId, title: String) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_rename_now(id, title)
+    }
+
+    async fn chat_pin(&self, id: ChatId, pinned: bool) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_pin_now(id, pinned)
+    }
+
+    async fn chat_delete(&self, id: ChatId) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_delete_now(id)
+    }
+
+    async fn chat_restore(&self, id: ChatId) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_restore_now(id)
+    }
+
+    async fn chat_turns(
+        &self,
+        chat_id: ChatId,
+        before: Option<i64>,
+        limit: Option<u32>,
+    ) -> Fallible<ChatTurnsPage> {
+        self.reach()?;
+        self.chat_turns_now(chat_id, before, limit)
+    }
+
+    async fn chat_send(
+        &self,
+        chat_id: Option<ChatId>,
+        prompt: String,
+        _driver: Option<String>,
+        settings: Option<TurnSettings>,
+    ) -> Fallible<ChatSent> {
+        self.reach()?;
+        self.chat_send_now(chat_id, &prompt, settings)
+    }
+
+    async fn chat_cancel(&self, chat_id: ChatId) -> Fallible<Option<ChatTurn>> {
+        self.reach()?;
+        self.chat_cancel_now(chat_id)
+    }
+
+    async fn chat_queue_edit(&self, turn_id: ChatTurnId, edit: TurnEdit) -> Fallible<ChatTurn> {
+        self.reach()?;
+        self.chat_queue_edit_now(turn_id, edit)
+    }
+
+    async fn chat_queue_remove(&self, turn_id: ChatTurnId) -> Fallible<()> {
+        self.reach()?;
+        self.chat_queue_remove_now(turn_id)
+    }
+
+    async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> Fallible<ChatTurn> {
+        self.reach()?;
+        self.chat_queue_send_now_now(turn_id)
+    }
+
+    async fn subscribe_chat(&self, chat_id: ChatId, since: Option<i64>) -> Fallible<ChatStream> {
+        self.reach()?;
+        self.subscribe_chat_now(chat_id, since)
+    }
+
+    async fn subscribe_chat_list(&self) -> Fallible<ChatListStream> {
+        self.reach()?;
+        Ok(self.subscribe_chat_list_now())
     }
 }
 

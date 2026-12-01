@@ -4,6 +4,7 @@
 //! storage shape come from one Rust definition (ADR-09: types are the contract).
 
 mod activity;
+mod chat;
 mod device;
 mod ids;
 mod ledger;
@@ -25,10 +26,15 @@ pub use activity::{
     ActivitySession, ActivityTask, LastActivity, LastActivityKind, LastCommit, LastOutputChunk,
     LastTaskUpdate, activity_window,
 };
+pub use chat::{
+    Chat, ChatAccess, ChatAgentEvent, ChatEvent, ChatListItem, ChatParseError, ChatRunOutcome,
+    ChatTurn, DERIVED_TITLE_MAX, DriverCapabilities, ModelOption, NewChat, NewChatTurn, TurnEdit,
+    TurnStatus, derive_title,
+};
 pub use device::Device;
 pub use ids::{
-    ArtifactId, CheckoutId, DeviceId, IdParseError, JobId, MessageId, NoteId, PlanId, RepositoryId,
-    RunId, SessionId, TaskId,
+    ArtifactId, ChatId, ChatTurnId, CheckoutId, DeviceId, IdParseError, JobId, MessageId, NoteId,
+    PlanId, RepositoryId, RunId, SessionId, TaskId,
 };
 pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,

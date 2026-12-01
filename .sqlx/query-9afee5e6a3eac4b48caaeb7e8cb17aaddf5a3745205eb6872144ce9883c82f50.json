@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT chat_id AS \"chat_id!\" FROM chat_turns\n               WHERE chat_id IN (SELECT value FROM json_each(?1))\n                 AND (status = 'RUNNING' OR (status = 'QUEUED' AND job_id IS NOT NULL))",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "chat_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9afee5e6a3eac4b48caaeb7e8cb17aaddf5a3745205eb6872144ce9883c82f50"
+}

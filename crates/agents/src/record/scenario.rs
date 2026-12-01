@@ -8,6 +8,13 @@ use crate::PermissionMode;
 const NOTES: &str =
     "# Replay fixture notes\n\nThis file exists so a tool-use scenario has something to read.\n";
 
+/// The most extra directories a scenario may add.
+pub const MAX_EXTRA_DIRS: usize = 3;
+
+/// The file an extra directory holds.
+const EXTRA_NOTES: &str =
+    "# Extra directory notes\n\nThis file lives outside the working directory.\n";
+
 /// One turn of a scenario.
 #[derive(Clone, Debug)]
 pub struct Turn {
@@ -17,6 +24,8 @@ pub struct Turn {
     pub append_system_prompt: Option<&'static str>,
     /// Send SIGTERM a moment after the first streamed text, as a user cancelling would.
     pub interrupt: bool,
+    /// Pass the scenario's extra directories as `--add-dir`.
+    pub add_dirs: bool,
 }
 
 impl Turn {
@@ -27,6 +36,7 @@ impl Turn {
             effort: None,
             append_system_prompt: None,
             interrupt: false,
+            add_dirs: false,
         }
     }
 }
@@ -41,6 +51,9 @@ pub struct Scenario {
     pub model: Option<&'static str>,
     /// Files the working directory starts with.
     pub seed: &'static [(&'static str, &'static str)],
+    /// Extra directories the run may use (`--add-dir`), each with the files it starts with. At
+    /// most [`MAX_EXTRA_DIRS`].
+    pub extra_dirs: &'static [&'static [(&'static str, &'static str)]],
     /// Files the run must not have created (a denied write).
     pub expect_absent: &'static [&'static str],
     /// The CLI is expected to exit non-zero (a rejected model, a SIGTERM).
@@ -55,6 +68,7 @@ impl Scenario {
             description,
             model: None,
             seed: &[],
+            extra_dirs: &[],
             expect_absent: &[],
             expect_failure: false,
             turns,
@@ -130,6 +144,20 @@ pub fn scenarios() -> Vec<Scenario> {
                 )],
             )
         },
+        Scenario {
+            seed: &[("notes.md", NOTES)],
+            extra_dirs: &[&[("extra.md", EXTRA_NOTES)]],
+            ..Scenario::new(
+                "multi-dir",
+                "An extra directory (`--add-dir`): the agent reads a file outside its working directory.",
+                vec![Turn {
+                    add_dirs: true,
+                    ..Turn::new(
+                        "Read extra.md from the extra directory you were given access to. Reply with its first heading only.",
+                    )
+                }],
+            )
+        },
         Scenario::new(
             "resume",
             "A second turn resumes the first turn's session.",
@@ -137,6 +165,16 @@ pub fn scenarios() -> Vec<Scenario> {
                 Turn::new("Remember the code word: heron. Reply with: OK."),
                 Turn::new("What was the code word? Reply with the word only."),
             ],
+        ),
+        Scenario::new(
+            "full-access",
+            "Full access in chat: a shell command writes a file without approval.",
+            vec![Turn {
+                permission: PermissionMode::Bypass,
+                ..Turn::new(
+                    "Use a shell command to create out.txt containing exactly: hello. Then reply with: done.",
+                )
+            }],
         ),
         Scenario::new(
             "simple-turn",
@@ -179,12 +217,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn there_are_the_eleven_v1_recordings() {
+    fn there_are_the_eleven_v1_recordings_and_the_chat_ones() {
         let stems: Vec<String> = scenarios()
             .iter()
             .flat_map(|s| (0..s.turns.len()).map(|i| s.stem(i)))
             .collect();
-        assert_eq!(stems.len(), 11, "{stems:?}");
+        assert_eq!(stems.len(), 13, "{stems:?}");
+        assert!(stems.contains(&"multi-dir".to_owned()));
+        assert!(stems.contains(&"full-access".to_owned()));
         assert!(stems.contains(&"resume.turn-1".to_owned()));
         assert!(stems.contains(&"resume.turn-2".to_owned()));
         assert!(stems.contains(&"simple-turn".to_owned()));

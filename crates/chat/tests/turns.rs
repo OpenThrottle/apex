@@ -1,0 +1,608 @@
+//! Chat turns end to end: the worker, the runner, a replay-backed driver and the store.
+//!
+//! The driver plays a recording from `fixtures/replays/claude` through `sh`, so the real
+//! `process::run` and the real Claude decoder are in the loop; only the CLI is faked.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, ensure};
+use ot_agents::claude::ClaudeDecoder;
+use ot_agents::replay::Recording;
+use ot_agents::{
+    AgentDriver, AgentEvent, CommandSpec, Decoder, DriverCapabilities, Drivers, PermissionMode,
+    RunRequest, Session,
+};
+use ot_chat::{ChatConfig, ChatRunner};
+use ot_jobs::{Jobs, Worker, WorkerConfig};
+use ot_store::domain::{
+    Chat, ChatAccess, ChatId, ChatTurn, ChatTurnId, CheckoutKind, NewChat, NewChatTurn,
+    NewCheckout, NewRepository, TurnStatus,
+};
+use ot_store::{Store, StoreError};
+use tokio::sync::watch;
+
+/// One scripted run of the fake CLI.
+#[derive(Clone)]
+struct Script {
+    /// The recorded stdout lines to print.
+    lines: Vec<String>,
+    /// Sleep this long before printing.
+    delay: Duration,
+    /// Keep the process alive after printing (a turn that never ends).
+    hang: bool,
+}
+
+impl Script {
+    fn scenario(name: &str) -> anyhow::Result<Self> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/replays/claude")
+            .join(format!("{name}.ndjson"));
+        Ok(Self {
+            lines: Recording::load(&path)?.stdout,
+            delay: Duration::ZERO,
+            hang: false,
+        })
+    }
+
+    fn delayed(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+
+    /// Only the lines up to the first text delta, then hang: a turn caught mid-stream. Returns
+    /// the script and the text the deltas so far add up to.
+    fn mid_stream(mut self) -> (Self, String) {
+        let mut decoder = ClaudeDecoder::default();
+        let mut text = String::new();
+        let mut keep = 0;
+        for (n, line) in self.lines.iter().enumerate() {
+            for event in decoder.decode(line) {
+                if let AgentEvent::TextDelta(delta) = event {
+                    text.push_str(&delta);
+                    keep = n + 1;
+                }
+            }
+        }
+        self.lines.truncate(keep);
+        self.hang = true;
+        (self, text)
+    }
+}
+
+/// A driver that prints the next script and records every request it was given.
+#[derive(Debug)]
+struct ReplayDriver {
+    dir: PathBuf,
+    scripts: Mutex<VecDeque<Script>>,
+    requests: Mutex<Vec<RunRequest>>,
+    runs: Mutex<usize>,
+}
+
+impl std::fmt::Debug for Script {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Script({} lines)", self.lines.len())
+    }
+}
+
+impl ReplayDriver {
+    fn new(dir: &Path, scripts: Vec<Script>) -> Arc<Self> {
+        Arc::new(Self {
+            dir: dir.to_owned(),
+            scripts: Mutex::new(scripts.into()),
+            requests: Mutex::new(Vec::new()),
+            runs: Mutex::new(0),
+        })
+    }
+
+    fn requests(&self) -> Vec<RunRequest> {
+        self.requests.lock().expect("requests").clone()
+    }
+
+    fn pid_file(&self, run: usize) -> PathBuf {
+        self.dir.join(format!("run-{run}.pid"))
+    }
+}
+
+impl AgentDriver for ReplayDriver {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+
+    fn capabilities(&self) -> DriverCapabilities {
+        DriverCapabilities {
+            id: "claude".to_owned(),
+            name: "Replay".to_owned(),
+            models: Vec::new(),
+            efforts: Vec::new(),
+            default_effort: String::new(),
+            access_modes: ChatAccess::ALL.to_vec(),
+            max_targets: 8,
+            target_required: false,
+        }
+    }
+
+    fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        self.requests
+            .lock()
+            .expect("requests")
+            .push(request.clone());
+        let run = {
+            let mut runs = self.runs.lock().expect("runs");
+            *runs += 1;
+            *runs
+        };
+        let script = self
+            .scripts
+            .lock()
+            .expect("scripts")
+            .pop_front()
+            .ok_or("no script left")?;
+        let out = self.dir.join(format!("run-{run}.out"));
+        std::fs::write(&out, script.lines.join("\n") + "\n").map_err(|e| e.to_string())?;
+        let tail = if script.hang { "exec sleep 30" } else { "true" };
+        let shell = format!(
+            "echo $$ > '{pid}'; sleep {delay}; cat '{out}'; {tail}",
+            pid = self.pid_file(run).display(),
+            delay = script.delay.as_secs_f64(),
+            out = out.display(),
+        );
+        Ok(CommandSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), shell.into()],
+            cwd: None,
+            env: Vec::new(),
+        })
+    }
+
+    fn decoder(&self) -> Box<dyn Decoder> {
+        Box::new(ClaudeDecoder::default())
+    }
+}
+
+struct Harness {
+    dir: tempfile::TempDir,
+    store: Store,
+    jobs: Jobs,
+    driver: Arc<ReplayDriver>,
+    shutdown: watch::Sender<bool>,
+}
+
+impl Harness {
+    async fn new(scripts: Vec<Script>, lease: Duration) -> anyhow::Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("otd.db")).await?;
+        let jobs = Jobs::new(store.pool().clone(), lease);
+        let driver = ReplayDriver::new(dir.path(), scripts);
+        Ok(Self {
+            dir,
+            store,
+            jobs,
+            driver,
+            shutdown: watch::channel(false).0,
+        })
+    }
+
+    fn start_worker(&self) -> tokio::task::JoinHandle<()> {
+        let runner = ChatRunner::new(
+            self.store.clone(),
+            Drivers::default().with("claude", self.driver.clone()),
+            ChatConfig {
+                cancel_poll: Duration::from_millis(20),
+                busy_poll: Duration::from_millis(20),
+            },
+        );
+        let worker = Worker::new(
+            self.jobs.clone(),
+            Arc::new(runner),
+            WorkerConfig {
+                idle_poll: Duration::from_millis(20),
+                retry_after: Duration::from_millis(50),
+            },
+        );
+        tokio::spawn(worker.run(self.shutdown.subscribe()))
+    }
+
+    async fn chat(
+        &self,
+        access: ChatAccess,
+        targets: Vec<ot_store::domain::CheckoutId>,
+    ) -> anyhow::Result<Chat> {
+        Ok(self
+            .store
+            .create_chat(NewChat {
+                id: None,
+                title: "t".to_owned(),
+                title_set_by_user: true,
+                driver: "claude".to_owned(),
+                model: Some("sonnet".to_owned()),
+                effort: None,
+                access,
+                targets,
+            })
+            .await?)
+    }
+
+    async fn send(&self, chat: &Chat, prompt: &str) -> Result<ChatTurn, StoreError> {
+        self.store
+            .send_chat_turn(NewChatTurn {
+                chat_id: chat.id,
+                prompt: prompt.to_owned(),
+                model: chat.model.clone(),
+                effort: chat.effort.clone(),
+                access: chat.access,
+                targets: chat.targets.clone(),
+                enqueue: false,
+            })
+            .await
+    }
+
+    async fn status(&self, id: ChatTurnId) -> anyhow::Result<TurnStatus> {
+        Ok(self
+            .store
+            .get_chat_turn(id)
+            .await?
+            .context("turn gone")?
+            .status)
+    }
+
+    async fn wait_status(&self, id: ChatTurnId, want: TurnStatus) -> anyhow::Result<ChatTurn> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let turn = self.store.get_chat_turn(id).await?.context("turn gone")?;
+            if turn.status == want {
+                return Ok(turn);
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "turn stuck {}, wanted {want}",
+                turn.status
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn kinds(&self, chat: ChatId) -> anyhow::Result<Vec<String>> {
+        Ok(self
+            .store
+            .chat_events_after(chat, 0, 10_000)
+            .await?
+            .into_iter()
+            .map(|event| event.kind)
+            .collect())
+    }
+
+    async fn stop(self, worker: tokio::task::JoinHandle<()>) -> anyhow::Result<()> {
+        self.shutdown.send(true)?;
+        tokio::time::timeout(Duration::from_secs(10), worker).await??;
+        Ok(())
+    }
+}
+
+fn alive(pid: &str) -> anyhow::Result<bool> {
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()?;
+    let stat = String::from_utf8_lossy(&out.stdout);
+    Ok(out.status.success() && !stat.trim().is_empty() && !stat.trim().starts_with('Z'))
+}
+
+async fn wait_for_pid(file: &Path) -> anyhow::Result<String> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(pid) = std::fs::read_to_string(file)
+            && !pid.trim().is_empty()
+        {
+            return Ok(pid.trim().to_owned());
+        }
+        ensure!(Instant::now() < deadline, "the agent never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Wait until the hub holds buffered text for the chat; returns it.
+async fn wait_for_buffer(store: &Store, chat: ChatId) -> anyhow::Result<String> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(buffered) = store.join_chat(chat).await.buffered {
+            return Ok(buffered.text);
+        }
+        ensure!(Instant::now() < deadline, "no deltas arrived");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+const FIXTURE_SESSION: &str = "00000000-0000-4000-8000-000000000001";
+
+#[tokio::test]
+async fn two_turns_resume_the_first_ones_session() -> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![
+            Script::scenario("resume.turn-1")?,
+            Script::scenario("resume.turn-2")?,
+        ],
+        Duration::from_secs(30),
+    )
+    .await?;
+    let worker = h.start_worker();
+
+    // Two targets: the first is the cwd, the rest are extra directories.
+    let (first, second) = (h.dir.path().join("one"), h.dir.path().join("two"));
+    std::fs::create_dir_all(&first)?;
+    std::fs::create_dir_all(&second)?;
+    let repository = h
+        .store
+        .register_repository(NewRepository {
+            name: "app".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let mut targets = Vec::new();
+    for path in [&first, &second] {
+        let checkout = h
+            .store
+            .register_checkout(NewCheckout {
+                repository_id: repository.id,
+                kind: CheckoutKind::Primary,
+                path: path.to_string_lossy().into_owned(),
+                branch: None,
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+            })
+            .await?;
+        targets.push(checkout.id);
+    }
+    let chat = h.chat(ChatAccess::FullAccess, targets).await?;
+
+    let one = h.send(&chat, "Remember the code word: heron.").await?;
+    let done = h.wait_status(one.id, TurnStatus::Completed).await?;
+    assert!(done.started_at.is_some() && done.finished_at.is_some());
+    let after_one = h.store.get_chat(chat.id).await?.context("chat")?;
+    assert_eq!(
+        after_one.resume_session_id.as_deref(),
+        Some(FIXTURE_SESSION)
+    );
+
+    let two = h.send(&chat, "What was the code word?").await?;
+    h.wait_status(two.id, TurnStatus::Completed).await?;
+
+    let requests = h.driver.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].session, Session::New(chat.id.as_uuid()));
+    assert_eq!(
+        requests[1].session,
+        Session::Resume(FIXTURE_SESSION.to_owned())
+    );
+    assert_eq!(requests[0].prompt, "Remember the code word: heron.");
+    assert_eq!(requests[0].cwd.as_deref(), Some(first.as_path()));
+    assert_eq!(requests[0].add_dirs, [second]);
+    assert_eq!(requests[0].permission, PermissionMode::Bypass);
+    assert_eq!(requests[0].model.as_deref(), Some("sonnet"));
+    assert!(requests[0].partial);
+
+    // Complete events are stored; deltas never are. The title was the user's and stays.
+    let kinds = h.kinds(chat.id).await?;
+    for kind in ["sessionStarted", "text", "finished", "turnUpdated"] {
+        assert!(kinds.iter().any(|k| k == kind), "{kind} in {kinds:?}");
+    }
+    assert!(
+        !kinds.iter().any(|k| k.to_lowercase().contains("delta")),
+        "{kinds:?}"
+    );
+    let events = h.store.chat_events_after(chat.id, 0, 10_000).await?;
+    let text = events
+        .iter()
+        .find(|e| e.kind == "text")
+        .context("text event")?;
+    assert_eq!(text.payload["kind"], "text");
+    assert!(text.payload["text"].is_string());
+    let finished = events
+        .iter()
+        .find(|e| e.kind == "finished")
+        .context("finished")?;
+    assert_eq!(finished.payload["outcome"]["status"], "success");
+    assert_eq!(after_one.title, "t");
+    assert!(
+        h.store
+            .get_chat(chat.id)
+            .await?
+            .context("chat")?
+            .title_set_by_user
+    );
+
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn cancel_mid_stream_kills_the_agent_and_pauses_the_queue() -> anyhow::Result<()> {
+    let (script, _) = Script::scenario("resume.turn-1")?.mid_stream();
+    let h = Harness::new(
+        vec![script, Script::scenario("resume.turn-2")?],
+        Duration::from_secs(30),
+    )
+    .await?;
+    let worker = h.start_worker();
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+
+    let one = h.send(&chat, "go").await?;
+    let queued = h.send(&chat, "then this").await?;
+    assert_eq!(queued.job_id, None, "the follow-up waits");
+    wait_for_buffer(&h.store, chat.id).await?;
+    let pid = wait_for_pid(&h.driver.pid_file(1)).await?;
+    assert!(alive(&pid)?);
+
+    h.store
+        .request_chat_cancel(chat.id)
+        .await?
+        .context("a turn in flight")?;
+    let done = h.wait_status(one.id, TurnStatus::Cancelled).await?;
+    assert!(done.finished_at.is_some());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(&pid)? {
+        ensure!(Instant::now() < deadline, "the agent outlived the cancel");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Cancelled pauses the queue: the follow-up stays queued, without a job.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let waiting = h.store.get_chat_turn(queued.id).await?.context("turn")?;
+    assert_eq!((waiting.status, waiting.job_id), (TurnStatus::Queued, None));
+    assert_eq!(h.driver.requests().len(), 1);
+    // Events from before the kill were kept.
+    assert!(
+        h.kinds(chat.id)
+            .await?
+            .iter()
+            .any(|k| k == "sessionStarted")
+    );
+
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_queued_follow_up_runs_after_the_turn_completes() -> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![
+            Script::scenario("resume.turn-1")?.delayed(Duration::from_millis(400)),
+            Script::scenario("resume.turn-2")?,
+        ],
+        Duration::from_secs(30),
+    )
+    .await?;
+    let worker = h.start_worker();
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+
+    let one = h.send(&chat, "first").await?;
+    let two = h.send(&chat, "second").await?;
+    assert!(one.job_id.is_some() && two.job_id.is_none());
+    assert_eq!(h.status(two.id).await?, TurnStatus::Queued);
+
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    let done = h.wait_status(two.id, TurnStatus::Completed).await?;
+    assert!(done.job_id.is_some(), "the runner wrote its job");
+    let requests = h.driver.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].prompt, "second");
+    assert_eq!(
+        requests[1].session,
+        Session::Resume(FIXTURE_SESSION.to_owned())
+    );
+
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_failed_turn_pauses_the_queue_and_send_now_waits_its_turn() -> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![
+            Script::scenario("error")?.delayed(Duration::from_millis(300)),
+            Script::scenario("resume.turn-1")?,
+        ],
+        Duration::from_secs(30),
+    )
+    .await?;
+    let worker = h.start_worker();
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+
+    let one = h.send(&chat, "fails").await?;
+    let two = h.send(&chat, "queued").await?;
+    // Send now while the first still runs: its job exists, but it must not run concurrently.
+    h.wait_status(one.id, TurnStatus::Running).await?;
+    let two = h.store.enqueue_turn_job(two.id).await?;
+    let failed = h.wait_status(one.id, TurnStatus::Failed).await?;
+    assert!(failed.outcome.is_some());
+    let done = h.wait_status(two.id, TurnStatus::Completed).await?;
+    assert!(done.started_at >= failed.finished_at, "never concurrent");
+
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_late_subscriber_gets_the_deltas_so_far() -> anyhow::Result<()> {
+    let (script, expected) = Script::scenario("resume.turn-1")?.mid_stream();
+    assert!(!expected.is_empty());
+    let h = Harness::new(vec![script], Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+    let one = h.send(&chat, "go").await?;
+
+    let seen = wait_for_buffer(&h.store, chat.id).await?;
+    assert_eq!(seen, expected);
+    let join = h.store.join_chat(chat.id).await;
+    let buffered = join.buffered.context("buffered text")?;
+    assert_eq!(buffered.turn_id, one.id);
+    assert_eq!(buffered.text, expected);
+    // Nothing was stored for it.
+    assert!(!h.kinds(chat.id).await?.iter().any(|k| k == "text"));
+
+    h.store.request_chat_cancel(chat.id).await?;
+    h.wait_status(one.id, TurnStatus::Cancelled).await?;
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn an_expired_lease_mid_turn_interrupts_it_and_the_next_send_resumes() -> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![
+            Script::scenario("resume.turn-1")?,
+            Script::scenario("resume.turn-2")?,
+        ],
+        Duration::from_millis(300),
+    )
+    .await?;
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+    h.store
+        .set_chat_resume_session(chat.id, FIXTURE_SESSION)
+        .await?;
+
+    // The first otd claims the job and starts the turn, then dies: no heartbeat, no settling.
+    let one = h.send(&chat, "lost to a crash").await?;
+    let lease = h.jobs.claim("dead-otd").await?.context("a job to claim")?;
+    h.store.start_chat_turn(one.id).await?;
+    assert_eq!(lease.job.kind, ot_chat::CHAT_TURN_JOB);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    // The restarted worker re-claims the expired job and finds its turn RUNNING.
+    let worker = h.start_worker();
+    let done = h.wait_status(one.id, TurnStatus::Interrupted).await?;
+    assert!(done.finished_at.is_some() && done.outcome.is_some());
+    assert!(h.driver.requests().is_empty(), "the prompt is never re-run");
+
+    // The conversation goes on from the stored session.
+    let two = h.send(&chat, "carry on").await?;
+    h.wait_status(two.id, TurnStatus::Completed).await?;
+    let requests = h.driver.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].session,
+        Session::Resume(FIXTURE_SESSION.to_owned())
+    );
+
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_turn_cancelled_before_it_started_is_a_no_op() -> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![Script::scenario("resume.turn-1")?],
+        Duration::from_secs(30),
+    )
+    .await?;
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+    let one = h.send(&chat, "never mind").await?;
+    h.store.request_chat_cancel(chat.id).await?;
+    assert_eq!(h.status(one.id).await?, TurnStatus::Cancelled);
+    let worker = h.start_worker();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.jobs.has_queued(ot_chat::CHAT_TURN_JOB).await? {
+        ensure!(Instant::now() < deadline, "the job was never claimed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(h.driver.requests().is_empty());
+    assert_eq!(h.status(one.id).await?, TurnStatus::Cancelled);
+    h.stop(worker).await
+}

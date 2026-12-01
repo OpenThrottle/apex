@@ -22,6 +22,7 @@ extension Tab {
         case .plans: "Plans"
         case .search: "Search"
         case .settings: "Settings"
+        case .chats: "Chats"
         }
     }
 
@@ -30,35 +31,95 @@ extension Tab {
         case .plans: "list.bullet.rectangle"
         case .search: "magnifyingglass"
         case .settings: "gearshape"
+        case .chats: "bubble.left.and.bubble.right"
         }
     }
 
-    static let all: [Tab] = [.plans, .search, .settings]
+    static let all: [Tab] = [.plans, .chats, .search, .settings]
 }
 
 #if os(macOS)
 private struct MacShell: View {
     @ObservedObject var model: AppModel
 
-    var body: some View {
-        NavigationSplitView {
-            List(Tab.all, id: \.self, selection: Binding<Tab?>(
-                get: { model.view?.tab ?? .plans },
-                set: { if let tab = $0 { model.send(.openTab(tab: tab)) } }
-            )) { tab in
-                // The sidebar's system font ignores the user's text size; the token font follows it,
-                // and the symbol follows the font. The system label spacing does not grow with it.
-                HStack(spacing: Tokens.Space.sm) {
-                    Image(systemName: tab.icon)
-                    Text(tab.label)
-                }
-                .otFont(.body)
-                .accessibilityElement(children: .combine)
-            }
-            .navigationSplitViewColumnWidth(min: 160, ideal: 190, max: 260)
-        } detail: {
-            ScreenContainer(model: model)
+    /// The chat list and the conversation beside it, when the Chats tab is showing.
+    private var chats: (list: ChatListView, selected: ChatView?)? {
+        switch model.view?.screen {
+        case let .chatList(list, selected): (list, selected)
+        case let .chat(view, list): (list, view)
+        default: nil
         }
+    }
+
+    private var tabs: some View {
+        List(Tab.all, id: \.self, selection: Binding<Tab?>(
+            get: { model.view?.tab ?? .plans },
+            set: { if let tab = $0 { model.send(.openTab(tab: tab)) } }
+        )) { tab in
+            // The sidebar's system font ignores the user's text size; the token font follows it,
+            // and the symbol follows the font. The system label spacing does not grow with it.
+            HStack(spacing: Tokens.Space.sm) {
+                Image(systemName: tab.icon)
+                Text(tab.label)
+            }
+            .otFont(.body)
+            .accessibilityElement(children: .combine)
+        }
+        .navigationSplitViewColumnWidth(min: 160, ideal: 190, max: 260)
+    }
+
+    var body: some View {
+        if let chats {
+            // Chats get a column of their own: tabs, then the chat list, then the conversation.
+            NavigationSplitView {
+                tabs
+            } content: {
+                ChatListScreen(view: chats.list, send: model.send, wide: true)
+                    .navigationSplitViewColumnWidth(min: 240, ideal: 290, max: 400)
+            } detail: {
+                ChatDetail(model: model, list: chats.list, chat: chats.selected)
+            }
+        } else {
+            NavigationSplitView {
+                tabs
+            } detail: {
+                ScreenContainer(model: model)
+            }
+        }
+    }
+}
+
+/// The conversation column: the open chat, or a prompt to pick or start one.
+private struct ChatDetail: View {
+    @ObservedObject var model: AppModel
+    let list: ChatListView
+    let chat: ChatView?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if list.stale, let connection = model.view?.connection {
+                Banner(
+                    text: connection.online
+                        ? "Showing cached data. It has not been refreshed yet."
+                        : "Showing cached data. The daemon is unreachable.",
+                    tone: .warning
+                )
+                .padding([.horizontal, .top], Tokens.Space.lg)
+            }
+            if let chat {
+                ChatScreen(view: chat, send: model.send, online: model.view?.connection.online ?? true)
+            } else {
+                EmptyState(icon: "bubble.left.and.bubble.right", text: "Select a chat, or start a new one.")
+                    .frame(maxHeight: .infinity)
+            }
+        }
+        .navigationTitle(chat?.title ?? "Chats")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                if let connection = model.view?.connection { ConnectionPill(connection: connection) }
+            }
+        }
+        .background(Tokens.Colors.surface)
     }
 }
 #else
@@ -103,7 +164,7 @@ struct ScreenContainer: View {
                             )
                                 .padding([.horizontal, .top], Tokens.Space.lg)
                         }
-                        ScreenContent(screen: view.screen, send: model.send)
+                        ScreenContent(screen: view.screen, send: model.send, online: view.connection.online)
                     }
                     .navigationTitle(view.title)
                     #if os(iOS)
@@ -153,6 +214,7 @@ struct ConnectionPill: View {
 struct ScreenContent: View {
     let screen: ScreenView
     let send: (Intent) -> Void
+    var online = true
 
     var body: some View {
         switch screen {
@@ -162,6 +224,10 @@ struct ScreenContent: View {
         case let .run(view): RunScreen(view: view, send: send)
         case let .search(view): SearchScreen(view: view, send: send)
         case let .settings(view): SettingsScreen(view: view, send: send)
+        // The compact layout: the list, and a conversation pushed over it. The Mac shows both side
+        // by side in `MacShell`, so these cases serve iOS.
+        case let .chatList(view, _): ChatListScreen(view: view, send: send)
+        case let .chat(view, _): ChatScreen(view: view, send: send, online: online)
         }
     }
 }
