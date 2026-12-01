@@ -32,7 +32,11 @@ use ot_app_core::{
     RepositoryRowView, RunRowView, RunView, ScreenView, SearchGroupView, SearchHitView, SearchView,
     SessionView, SettingsView, SourceKind, SwatchView, Tab, TargetChoiceView, TaskDetailRowView,
     TaskDetailView, TaskRowView, TextScale, TokenRow, Tone, ToolCallView, ToolCategory,
-    TurnItemView, TurnView, UndoView, UsageView, WidthClass,
+    TurnItemView, TurnView, UndoView, UsageView, WidthClass, WorktreeAdvancedView,
+    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup,
+    WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView, WorktreePreviewView,
+    WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind,
+    WorktreeTextView, WorktreeToggleView,
 };
 
 uniffi::setup_scaffolding!();
@@ -302,6 +306,9 @@ pub enum Intent {
     SetPhoneAddresses {
         bind: String,
         advertise: String,
+    },
+    Worktrees {
+        input: WorktreeInput,
     },
     OpenChat {
         chat_id: Option<String>,
@@ -1133,6 +1140,183 @@ pub struct SettingsView {
     pub pairing_busy: bool,
     pub devices_error: Option<String>,
     pub devices_notice: Option<String>,
+    pub worktrees: WorktreeSettingsView,
+}
+
+#[uniffi::remote(Enum)]
+pub enum WorktreeField {
+    Location,
+    StartFromRemote,
+    Submodules,
+    BranchNaming,
+    BranchPrefix,
+    DeleteWithDeleted,
+    DeleteMerged,
+    InactiveDays,
+    DeleteMergedBranches,
+    DryRun,
+}
+
+#[uniffi::remote(Enum)]
+pub enum WorktreeGroup {
+    Creation,
+    Cleanup,
+}
+
+#[uniffi::remote(Enum)]
+pub enum WorktreeSourceKind {
+    Default,
+    Inherited,
+    Own,
+}
+
+#[uniffi::remote(Enum)]
+pub enum WorktreeInput {
+    ScopeChanged { repository_id: Option<String> },
+    LocationCommitted { text: String },
+    StartFromRemoteToggled { on: bool },
+    SubmodulesChosen { value: String },
+    BranchNamingChosen { value: String },
+    BranchPrefixCommitted { text: String },
+    DeleteWithDeletedToggled { on: bool },
+    DeleteMergedToggled { on: bool },
+    InactiveToggled { on: bool },
+    InactiveDaysCommitted { days: u32 },
+    DeleteMergedBranchesToggled { on: bool },
+    DryRunToggled { on: bool },
+    ToggleAdvanced { group: WorktreeGroup },
+    ResetField { field: WorktreeField },
+    ResetScope,
+    PreviewCleanup,
+    DismissPreview,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeFieldInfo {
+    pub field: WorktreeField,
+    pub label: String,
+    pub description: String,
+    pub source: WorktreeSourceKind,
+    pub source_label: String,
+    pub can_reset: bool,
+    pub reset_label: String,
+    pub enabled: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeToggleView {
+    pub info: WorktreeFieldInfo,
+    pub on: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeTextView {
+    pub info: WorktreeFieldInfo,
+    pub value: String,
+    pub placeholder: String,
+    pub rejected_value: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeChoiceOptionView {
+    pub id: String,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeChoiceView {
+    pub info: WorktreeFieldInfo,
+    pub options: Vec<WorktreeChoiceOptionView>,
+    pub selected: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeInactiveView {
+    pub info: WorktreeFieldInfo,
+    pub on: bool,
+    pub days: u32,
+    pub off_label: String,
+    pub unit_label: String,
+    pub min_days: u32,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeAdvancedView {
+    pub group: WorktreeGroup,
+    pub title: String,
+    pub expanded: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeScopeOptionView {
+    pub key: String,
+    pub repository_id: Option<String>,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeScopeGroupView {
+    pub heading: Option<String>,
+    pub options: Vec<WorktreeScopeOptionView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreePreviewRowView {
+    pub path: String,
+    pub branch: Option<String>,
+    pub policy_label: String,
+    pub action_label: String,
+    pub tone: Tone,
+    pub reason: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreePreviewView {
+    pub button_label: String,
+    pub can_run: bool,
+    pub running: bool,
+    pub summary: Option<String>,
+    pub rows: Vec<WorktreePreviewRowView>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeSettingsView {
+    pub title: String,
+    pub scope_label: String,
+    pub scope_groups: Vec<WorktreeScopeGroupView>,
+    pub scope_selected_label: String,
+    pub scope_repository_id: Option<String>,
+    pub scope_enabled: bool,
+    pub loaded: bool,
+    pub stale: bool,
+    pub can_change: bool,
+    pub disabled_reason: Option<String>,
+    pub empty_message: Option<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub creation_heading: String,
+    pub location: WorktreeTextView,
+    pub start_from_remote: WorktreeToggleView,
+    pub creation_advanced: WorktreeAdvancedView,
+    pub submodules: WorktreeChoiceView,
+    pub branches_heading: String,
+    pub branch_naming: WorktreeChoiceView,
+    pub branch_prefix: WorktreeTextView,
+    pub cleanup_heading: String,
+    pub cleanup_note: String,
+    pub delete_with_deleted: WorktreeToggleView,
+    pub delete_merged: WorktreeToggleView,
+    pub inactive: WorktreeInactiveView,
+    pub cleanup_advanced: WorktreeAdvancedView,
+    pub delete_merged_branches: WorktreeToggleView,
+    pub dry_run: WorktreeToggleView,
+    pub preview: WorktreePreviewView,
+    pub reset_scope_label: String,
+    pub reset_scope_description: String,
+    pub can_reset_scope: bool,
 }
 
 #[uniffi::remote(Record)]

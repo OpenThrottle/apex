@@ -16,7 +16,10 @@
 #   1. OPENTHROTTLE_WORKTREE_ROOT in the environment.
 #   2. OPENTHROTTLE_WORKTREE_ROOT in the target repo's .env — how a repo
 #      customizes where ITS worktrees go. Same variable, read from the repo.
-#   3. Default: $HOME/.openthrottle/worktrees. A hidden root OpenThrottle owns,
+#   3. The apex daemon's effective location for this repo (`ot worktree-settings`),
+#      when `ot` is installed and otd is reachable (OT plan 4ae66d2c), so worktrees the skill
+#      makes land where the daemon's do.
+#   4. Default: $HOME/.openthrottle/worktrees. A hidden root OpenThrottle owns,
 #      outside every repo so worktrees stay clear of the Nx workspace (daemon
 #      watches, Vitest/knip/gitleaks globs, .gitignore). Mirrored in .env.default.
 #
@@ -101,6 +104,16 @@ _ot_dotenv_value() {
   printf '%s' "$_dv"
 }
 
+# Ask the apex daemon for one effective worktree setting for a checkout (OT plan 4ae66d2c), via
+# `ot worktree-settings --field <field>`. Prints the value; returns non-zero, silently, when `ot`
+# is not installed, the daemon is not reachable, or OPENTHROTTLE_WORKTREE_ASK_OTD=0. The daemon
+# answers fast or fails fast (it times out at a few seconds), so create never hangs on it.
+ot_worktree_setting() {
+  [ "${OPENTHROTTLE_WORKTREE_ASK_OTD:-1}" = "0" ] && return 1
+  command -v ot >/dev/null 2>&1 || return 1
+  ot worktree-settings --path "$1" --field "$2" 2>/dev/null
+}
+
 resolve_worktree_root() {
   _repo="$1"
   _root="${OPENTHROTTLE_WORKTREE_ROOT:-}"
@@ -112,6 +125,11 @@ resolve_worktree_root() {
     _root="${_root%$(printf '\r')}"
     _root="$(_ot_dotenv_value "$_root")"
     _from="$_repo/.env"
+  fi
+
+  if [ -z "$_root" ]; then
+    _root="$(ot_worktree_setting "$_repo" location || true)"
+    _from="otd (ot worktree-settings)"
   fi
 
   if [ -z "$_root" ]; then

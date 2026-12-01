@@ -4,6 +4,7 @@
 //! jsonrpsee client, so `ot-client` gets the typed methods for free (ADR-14).
 
 mod chat;
+mod cleanup;
 mod error;
 mod event;
 mod id;
@@ -11,6 +12,7 @@ mod page;
 mod pairing;
 mod phone;
 mod project;
+mod settings;
 mod system;
 
 use jsonrpsee::core::SubscriptionResult;
@@ -23,8 +25,9 @@ use ot_domain::{
     MessageStatus, NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewTask, Note, NoteId,
     NotePatch, OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag,
     ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId,
-    RunSkill, RunStatus, SearchResults, SearchSource, SessionId, Task, TaskDraft, TaskId,
-    TaskPatch, TurnEdit, UnixMillis, WorkArtifact, WorkSession, WorkStatus,
+    RunSkill, RunStatus, SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft,
+    TaskId, TaskPatch, TurnEdit, UnixMillis, WorkArtifact, WorkSession, WorkStatus,
+    WorktreeSettingsPatch,
 };
 
 pub use chat::{
@@ -33,6 +36,7 @@ pub use chat::{
     SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
     chat_turns_limit,
 };
+pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
 pub use error::{ApiError, Conflict, codes};
 pub use event::{Change, EntityChanged, TaskStatusChanged};
 pub use id::{ID_RESOLVE_DEFAULT, ID_RESOLVE_MAX, IdMatch, id_resolve_limit};
@@ -43,6 +47,7 @@ pub use pairing::{
 };
 pub use phone::{DEFAULT_PHONE_BIND, PhoneAccess, PhoneAccessUpdate, check_advertise, parse_bind};
 pub use project::{Base64Bytes, ProjectAvatar, ProjectSummary, RunTarget, RunTargetSource};
+pub use settings::WorktreeSettingsState;
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
 
 /// The result every method returns over the wire.
@@ -703,7 +708,58 @@ pub trait OtApi {
         param_kind = map
     )]
     async fn chat_subscribe_list(&self) -> SubscriptionResult;
-    /// Project and repository changes: a client refreshes the entity named.
+    /// Worktree settings (OT plan 4ae66d2c) of a scope: what it stores (`null` inherits), the effective
+    /// values with where each came from (repository, global or default), and the built-in
+    /// defaults. A repository scope that does not exist is `NOT_FOUND`.
+    #[method(name = "settings.worktrees.get", param_kind = map)]
+    async fn settings_worktrees_get(
+        &self,
+        scope: SettingsScope,
+    ) -> RpcResult<WorktreeSettingsState>;
+
+    /// Change a scope's worktree settings; per field, absent keeps, `null` inherits again and a
+    /// value sets. The location must be absolute or start with `~`, the branch prefix must make a
+    /// valid branch name (a missing trailing `/` is added; empty means no prefix) and
+    /// `inactiveDays` is 1 or more, or `"off"` (`INVALID` otherwise, and nothing is saved).
+    /// Returns the same shape as `settings.worktrees.get` and records a change event.
+    #[method(name = "settings.worktrees.set", param_kind = map)]
+    async fn settings_worktrees_set(
+        &self,
+        scope: SettingsScope,
+        patch: WorktreeSettingsPatch,
+    ) -> RpcResult<WorktreeSettingsState>;
+
+    /// Clear a scope's overrides so every field inherits again. For a repository that is back
+    /// to the global values; for the global scope it is back to the built-in defaults (the row
+    /// is deleted, which also changes what every repository without its own override has).
+    /// Returns the same shape as `settings.worktrees.get` and records a change event.
+    #[method(name = "settings.worktrees.reset", param_kind = map)]
+    async fn settings_worktrees_reset(
+        &self,
+        scope: SettingsScope,
+    ) -> RpcResult<WorktreeSettingsState>;
+
+    /// What worktree cleanup (OT plan 4ae66d2c) would do right now, never removing anything. `scope` is
+    /// `global` (every repository, each with its effective settings) or one repository. One entry
+    /// per managed worktree an enabled policy picks: `wouldRemove`, or `refused` with the guard's
+    /// reason (uncommitted changes, an unsettled run, a running chat turn). A repository that does
+    /// not exist is `NOT_FOUND`.
+    #[method(name = "worktrees.cleanupPreview", param_kind = map)]
+    async fn worktrees_cleanup_preview(
+        &self,
+        scope: SettingsScope,
+    ) -> RpcResult<Vec<WorktreeCleanupEntry>>;
+
+    /// Run one cleanup pass now, for `scope`, and return what it did: `removed` or `refused`
+    /// entries, or `wouldRemove` ones where the repository's dry run is on. Every decision is
+    /// also recorded as a `worktree.*` event. Same errors as `worktrees.cleanupPreview`.
+    #[method(name = "worktrees.cleanupNow", param_kind = map)]
+    async fn worktrees_cleanup_now(
+        &self,
+        scope: SettingsScope,
+    ) -> RpcResult<Vec<WorktreeCleanupEntry>>;
+
+    /// Project, repository and settings changes: a client refreshes the entity named.
     ///
     /// With `since` (the `eventId` of the last event the client saw) every later change is
     /// replayed first, in order, then the stream goes live with nothing repeated or skipped.

@@ -37,6 +37,7 @@ async fn checkout(
             branch: None,
             display_name: None,
             foreign_skill_injection_enabled: false,
+            managed: false,
         })
         .await?)
 }
@@ -144,6 +145,7 @@ async fn registering_is_idempotent_by_remote_and_by_path() -> anyhow::Result<()>
             branch: Some("main".to_owned()),
             display_name: Some("App".to_owned()),
             foreign_skill_injection_enabled: true,
+            managed: false,
         })
         .await?;
     assert_eq!(again.id, first.id);
@@ -160,6 +162,7 @@ async fn registering_is_idempotent_by_remote_and_by_path() -> anyhow::Result<()>
             branch: None,
             display_name: None,
             foreign_skill_injection_enabled: false,
+            managed: false,
         })
         .await;
     assert!(is_invalid(&stolen, "another repository"), "{stolen:?}");
@@ -171,6 +174,7 @@ async fn registering_is_idempotent_by_remote_and_by_path() -> anyhow::Result<()>
             branch: None,
             display_name: None,
             foreign_skill_injection_enabled: false,
+            managed: false,
         })
         .await;
     assert!(

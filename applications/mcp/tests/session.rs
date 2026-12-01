@@ -235,6 +235,7 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
             branch: Some("main".to_owned()),
             display_name: None,
             foreign_skill_injection_enabled: false,
+            managed: false,
         })
         .await?;
     let worktree = work.join("wt");

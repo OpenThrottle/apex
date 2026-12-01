@@ -1,11 +1,20 @@
 //! Settings: connection, search, cache, phone access and paired devices.
 
 use dioxus::prelude::*;
-use ot_app_core::SettingsView;
+use ot_app_core::{
+    Intent, SettingsView, Tone, WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+};
 
-use crate::common::{Field, Pill, date_time};
+use crate::common::{ActionButton, Banner, Field, Pill, date_time, send};
 use crate::pairing::DevicesSection;
 use crate::phone::PhoneAccessSection;
+use crate::settings_rows::{
+    AdvancedRow, ChoiceRow, InactiveRow, ScopeBar, SettingsSection, TextRow, ToggleRow,
+};
+
+fn worktrees(input: WorktreeInput) {
+    send(Intent::Worktrees { input });
+}
 
 #[component]
 pub fn SettingsScreen(view: SettingsView) -> Element {
@@ -47,7 +56,161 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
             if let Some(phone) = view.phone_access.clone() {
                 PhoneAccessSection { view: phone }
             }
+            WorktreesSection { view: view.worktrees.clone() }
             DevicesSection { view: view.clone() }
+        }
+    }
+}
+
+/// The Worktrees section (OT plan 4ae66d2c): scope bar, then Creation, Branches and Cleanup cards.
+#[component]
+fn WorktreesSection(view: WorktreeSettingsView) -> Element {
+    let reset = |field: WorktreeField| worktrees(WorktreeInput::ResetField { field });
+    let advanced = |group: WorktreeGroup| worktrees(WorktreeInput::ToggleAdvanced { group });
+    rsx! {
+        h3 { class: "section", "{view.title}" }
+        div { class: "ws-page",
+            ScopeBar {
+                label: view.scope_label.clone(),
+                groups: view.scope_groups.clone(),
+                selected_label: view.scope_selected_label.clone(),
+                enabled: view.scope_enabled,
+                onchange: |repository_id| worktrees(WorktreeInput::ScopeChanged { repository_id }),
+            }
+            if let Some(reason) = &view.disabled_reason {
+                div { class: "subtitle", "{reason}" }
+            }
+            if view.busy {
+                div { class: "subtitle", "Saving…" }
+            }
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            if let Some(message) = &view.empty_message {
+                div { class: "subtitle", "{message}" }
+            } else {
+                SettingsSection { title: view.creation_heading.clone(),
+                    TextRow {
+                        view: view.location.clone(),
+                        oncommit: |text| worktrees(WorktreeInput::LocationCommitted { text }),
+                        onreset: reset,
+                    }
+                    ToggleRow {
+                        view: view.start_from_remote.clone(),
+                        onchange: |on| worktrees(WorktreeInput::StartFromRemoteToggled { on }),
+                        onreset: reset,
+                    }
+                    AdvancedRow { view: view.creation_advanced.clone(), ontoggle: advanced,
+                        ChoiceRow {
+                            view: view.submodules.clone(),
+                            onchange: |value| worktrees(WorktreeInput::SubmodulesChosen { value }),
+                            onreset: reset,
+                        }
+                    }
+                }
+                SettingsSection { title: view.branches_heading.clone(),
+                    ChoiceRow {
+                        view: view.branch_naming.clone(),
+                        onchange: |value| worktrees(WorktreeInput::BranchNamingChosen { value }),
+                        onreset: reset,
+                    }
+                    TextRow {
+                        view: view.branch_prefix.clone(),
+                        oncommit: |text| worktrees(WorktreeInput::BranchPrefixCommitted { text }),
+                        onreset: reset,
+                    }
+                }
+                SettingsSection { title: view.cleanup_heading.clone(),
+                    div { class: "ws-note", "{view.cleanup_note}" }
+                    ToggleRow {
+                        view: view.delete_with_deleted.clone(),
+                        onchange: |on| worktrees(WorktreeInput::DeleteWithDeletedToggled { on }),
+                        onreset: reset,
+                    }
+                    ToggleRow {
+                        view: view.delete_merged.clone(),
+                        onchange: |on| worktrees(WorktreeInput::DeleteMergedToggled { on }),
+                        onreset: reset,
+                    }
+                    InactiveRow {
+                        view: view.inactive.clone(),
+                        ontoggle: |on| worktrees(WorktreeInput::InactiveToggled { on }),
+                        oncommit_days: |days| worktrees(WorktreeInput::InactiveDaysCommitted { days }),
+                        onreset: reset,
+                    }
+                    AdvancedRow { view: view.cleanup_advanced.clone(), ontoggle: advanced,
+                        ToggleRow {
+                            view: view.delete_merged_branches.clone(),
+                            onchange: |on| worktrees(WorktreeInput::DeleteMergedBranchesToggled { on }),
+                            onreset: reset,
+                        }
+                        ToggleRow {
+                            view: view.dry_run.clone(),
+                            onchange: |on| worktrees(WorktreeInput::DryRunToggled { on }),
+                            onreset: reset,
+                        }
+                    }
+                }
+                PreviewBlock { view: view.clone() }
+            }
+        }
+    }
+}
+
+/// "Preview cleanup", its result rows, and "Reset this scope".
+#[component]
+fn PreviewBlock(view: WorktreeSettingsView) -> Element {
+    let preview = &view.preview;
+    rsx! {
+        div { class: "ws-preview",
+            div { class: "actions",
+                ActionButton {
+                    label: preview.button_label.clone(),
+                    enabled: preview.can_run,
+                    reason: view.disabled_reason.clone(),
+                    primary: false,
+                    onclick: |()| worktrees(WorktreeInput::PreviewCleanup),
+                }
+                if view.can_reset_scope {
+                    ActionButton {
+                        label: view.reset_scope_label.clone(),
+                        enabled: view.can_change,
+                        reason: Some(view.reset_scope_description.clone()),
+                        primary: false,
+                        onclick: |()| worktrees(WorktreeInput::ResetScope),
+                    }
+                }
+            }
+            if preview.running {
+                div { class: "subtitle", "Working…" }
+            }
+            if let Some(error) = &preview.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            if let Some(summary) = &preview.summary {
+                div { class: "ws-preview-summary", "{summary}" }
+            }
+            if !preview.rows.is_empty() {
+                div { class: "ws-card",
+                    for (index, row) in preview.rows.iter().enumerate() {
+                        div { key: "{index}", class: "ws-row",
+                            div { class: "ws-row-text",
+                                div { class: "ws-row-title", "{row.path}" }
+                                if let Some(branch) = &row.branch {
+                                    div { class: "ws-row-desc", "{branch}" }
+                                }
+                                div { class: "ws-row-desc", "{row.policy_label}: {row.reason}" }
+                            }
+                            div { class: "ws-row-control",
+                                Pill { label: row.action_label.clone(), tone: row.tone }
+                            }
+                        }
+                    }
+                }
+            }
+            if view.can_reset_scope {
+                div { class: "subtitle", "{view.reset_scope_description}" }
+            }
         }
     }
 }

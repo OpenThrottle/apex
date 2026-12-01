@@ -1,0 +1,147 @@
+//! What worktree cleanup (OT plan 4ae66d2c) reads and writes: how a managed checkout is used, and the
+//! `worktree.*` decision events.
+
+use ot_api::domain::{CheckoutId, RepositoryId, UnixMillis};
+use ot_api::{WorktreeCleanupEntry, WorktreeCleanupEvent};
+
+use crate::{Store, StoreError};
+
+/// Who and what references a checkout, for the cleanup policies and guards.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CheckoutUsage {
+    /// Plan runs on it, by link or by path, settled or not.
+    pub plan_runs: i64,
+    /// Plan runs on it that have not settled.
+    pub open_plan_runs: i64,
+    /// The newest time a plan run on it was updated or settled.
+    pub last_run_at: Option<UnixMillis>,
+    /// Chats (deleted or not) that target it.
+    pub chats: i64,
+    /// Chats that target it and still count: not deleted, or deleted after the cutoff.
+    pub live_chats: i64,
+    /// Chat turns, in a chat or of a turn that targets it, that are `QUEUED` or `RUNNING`.
+    pub active_turns: i64,
+    /// The newest time a turn of a chat that targets it ended.
+    pub last_turn_at: Option<UnixMillis>,
+}
+
+impl Store {
+    /// How `id` is used. A chat deleted at or before `chat_cutoff` no longer counts as live: pass
+    /// "now minus 24 hours" (OT plan 4ae66d2c).
+    pub async fn checkout_usage(
+        &self,
+        id: CheckoutId,
+        chat_cutoff: UnixMillis,
+    ) -> Result<CheckoutUsage, StoreError> {
+        let id = id.to_string();
+        let cutoff = chat_cutoff.0;
+        let row = sqlx::query!(
+            r#"SELECT
+                 (SELECT count(*) FROM plan_runs r
+                   WHERE r.checkout_id = c.id OR r.checkout = c.path) AS "plan_runs!: i64",
+                 (SELECT count(*) FROM plan_runs r
+                   WHERE r.settled_at IS NULL AND (r.checkout_id = c.id OR r.checkout = c.path))
+                   AS "open_plan_runs!: i64",
+                 (SELECT max(max(r.updated_at, coalesce(r.settled_at, 0))) FROM plan_runs r
+                   WHERE r.checkout_id = c.id OR r.checkout = c.path) AS "last_run_at?: i64",
+                 (SELECT count(*) FROM chats ch
+                   WHERE EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = c.id))
+                   AS "chats!: i64",
+                 (SELECT count(*) FROM chats ch
+                   WHERE EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = c.id)
+                     AND (ch.deleted_at IS NULL OR ch.deleted_at > ?2)) AS "live_chats!: i64",
+                 (SELECT count(*) FROM chat_turns t JOIN chats ch ON ch.id = t.chat_id
+                   WHERE t.status IN ('QUEUED', 'RUNNING')
+                     AND (EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = c.id)
+                          OR EXISTS (SELECT 1 FROM json_each(t.targets) j WHERE j.value = c.id)))
+                   AS "active_turns!: i64",
+                 (SELECT max(t.finished_at) FROM chat_turns t JOIN chats ch ON ch.id = t.chat_id
+                   WHERE EXISTS (SELECT 1 FROM json_each(ch.targets) j WHERE j.value = c.id))
+                   AS "last_turn_at?: i64"
+               FROM repository_checkouts c
+               WHERE c.id = ?1"#,
+            id,
+            cutoff,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NotFound("checkout"))?;
+        Ok(CheckoutUsage {
+            plan_runs: row.plan_runs,
+            open_plan_runs: row.open_plan_runs,
+            last_run_at: row.last_run_at.filter(|at| *at > 0).map(UnixMillis),
+            chats: row.chats,
+            live_chats: row.live_chats,
+            active_turns: row.active_turns,
+            last_turn_at: row.last_turn_at.map(UnixMillis),
+        })
+    }
+
+    /// Record a cleanup decision as a `worktree.removed`, `worktree.refused` or
+    /// `worktree.wouldRemove` event on the checkout. A decision identical to the checkout's
+    /// previous one (an hourly pass refusing the same dirty worktree) is not recorded again.
+    /// Returns whether a row was written.
+    pub async fn record_worktree_decision(
+        &self,
+        entry: &WorktreeCleanupEntry,
+        at: UnixMillis,
+    ) -> Result<bool, StoreError> {
+        let kind = entry.action.event_kind();
+        let id = entry.checkout_id.to_string();
+        let payload = serde_json::to_string(entry).map_err(StoreError::corrupt)?;
+        let at = at.0;
+        let mut tx = self.begin().await?;
+        let previous = sqlx::query!(
+            r#"SELECT kind AS "kind!", payload AS "payload!" FROM events
+               WHERE entity_id = ?1 AND kind LIKE 'worktree.%'
+               ORDER BY id DESC LIMIT 1"#,
+            id,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if previous.is_some_and(|p| p.kind == kind && p.payload == payload) {
+            return Ok(false);
+        }
+        sqlx::query!(
+            "INSERT INTO events (kind, entity_id, payload, at) VALUES (?1, ?2, ?3, ?4)",
+            kind,
+            id,
+            payload,
+            at,
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// The newest `limit` cleanup decisions, optionally one repository's, newest first.
+    pub async fn worktree_decisions(
+        &self,
+        repository_id: Option<RepositoryId>,
+        limit: i64,
+    ) -> Result<Vec<WorktreeCleanupEvent>, StoreError> {
+        let repository_id = repository_id.map(|id| id.to_string());
+        sqlx::query!(
+            r#"SELECT id AS "id!", payload AS "payload!", at AS "at!" FROM events
+               WHERE kind LIKE 'worktree.%'
+                 AND (?1 IS NULL OR json_extract(payload, '$.repositoryId') = ?1)
+               ORDER BY id DESC LIMIT ?2"#,
+            repository_id,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .map(|row| {
+            let entry: WorktreeCleanupEntry =
+                serde_json::from_str(&row.payload).map_err(StoreError::corrupt)?;
+            Ok(WorktreeCleanupEvent {
+                event_id: row.id,
+                at: UnixMillis(row.at),
+                entry,
+            })
+        })
+        .collect()
+    }
+}

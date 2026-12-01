@@ -16,13 +16,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ot_api::OtApiServer as _;
-use ot_api::domain::DeviceId;
+use ot_api::domain::{DeviceId, RepositoryId, WorktreeSettings};
 use ot_chat::{CHAT_TURN_JOB, ChatConfig, ChatRunner};
 use ot_jobs::KindFilter;
 use ot_jobs::{Jobs, JobsError, Worker, WorkerConfig};
 use ot_loop::{
     Drivers, FakeForge, Forge, GhForge, HarvestRunner, LedgerHarvests, PlanRunner, PlanRuns,
-    RunnerConfig, SEARCH_INDEX, Search, SearchError, SearchQueue,
+    Reaper, ReaperConfig, RunnerConfig, SEARCH_INDEX, Search, SearchError, SearchQueue,
+    WORKTREE_REAP,
 };
 use ot_store::domain::UnixMillis;
 use ot_store::{EVENT_RETENTION_DAYS, Store, StoreError};
@@ -80,8 +81,15 @@ pub struct Config {
     pub stale_run_after: Duration,
     /// How often the stale-run sweep runs, besides once at startup.
     pub sweep_every: Duration,
+    /// How long after startup the first worktree cleanup pass is queued (OT plan 4ae66d2c).
+    pub reap_first: Duration,
+    /// How often a worktree cleanup pass is queued after that.
+    pub reap_every: Duration,
     /// Where plan runs create their worktrees.
     pub worktrees_root: PathBuf,
+    /// `otd --worktrees` / `OTD_WORKTREES`, when given: it replaces the built-in worktree location
+    /// default (OT plan 4ae66d2c), and never a value saved in Settings.
+    pub worktrees_override: Option<PathBuf>,
     /// The `ot` binary and daemon socket the agent hooks use; `None` registers no hooks.
     pub hooks: Option<HookConfig>,
     pub forge: ForgeChoice,
@@ -115,7 +123,10 @@ impl Default for Config {
             worker: WorkerConfig::default(),
             stale_run_after: Duration::from_secs(15 * 60),
             sweep_every: Duration::from_secs(60),
+            reap_first: Duration::from_secs(5 * 60),
+            reap_every: Duration::from_secs(60 * 60),
             worktrees_root: std::env::temp_dir().join("ot-worktrees"),
+            worktrees_override: None,
             hooks: None,
             forge: ForgeChoice::default(),
             model_dir: default_model_dir(),
@@ -149,6 +160,10 @@ pub struct Service {
     search_queue: SearchQueue,
     /// The agent drivers; `chat.capabilities` reads what they declare.
     drivers: Drivers,
+    /// Where finished runs' branches go, and what the cleanup's merged check asks.
+    forge: Arc<dyn Forge>,
+    /// Worktree cleanup (OT plan 4ae66d2c): the `worktree_reap` job's handler, and `worktrees.cleanup*`.
+    reaper: Reaper,
     config: Config,
     db_path: PathBuf,
     started_at: UnixMillis,
@@ -176,6 +191,21 @@ impl Service {
         let search = Search::open(store.clone(), &config.model_dir, config.embedder_idle).await?;
         let search_queue = SearchQueue::new(store.clone(), jobs.clone());
         let config_ttl = config.pairing_ttl;
+        let forge: Arc<dyn Forge> = match &config.forge {
+            ForgeChoice::Gh => Arc::new(GhForge::default()),
+            ForgeChoice::Fake(log) => Arc::new(FakeForge::new(log.clone())),
+        };
+        let worktree_defaults = config
+            .worktrees_override
+            .as_ref()
+            .map_or_else(WorktreeSettings::default, |root| {
+                WorktreeSettings::built_in(root.to_string_lossy())
+            });
+        let reaper = Reaper::new(
+            store.clone(),
+            Arc::clone(&forge),
+            ReaperConfig::new(worktree_defaults),
+        );
         Ok(Self {
             store,
             runs,
@@ -184,6 +214,8 @@ impl Service {
             search,
             search_queue,
             drivers: Drivers::standard(),
+            forge,
+            reaper,
             config,
             db_path: path.to_owned(),
             started_at: UnixMillis::now(),
@@ -201,6 +233,31 @@ impl Service {
     #[must_use]
     pub const fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// The built-in worktree settings defaults: the flag's location when `otd` was started with
+    /// one, else `~/.openthrottle/worktrees`.
+    #[must_use]
+    pub fn worktree_defaults(&self) -> WorktreeSettings {
+        self.config
+            .worktrees_override
+            .as_ref()
+            .map_or_else(WorktreeSettings::default, |root| {
+                WorktreeSettings::built_in(root.to_string_lossy())
+            })
+    }
+
+    /// The settings that apply to a repository: its overrides, then the global row, then the
+    /// built-in defaults (OT plan 4ae66d2c). Everything that creates or cleans worktrees asks this.
+    pub async fn effective_worktree_settings(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Result<WorktreeSettings, StoreError> {
+        Ok(self
+            .store
+            .resolve_worktree_settings(Some(repository_id), &self.worktree_defaults())
+            .await?
+            .settings)
     }
 
     /// The folder holding the TLS certificate and key.
@@ -295,13 +352,11 @@ impl Service {
         &self,
         shutdown: watch::Receiver<bool>,
     ) -> Result<tokio::task::JoinHandle<()>, JobsError> {
-        let forge: Arc<dyn Forge> = match &self.config.forge {
-            ForgeChoice::Gh => Arc::new(GhForge::default()),
-            ForgeChoice::Fake(log) => Arc::new(FakeForge::new(log.clone())),
-        };
+        let forge = Arc::clone(&self.forge);
         let runner_config = RunnerConfig {
             hooks: self.config.hooks.clone(),
             stub_step: self.config.stub_step,
+            worktree_defaults: self.worktree_defaults(),
             ..RunnerConfig::new(self.config.worktrees_root.clone())
         };
         let handler = Arc::new(Dispatch {
@@ -317,14 +372,17 @@ impl Service {
                 ChatConfig::default(),
             ),
             harvests: HarvestRunner::new(self.store.clone()),
+            reaper: self.reaper.clone(),
             search: self.search.clone(),
         });
         // Two lanes over the one queue: a plan run can take hours, and indexing must not wait
         // behind it, so search jobs have a worker of their own.
-        let worker =
-            Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker).with_kinds(
-                KindFilter::Except(vec![SEARCH_INDEX.to_owned(), CHAT_TURN_JOB.to_owned()]),
-            );
+        let worker = Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
+            .with_kinds(KindFilter::Except(vec![
+                SEARCH_INDEX.to_owned(),
+                CHAT_TURN_JOB.to_owned(),
+                WORKTREE_REAP.to_owned(),
+            ]));
         // Chat turns get lanes of their own too, so a chat never waits behind a plan run. A turn
         // that waits behind another of its chat (send-now) holds a lane, hence more than one.
         let chat_workers: Vec<_> = (0..CHAT_LANES)
@@ -333,8 +391,12 @@ impl Service {
                     .with_kinds(KindFilter::Only(vec![CHAT_TURN_JOB.to_owned()]))
             })
             .collect();
-        let search_worker = Worker::new(self.jobs.clone(), handler, self.config.worker)
-            .with_kinds(KindFilter::Only(vec![SEARCH_INDEX.to_owned()]));
+        let search_worker =
+            Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
+                .with_kinds(KindFilter::Only(vec![SEARCH_INDEX.to_owned()]));
+        // Cleanup is quick but must not wait behind a plan run that takes hours.
+        let reap_worker = Worker::new(self.jobs.clone(), handler, self.config.worker)
+            .with_kinds(KindFilter::Only(vec![WORKTREE_REAP.to_owned()]));
         // Neither has claimed anything yet, so this releases only what a dead daemon left.
         let released = self.jobs.release_orphans(worker.owner()).await?;
         if released > 0 {
@@ -366,15 +428,45 @@ impl Service {
         let search_shutdown = shutdown.clone();
         let wake_service = self.clone();
         let chat_shutdown = shutdown.clone();
+        let reap_shutdown = shutdown.clone();
+        let reap_schedule_shutdown = shutdown.clone();
+        let reap_service = self.clone();
         Ok(tokio::spawn(async move {
             tokio::join!(
                 run_lanes(chat_workers, chat_shutdown),
                 worker.run(shutdown),
                 search_worker.run(search_shutdown),
+                reap_worker.run(reap_shutdown),
+                reap_service.reap_loop(reap_schedule_shutdown),
                 service.sweep_loop(sweep_shutdown),
                 wake_service.search_wake_loop(wake_shutdown),
             );
         }))
+    }
+
+    /// Queue a worktree cleanup pass `reap_first` after startup and every `reap_every` after that
+    /// (OT plan 4ae66d2c), unless the last one is still queued or running.
+    async fn reap_loop(&self, mut shutdown: watch::Receiver<bool>) {
+        let mut wait = self.config.reap_first;
+        while !*shutdown.borrow() {
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {
+                    match self.jobs.has_open(WORKTREE_REAP).await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            if let Err(err) =
+                                self.jobs.enqueue(WORKTREE_REAP, &serde_json::json!({})).await
+                            {
+                                tracing::warn!(%err, "could not queue a worktree cleanup pass");
+                            }
+                        }
+                        Err(err) => tracing::warn!(%err, "could not check for a cleanup pass"),
+                    }
+                    wait = self.config.reap_every.max(Duration::from_millis(1));
+                }
+                _ = shutdown.changed() => {}
+            }
+        }
     }
 
     /// Queue the indexing job after each write that changed indexed text.

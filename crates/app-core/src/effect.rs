@@ -3,7 +3,10 @@
 
 use std::time::Duration;
 
-use ot_client::domain::{ChatId, ChatTurnId, DeviceId, PlanId, ProjectId, RepositoryId, RunId};
+use ot_client::domain::{
+    ChatId, ChatTurnId, DeviceId, PlanId, ProjectId, RepositoryId, RunId, SettingsScope,
+    WorktreeSettingsPatch,
+};
 use ot_client::{Cursor, PhoneAccessUpdate, TurnSettings};
 
 use crate::chat_prefs::ChatPrefs;
@@ -12,6 +15,7 @@ use crate::plans::PlanFilter;
 use crate::project_editor::{AvatarChange, ProjectSave};
 use crate::projects::ProjectWrite;
 use crate::repositories::RepositoryWrite;
+use crate::worktree_settings::WorktreeField;
 
 /// Every effect any screen can ask for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +122,28 @@ pub enum Effect {
     /// Change whether (and where) the daemon serves phones.
     SetPhoneAccess {
         update: PhoneAccessUpdate,
+    },
+    /// Read a scope's worktree settings (OT plan 4ae66d2c).
+    LoadWorktreeSettings {
+        scope: SettingsScope,
+    },
+    /// Save part of a scope's worktree settings. `token` is echoed back, so answers apply in
+    /// order; `field` is the one being saved, for an error to land on.
+    SaveWorktreeSettings {
+        scope: SettingsScope,
+        patch: WorktreeSettingsPatch,
+        field: Option<WorktreeField>,
+        token: u64,
+    },
+    /// Clear every override of a scope.
+    ResetWorktreeSettings {
+        scope: SettingsScope,
+        token: u64,
+    },
+    /// Ask what cleanup would remove now, removing nothing.
+    PreviewWorktreeCleanup {
+        scope: SettingsScope,
+        token: u64,
     },
     /// Drop the connection and keep trying to make a new one.
     Reconnect,

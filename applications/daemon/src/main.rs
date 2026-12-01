@@ -51,6 +51,12 @@ struct Args {
     /// How often to sweep for stale runs, in milliseconds.
     #[arg(long, default_value_t = 60_000)]
     sweep_ms: u64,
+    /// How long after startup the first worktree cleanup pass is queued, in milliseconds.
+    #[arg(long, default_value_t = 5 * 60 * 1_000)]
+    reap_first_ms: u64,
+    /// How often a worktree cleanup pass is queued after that, in milliseconds.
+    #[arg(long, default_value_t = 60 * 60 * 1_000)]
+    reap_every_ms: u64,
     /// Where plan runs create their git worktrees. Default: `worktrees` next to the database.
     #[arg(long, env = "OTD_WORKTREES")]
     worktrees: Option<PathBuf>,
@@ -246,9 +252,13 @@ async fn main() -> anyhow::Result<()> {
         stub_step: Duration::from_millis(args.stub_step_ms),
         stale_run_after: Duration::from_millis(args.stale_run_ms),
         sweep_every: Duration::from_millis(args.sweep_ms),
+        reap_first: Duration::from_millis(args.reap_first_ms),
+        reap_every: Duration::from_millis(args.reap_every_ms),
         worktrees_root: args
             .worktrees
+            .clone()
             .unwrap_or_else(|| db.with_file_name("worktrees")),
+        worktrees_override: args.worktrees,
         hooks: Some(HookConfig {
             ot_bin: args.ot_bin.unwrap_or_else(default_ot_bin),
             socket: socket.clone(),

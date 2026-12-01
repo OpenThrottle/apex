@@ -143,8 +143,9 @@ marker files. The scheme:
 
 | Variable                                    | Used by      | Default                                        |
 | ------------------------------------------- | ------------ | ---------------------------------------------- |
-| `OPENTHROTTLE_WORKTREE_ROOT`                | all          | `~/.openthrottle/worktrees` (+ `<org>/<repo>`) |
-| `OPENTHROTTLE_WORKTREE_BRANCH_PREFIX`       | create       | `openthrottle/`                                |
+| `OPENTHROTTLE_WORKTREE_ROOT`                | all          | otd's location, else `~/.openthrottle/worktrees` (+ `<org>/<repo>`) |
+| `OPENTHROTTLE_WORKTREE_BRANCH_PREFIX`       | create       | otd's prefix, else `openthrottle/`             |
+| `OPENTHROTTLE_WORKTREE_ASK_OTD`             | create       | `1` (`0` skips `ot worktree-settings`)         |
 | `OPENTHROTTLE_WORKTREE_BASE`                | create       | the remote's default branch                    |
 | `OPENTHROTTLE_WORKTREE_REMOTE`              | create       | `origin`                                       |
 | `OPENTHROTTLE_WORKTREE_PROVISION`           | create, heal | (discovery)                                    |

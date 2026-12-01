@@ -11,18 +11,19 @@ use ot_api::domain::{
     NewProject, NewRepository, NewTask, Note, NoteId, NotePatch, OutputChunk, Plan, PlanDraft,
     PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, Repository,
     RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunSkill, RunStatus, SearchResults,
-    SearchSource, SessionId, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
-    WorkArtifact, WorkSession, WorkStatus, activity_window, derive_title,
+    SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit,
+    TurnStatus, UnixMillis, WorkArtifact, WorkSession, WorkStatus, WorktreeSettingsPatch,
+    activity_window, derive_title,
 };
 use ot_api::{
     ApiError, Base64Bytes, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
     Conflict, Cursor, DaemonInfo, IdMatch, ModelCacheInfo, OtApiServer, Page, PairedDevice,
     PairedDevices, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
     ProjectSummary, RpcResult, RunTarget, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
-    chat_turns_limit, id_resolve_limit, plan_page_limit,
+    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, WorktreeCleanupEntry,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, id_resolve_limit, plan_page_limit,
 };
-use ot_loop::{LoopError, SearchError, StartOptions};
+use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
 use ot_store::{ChatStreamItem, Refusal as StoreRefusal, StoreError};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -146,6 +147,70 @@ const SESSION_EVENT_KINDS: [&str; 6] = [
     "toolResult",
     "finished",
 ];
+
+impl Service {
+    /// One cleanup pass over a scope: a preview removes and records nothing.
+    async fn worktree_cleanup(
+        &self,
+        scope: SettingsScope,
+        mode: ReapMode,
+    ) -> RpcResult<Vec<WorktreeCleanupEntry>> {
+        let repository_id = match scope {
+            SettingsScope::Global => None,
+            SettingsScope::Repository(id) => Some(id),
+        };
+        self.reaper
+            .reap(
+                repository_id,
+                mode,
+                UnixMillis::now(),
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .map_err(|err| match err {
+                ReapError::Store(err) => store_error(err),
+                ReapError::Cancelled => {
+                    ApiError::Internal("cleanup was cancelled".to_owned()).into()
+                }
+            })
+    }
+
+    /// A scope's stored overrides, effective values and sources, for the three settings methods.
+    async fn worktree_settings_state(
+        &self,
+        scope: SettingsScope,
+    ) -> RpcResult<WorktreeSettingsState> {
+        let defaults = self.worktree_defaults();
+        let stored = self
+            .store
+            .worktree_overrides(scope)
+            .await
+            .map_err(store_error)?;
+        let repository_id = match scope {
+            SettingsScope::Global => None,
+            SettingsScope::Repository(id) => {
+                if self
+                    .store
+                    .get_repository(id)
+                    .await
+                    .map_err(store_error)?
+                    .is_none()
+                {
+                    return Err(ApiError::NotFound("repository".to_owned()).into());
+                }
+                Some(id)
+            }
+        };
+        let resolved = self
+            .store
+            .resolve_worktree_settings(repository_id, &defaults)
+            .await
+            .map_err(store_error)?;
+        Ok(WorktreeSettingsState::new(
+            scope, stored, resolved, defaults,
+        ))
+    }
+}
 
 /// The driver a new chat uses when none is named.
 const DEFAULT_CHAT_DRIVER: &str = "claude";
@@ -1671,6 +1736,50 @@ impl OtApiServer for Service {
                 () = sink.closed() => return Ok(()),
             }
         }
+    }
+
+    async fn settings_worktrees_get(
+        &self,
+        scope: SettingsScope,
+    ) -> RpcResult<WorktreeSettingsState> {
+        self.worktree_settings_state(scope).await
+    }
+
+    async fn settings_worktrees_set(
+        &self,
+        scope: SettingsScope,
+        patch: WorktreeSettingsPatch,
+    ) -> RpcResult<WorktreeSettingsState> {
+        self.store
+            .set_worktree_settings(scope, patch)
+            .await
+            .map_err(store_error)?;
+        self.worktree_settings_state(scope).await
+    }
+
+    async fn settings_worktrees_reset(
+        &self,
+        scope: SettingsScope,
+    ) -> RpcResult<WorktreeSettingsState> {
+        self.store
+            .reset_worktree_settings(scope)
+            .await
+            .map_err(store_error)?;
+        self.worktree_settings_state(scope).await
+    }
+
+    async fn worktrees_cleanup_preview(
+        &self,
+        scope: SettingsScope,
+    ) -> RpcResult<Vec<WorktreeCleanupEntry>> {
+        self.worktree_cleanup(scope, ReapMode::Preview).await
+    }
+
+    async fn worktrees_cleanup_now(
+        &self,
+        scope: SettingsScope,
+    ) -> RpcResult<Vec<WorktreeCleanupEntry>> {
+        self.worktree_cleanup(scope, ReapMode::Apply).await
     }
 
     async fn entity_subscribe_changes(

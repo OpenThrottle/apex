@@ -9,12 +9,12 @@ use std::ffi::OsString;
 use std::fmt;
 use std::future::Future;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
@@ -48,6 +48,24 @@ pub enum ForgeError {
     Cancelled,
 }
 
+/// Where a branch's pull request stands, as far as worktree cleanup (OT plan 4ae66d2c) cares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PullRequestState {
+    Open,
+    Closed,
+    Merged,
+}
+
+/// The pull request for a branch: its state and the commit its head was on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestStatus {
+    pub state: PullRequestState,
+    /// `headRefOid`: the head commit when the pull request last changed.
+    pub head_ref_oid: String,
+}
+
 /// Publishes a run's branch. Idempotent per branch: asked again for a branch that already has an
 /// open pull request (a run resumed after a crash), it returns that one's number.
 pub trait Forge: Send + Sync + fmt::Debug {
@@ -57,6 +75,16 @@ pub trait Forge: Send + Sync + fmt::Debug {
         request: &'a PullRequestRequest,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<i64, ForgeError>>;
+
+    /// The pull request whose head is `branch`, asked from the repository at `dir`. `Ok(None)`
+    /// means the forge answered that there is none; `Err` means it could not be asked at all
+    /// (no `gh`, offline, not logged in), which callers treat the same way: no proof either way.
+    fn pull_request_status<'a>(
+        &'a self,
+        dir: &'a Path,
+        branch: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<PullRequestStatus>, ForgeError>>;
 }
 
 /// GitHub through the `gh` CLI, pushing with `git`.
@@ -117,6 +145,31 @@ fn pr_number_from_url(url: &str) -> Option<i64> {
 }
 
 impl GhForge {
+    /// `gh pr view <branch> --json state,headRefOid`, run in `dir`.
+    async fn status(
+        &self,
+        dir: &Path,
+        branch: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<PullRequestStatus>, ForgeError> {
+        if branch.is_empty() || branch.starts_with('-') {
+            return Err(ForgeError::Failed(format!(
+                "{branch:?} is not a branch name"
+            )));
+        }
+        let dir = dir.to_path_buf();
+        let args = ["pr", "view", branch, "--json", "state,headRefOid"];
+        match run(&self.gh, &dir, &args, cancel).await {
+            Ok(json) => serde_json::from_str(json.trim())
+                .map(Some)
+                .map_err(|err| ForgeError::Failed(format!("gh pr view printed odd JSON: {err}"))),
+            // `gh` exits non-zero both when there is no pull request and when it cannot work;
+            // the first is an answer, the second is not.
+            Err(ForgeError::Failed(why)) if why.contains("no pull requests found") => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     async fn publish(
         &self,
         request: &PullRequestRequest,
@@ -192,6 +245,15 @@ impl Forge for GhForge {
     ) -> BoxFuture<'a, Result<i64, ForgeError>> {
         Box::pin(self.publish(request, cancel))
     }
+
+    fn pull_request_status<'a>(
+        &'a self,
+        dir: &'a Path,
+        branch: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<PullRequestStatus>, ForgeError>> {
+        Box::pin(self.status(dir, branch, cancel))
+    }
 }
 
 /// A pull request the fake opened.
@@ -210,6 +272,10 @@ pub struct FakePullRequest {
 pub struct FakeForge {
     log: Option<PathBuf>,
     opened: Mutex<BTreeMap<String, FakePullRequest>>,
+    /// What `pull_request_status` answers, by branch; a branch not here has no pull request.
+    statuses: Mutex<BTreeMap<String, PullRequestStatus>>,
+    /// Whether the forge cannot be asked at all, as with no `gh` installed.
+    unreachable: bool,
 }
 
 impl FakeForge {
@@ -218,6 +284,35 @@ impl FakeForge {
         Self {
             log,
             opened: Mutex::default(),
+            statuses: Mutex::default(),
+            unreachable: false,
+        }
+    }
+
+    /// A fake whose `pull_request_status` always fails, as with no `gh` installed.
+    #[must_use]
+    pub fn unreachable() -> Self {
+        Self {
+            unreachable: true,
+            ..Self::default()
+        }
+    }
+
+    /// Make `branch` have a pull request in `state` whose head was `head_ref_oid`.
+    pub fn set_pull_request(
+        &self,
+        branch: &str,
+        state: PullRequestState,
+        head_ref_oid: impl Into<String>,
+    ) {
+        if let Ok(mut statuses) = self.statuses.lock() {
+            statuses.insert(
+                branch.to_owned(),
+                PullRequestStatus {
+                    state,
+                    head_ref_oid: head_ref_oid.into(),
+                },
+            );
         }
     }
 
@@ -266,6 +361,23 @@ impl Forge for FakeForge {
     ) -> BoxFuture<'a, Result<i64, ForgeError>> {
         Box::pin(async move { self.open(request) })
     }
+
+    fn pull_request_status<'a>(
+        &'a self,
+        _dir: &'a Path,
+        branch: &'a str,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Option<PullRequestStatus>, ForgeError>> {
+        Box::pin(async move {
+            if self.unreachable {
+                return Err(ForgeError::Failed("gh is not available".to_owned()));
+            }
+            self.statuses
+                .lock()
+                .map(|statuses| statuses.get(branch).cloned())
+                .map_err(|_| ForgeError::Failed("fake forge poisoned".to_owned()))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -292,6 +404,15 @@ mod tests {
         assert_eq!(forge.open_pull_request(&request("b"), &cancel).await?, 2);
         assert_eq!(forge.open_pull_request(&request("a"), &cancel).await?, 1);
         assert_eq!(forge.opened().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn gh_pr_view_json_parses() -> Result<(), serde_json::Error> {
+        let status: PullRequestStatus =
+            serde_json::from_str(r#"{"headRefOid":"abc123","state":"MERGED"}"#)?;
+        assert_eq!(status.state, PullRequestState::Merged);
+        assert_eq!(status.head_ref_oid, "abc123");
         Ok(())
     }
 

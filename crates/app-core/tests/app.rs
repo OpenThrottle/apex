@@ -710,6 +710,97 @@ async fn pairing_needs_phone_access_and_settings_offers_the_switch() -> anyhow::
 }
 
 #[tokio::test]
+async fn worktree_settings_save_refresh_on_another_clients_change_and_go_read_only_offline()
+-> anyhow::Result<()> {
+    use ot_app_core::domain::{Patch, SettingsScope, WorktreeSettingsPatch};
+    use ot_app_core::{WorktreeInput, WorktreeSourceKind};
+
+    let daemon = MemoryDaemon::empty();
+    let repository = daemon.add_repository("apex", None);
+    let (controller, frames) = start(&daemon, options(None));
+    controller.intent(Intent::OpenTab { tab: Tab::Settings });
+    let view = frames
+        .until("worktree settings loaded", |v| {
+            settings(v)
+                .is_some_and(|s| s.worktrees.can_change && s.worktrees.scope_groups.len() > 1)
+        })
+        .await?;
+    let section = settings(&view)
+        .ok_or_else(|| anyhow::anyhow!("settings"))?
+        .worktrees
+        .clone();
+    assert_eq!(section.location.placeholder, "~/.openthrottle/worktrees");
+
+    // A toggle saves at once; a text field only when committed.
+    controller.intent(Intent::Worktrees {
+        input: WorktreeInput::DeleteMergedToggled { on: true },
+    });
+    frames
+        .until("the toggle saved", |v| {
+            settings(v).is_some_and(|s| s.worktrees.delete_merged.on)
+        })
+        .await?;
+    assert_eq!(daemon.worktree_writes(), 1);
+    controller.intent(Intent::Worktrees {
+        input: WorktreeInput::LocationCommitted {
+            text: "nope".to_owned(),
+        },
+    });
+    let view = frames
+        .until("the refused location", |v| {
+            settings(v).is_some_and(|s| s.worktrees.location.info.error.is_some())
+        })
+        .await?;
+    let section = settings(&view)
+        .ok_or_else(|| anyhow::anyhow!("settings"))?
+        .worktrees
+        .clone();
+    assert_eq!(section.location.value, "");
+    assert_eq!(daemon.worktree_writes(), 1, "a refused value is not stored");
+
+    // The repository inherits, and another client's change to All repositories reaches it.
+    controller.intent(Intent::Worktrees {
+        input: WorktreeInput::ScopeChanged {
+            repository_id: Some(repository.to_string()),
+        },
+    });
+    frames
+        .until("the repository's settings", |v| {
+            settings(v).is_some_and(|s| {
+                s.worktrees.scope_repository_id.is_some()
+                    && s.worktrees.delete_merged.info.source == WorktreeSourceKind::Inherited
+            })
+        })
+        .await?;
+    daemon.edit_worktree_settings(
+        SettingsScope::Global,
+        WorktreeSettingsPatch {
+            dry_run: Patch::Set(true),
+            ..WorktreeSettingsPatch::default()
+        },
+    )?;
+    frames
+        .until("the inherited change", |v| {
+            settings(v).is_some_and(|s| s.worktrees.dry_run.on)
+        })
+        .await?;
+
+    // Offline, the values stay and every control is disabled.
+    daemon.set_reachable(false);
+    let view = frames
+        .until("offline", |v| settings(v).is_some_and(|s| !s.online))
+        .await?;
+    let section = settings(&view)
+        .ok_or_else(|| anyhow::anyhow!("settings"))?
+        .worktrees
+        .clone();
+    assert!(section.loaded && section.stale && !section.can_change);
+    assert!(section.dry_run.on && !section.dry_run.info.enabled);
+    assert_eq!(section.disabled_reason.as_deref(), Some(OFFLINE_REASON));
+    Ok(())
+}
+
+#[tokio::test]
 async fn plan_detail_carries_descriptions_parsed_as_markdown() -> anyhow::Result<()> {
     use ot_app_core::markdown::{Block, Document};
 

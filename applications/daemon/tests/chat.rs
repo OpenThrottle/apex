@@ -30,6 +30,7 @@ async fn checkout(client: &Client, path: &std::path::Path) -> anyhow::Result<Che
             branch: None,
             display_name: None,
             foreign_skill_injection_enabled: false,
+            managed: false,
         })
         .await?
         .id)

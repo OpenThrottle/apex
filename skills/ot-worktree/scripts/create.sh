@@ -196,7 +196,16 @@ NAME="$(sanitize_worktree_name "$NAME")"
 
 BASE_DIR="$(resolve_worktree_root "$REPO_ROOT")"
 WTREE="$BASE_DIR/$NAME"
-BRANCH="${OPENTHROTTLE_WORKTREE_BRANCH_PREFIX-openthrottle/}$NAME"
+# The prefix: the env var when set (empty means none), else the apex daemon's effective prefix for
+# this repo when it answers, else openthrottle/.
+if [ "${OPENTHROTTLE_WORKTREE_BRANCH_PREFIX+set}" = "set" ]; then
+  BRANCH_PREFIX="$OPENTHROTTLE_WORKTREE_BRANCH_PREFIX"
+elif BRANCH_PREFIX="$(ot_worktree_setting "$REPO_ROOT" prefix)"; then
+  :
+else
+  BRANCH_PREFIX="openthrottle/"
+fi
+BRANCH="$BRANCH_PREFIX$NAME"
 
 BASE_REF="$(resolve_base_ref "$REPO_ROOT" "$BASE_OVERRIDE")" || exit 1
 

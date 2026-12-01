@@ -45,6 +45,7 @@ pub(crate) struct CheckoutRow {
     branch: Option<String>,
     display_name: String,
     foreign_skill_injection_enabled: bool,
+    managed: bool,
     busy: bool,
     created_at: i64,
     updated_at: i64,
@@ -62,6 +63,7 @@ impl TryFrom<CheckoutRow> for Checkout {
             branch: row.branch,
             display_name: row.display_name,
             foreign_skill_injection_enabled: row.foreign_skill_injection_enabled,
+            managed: row.managed,
             busy: row.busy,
             created_at: UnixMillis(row.created_at),
             updated_at: UnixMillis(row.updated_at),
@@ -108,6 +110,7 @@ pub(crate) async fn list_checkouts_in(
         CheckoutRow,
         r#"SELECT c.id, c.repository_id, c.kind, c.path, c.branch, c.display_name,
                   c.foreign_skill_injection_enabled AS "foreign_skill_injection_enabled!: bool",
+                  c.managed AS "managed!: bool",
                   EXISTS (SELECT 1 FROM plan_runs r
                           WHERE r.settled_at IS NULL
                             AND (r.checkout_id = c.id OR r.checkout = c.path)) AS "busy!: bool",
@@ -135,6 +138,7 @@ pub(crate) async fn resolve_checkout_in(
         CheckoutRow,
         r#"SELECT c.id, c.repository_id, c.kind, c.path, c.branch, c.display_name,
                   c.foreign_skill_injection_enabled AS "foreign_skill_injection_enabled!: bool",
+                  c.managed AS "managed!: bool",
                   EXISTS (SELECT 1 FROM plan_runs r
                           WHERE r.settled_at IS NULL
                             AND (r.checkout_id = c.id OR r.checkout = c.path)) AS "busy!: bool",
@@ -376,13 +380,14 @@ impl Store {
         let done = sqlx::query!(
             "INSERT INTO repository_checkouts
                  (id, repository_id, kind, path, branch, display_name,
-                  foreign_skill_injection_enabled, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, ?7), ?8, ?9, ?9)
+                  foreign_skill_injection_enabled, managed, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, ?7), ?8, ?9, ?10, ?10)
              ON CONFLICT (path) DO UPDATE SET
                  kind = excluded.kind,
                  branch = coalesce(excluded.branch, branch),
                  display_name = coalesce(?6, display_name),
                  foreign_skill_injection_enabled = excluded.foreign_skill_injection_enabled,
+                 managed = max(managed, excluded.managed),
                  updated_at = excluded.updated_at
              WHERE repository_id = excluded.repository_id",
             id,
@@ -393,6 +398,7 @@ impl Store {
             display_name,
             default_name,
             new.foreign_skill_injection_enabled,
+            new.managed,
             now,
         )
         .execute(&mut *tx)
@@ -436,6 +442,7 @@ impl Store {
             CheckoutRow,
             r#"SELECT c.id, c.repository_id, c.kind, c.path, c.branch, c.display_name,
                       c.foreign_skill_injection_enabled AS "foreign_skill_injection_enabled!: bool",
+                  c.managed AS "managed!: bool",
                       EXISTS (SELECT 1 FROM plan_runs r
                               WHERE r.settled_at IS NULL
                                 AND (r.checkout_id = c.id OR r.checkout = c.path)) AS "busy!: bool",

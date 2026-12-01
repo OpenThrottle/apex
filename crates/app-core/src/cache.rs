@@ -42,6 +42,10 @@ pub struct CacheData {
     /// The projects and repositories (ADR-25). Avatar images are files beside this one
     /// (`avatars/`, see [`crate::avatars`]), keyed by (project id, version).
     pub catalog: CatalogSnapshot,
+    /// The worktree settings of each scope seen (OT plan 4ae66d2c), shown read-only offline. Absent in a
+    /// cache written before they were kept.
+    #[serde(default)]
+    pub worktree_settings: Vec<ot_client::WorktreeSettingsState>,
     pub details: Vec<DetailSnapshot>,
     pub runs: Vec<RunSnapshot>,
 }

@@ -13,4 +13,6 @@ Once — and **only** once — the PR is confirmed open, tear down the isolated 
 
    It refuses the primary checkout, refuses a dirty tree, prunes admin dirs afterward, and preserves the branch by default — which is what you want here, since both the open PR and the end-user's verification checkout depend on it. Never pass `--delete-branch`. Add `--force` only if it reports a dirty tree _after_ you have already confirmed everything is committed and pushed; `--dry-run` first if you want to see exactly what it will do.
 
+   In apex, `otd`'s worktree cleanup (Settings → Worktrees, OT plan 4ae66d2c) only removes worktrees the daemon created, never one this loop made with the skill, so this teardown stays the loop's job.
+
 4. **Report** the PR link and note that the branch is now free to check out in the primary instance for manual verification (`git checkout <branch>`), or in a fresh isolated worktree via the `ot-worktree` skill's create.

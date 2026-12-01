@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO events (kind, entity_id, payload, at) VALUES (?1, ?2, ?3, ?4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "58b022e1a2e75b65eef20fbf3fbe58c2b6d20a891da1c66d5c1a8b015b5daec8"
+}

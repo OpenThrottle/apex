@@ -663,6 +663,7 @@ async fn a_repository_with_history_cannot_be_deleted_only_archived() -> anyhow::
             branch: None,
             display_name: None,
             foreign_skill_injection_enabled: false,
+            managed: false,
         })
         .await?;
     assert_eq!(

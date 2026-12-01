@@ -180,6 +180,18 @@ impl Jobs {
         .await?)
     }
 
+    /// Whether a job of `kind` is queued or running, so a periodic scheduler can skip a tick
+    /// rather than pile jobs up.
+    pub async fn has_open(&self, kind: &str) -> Result<bool, JobsError> {
+        Ok(sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM jobs
+                              WHERE kind = ?1 AND status IN ('QUEUED', 'RUNNING')) AS "open!: bool""#,
+            kind,
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     pub async fn get(&self, id: Uuid) -> Result<Option<Job>, JobsError> {
         let id = id.to_string();
         sqlx::query_as!(

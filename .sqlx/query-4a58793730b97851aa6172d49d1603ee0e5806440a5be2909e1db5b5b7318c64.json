@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM worktree_settings WHERE repository_id IS ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "4a58793730b97851aa6172d49d1603ee0e5806440a5be2909e1db5b5b7318c64"
+}

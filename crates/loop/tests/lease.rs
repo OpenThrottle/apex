@@ -118,6 +118,7 @@ async fn a_lost_lease_kills_the_agent() -> anyhow::Result<()> {
             branch: Some("main".to_owned()),
             display_name: None,
             foreign_skill_injection_enabled: false,
+            managed: false,
         })
         .await?;
     let plan = store

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT c.id, c.repository_id, c.kind, c.path, c.branch, c.display_name,\n                      c.foreign_skill_injection_enabled AS \"foreign_skill_injection_enabled!: bool\",\n                      EXISTS (SELECT 1 FROM plan_runs r\n                              WHERE r.settled_at IS NULL\n                                AND (r.checkout_id = c.id OR r.checkout = c.path)) AS \"busy!: bool\",\n                      c.created_at, c.updated_at\n               FROM repository_checkouts c\n               WHERE c.id = ?1",
+  "query": "SELECT c.id, c.repository_id, c.kind, c.path, c.branch, c.display_name,\n                      c.foreign_skill_injection_enabled AS \"foreign_skill_injection_enabled!: bool\",\n                  c.managed AS \"managed!: bool\",\n                      EXISTS (SELECT 1 FROM plan_runs r\n                              WHERE r.settled_at IS NULL\n                                AND (r.checkout_id = c.id OR r.checkout = c.path)) AS \"busy!: bool\",\n                      c.created_at, c.updated_at\n               FROM repository_checkouts c\n               WHERE c.id = ?1",
   "describe": {
     "columns": [
       {
@@ -81,14 +81,25 @@
         }
       },
       {
-        "name": "busy!: bool",
+        "name": "managed!: bool",
         "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "managed"
+          }
+        }
+      },
+      {
+        "name": "busy!: bool",
+        "ordinal": 8,
         "type_info": "Integer",
         "origin": "Expression"
       },
       {
         "name": "created_at",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -99,7 +110,7 @@
       },
       {
         "name": "updated_at",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -122,8 +133,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "59724158f1039837b8a5ead2d29f399e5a3c0fae86dbc94a70e59f696ad20d4f"
+  "hash": "d7e24e4a2810c9278ecf72c326e78d08e4b4c067d98782cc7988639a6b4a3149"
 }

@@ -16,7 +16,7 @@ use ot_client::{Client, DaemonInfo, OtApiClient};
 const WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
 /// How long one health call may take.
-const CALL: Duration = Duration::from_secs(3);
+pub(crate) const CALL: Duration = Duration::from_secs(3);
 
 /// Where the daemon is: either an explicit socket, or the default data folder's.
 #[derive(Debug, ClapArgs)]

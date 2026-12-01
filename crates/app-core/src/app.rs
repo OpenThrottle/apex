@@ -38,6 +38,7 @@ use crate::run_screen::{self, POLL_INTERVAL, RunScreen, RunView};
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::settings::{self, SettingsScreen, SettingsView};
 use crate::task::{self, TaskDetailView};
+use crate::worktree_settings::{self, WorktreeInput};
 
 /// The top-level destinations. The tab stays highlighted while a plan or run opened from it is
 /// on screen.
@@ -188,6 +189,11 @@ pub enum Intent {
     SetPhoneAddresses {
         bind: String,
         advertise: String,
+    },
+    /// On settings: something in the Worktrees section (OT plan 4ae66d2c): the scope picker, a field, an
+    /// Advanced group, a reset or the cleanup preview.
+    Worktrees {
+        input: WorktreeInput,
     },
 
     // ----- chat (ADR-24) -----
@@ -482,6 +488,9 @@ pub enum ConnectionStatus {
 }
 
 /// The current screen's view.
+// One view is alive at a time and is rebuilt every frame; boxing would only add an indirection that
+// the UniFFI records (which mirror these fields one to one) cannot express.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScreenView {
     Plans {
@@ -600,6 +609,8 @@ impl App {
         settings.set_cache_saved_at((cache.saved_at > 0).then_some(cache.saved_at));
         settings.set_pairing_unavailable(config.pairing_unavailable.clone());
         settings.set_poll(config.poll_interval);
+        settings.restore_worktrees(cache.worktree_settings.clone());
+        settings.set_catalog(&catalog);
         Self {
             search: SearchScreen::new(config.debounce),
             cursor: cache.usable_cursor(now_ms),
@@ -638,6 +649,7 @@ impl App {
         self.cache.cursor = self.cursor;
         self.cache.plans = self.plans.snapshot();
         self.cache.catalog = self.catalog.snapshot();
+        self.cache.worktree_settings = self.settings.worktrees_snapshot();
         self.settings.set_cache_saved_at(Some(now_ms));
         self.cache.clone()
     }
@@ -1069,6 +1081,7 @@ impl App {
             editor.project_loaded(&summary.project);
         }
         let mut effects = vec![Effect::Persist];
+        effects.extend(self.settings.set_catalog(&self.catalog));
         effects.extend(self.avatar_requests());
         effects
     }
@@ -1108,6 +1121,14 @@ impl App {
             self.cursor
                 .map_or(event.event_id, |c| c.max(event.event_id)),
         );
+        // Settings are not in the catalog; the screens that show them refetch on their own.
+        if let Change::WorktreeSettingsChanged(scope) = event.change {
+            let mut effects = self.settings.update(settings::Event::Worktrees(
+                worktree_settings::Event::Changed(scope),
+            ));
+            effects.push(Effect::Persist);
+            return effects;
+        }
         let mut effects = vec![Effect::LoadCatalog, Effect::Persist];
         let (project_id, repository_id) = match event.change {
             Change::ProjectChanged(id) | Change::ProjectDeleted(id) => {
@@ -1117,6 +1138,7 @@ impl App {
             }
             Change::ProjectAvatarChanged(id) => (Some(id), None),
             Change::RepositoryChanged(id) | Change::RepositoryDeleted(id) => (None, Some(id)),
+            Change::WorktreeSettingsChanged(_) => (None, None),
         };
         if let Some(id) = project_id
             && let Some(screen) = self.project.as_mut().filter(|p| {
@@ -1537,6 +1559,12 @@ impl App {
             Intent::SetPhoneAddresses { bind, advertise } => self
                 .settings
                 .update(settings::Event::PhoneAddressesTapped { bind, advertise }),
+            Intent::Worktrees { input } => {
+                self.settings
+                    .update(settings::Event::Worktrees(worktree_settings::Event::Input(
+                        input,
+                    )))
+            }
             Intent::RevokeDevice { device_id } => match device_id.parse() {
                 Ok(device_id) => self
                     .settings
@@ -2461,7 +2489,10 @@ mod tests {
                     delay: Duration::ZERO,
                     generation: 0
                 },
-                Effect::LoadPhoneAccess
+                Effect::LoadPhoneAccess,
+                Effect::LoadWorktreeSettings {
+                    scope: ot_client::domain::SettingsScope::Global
+                }
             ]
         );
         assert!(
@@ -2983,6 +3014,7 @@ mod tests {
             branch: Some("main".to_owned()),
             display_name: "apex".to_owned(),
             foreign_skill_injection_enabled: false,
+            managed: false,
             busy: false,
             created_at: UnixMillis(0),
             updated_at: UnixMillis(0),
@@ -3087,6 +3119,48 @@ mod tests {
             "an id that does not parse is ignored"
         );
         assert_eq!(screen_name(&app), "repository");
+    }
+
+    #[test]
+    fn a_worktree_settings_change_refreshes_an_opened_section_and_settings_join_the_cache() {
+        use ot_client::domain::SettingsScope;
+        let mut app = app();
+        let change = |event_id| {
+            Event::EntityChanged(EntityChanged {
+                event_id,
+                change: Change::WorktreeSettingsChanged(SettingsScope::Global),
+                at: ot_client::domain::UnixMillis(0),
+            })
+        };
+        let effects = app.update(change(3));
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadWorktreeSettings { .. })),
+            "nothing is read for a section nobody opened: {effects:?}"
+        );
+        intent(&mut app, Intent::OpenTab { tab: Tab::Settings });
+        let state = ot_client::WorktreeSettingsState::new(
+            SettingsScope::Global,
+            ot_client::domain::WorktreeOverrides::default(),
+            ot_client::domain::resolve_worktree_settings(
+                &ot_client::domain::WorktreeOverrides::default(),
+                None,
+                &ot_client::domain::WorktreeSettings::default(),
+            ),
+            ot_client::domain::WorktreeSettings::default(),
+        );
+        app.update(Event::Settings(settings::Event::Worktrees(
+            worktree_settings::Event::Loaded {
+                state: state.clone(),
+            },
+        )));
+        let effects = app.update(change(4));
+        assert!(effects.contains(&Effect::LoadWorktreeSettings {
+            scope: SettingsScope::Global
+        }));
+        assert!(effects.contains(&Effect::Persist));
+        assert_eq!(app.snapshot(1).worktree_settings, [state]);
     }
 
     #[test]

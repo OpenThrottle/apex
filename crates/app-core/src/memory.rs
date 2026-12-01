@@ -11,13 +11,15 @@ use ot_client::domain::{
     CheckoutKind, Device, DeviceId, DriverCapabilities, IdQuery, MAX_AVATAR_BYTES, NewProject,
     Note, NoteId, OutputChunk, Patch, Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project,
     ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus,
-    SearchHit, SearchMode, SearchResults, SearchSource, Task, TaskId, TurnEdit, UnixMillis,
-    WorkStatus, project_color_for,
+    SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit,
+    UnixMillis, WorkStatus, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
+    project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
     Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict, Cursor, EntityChanged,
     IdMatch, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    TaskStatusChanged, TurnSettings, id_resolve_limit, plan_page_limit,
+    TaskStatusChanged, TurnSettings, WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit,
+    plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -94,6 +96,13 @@ struct State {
     /// Why the next change to phone access is refused, when it is (a phone, or `--tcp`).
     phone_refusal: Option<String>,
     pairing_codes: u32,
+    /// The global worktree settings row, and each repository's overrides (OT plan 4ae66d2c).
+    worktree_global: WorktreeOverrides,
+    worktree_repositories: Vec<(RepositoryId, WorktreeOverrides)>,
+    /// What a cleanup preview returns.
+    cleanup_preview: Vec<WorktreeCleanupEntry>,
+    /// How many `settings.worktrees.set` and `reset` calls were answered.
+    worktree_writes: usize,
     chat: chat::ChatState,
 }
 
@@ -305,6 +314,10 @@ impl MemoryDaemon {
                     },
                     phone_refusal: None,
                     pairing_codes: 0,
+                    worktree_global: WorktreeOverrides::default(),
+                    worktree_repositories: Vec::new(),
+                    cleanup_preview: Vec::new(),
+                    worktree_writes: 0,
                     chat: chat::ChatState::default(),
                 }),
                 reachable: AtomicBool::new(true),
@@ -618,6 +631,70 @@ impl MemoryDaemon {
         state.entity_watchers.retain(|w| w.send(event).is_ok());
     }
 
+    /// A scope's worktree settings as the daemon has them.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a repository that does not exist.
+    pub fn worktree_settings_now(&self, scope: SettingsScope) -> Fallible<WorktreeSettingsState> {
+        worktree_state(&self.state(), scope)
+    }
+
+    /// Change a scope's worktree settings as another client (`ot`, another app) would: the same
+    /// validation as the RPC, and a change event.
+    ///
+    /// # Errors
+    ///
+    /// `Invalid` for a value the daemon refuses, `NotFound` for a repository that does not exist.
+    pub fn edit_worktree_settings(
+        &self,
+        scope: SettingsScope,
+        patch: WorktreeSettingsPatch,
+    ) -> Fallible<WorktreeSettingsState> {
+        let mut state = self.state();
+        let patch = patch
+            .normalized()
+            .map_err(|err| ClientFailure::new(FailureKind::Invalid, err.to_string()))?;
+        worktree_state(&state, scope)?;
+        match scope {
+            SettingsScope::Global => state.worktree_global.apply(&patch),
+            SettingsScope::Repository(id) => worktree_row(&mut state, id).apply(&patch),
+        }
+        state.worktree_writes += 1;
+        Self::publish(&mut state, Change::WorktreeSettingsChanged(scope));
+        worktree_state(&state, scope)
+    }
+
+    /// Clear a scope's worktree overrides as `settings.worktrees.reset` does.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a repository that does not exist.
+    pub fn clear_worktree_settings(&self, scope: SettingsScope) -> Fallible<WorktreeSettingsState> {
+        let mut state = self.state();
+        worktree_state(&state, scope)?;
+        match scope {
+            SettingsScope::Global => state.worktree_global = WorktreeOverrides::default(),
+            SettingsScope::Repository(id) => {
+                *worktree_row(&mut state, id) = WorktreeOverrides::default()
+            }
+        }
+        state.worktree_writes += 1;
+        Self::publish(&mut state, Change::WorktreeSettingsChanged(scope));
+        worktree_state(&state, scope)
+    }
+
+    /// What the next cleanup previews will return.
+    pub fn set_cleanup_preview(&self, entries: Vec<WorktreeCleanupEntry>) {
+        self.state().cleanup_preview = entries;
+    }
+
+    /// How many worktree settings writes (`set` and `reset`) the daemon has answered.
+    #[must_use]
+    pub fn worktree_writes(&self) -> usize {
+        self.state().worktree_writes
+    }
+
     /// Register a repository, as `ot` or an agent would.
     pub fn add_repository(&self, name: &str, remote_url: Option<&str>) -> RepositoryId {
         let mut state = self.state();
@@ -647,6 +724,7 @@ impl MemoryDaemon {
             branch: Some("main".to_owned()),
             display_name: path.rsplit('/').next().unwrap_or(path).to_owned(),
             foreign_skill_injection_enabled: false,
+            managed: false,
             busy,
             created_at: UnixMillis::now(),
             updated_at: UnixMillis::now(),
@@ -1188,6 +1266,38 @@ impl AppClient for MemoryDaemon {
             fingerprint,
             addresses: vec!["192.168.1.20:7420".to_owned()],
         })
+    }
+
+    async fn worktree_settings(&self, scope: SettingsScope) -> Fallible<WorktreeSettingsState> {
+        self.reach()?;
+        self.worktree_settings_now(scope)
+    }
+
+    async fn set_worktree_settings(
+        &self,
+        scope: SettingsScope,
+        patch: WorktreeSettingsPatch,
+    ) -> Fallible<WorktreeSettingsState> {
+        self.reach()?;
+        self.edit_worktree_settings(scope, patch)
+    }
+
+    async fn reset_worktree_settings(
+        &self,
+        scope: SettingsScope,
+    ) -> Fallible<WorktreeSettingsState> {
+        self.reach()?;
+        self.clear_worktree_settings(scope)
+    }
+
+    async fn worktree_cleanup_preview(
+        &self,
+        scope: SettingsScope,
+    ) -> Fallible<Vec<WorktreeCleanupEntry>> {
+        self.reach()?;
+        let state = self.state();
+        worktree_state(&state, scope)?;
+        Ok(state.cleanup_preview.clone())
     }
 
     async fn phone_access(&self) -> Fallible<PhoneAccess> {
@@ -1758,6 +1868,7 @@ fn seed_projects(state: &mut State, now: i64) {
             branch: Some("main".to_owned()),
             display_name: path.rsplit('/').next().unwrap_or(path).to_owned(),
             foreign_skill_injection_enabled: false,
+            managed: false,
             busy,
             created_at: UnixMillis(now),
             updated_at: UnixMillis(now),
@@ -1883,4 +1994,53 @@ impl Connector for MemoryDaemon {
         self.reach()?;
         Ok(Arc::new(self.clone()))
     }
+}
+
+/// A scope's worktree settings as the daemon resolves them.
+fn worktree_state(state: &State, scope: SettingsScope) -> Fallible<WorktreeSettingsState> {
+    let defaults = WorktreeSettings::default();
+    let stored = match scope {
+        SettingsScope::Global => state.worktree_global.clone(),
+        SettingsScope::Repository(id) => {
+            if !state.repositories.iter().any(|r| r.id == id) {
+                return Err(ClientFailure::new(
+                    FailureKind::NotFound,
+                    format!("no repository {id}"),
+                ));
+            }
+            state
+                .worktree_repositories
+                .iter()
+                .find(|(repository, _)| *repository == id)
+                .map(|(_, row)| row.clone())
+                .unwrap_or_default()
+        }
+    };
+    let resolved = match scope {
+        SettingsScope::Global => resolve_worktree_settings(&stored, None, &defaults),
+        SettingsScope::Repository(_) => {
+            resolve_worktree_settings(&state.worktree_global, Some(&stored), &defaults)
+        }
+    };
+    Ok(WorktreeSettingsState::new(
+        scope, stored, resolved, defaults,
+    ))
+}
+
+/// A repository's override row, made when missing.
+fn worktree_row(state: &mut State, id: RepositoryId) -> &mut WorktreeOverrides {
+    let at = match state
+        .worktree_repositories
+        .iter()
+        .position(|(repository, _)| *repository == id)
+    {
+        Some(at) => at,
+        None => {
+            state
+                .worktree_repositories
+                .push((id, WorktreeOverrides::default()));
+            state.worktree_repositories.len() - 1
+        }
+    };
+    &mut state.worktree_repositories[at].1
 }

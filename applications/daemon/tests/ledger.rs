@@ -64,6 +64,7 @@ async fn register(client: &Client, dir: &Path) -> anyhow::Result<Repository> {
             branch: Some("main".to_owned()),
             display_name: None,
             foreign_skill_injection_enabled: false,
+            managed: false,
         })
         .await?;
     Ok(repo)

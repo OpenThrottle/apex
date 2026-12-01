@@ -212,6 +212,7 @@ async fn settling_writes_the_commit_and_pull_request_once() -> anyhow::Result<()
             branch: None,
             display_name: None,
             foreign_skill_injection_enabled: false,
+            managed: false,
         })
         .await?;
     let plan_id = plan(&store).await?;
@@ -274,6 +275,7 @@ async fn settling_without_a_repository_still_settles_and_records_nothing() -> an
             branch: None,
             display_name: None,
             foreign_skill_injection_enabled: false,
+            managed: false,
         })
         .await?;
     let failed = store

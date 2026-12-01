@@ -26,6 +26,8 @@ mod runs;
 mod search;
 mod sessions;
 mod tasks;
+mod worktree_reap;
+mod worktree_settings;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -44,11 +46,15 @@ pub use db::open_pool;
 pub use error::{Refusal, StoreError};
 pub use events::EVENT_RETENTION_DAYS;
 pub use ot_api::domain;
-pub use ot_api::{Change, EntityChanged, ProjectSummary, RunTarget, RunTargetSource};
+pub use ot_api::{
+    Change, CleanupAction, CleanupPolicy, EntityChanged, ProjectSummary, RunTarget,
+    RunTargetSource, WorktreeCleanupEntry, WorktreeCleanupEvent,
+};
 pub use plans::PlanPageRows;
 pub use projects::ProjectAvatar;
 pub use runs::NewRun;
 pub use search::{DirtyEntity, SearchText};
+pub use worktree_reap::CheckoutUsage;
 
 /// How many unread events a slow subscriber may fall behind by before it misses some.
 const EVENT_BUFFER: usize = 1024;

@@ -351,6 +351,7 @@ async fn two_turns_resume_the_first_ones_session() -> anyhow::Result<()> {
                 branch: None,
                 display_name: None,
                 foreign_skill_injection_enabled: false,
+                managed: false,
             })
             .await?;
         targets.push(checkout.id);

@@ -158,6 +158,7 @@ fn checkout(n: u128, repo: u128, kind: CheckoutKind, name: &str, branch: &str) -
         branch: Some(branch.to_owned()),
         display_name: name.to_owned(),
         foreign_skill_injection_enabled: false,
+        managed: false,
         busy: false,
         created_at: UnixMillis(0),
         updated_at: UnixMillis(0),
