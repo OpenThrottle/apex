@@ -31,3 +31,4 @@ Foundational decisions for apex, grilled and accepted on 2026-11-29 in OT plan `
 | [23](0023-markdown-parser.md) | Parse Markdown with pulldown-cmark, plus a small linkify pass |
 | [24](0024-chat.md) | Chat comes into scope, owned by the daemon (amends 06) |
 | [25](0025-projects-and-repositories.md) | Projects group repositories; plans belong to a project |
+| [26](0026-spacing-follows-text-size.md) | Spacing and line heights follow the text size, on a roomier base |

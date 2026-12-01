@@ -20,13 +20,33 @@ pub struct Color {
 }
 
 /// Every token, by group, each group sorted by name.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Tokens {
     pub color: BTreeMap<String, Color>,
     pub space: BTreeMap<String, u32>,
     pub radius: BTreeMap<String, u32>,
+    pub layout: BTreeMap<String, u32>,
     #[serde(rename = "font-size")]
     pub font_size: BTreeMap<String, u32>,
+    /// Unitless multiples of the font size.
+    #[serde(rename = "line-height")]
+    pub line_height: BTreeMap<String, f64>,
+}
+
+/// Whether a size group follows the user's text size (ADR-26): everything measured in text does,
+/// the chrome (radii) does not.
+fn scales(group: &str) -> bool {
+    group != "radius"
+}
+
+/// A ratio as the shortest decimal that keeps a fractional part (`1.0`, `1.25`).
+fn ratio(value: f64) -> String {
+    let text = value.to_string();
+    if text.contains('.') {
+        text
+    } else {
+        format!("{text}.0")
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -91,11 +111,11 @@ impl Tokens {
             let _ = writeln!(css, "  --ot-color-{name}: {};", color.light);
         }
         // The user's text size (Cmd+ / Cmd−, `ot_app_core::TextScale`): the app sets it on the
-        // root element, and only font sizes follow it.
+        // root element, and every size measured in text follows it (ADR-26).
         css.push_str("  --ot-text-scale: 1;\n");
         for (group, values) in self.sizes() {
             for (name, value) in values {
-                if group == "font-size" {
+                if scales(group) {
                     let _ = writeln!(
                         css,
                         "  --ot-{group}-{name}: calc({value}px * var(--ot-text-scale));"
@@ -104,6 +124,10 @@ impl Tokens {
                     let _ = writeln!(css, "  --ot-{group}-{name}: {value}px;");
                 }
             }
+        }
+        // Unitless, so a line height scales with its own font size.
+        for (name, value) in &self.line_height {
+            let _ = writeln!(css, "  --ot-line-height-{name}: {};", ratio(*value));
         }
         css.push_str("}\n\n@media (prefers-color-scheme: dark) {\n  :root {\n");
         for (name, color) in &self.color {
@@ -144,14 +168,25 @@ impl Tokens {
             }
             swift.push_str("    }\n");
         }
+        swift.push_str("\n    public enum LineHeight {\n");
+        for (name, value) in &self.line_height {
+            let _ = writeln!(
+                swift,
+                "        public static let {}: CGFloat = {}",
+                camel(name),
+                ratio(*value)
+            );
+        }
+        swift.push_str("    }\n");
         swift.push_str(SWIFT_COLOR_HELPER);
         swift
     }
 
-    fn sizes(&self) -> [(&'static str, &BTreeMap<String, u32>); 3] {
+    fn sizes(&self) -> [(&'static str, &BTreeMap<String, u32>); 4] {
         [
             ("space", &self.space),
             ("radius", &self.radius),
+            ("layout", &self.layout),
             ("font-size", &self.font_size),
         ]
     }
@@ -201,16 +236,30 @@ mod tests {
         let css = Tokens::load()?.to_css();
         assert!(css.contains("--ot-color-tone-active: #0A66D8;"));
         assert!(css.contains("--ot-color-tone-active: #4C9AFF;"));
-        assert!(css.contains("--ot-space-md: 12px;"));
+        assert!(css.contains("--ot-radius-md: 10px;"));
         Ok(())
     }
 
     #[test]
-    fn css_font_sizes_follow_the_text_scale() -> Result<(), TokenError> {
+    fn css_sizes_follow_the_text_scale_but_radii_do_not() -> Result<(), TokenError> {
         let css = Tokens::load()?.to_css();
         assert!(css.contains("--ot-text-scale: 1;"));
         assert!(css.contains("--ot-font-size-body: calc(13px * var(--ot-text-scale));"));
-        assert!(!css.contains("--ot-space-md: calc("));
+        assert!(css.contains("--ot-space-md: calc(12px * var(--ot-text-scale));"));
+        assert!(css.contains("--ot-layout-sidebar: calc(188px * var(--ot-text-scale));"));
+        assert!(css.contains("--ot-radius-md: 10px;"));
+        Ok(())
+    }
+
+    #[test]
+    fn line_heights_are_unitless() -> Result<(), TokenError> {
+        let tokens = Tokens::load()?;
+        let css = tokens.to_css();
+        assert!(css.contains("--ot-line-height-none: 1.0;"));
+        assert!(css.contains("--ot-line-height-tight: 1.25;"));
+        let swift = tokens.to_swift();
+        assert!(swift.contains("public enum LineHeight {"));
+        assert!(swift.contains("static let body: CGFloat = 1.5"));
         Ok(())
     }
 

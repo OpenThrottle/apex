@@ -8,6 +8,7 @@ mod ci;
 mod codegen;
 mod commit_lint;
 mod package;
+mod spacing;
 mod sqlx_prepare;
 mod tokens;
 mod workspace;
@@ -30,6 +31,8 @@ enum Command {
     Ci,
     /// Fail when a crate depends on one it may not, or app-core pulls in a UI framework.
     CheckBoundaries,
+    /// Fail on a padding, gap or line height in either view layer that is not a design token.
+    CheckSpacing,
     /// Print the workspace crates a change touches, plus every crate that depends on them.
     Affected {
         /// The ref to diff against, through its merge-base with HEAD.
@@ -115,6 +118,7 @@ fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Ci => ci::run(&root),
         Command::CheckBoundaries => boundaries::run(&root),
+        Command::CheckSpacing => spacing::run(&root),
         Command::Affected { base, format } => affected::run(&root, &base, format),
         Command::Codegen { check } => codegen::run(&root, Mode::from_check(check)),
         Command::SqlxPrepare { check } => sqlx_prepare::run(&root, Mode::from_check(check)),

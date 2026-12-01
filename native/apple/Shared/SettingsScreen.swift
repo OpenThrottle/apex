@@ -13,7 +13,7 @@ struct SettingsScreen: View {
         Form {
             Section("Connection") {
                 LabeledContent("Status") {
-                    HStack(spacing: Tokens.Space.xs + 2) {
+                    OTHStack(spacing: .sm) {
                         Circle().fill(view.connectionTone.color).frame(width: 8, height: 8)
                         Text(view.connectionLabel)
                     }
@@ -126,7 +126,7 @@ private struct PhoneAccessSection: View {
                 )
             )
             .disabled(!phone.canChange)
-            HStack(spacing: Tokens.Space.xs + 2) {
+            OTHStack(spacing: .sm) {
                 Circle().fill(phone.tone.color).frame(width: 8, height: 8)
                 Text(phone.status).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                 if phone.busy { ProgressView().controlSize(.small) }
@@ -181,7 +181,7 @@ private struct PairingCode: View {
     let dismiss: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.md) {
+        OTVStack(alignment: .leading, spacing: .md) {
             Text("Scan this with the OpenThrottle app on your phone, or paste the code below.")
                 .otFont(.body)
             QRCodeView(text: pairing.payload)
@@ -205,7 +205,7 @@ private struct PairingCode: View {
                 Button("Done", action: dismiss)
             }
         }
-        .padding(.vertical, Tokens.Space.xs)
+        .otPadding(.vertical, .xs)
     }
 
     private func copy(_ text: String) {

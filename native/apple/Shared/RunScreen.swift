@@ -7,7 +7,7 @@ struct RunScreen: View {
     let send: (Intent) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.md) {
+        OTVStack(alignment: .leading, spacing: .md) {
             header
             ProgressBar(value: view.progress, tone: view.runTone == .neutral ? .active : view.runTone)
             if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
@@ -21,14 +21,14 @@ struct RunScreen: View {
             }
             LogView(lines: view.logLines, hidden: view.logHidden)
         }
-        .padding(Tokens.Space.lg)
+        .otPadding(.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .sm) {
             Text(view.title).otFont(.title).foregroundStyle(Tokens.Colors.text)
-            HStack(spacing: Tokens.Space.sm) {
+            OTHStack(spacing: .sm) {
                 Pill(text: view.runStatusLabel, tone: view.runTone)
                 Pill(text: view.isLive ? "Live" : "Offline", tone: view.isLive ? .success : .warning)
                 Text(view.subtitle).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
@@ -37,15 +37,15 @@ struct RunScreen: View {
             if let detail = view.runDetail {
                 Text(detail).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
-            HStack(alignment: .top, spacing: Tokens.Space.md) {
-                VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+            OTHStack(alignment: .top, spacing: .md) {
+                OTVStack(alignment: .leading, spacing: .xs) {
                     Button("Run plan") { send(.startRun) }
                         .buttonStyle(.borderedProminent)
                         .tint(Tokens.Colors.toneActive)
                         .disabled(!view.canStart)
                     Reason(text: view.canStart ? nil : view.startDisabledReason)
                 }
-                VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+                OTVStack(alignment: .leading, spacing: .xs) {
                     Button("Cancel run", role: .destructive) { send(.cancelRun) }
                         .buttonStyle(.bordered)
                         .disabled(!view.canCancel)
@@ -60,7 +60,7 @@ private struct TaskRow: View {
     let task: TaskRowView
 
     var body: some View {
-        HStack(spacing: Tokens.Space.sm) {
+        OTHStack(spacing: .sm) {
             StatusDot(tone: task.tone, active: task.isActive)
             Text(task.title)
                 .otFont(.body)
@@ -72,8 +72,8 @@ private struct TaskRow: View {
                 .otFont(.caption, weight: .semibold)
                 .foregroundStyle(task.tone.color)
         }
-        .padding(.vertical, Tokens.Space.sm)
-        .padding(.horizontal, Tokens.Space.md)
+        .otPadding(.vertical, .sm)
+        .otPadding(.horizontal, .md)
     }
 }
 
@@ -94,8 +94,8 @@ private struct LogView: View {
                 }
             }
             .otFont(.mono)
-            .padding(.vertical, Tokens.Space.sm)
-            .padding(.horizontal, Tokens.Space.md)
+            .otPadding(.vertical, .sm)
+            .otPadding(.horizontal, .md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .defaultScrollAnchor(.bottom)

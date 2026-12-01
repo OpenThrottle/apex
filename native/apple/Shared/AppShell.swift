@@ -79,7 +79,7 @@ private struct MacShell: View {
         )) { tab in
             // The sidebar's system font ignores the user's text size; the token font follows it,
             // and the symbol follows the font. The system label spacing does not grow with it.
-            HStack(spacing: Tokens.Space.sm) {
+            OTHStack(spacing: .sm) {
                 Image(systemName: tab.icon)
                 Text(tab.label)
             }
@@ -131,7 +131,7 @@ private struct ChatDetail: View {
                         : "Showing cached data. The daemon is unreachable.",
                     tone: .warning
                 )
-                .padding([.horizontal, .top], Tokens.Space.lg)
+                .otPadding([.horizontal, .top], .lg)
             }
             if let chat {
                 ChatScreen(view: chat, send: model.send, online: model.view?.connection.online ?? true)
@@ -200,7 +200,7 @@ struct ScreenContainer: View {
                                     : "Showing cached data. The daemon is unreachable.",
                                 tone: .warning
                             )
-                                .padding([.horizontal, .top], Tokens.Space.lg)
+                                .otPadding([.horizontal, .top], .lg)
                         }
                         ScreenContent(screen: view.screen, send: model.send, online: view.connection.online)
                     }
@@ -244,14 +244,14 @@ struct ConnectionPill: View {
     let connection: ConnectionView
 
     var body: some View {
-        HStack(spacing: Tokens.Space.xs + 2) {
+        OTHStack(spacing: .sm) {
             Circle().fill(connection.tone.color).frame(width: 7, height: 7)
             Text(connection.label)
                 .otFont(.caption, weight: .medium)
                 .foregroundStyle(Tokens.Colors.text)
         }
-        .padding(.vertical, 3)
-        .padding(.horizontal, Tokens.Space.sm + 2)
+        .otPadding(.vertical, .xxs)
+        .otPadding(.horizontal, .md)
         .background(connection.tone.color.opacity(0.14), in: Capsule())
         .help(connection.detail ?? connection.label)
     }

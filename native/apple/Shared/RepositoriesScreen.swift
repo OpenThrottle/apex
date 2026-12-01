@@ -5,10 +5,12 @@ import SwiftUI
 struct RepositoriesScreen: View {
     let view: RepositoriesView
     let send: (Intent) -> Void
+    /// Not private: a private stored property would make the memberwise init private.
+    let scale = OTScale()
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Space.md) {
+            OTVStack(alignment: .leading, spacing: .md) {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 if view.archivedCount > 0 || view.showArchived {
                     Toggle(isOn: Binding(
@@ -31,7 +33,7 @@ struct RepositoriesScreen: View {
                                         subtitles: [row.remoteUrl, row.projectsLabel].compactMap { $0 },
                                         tag: row.archived ? "Archived" : nil
                                     ) {
-                                        HStack(spacing: -Tokens.Space.xs) {
+                                        HStack(spacing: -scale(.xs)) {
                                             ForEach(Array(row.projects.enumerated()), id: \.offset) { _, badge in
                                                 ProjectBadgeView(badge: badge, size: .small)
                                             }
@@ -44,8 +46,8 @@ struct RepositoriesScreen: View {
                     }
                 }
             }
-            .padding(Tokens.Space.lg)
-            .frame(maxWidth: 820, alignment: .leading)
+            .otPadding(.lg)
+            .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
     }
@@ -66,22 +68,22 @@ struct RepositoryDetailScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Space.lg) {
+            OTVStack(alignment: .leading, spacing: .lg) {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 header
                 projects
                 checkouts
             }
-            .padding(Tokens.Space.lg)
-            .frame(maxWidth: 820, alignment: .leading)
+            .otPadding(.lg)
+            .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .id(view.repositoryId)
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.md) {
-            HStack(spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .md) {
+            OTHStack(spacing: .sm) {
                 Text(view.name).otFont(.title).foregroundStyle(Tokens.Colors.text)
                 if view.archived { Pill(text: "Archived", tone: .neutral) }
                 if view.working || view.loading { ProgressView().controlSize(.small) }
@@ -101,8 +103,8 @@ struct RepositoryDetailScreen: View {
                     }
                 }
             }
-            VStack(alignment: .leading, spacing: Tokens.Space.xs) {
-                HStack(spacing: Tokens.Space.md) {
+            OTVStack(alignment: .leading, spacing: .xs) {
+                OTHStack(spacing: .md) {
                     TextField("Repository name", text: $draft)
                         .textFieldStyle(.roundedBorder)
                         .disabled(!view.canRename)
@@ -112,7 +114,7 @@ struct RepositoryDetailScreen: View {
                 }
                 if !view.canRename { Reason(text: view.renameDisabledReason) }
             }
-            HStack(alignment: .top, spacing: Tokens.Space.lg) {
+            OTHStack(alignment: .top, spacing: .lg) {
                 if view.archived {
                     ReasonButton(
                         title: "Unarchive", enabled: view.canUnarchive, reason: view.unarchiveDisabledReason
@@ -132,7 +134,7 @@ struct RepositoryDetailScreen: View {
     }
 
     private var projects: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .sm) {
             SectionHeader(text: "Projects", count: view.projects.count)
             if view.projects.isEmpty {
                 Text("This repository is not in a project.").otFont(.body)
@@ -156,7 +158,7 @@ struct RepositoryDetailScreen: View {
     }
 
     private var checkouts: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .sm) {
             SectionHeader(text: "Checkouts", count: view.checkouts.count)
             if view.checkouts.isEmpty {
                 Text("No checkouts.").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
@@ -165,8 +167,8 @@ struct RepositoryDetailScreen: View {
                     VStack(spacing: 0) {
                         ForEach(Array(view.checkouts.enumerated()), id: \.element.id) { index, checkout in
                             if index > 0 { Divider().overlay(Tokens.Colors.border) }
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: Tokens.Space.sm) {
+                            OTVStack(alignment: .leading, spacing: .xxs) {
+                                OTHStack(spacing: .sm) {
                                     Text(checkout.name).otFont(.body, weight: .semibold)
                                         .foregroundStyle(Tokens.Colors.text)
                                     SoftPill(text: checkout.kindLabel, tone: .neutral)
@@ -178,8 +180,8 @@ struct RepositoryDetailScreen: View {
                                     Text(branch).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                                 }
                             }
-                            .padding(.vertical, Tokens.Space.sm)
-                            .padding(.horizontal, Tokens.Space.md)
+                            .otPadding(.vertical, .sm)
+                            .otPadding(.horizontal, .md)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }

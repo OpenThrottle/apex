@@ -15,18 +15,26 @@
   --ot-color-tone-success: #1E8E3E;
   --ot-color-tone-warning: #B26A00;
   --ot-text-scale: 1;
-  --ot-space-lg: 16px;
-  --ot-space-md: 12px;
-  --ot-space-sm: 8px;
-  --ot-space-xl: 24px;
-  --ot-space-xs: 4px;
+  --ot-space-lg: calc(20px * var(--ot-text-scale));
+  --ot-space-md: calc(12px * var(--ot-text-scale));
+  --ot-space-sm: calc(8px * var(--ot-text-scale));
+  --ot-space-xl: calc(32px * var(--ot-text-scale));
+  --ot-space-xs: calc(4px * var(--ot-text-scale));
+  --ot-space-xxs: calc(2px * var(--ot-text-scale));
   --ot-radius-md: 10px;
   --ot-radius-sm: 6px;
+  --ot-layout-list: calc(272px * var(--ot-text-scale));
+  --ot-layout-reading: calc(820px * var(--ot-text-scale));
+  --ot-layout-sidebar: calc(188px * var(--ot-text-scale));
   --ot-font-size-body: calc(13px * var(--ot-text-scale));
   --ot-font-size-caption: calc(11px * var(--ot-text-scale));
   --ot-font-size-headline: calc(15px * var(--ot-text-scale));
   --ot-font-size-mono: calc(12px * var(--ot-text-scale));
   --ot-font-size-title: calc(20px * var(--ot-text-scale));
+  --ot-line-height-body: 1.5;
+  --ot-line-height-code: 1.5;
+  --ot-line-height-none: 1.0;
+  --ot-line-height-tight: 1.25;
 }
 
 @media (prefers-color-scheme: dark) {

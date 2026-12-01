@@ -17,7 +17,7 @@ struct ScannerSheet: View {
                 .ignoresSafeArea()
             Button("Cancel") { finished(nil) }
                 .buttonStyle(.borderedProminent)
-                .padding()
+                .otPadding(.lg)
         }
         .background(Color.black)
     }

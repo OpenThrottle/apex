@@ -68,6 +68,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run --workspace            # cargo install cargo-nextest
 cargo deny check                         # cargo install cargo-deny
 cargo xtask check-boundaries
+cargo xtask check-spacing                # every padding, gap and line height is a token (ADR-26)
 cargo xtask affected --base origin/main  # changed files → crates to check
 cargo xtask codegen [--check]            # UniFFI Swift bindings into native/generated/
 cargo xtask sqlx-prepare [--check]       # offline sqlx query data into .sqlx/ (no DATABASE_URL needed)
@@ -77,10 +78,10 @@ cargo xtask install-hooks                # once per clone: commit-msg lint + att
 bash skills/ot-skill-sync/scripts/sync.sh  # once per clone: link skills for agents
 ```
 
-`cargo xtask ci` runs, in order: fmt, clippy, nextest, check-boundaries, agent-config `--check`,
-codegen `--check`, sqlx-prepare `--check`, the skill layout check, cargo-deny, and on macOS
-swift-smoke. While CI is paused, run it before every push. Change anything in `crates/ffi` and
-regenerate the bindings with `cargo xtask codegen`, committing the result. Add or change a
+`cargo xtask ci` runs, in order: fmt, clippy, nextest, check-boundaries, agent-config `--check`, codegen
+`--check`, tokens `--check`, check-spacing, sqlx-prepare `--check`, the skill layout check, cargo-deny,
+and on macOS swift-smoke. While CI is paused, run it before every push. Change anything in `crates/ffi`
+and regenerate the bindings with `cargo xtask codegen`, committing the result. Add or change a
 `sqlx::query!` or a migration and run `cargo xtask sqlx-prepare`, committing `.sqlx/`.
 
 A worktree made with the `ot-worktree` skill needs neither once-per-clone command:

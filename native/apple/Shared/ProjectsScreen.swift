@@ -8,7 +8,7 @@ struct ProjectsScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Space.md) {
+            OTVStack(alignment: .leading, spacing: .md) {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 ReasonButton(
                     title: "New project", enabled: view.canCreate, reason: view.createDisabledReason,
@@ -34,8 +34,8 @@ struct ProjectsScreen: View {
                     }
                 }
             }
-            .padding(Tokens.Space.lg)
-            .frame(maxWidth: 820, alignment: .leading)
+            .otPadding(.lg)
+            .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
     }
@@ -55,21 +55,21 @@ struct ProjectDetailScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Space.lg) {
+            OTVStack(alignment: .leading, spacing: .lg) {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 header
                 repositories
                 plans
             }
-            .padding(Tokens.Space.lg)
-            .frame(maxWidth: 820, alignment: .leading)
+            .otPadding(.lg)
+            .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.md) {
-            HStack(spacing: Tokens.Space.md) {
+        OTVStack(alignment: .leading, spacing: .md) {
+            OTHStack(spacing: .md) {
                 ProjectBadgeView(badge: view.badge, size: .large)
                 Text(view.name).otFont(.title).foregroundStyle(Tokens.Colors.text)
                 if view.working || view.loading { ProgressView().controlSize(.small) }
@@ -77,7 +77,7 @@ struct ProjectDetailScreen: View {
             if let description = view.description {
                 Text(description).otFont(.body).foregroundStyle(Tokens.Colors.text)
             }
-            HStack(alignment: .top, spacing: Tokens.Space.lg) {
+            OTHStack(alignment: .top, spacing: .lg) {
                 ReasonButton(title: "Edit", enabled: view.canEdit, reason: view.editDisabledReason) {
                     send(.openProjectEditor(projectId: view.projectId, seed: newSeed()))
                 }
@@ -92,7 +92,7 @@ struct ProjectDetailScreen: View {
     }
 
     private var repositories: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .sm) {
             SectionHeader(text: "Repositories", count: view.repositories.count)
             if view.repositories.isEmpty {
                 Text("No repositories are linked yet.").otFont(.body)
@@ -116,8 +116,8 @@ struct ProjectDetailScreen: View {
                                     confirmLabel: "Unlink", enabled: repo.canUnlink,
                                     reason: repo.unlinkDisabledReason
                                 ) { send(.unlinkRepository(repositoryId: repo.id)) }
-                                .padding(.trailing, Tokens.Space.md)
-                                .padding(.top, Tokens.Space.sm)
+                                .otPadding(.trailing, .md)
+                                .otPadding(.top, .sm)
                             }
                         }
                     }
@@ -131,7 +131,7 @@ struct ProjectDetailScreen: View {
         if view.linkableRepositories.isEmpty {
             if !view.canLink { Reason(text: view.linkDisabledReason) }
         } else {
-            HStack(alignment: .top, spacing: Tokens.Space.md) {
+            OTHStack(alignment: .top, spacing: .md) {
                 Picker("Repository to link", selection: Binding(
                     get: { chosen ?? "" }, set: { linkChoice = $0 }
                 )) {
@@ -149,13 +149,13 @@ struct ProjectDetailScreen: View {
     }
 
     private var plans: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .sm) {
             Text(view.plansLabel).otFont(.headline).foregroundStyle(Tokens.Colors.text)
             if view.plans.isEmpty {
                 Text("No plans in this project yet.").otFont(.body)
                     .foregroundStyle(Tokens.Colors.textMuted)
             } else {
-                VStack(spacing: Tokens.Space.sm) {
+                OTVStack(spacing: .sm) {
                     ForEach(view.plans, id: \.id) { row in
                         Button { send(.openPlan(planId: row.id)) } label: { PlanRow(row: row) }
                             .buttonStyle(.plain)

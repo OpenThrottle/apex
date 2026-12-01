@@ -8,7 +8,7 @@ struct PlanDetailScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Tokens.Space.lg) {
+            OTVStack(alignment: .leading, spacing: .lg) {
                 header
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 if let doc = view.descriptionDoc {
@@ -21,21 +21,21 @@ struct PlanDetailScreen: View {
                 tasks
                 runs
             }
-            .padding(Tokens.Space.lg)
-            .frame(maxWidth: 820, alignment: .leading)
+            .otPadding(.lg)
+            .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.md) {
-            HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .md) {
+            OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
                 Text(view.title).otFont(.title).foregroundStyle(Tokens.Colors.text)
                 Pill(text: view.statusLabel, tone: view.tone)
             }
             Text(view.subtitle).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
             ProgressBar(value: view.progress, tone: view.tone == .neutral ? .active : view.tone)
-            HStack(alignment: .top, spacing: Tokens.Space.lg) {
+            OTHStack(alignment: .top, spacing: .lg) {
                 ActionButton(
                     title: "Run plan", enabled: view.canStartRun, reason: view.startDisabledReason,
                     prominent: true
@@ -71,21 +71,21 @@ struct PlanDetailScreen: View {
         VStack(spacing: 0) {
             HStack(alignment: .center) {
                 Text("Project").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
-                Spacer(minLength: Tokens.Space.lg)
+                OTSpacer(minLength: .lg)
                 if let project = view.project {
                     ProjectLabel(project: project)
                 } else {
                     Text("No project").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
                 }
             }
-            .padding(.vertical, Tokens.Space.sm)
-            .padding(.horizontal, Tokens.Space.md)
+            .otPadding(.vertical, .sm)
+            .otPadding(.horizontal, .md)
             Divider().overlay(Tokens.Colors.border)
         }
     }
 
     private var tasks: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .sm) {
             SectionHeader(text: "Tasks", count: view.tasks.count)
             Card {
                 VStack(spacing: 0) {
@@ -102,7 +102,7 @@ struct PlanDetailScreen: View {
     }
 
     private var runs: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .sm) {
             SectionHeader(text: "Runs", count: view.runs.count)
             if view.runs.isEmpty {
                 Text("No runs yet.").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
@@ -132,7 +132,7 @@ private struct ActionButton: View {
     let action: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+        OTVStack(alignment: .leading, spacing: .xs) {
             if prominent {
                 Button(title, action: action)
                     .buttonStyle(.borderedProminent)
@@ -164,13 +164,13 @@ struct FieldRow: View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 Text(label).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
-                Spacer(minLength: Tokens.Space.lg)
+                OTSpacer(minLength: .lg)
                 Text(value).otFont(.body).foregroundStyle(Tokens.Colors.text)
                     .multilineTextAlignment(.trailing)
                     .textSelection(.enabled)
             }
-            .padding(.vertical, Tokens.Space.sm)
-            .padding(.horizontal, Tokens.Space.md)
+            .otPadding(.vertical, .sm)
+            .otPadding(.horizontal, .md)
             if !last { Divider().overlay(Tokens.Colors.border) }
         }
     }
@@ -181,15 +181,15 @@ private struct TaskDetailRow: View {
     let task: TaskDetailRowView
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.xs + 2) {
-            HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .sm) {
+            OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
                 Text("\(index)")
                     .otFont(.caption, weight: .semibold)
                     .foregroundStyle(Tokens.Colors.textMuted)
                     .frame(minWidth: 16, alignment: .trailing)
                 StatusDot(tone: task.tone, active: task.isActive)
                 Text(task.title).otFont(.body).foregroundStyle(Tokens.Colors.text)
-                Spacer(minLength: Tokens.Space.sm)
+                OTSpacer(minLength: .sm)
                 Text(task.statusLabel)
                     .otFont(.caption, weight: .semibold)
                     .foregroundStyle(task.tone.color)
@@ -203,13 +203,13 @@ private struct TaskDetailRow: View {
                     .foregroundStyle(Tokens.Colors.textMuted)
                     .lineLimit(3)
             }
-            HStack(spacing: Tokens.Space.sm) {
+            OTHStack(spacing: .sm) {
                 if let category = task.category { SoftPill(text: category, tone: .neutral) }
                 if let wave = task.wave { SoftPill(text: "wave \(wave)", tone: .neutral) }
             }
         }
-        .padding(.vertical, Tokens.Space.sm)
-        .padding(.horizontal, Tokens.Space.md)
+        .otPadding(.vertical, .sm)
+        .otPadding(.horizontal, .md)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
@@ -219,10 +219,10 @@ private struct RunRow: View {
     let run: RunRowView
 
     var body: some View {
-        HStack(spacing: Tokens.Space.sm) {
+        OTHStack(spacing: .sm) {
             StatusDot(tone: run.tone, active: run.isActive)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: Tokens.Space.sm) {
+            OTVStack(alignment: .leading, spacing: .xxs) {
+                OTHStack(spacing: .sm) {
                     Text(run.statusLabel)
                         .otFont(.body, weight: .semibold)
                         .foregroundStyle(run.tone.color)
@@ -231,13 +231,13 @@ private struct RunRow: View {
                 }
                 Text(detail).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted).lineLimit(1)
             }
-            Spacer(minLength: Tokens.Space.sm)
+            OTSpacer(minLength: .sm)
             Image(systemName: "chevron.right")
                 .otFont(.caption, weight: .semibold)
                 .foregroundStyle(Tokens.Colors.textMuted)
         }
-        .padding(.vertical, Tokens.Space.sm)
-        .padding(.horizontal, Tokens.Space.md)
+        .otPadding(.vertical, .sm)
+        .otPadding(.horizontal, .md)
         .contentShape(Rectangle())
     }
 
@@ -258,7 +258,7 @@ private struct ProjectPicker: View {
     let send: (Intent) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+        OTVStack(alignment: .leading, spacing: .sm) {
             SectionHeader(text: "Project")
             Card {
                 VStack(spacing: 0) {
@@ -276,7 +276,7 @@ private struct ProjectPicker: View {
                 }
             }
             Text("Repository").otFont(.headline).foregroundStyle(Tokens.Colors.text)
-                .padding(.top, Tokens.Space.sm)
+                .otPadding(.top, .sm)
             Card {
                 VStack(spacing: 0) {
                     choice(selected: edit.selectedRepositoryId == nil) {
@@ -289,7 +289,7 @@ private struct ProjectPicker: View {
                         choice(selected: edit.selectedRepositoryId == repo.id) {
                             send(.pickPlanRepository(repositoryId: repo.id))
                         } label: {
-                            VStack(alignment: .leading, spacing: 2) {
+                            OTVStack(alignment: .leading, spacing: .xxs) {
                                 Text(repo.name).otFont(.body).foregroundStyle(Tokens.Colors.text)
                                 if let url = repo.remoteUrl {
                                     Text(url).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
@@ -302,7 +302,7 @@ private struct ProjectPicker: View {
             if let hint = edit.repositoryHint {
                 Text(hint).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
-            HStack(alignment: .top, spacing: Tokens.Space.lg) {
+            OTHStack(alignment: .top, spacing: .lg) {
                 ReasonButton(
                     title: edit.saving ? "Saving…" : "Save", enabled: edit.canSave,
                     reason: edit.saveDisabledReason, prominent: true
@@ -319,14 +319,14 @@ private struct ProjectPicker: View {
         Button(action: action) {
             HStack {
                 label()
-                Spacer(minLength: Tokens.Space.sm)
+                OTSpacer(minLength: .sm)
                 Image(systemName: "checkmark")
                     .otFont(.body, weight: .semibold)
                     .foregroundStyle(Tokens.Colors.toneActive)
                     .opacity(selected ? 1 : 0)
             }
-            .padding(.vertical, Tokens.Space.sm)
-            .padding(.horizontal, Tokens.Space.md)
+            .otPadding(.vertical, .sm)
+            .otPadding(.horizontal, .md)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

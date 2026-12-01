@@ -1,9 +1,10 @@
 //! The text size the user picked with Cmd+ / Cmd− / Cmd 0 (Ctrl on Linux and Windows).
 //!
 //! Both view layers (SwiftUI and Dioxus) step through the same ladder from here, so they agree on
-//! the sizes, the limits and what a stored value means. Only font sizes scale: spacing, radii and
-//! icons stay put. The value is a per-device display preference: each app stores [`TextScale::percent`]
-//! locally and never sends it to the daemon.
+//! the sizes, the limits and what a stored value means. Font sizes, spacing, line heights and the
+//! widths that hold text all scale; radii, hairlines and shadows stay put (ADR-26). The value is a
+//! per-device display preference: each app stores [`TextScale::percent`] locally and never sends it
+//! to the daemon.
 
 /// The steps, in percent of the design tokens' font sizes. 100 is the default.
 pub const TEXT_SCALE_STEPS: [u16; 7] = [85, 100, 115, 130, 150, 175, 200];
