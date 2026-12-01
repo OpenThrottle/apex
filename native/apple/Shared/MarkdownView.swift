@@ -7,9 +7,12 @@ import SwiftUI
 
 struct MarkdownView: View {
     let doc: Document
+    @Environment(\.otTextScale) private var textScale
+    /// Dynamic Type's factor on iOS (1 on macOS), applied like `otFont` applies it.
+    @ScaledMetric(relativeTo: .body) private var dynamicType: CGFloat = 1
 
     var body: some View {
-        MarkdownBlocks(blocks: doc.blocks, style: MarkdownStyle(), depth: 0)
+        MarkdownBlocks(blocks: doc.blocks, style: MarkdownStyle(textScale: textScale * dynamicType), depth: 0)
             .environment(\.openURL, OpenURLAction { url in
                 markdownIsSafeLink(url: url.absoluteString) ? .systemAction : .discarded
             })
@@ -18,6 +21,8 @@ struct MarkdownView: View {
 
 /// Sizes and colours for one rendering, from the generated tokens.
 private struct MarkdownStyle {
+    /// The user's text size times Dynamic Type: every size below follows it.
+    var textScale: CGFloat = 1
     /// Inside a quote: text is muted, like the Dioxus blockquote.
     var quoted = false
 
@@ -36,17 +41,17 @@ private struct MarkdownStyle {
         switch level {
         case 1: return scaled(Tokens.FontSize.title)
         case 2: return scaled(17)
-        case 3: return scaled(15)
+        case 3: return scaled(Tokens.FontSize.headline)
         default: return size
         }
     }
 
-    /// One step larger on touch screens, like `Font.ot`.
+    /// One step larger on touch screens, like `otFont`, then the user's text size.
     private func scaled(_ size: CGFloat) -> CGFloat {
         #if os(iOS)
-        size + 2
+        ((size + 2) * textScale).rounded()
         #else
-        size
+        (size * textScale).rounded()
         #endif
     }
 }

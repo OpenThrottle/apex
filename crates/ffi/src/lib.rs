@@ -22,7 +22,7 @@ use ot_app_core::{
     AppView, ConnectionStatus, ConnectionView, Credentials, DeviceRowView, FilterChipView, Intent,
     PairView, PairingView, PhoneAccessView, PlanDetailView, PlanFilter, PlanRowView, PlansView,
     RunRowView, RunView, ScreenView, SearchGroupView, SearchHitView, SearchView, SettingsView,
-    SourceKind, Tab, TaskDetailRowView, TaskDetailView, TaskRowView, Tone,
+    SourceKind, Tab, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale, Tone,
 };
 
 uniffi::setup_scaffolding!();
@@ -708,6 +708,54 @@ impl PairFlow {
     pub fn credentials(&self) -> Option<Credentials> {
         self.screen().credentials().cloned()
     }
+}
+
+/// The text size the user picked with Cmd+ / Cmd− / Cmd 0: see `ot_app_core::TextScale`.
+#[uniffi::remote(Record)]
+pub struct TextScale {
+    pub percent: u16,
+}
+
+/// The default text size, 100%.
+#[uniffi::export]
+pub fn text_scale_default() -> TextScale {
+    TextScale::default()
+}
+
+/// The text size for a stored percentage; a value off the ladder snaps to the nearest step.
+#[uniffi::export]
+pub fn text_scale_from_percent(percent: i64) -> TextScale {
+    TextScale::from_percent(percent)
+}
+
+/// One step bigger, or the same at the largest step.
+#[uniffi::export]
+pub fn text_scale_increased(scale: TextScale) -> TextScale {
+    scale.increased()
+}
+
+/// One step smaller, or the same at the smallest step.
+#[uniffi::export]
+pub fn text_scale_decreased(scale: TextScale) -> TextScale {
+    scale.decreased()
+}
+
+/// Whether "Increase Text Size" can do anything.
+#[uniffi::export]
+pub fn text_scale_can_increase(scale: TextScale) -> bool {
+    scale.can_increase()
+}
+
+/// Whether "Decrease Text Size" can do anything.
+#[uniffi::export]
+pub fn text_scale_can_decrease(scale: TextScale) -> bool {
+    scale.can_decrease()
+}
+
+/// The multiplier for a design-token font size: 1.0 at the default.
+#[uniffi::export]
+pub fn text_scale_factor(scale: TextScale) -> f32 {
+    scale.factor()
 }
 
 /// See `ot_app_core::mark_first_frame`.

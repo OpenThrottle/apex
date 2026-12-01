@@ -31,7 +31,7 @@ struct SettingsScreen: View {
             Section("Search") {
                 LabeledContent("Mode", value: view.searchMode ?? "n/a")
                 if let note = view.searchNote {
-                    Text(note).font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+                    Text(note).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                 }
             }
             Section("Offline cache") {
@@ -63,17 +63,17 @@ struct SettingsScreen: View {
                     }
                     if view.pairNeedsPhoneAccess {
                         Text("A phone can pair only while phone access is on: it is what lets a phone reach this Mac. Turn it on here or above, then pair.")
-                            .font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+                            .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                     } else if let reason = view.pairDisabledReason {
-                        Text(reason).font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+                        Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                     }
                 }
                 if let error = view.devicesError {
-                    Text(error).font(.otBody).foregroundStyle(Tokens.Colors.toneDanger)
+                    Text(error).otFont(.body).foregroundStyle(Tokens.Colors.toneDanger)
                 }
                 if let notice = view.devicesNotice {
                     Label(notice, systemImage: "checkmark.circle")
-                        .font(.otBody).foregroundStyle(Tokens.Colors.toneSuccess)
+                        .otFont(.body).foregroundStyle(Tokens.Colors.toneSuccess)
                 }
                 if view.devices.isEmpty {
                     Text(view.devicesEmptyMessage).foregroundStyle(Tokens.Colors.textMuted)
@@ -93,7 +93,7 @@ struct SettingsScreen: View {
                 }
             }
         }
-        .font(.otBody)
+        .otFont(.body)
         .formStyle(.grouped)
         .confirmationDialog(
             "Revoke \(revoking?.name ?? "this device")?",
@@ -128,26 +128,26 @@ private struct PhoneAccessSection: View {
             .disabled(!phone.canChange)
             HStack(spacing: Tokens.Space.xs + 2) {
                 Circle().fill(phone.tone.color).frame(width: 8, height: 8)
-                Text(phone.status).font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+                Text(phone.status).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                 if phone.busy { ProgressView().controlSize(.small) }
             }
             if let reason = phone.changeDisabledReason, !phone.canChange {
-                Text(reason).font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+                Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
             if let error = phone.error {
-                Text(error).font(.otBody).foregroundStyle(Tokens.Colors.toneDanger)
+                Text(error).otFont(.body).foregroundStyle(Tokens.Colors.toneDanger)
             }
             if let notice = phone.notice {
                 Label(notice, systemImage: "checkmark.circle")
-                    .font(.otBody).foregroundStyle(Tokens.Colors.toneSuccess)
+                    .otFont(.body).foregroundStyle(Tokens.Colors.toneSuccess)
             }
-            Text(phone.explanation).font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+            Text(phone.explanation).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             if !phone.addresses.isEmpty {
                 LabeledContent("A pairing code points at", value: phone.addresses.joined(separator: ", "))
             }
             if let fingerprint = phone.fingerprint {
                 LabeledContent("Certificate") {
-                    Text(fingerprint).font(.system(.caption2, design: .monospaced))
+                    Text(fingerprint).otFont(.caption, design: .monospaced)
                         .textSelection(.enabled).multilineTextAlignment(.trailing)
                 }
             }
@@ -183,21 +183,21 @@ private struct PairingCode: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.md) {
             Text("Scan this with the OpenThrottle app on your phone, or paste the code below.")
-                .font(.otBody)
+                .otFont(.body)
             QRCodeView(text: pairing.payload)
                 .frame(maxWidth: .infinity)
             Text(pairing.payload)
-                .font(.system(.caption, design: .monospaced))
+                .otFont(.caption, design: .monospaced)
                 .textSelection(.enabled)
                 .lineLimit(3)
                 .foregroundStyle(Tokens.Colors.textMuted)
             LabeledContent("Reach it at", value: pairing.addresses.joined(separator: ", "))
             LabeledContent("Certificate") {
-                Text(pairing.fingerprint).font(.system(.caption2, design: .monospaced))
+                Text(pairing.fingerprint).otFont(.caption, design: .monospaced)
                     .textSelection(.enabled).multilineTextAlignment(.trailing)
             }
             Text("Works once, until \(formatDate(ms: pairing.expiresAtMs)). The phone must be on this network or on Tailscale.")
-                .font(.otCaption)
+                .otFont(.caption)
                 .foregroundStyle(Tokens.Colors.textMuted)
             HStack {
                 Button("Copy code") { copy(pairing.payload) }

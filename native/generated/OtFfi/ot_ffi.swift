@@ -509,6 +509,22 @@ fileprivate struct FfiConverterUInt8: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt16: FfiConverterPrimitive {
+    typealias FfiType = UInt16
+    typealias SwiftType = UInt16
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt16 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
     typealias FfiType = UInt32
     typealias SwiftType = UInt32
@@ -3225,6 +3241,59 @@ public func FfiConverterTypeTaskRowView_lift(_ buf: RustBuffer) throws -> TaskRo
 }
 
 
+/**
+ * The text size the user picked with Cmd+ / Cmd− / Cmd 0: see `ot_app_core::TextScale`.
+ */
+public struct TextScale: Equatable, Hashable {
+    public var percent: UInt16
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(percent: UInt16) {
+        self.percent = percent
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TextScale: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTextScale: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextScale {
+        return
+            try TextScale(
+                percent: FfiConverterUInt16.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TextScale, into buf: inout [UInt8]) {
+        FfiConverterUInt16.write(value.percent, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextScale_lift(_ buf: RustBuffer) throws -> TextScale {
+    return try FfiConverterTypeTextScale.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeTextScale_lower(_ value: TextScale) -> RustBuffer {
+    return FfiConverterTypeTextScale.lower(value)
+}
+
+
 
 public indirect enum Block: Equatable, Hashable {
     
@@ -4872,6 +4941,82 @@ public func markdownParse(markdown: String) -> Document  {
     )
 })
 }
+/**
+ * Whether "Decrease Text Size" can do anything.
+ */
+public func textScaleCanDecrease(scale: TextScale) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_text_scale_can_decrease(
+        FfiConverterTypeTextScale_lower(scale),uniffiCallStatus
+    )
+})
+}
+/**
+ * Whether "Increase Text Size" can do anything.
+ */
+public func textScaleCanIncrease(scale: TextScale) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_text_scale_can_increase(
+        FfiConverterTypeTextScale_lower(scale),uniffiCallStatus
+    )
+})
+}
+/**
+ * One step smaller, or the same at the smallest step.
+ */
+public func textScaleDecreased(scale: TextScale) -> TextScale  {
+    return try!  FfiConverterTypeTextScale_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_text_scale_decreased(
+        FfiConverterTypeTextScale_lower(scale),uniffiCallStatus
+    )
+})
+}
+/**
+ * The default text size, 100%.
+ */
+public func textScaleDefault() -> TextScale  {
+    return try!  FfiConverterTypeTextScale_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_text_scale_default(uniffiCallStatus
+    )
+})
+}
+/**
+ * The multiplier for a design-token font size: 1.0 at the default.
+ */
+public func textScaleFactor(scale: TextScale) -> Float  {
+    return try!  FfiConverterFloat.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_text_scale_factor(
+        FfiConverterTypeTextScale_lower(scale),uniffiCallStatus
+    )
+})
+}
+/**
+ * The text size for a stored percentage; a value off the ladder snaps to the nearest step.
+ */
+public func textScaleFromPercent(percent: Int64) -> TextScale  {
+    return try!  FfiConverterTypeTextScale_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_text_scale_from_percent(
+        FfiConverterInt64.lower(percent),uniffiCallStatus
+    )
+})
+}
+/**
+ * One step bigger, or the same at the largest step.
+ */
+public func textScaleIncreased(scale: TextScale) -> TextScale  {
+    return try!  FfiConverterTypeTextScale_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_text_scale_increased(
+        FfiConverterTypeTextScale_lower(scale),uniffiCallStatus
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -4898,6 +5043,27 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_func_markdown_parse() != 64883) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_text_scale_can_decrease() != 58234) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_text_scale_can_increase() != 33138) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_text_scale_decreased() != 31168) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_text_scale_default() != 59338) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_text_scale_factor() != 32872) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_text_scale_from_percent() != 65530) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_text_scale_increased() != 63512) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_method_apphandle_send() != 38378) {

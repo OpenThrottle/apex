@@ -14,20 +14,81 @@ extension Tone {
     }
 }
 
-extension Font {
-    /// A token font size, one step larger on touch screens.
-    static func ot(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+/// A design-token text size. Every piece of text in the app takes one, so the user's text size
+/// (⌘+ / ⌘− on macOS, Dynamic Type on iOS) reaches all of it.
+enum OTTextSize {
+    case caption, body, mono, headline, title
+
+    var points: CGFloat {
+        switch self {
+        case .caption: Tokens.FontSize.caption
+        case .body: Tokens.FontSize.body
+        case .mono: Tokens.FontSize.mono
+        case .headline: Tokens.FontSize.headline
+        case .title: Tokens.FontSize.title
+        }
+    }
+
+    /// The Dynamic Type style the size follows on iOS.
+    var textStyle: Font.TextStyle {
+        switch self {
+        case .caption: .caption
+        case .body, .mono: .body
+        case .headline: .headline
+        case .title: .title
+        }
+    }
+
+    var defaultWeight: Font.Weight {
+        switch self {
+        case .headline, .title: .semibold
+        case .caption, .body, .mono: .regular
+        }
+    }
+
+    var defaultDesign: Font.Design {
+        self == .mono ? .monospaced : .default
+    }
+}
+
+extension EnvironmentValues {
+    /// The user's text size as a multiplier of the token sizes (`textScaleFactor`): 1 by default.
+    @Entry var otTextScale: CGFloat = 1
+}
+
+private struct OTFont: ViewModifier {
+    let size: OTTextSize
+    let weight: Font.Weight
+    let design: Font.Design
+    @Environment(\.otTextScale) private var scale
+    /// The token size, one step larger on touch screens, and scaled by Dynamic Type there.
+    @ScaledMetric private var points: CGFloat
+
+    init(size: OTTextSize, weight: Font.Weight, design: Font.Design) {
+        self.size = size
+        self.weight = weight
+        self.design = design
         #if os(iOS)
-        .system(size: size + 2, weight: weight)
+        _points = ScaledMetric(wrappedValue: size.points + 2, relativeTo: size.textStyle)
         #else
-        .system(size: size, weight: weight)
+        _points = ScaledMetric(wrappedValue: size.points, relativeTo: size.textStyle)
         #endif
     }
 
-    static var otBody: Font { ot(Tokens.FontSize.body) }
-    static var otCaption: Font { ot(Tokens.FontSize.caption) }
-    static var otHeadline: Font { ot(Tokens.FontSize.body + 2, weight: .semibold) }
-    static var otTitle: Font { ot(Tokens.FontSize.title, weight: .semibold) }
+    func body(content: Content) -> some View {
+        content.font(.system(size: (points * scale).rounded(), weight: weight, design: design))
+    }
+}
+
+extension View {
+    /// A token font that follows the user's text size.
+    func otFont(
+        _ size: OTTextSize, weight: Font.Weight? = nil, design: Font.Design? = nil
+    ) -> some View {
+        modifier(OTFont(
+            size: size, weight: weight ?? size.defaultWeight, design: design ?? size.defaultDesign
+        ))
+    }
 }
 
 extension ScreenView {
@@ -57,7 +118,7 @@ struct Pill: View {
 
     var body: some View {
         Text(text)
-            .font(.ot(Tokens.FontSize.caption, weight: .semibold))
+            .otFont(.caption, weight: .semibold)
             .foregroundStyle(.white)
             .padding(.vertical, 2)
             .padding(.horizontal, Tokens.Space.sm)
@@ -72,7 +133,7 @@ struct SoftPill: View {
 
     var body: some View {
         Text(text)
-            .font(.ot(Tokens.FontSize.caption, weight: .semibold))
+            .otFont(.caption, weight: .semibold)
             .foregroundStyle(tone.color)
             .padding(.vertical, 2)
             .padding(.horizontal, Tokens.Space.sm)
@@ -104,7 +165,7 @@ struct Banner: View {
 
     var body: some View {
         Text(text)
-            .font(.otBody)
+            .otFont(.body)
             .foregroundStyle(.white)
             .padding(.vertical, Tokens.Space.sm)
             .padding(.horizontal, Tokens.Space.md)
@@ -149,9 +210,9 @@ struct SectionHeader: View {
 
     var body: some View {
         HStack(spacing: Tokens.Space.sm) {
-            Text(text).font(.otHeadline).foregroundStyle(Tokens.Colors.text)
+            Text(text).otFont(.headline).foregroundStyle(Tokens.Colors.text)
             if let count {
-                Text("\(count)").font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+                Text("\(count)").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -165,7 +226,7 @@ struct Reason: View {
     var body: some View {
         if let text {
             Text(text)
-                .font(.otCaption)
+                .otFont(.caption)
                 .foregroundStyle(Tokens.Colors.textMuted)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: 220, alignment: .leading)
@@ -183,7 +244,7 @@ struct EmptyState: View {
                 .font(.system(size: 32))
                 .foregroundStyle(Tokens.Colors.textMuted)
             Text(text)
-                .font(.otBody)
+                .otFont(.body)
                 .foregroundStyle(Tokens.Colors.textMuted)
                 .multilineTextAlignment(.center)
         }

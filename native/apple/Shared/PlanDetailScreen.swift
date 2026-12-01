@@ -14,7 +14,7 @@ struct PlanDetailScreen: View {
                 if let doc = view.descriptionDoc {
                     MarkdownView(doc: doc)
                 } else if let summary = view.summary {
-                    Text(summary).font(.otBody).foregroundStyle(Tokens.Colors.text)
+                    Text(summary).otFont(.body).foregroundStyle(Tokens.Colors.text)
                 }
                 fields
                 tasks
@@ -29,10 +29,10 @@ struct PlanDetailScreen: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.md) {
             HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
-                Text(view.title).font(.otTitle).foregroundStyle(Tokens.Colors.text)
+                Text(view.title).otFont(.title).foregroundStyle(Tokens.Colors.text)
                 Pill(text: view.statusLabel, tone: view.tone)
             }
-            Text(view.subtitle).font(.otBody).foregroundStyle(Tokens.Colors.textMuted)
+            Text(view.subtitle).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
             ProgressBar(value: view.progress, tone: view.tone == .neutral ? .active : view.tone)
             HStack(alignment: .top, spacing: Tokens.Space.lg) {
                 ActionButton(
@@ -82,7 +82,7 @@ struct PlanDetailScreen: View {
         VStack(alignment: .leading, spacing: Tokens.Space.sm) {
             SectionHeader(text: "Runs", count: view.runs.count)
             if view.runs.isEmpty {
-                Text("No runs yet.").font(.otBody).foregroundStyle(Tokens.Colors.textMuted)
+                Text("No runs yet.").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
             } else {
                 Card {
                     VStack(spacing: 0) {
@@ -121,7 +121,7 @@ private struct ActionButton: View {
             }
             if !enabled, let reason {
                 Text(reason)
-                    .font(.otCaption)
+                    .otFont(.caption)
                     .foregroundStyle(Tokens.Colors.textMuted)
                     .frame(maxWidth: 220, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -139,9 +139,9 @@ struct FieldRow: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
-                Text(label).font(.otBody).foregroundStyle(Tokens.Colors.textMuted)
+                Text(label).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
                 Spacer(minLength: Tokens.Space.lg)
-                Text(value).font(.otBody).foregroundStyle(Tokens.Colors.text)
+                Text(value).otFont(.body).foregroundStyle(Tokens.Colors.text)
                     .multilineTextAlignment(.trailing)
                     .textSelection(.enabled)
             }
@@ -160,22 +160,22 @@ private struct TaskDetailRow: View {
         VStack(alignment: .leading, spacing: Tokens.Space.xs + 2) {
             HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
                 Text("\(index)")
-                    .font(.ot(Tokens.FontSize.caption, weight: .semibold))
+                    .otFont(.caption, weight: .semibold)
                     .foregroundStyle(Tokens.Colors.textMuted)
                     .frame(minWidth: 16, alignment: .trailing)
                 StatusDot(tone: task.tone, active: task.isActive)
-                Text(task.title).font(.otBody).foregroundStyle(Tokens.Colors.text)
+                Text(task.title).otFont(.body).foregroundStyle(Tokens.Colors.text)
                 Spacer(minLength: Tokens.Space.sm)
                 Text(task.statusLabel)
-                    .font(.ot(Tokens.FontSize.caption, weight: .semibold))
+                    .otFont(.caption, weight: .semibold)
                     .foregroundStyle(task.tone.color)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
+                    .otFont(.caption, weight: .semibold)
                     .foregroundStyle(Tokens.Colors.textMuted)
             }
             if let excerpt = task.descriptionExcerpt {
                 Text(excerpt)
-                    .font(.otCaption)
+                    .otFont(.caption)
                     .foregroundStyle(Tokens.Colors.textMuted)
                     .lineLimit(3)
             }
@@ -200,16 +200,16 @@ private struct RunRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Tokens.Space.sm) {
                     Text(run.statusLabel)
-                        .font(.ot(Tokens.FontSize.body, weight: .semibold))
+                        .otFont(.body, weight: .semibold)
                         .foregroundStyle(run.tone.color)
                     Text([run.driver, run.model].compactMap { $0 }.joined(separator: " · "))
-                        .font(.otBody).foregroundStyle(Tokens.Colors.text)
+                        .otFont(.body).foregroundStyle(Tokens.Colors.text)
                 }
-                Text(detail).font(.otCaption).foregroundStyle(Tokens.Colors.textMuted).lineLimit(1)
+                Text(detail).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted).lineLimit(1)
             }
             Spacer(minLength: Tokens.Space.sm)
             Image(systemName: "chevron.right")
-                .font(.system(size: 11, weight: .semibold))
+                .otFont(.caption, weight: .semibold)
                 .foregroundStyle(Tokens.Colors.textMuted)
         }
         .padding(.vertical, Tokens.Space.sm)

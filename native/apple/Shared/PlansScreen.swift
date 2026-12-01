@@ -45,7 +45,7 @@ private struct FilterChips: View {
                             Text(chip.label)
                             Text("\(chip.count)").opacity(0.7)
                         }
-                        .font(.ot(Tokens.FontSize.body, weight: chip.selected ? .semibold : .regular))
+                        .otFont(.body, weight: chip.selected ? .semibold : .regular)
                         .foregroundStyle(chip.selected ? Color.white : Tokens.Colors.text)
                         .padding(.vertical, Tokens.Space.xs + 2)
                         .padding(.horizontal, Tokens.Space.md)
@@ -71,7 +71,7 @@ private struct PlanRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
                     StatusDot(tone: row.tone, active: row.isActive)
                     Text(row.title)
-                        .font(.otHeadline)
+                        .otFont(.headline)
                         .foregroundStyle(Tokens.Colors.text)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
@@ -84,7 +84,7 @@ private struct PlanRow: View {
                     Spacer()
                     Text(row.progressLabel)
                 }
-                .font(.otCaption)
+                .otFont(.caption)
                 .foregroundStyle(Tokens.Colors.textMuted)
             }
             .padding(Tokens.Space.md)

@@ -19,7 +19,7 @@ struct TaskDetailScreen: View {
                     VStack(alignment: .leading, spacing: Tokens.Space.sm) {
                         SectionHeader(text: "Summary")
                         Text(summary)
-                            .font(.otBody)
+                            .otFont(.body)
                             .foregroundStyle(Tokens.Colors.text)
                             .textSelection(.enabled)
                     }
@@ -39,14 +39,14 @@ struct TaskDetailScreen: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.xs) {
-            Text(view.planTitle).font(.otCaption).foregroundStyle(Tokens.Colors.textMuted)
+            Text(view.planTitle).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
                 StatusDot(tone: view.tone, active: view.isActive)
-                Text(view.title).font(.otTitle).foregroundStyle(Tokens.Colors.text)
+                Text(view.title).otFont(.title).foregroundStyle(Tokens.Colors.text)
                 if !view.statusLabel.isEmpty { Pill(text: view.statusLabel, tone: view.tone) }
             }
             if !view.position.isEmpty {
-                Text(view.position).font(.otBody).foregroundStyle(Tokens.Colors.textMuted)
+                Text(view.position).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
             }
         }
     }
@@ -76,12 +76,12 @@ struct TaskDetailScreen: View {
                     if let parentId = view.parentTaskId {
                         Button { open(parentId) } label: {
                             HStack {
-                                Text("Split from").font(.otBody).foregroundStyle(Tokens.Colors.textMuted)
+                                Text("Split from").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
                                 Spacer(minLength: Tokens.Space.lg)
                                 Text(view.parentTaskTitle ?? "Another task")
-                                    .font(.otBody).foregroundStyle(Tokens.Colors.text)
+                                    .otFont(.body).foregroundStyle(Tokens.Colors.text)
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .otFont(.caption, weight: .semibold)
                                     .foregroundStyle(Tokens.Colors.textMuted)
                             }
                             .padding(.vertical, Tokens.Space.sm)
@@ -99,7 +99,7 @@ struct TaskDetailScreen: View {
         VStack(alignment: .leading, spacing: Tokens.Space.sm) {
             SectionHeader(text: "Requirements", count: view.requirements.count)
             if view.requirements.isEmpty {
-                Text("No requirements recorded.").font(.otBody).foregroundStyle(Tokens.Colors.textMuted)
+                Text("No requirements recorded.").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
             } else {
                 Card {
                     VStack(alignment: .leading, spacing: 0) {
@@ -107,10 +107,10 @@ struct TaskDetailScreen: View {
                             if index > 0 { Divider().overlay(Tokens.Colors.border) }
                             HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
                                 Image(systemName: "checkmark.circle")
-                                    .font(.otCaption)
+                                    .otFont(.caption)
                                     .foregroundStyle(Tokens.Colors.textMuted)
                                 Text(requirement)
-                                    .font(.otBody)
+                                    .otFont(.body)
                                     .foregroundStyle(Tokens.Colors.text)
                                     .textSelection(.enabled)
                                 Spacer(minLength: 0)

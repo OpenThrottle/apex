@@ -4435,6 +4435,7 @@ dependencies = [
  "ot-app-core",
  "ot-design-tokens",
  "qrcode",
+ "serde_json",
  "tokio",
 ]
 

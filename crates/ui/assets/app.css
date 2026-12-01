@@ -1,4 +1,7 @@
-/* Layout for every screen. Every colour, space and size comes from tokens.css. */
+/* Layout for every screen. Every colour, space and size comes from tokens.css. Font sizes come
+   only from the --ot-font-size-* tokens, which follow the user's text size (--ot-text-scale).
+   Spacing stays fixed; the few sizes that hold text (tab icons beside their labels, field
+   columns) multiply by --ot-text-scale too. */
 
 * { box-sizing: border-box; }
 
@@ -48,7 +51,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   text-align: left;
 }
 .tab.selected { background: var(--ot-color-border); color: var(--ot-color-text); font-weight: 600; }
-.tab-icon { width: 18px; height: 18px; flex: none; }
+.tab-icon { width: calc(18px * var(--ot-text-scale)); height: calc(18px * var(--ot-text-scale)); flex: none; }
 
 .header {
   display: flex;
@@ -101,7 +104,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .muted { color: var(--ot-color-text-muted); }
 .empty { text-align: center; color: var(--ot-color-text-muted); padding: var(--ot-space-xl) var(--ot-space-lg); }
 .section { margin: var(--ot-space-sm) 0 calc(-1 * var(--ot-space-xs)); font-size: var(--ot-font-size-caption); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ot-color-text-muted); }
-.h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.h2 { margin: 0; font-size: var(--ot-font-size-headline); font-weight: 600; }
 .title-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ot-space-sm); }
 .subtitle { color: var(--ot-color-text-muted); margin-top: var(--ot-space-xs); }
 .para { margin: var(--ot-space-sm) 0; }
@@ -131,7 +134,7 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .chip.selected { background: var(--ot-color-tone-active); border-color: var(--ot-color-tone-active); color: white; }
 .chip-count { margin-left: 6px; opacity: 0.7; font-variant-numeric: tabular-nums; }
 
-.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: var(--ot-space-md); margin-top: var(--ot-space-sm); }
+.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(160px * var(--ot-text-scale)), 1fr)); gap: var(--ot-space-md); margin-top: var(--ot-space-sm); }
 .field-label { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .field-value { overflow-wrap: anywhere; }
 
@@ -173,8 +176,8 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .md > *, .md blockquote > *, .md li > *, .md .task-body > * { margin: 0; }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { font-weight: 600; line-height: 1.25; margin-top: var(--ot-space-xs); }
 .md h1 { font-size: var(--ot-font-size-title); }
-.md h2 { font-size: 17px; }
-.md h3 { font-size: 15px; }
+.md h2 { font-size: calc(17px * var(--ot-text-scale)); }
+.md h3 { font-size: var(--ot-font-size-headline); }
 .md h4, .md h5, .md h6 { font-size: var(--ot-font-size-body); }
 .md h6 { color: var(--ot-color-text-muted); }
 .md ul, .md ol { padding-left: 1.5em; display: flex; flex-direction: column; gap: var(--ot-space-xs); }

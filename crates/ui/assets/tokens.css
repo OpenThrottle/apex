@@ -14,6 +14,7 @@
   --ot-color-tone-neutral: #8E8E93;
   --ot-color-tone-success: #1E8E3E;
   --ot-color-tone-warning: #B26A00;
+  --ot-text-scale: 1;
   --ot-space-lg: 16px;
   --ot-space-md: 12px;
   --ot-space-sm: 8px;
@@ -21,10 +22,11 @@
   --ot-space-xs: 4px;
   --ot-radius-md: 10px;
   --ot-radius-sm: 6px;
-  --ot-font-size-body: 13px;
-  --ot-font-size-caption: 11px;
-  --ot-font-size-mono: 12px;
-  --ot-font-size-title: 20px;
+  --ot-font-size-body: calc(13px * var(--ot-text-scale));
+  --ot-font-size-caption: calc(11px * var(--ot-text-scale));
+  --ot-font-size-headline: calc(15px * var(--ot-text-scale));
+  --ot-font-size-mono: calc(12px * var(--ot-text-scale));
+  --ot-font-size-title: calc(20px * var(--ot-text-scale));
 }
 
 @media (prefers-color-scheme: dark) {

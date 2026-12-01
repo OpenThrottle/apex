@@ -71,4 +71,5 @@ md = 10
 caption = 11
 body = 13
 mono = 12
+headline = 15
 title = 20
