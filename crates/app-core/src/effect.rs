@@ -3,14 +3,24 @@
 
 use std::time::Duration;
 
-use ot_client::PhoneAccessUpdate;
 use ot_client::domain::{DeviceId, PlanId, RunId};
+use ot_client::{Cursor, PhoneAccessUpdate};
+
+use crate::plans::PlanFilter;
 
 /// Every effect any screen can ask for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
-    /// `plan.list` plus every plan's tasks, for the list's progress.
-    LoadPlans,
+    /// One `plan.page` of the plans list: the first page of `filter`, or the page `after` a
+    /// cursor. `generation` is echoed back, so a page asked for before a refresh or a filter
+    /// change is dropped.
+    LoadPlans {
+        filter: PlanFilter,
+        after: Option<Cursor>,
+        generation: u64,
+    },
+    /// Some screen saw the plans change (a run ended): the app reloads the list's first page.
+    ReloadPlans,
     /// A plan, its tasks and its runs.
     LoadPlan {
         plan_id: PlanId,

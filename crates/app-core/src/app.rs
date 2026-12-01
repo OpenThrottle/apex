@@ -58,6 +58,9 @@ pub enum Intent {
     SetPlanFilter {
         filter: PlanFilter,
     },
+    /// On the plans list: load the next page (the view's `can_load_more` says whether it would
+    /// do anything; it is ignored otherwise).
+    LoadMorePlans,
     /// On the plan detail or the run screen: start a run of the plan. From the detail it also
     /// opens the new run.
     StartRun,
@@ -412,8 +415,19 @@ impl App {
                 }
             }
         };
+        self.resolve_reload_plans(&mut effects);
         effects.dedup();
         effects
+    }
+
+    /// Turn a screen's [`Effect::ReloadPlans`] into the list's own first-page load, in its place:
+    /// only the list knows its filter and which page load is current.
+    fn resolve_reload_plans(&mut self, effects: &mut Vec<Effect>) {
+        if let Some(at) = effects.iter().position(|e| *e == Effect::ReloadPlans) {
+            effects.retain(|e| *e != Effect::ReloadPlans);
+            let reload = self.plans.update(plans::Event::Refresh);
+            effects.splice(at..at, reload);
+        }
     }
 
     /// Run `detail` and `run` on the screens showing `plan_id`.
@@ -585,6 +599,7 @@ impl App {
                 None => Vec::new(),
             },
             Intent::SetPlanFilter { filter } => self.plans.update(plans::Event::SetFilter(filter)),
+            Intent::LoadMorePlans => self.plans.update(plans::Event::LoadMore),
             Intent::StartRun => match self.stack.last() {
                 Some(Route::Detail(_)) => self
                     .detail
@@ -795,6 +810,76 @@ mod tests {
         app.update(Event::Intent(intent))
     }
 
+    /// The plans list's page as the daemon would send it, answering the load of `generation`.
+    fn plans_loaded(
+        generation: u64,
+        more: bool,
+        items: Vec<plans::PlanSnapshot>,
+        next: Option<ot_client::Cursor>,
+    ) -> Event {
+        let mut counts: Vec<(WorkStatus, u32)> = Vec::new();
+        for item in &items {
+            match counts.iter_mut().find(|(s, _)| *s == item.plan.status) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((item.plan.status, 1)),
+            }
+        }
+        Event::Plans(plans::Event::Loaded {
+            generation,
+            more,
+            page: ot_client::PlanPage {
+                page: ot_client::Page { items, next },
+                counts,
+            },
+        })
+    }
+
+    #[test]
+    fn load_more_pages_the_list_and_a_finished_run_reloads_its_first_page() {
+        let mut app = app();
+        let [newer, older] = [2, 1].map(|created| plans::PlanSnapshot {
+            plan: plan("p", WorkStatus::Pending, created),
+            tasks: Vec::new(),
+        });
+        let next = ot_client::Cursor::new(newer.plan.created_at, newer.plan.id);
+        app.update(plans_loaded(0, false, vec![newer], Some(next.clone())));
+        assert!(matches!(&app.view().screen, ScreenView::Plans { view } if view.can_load_more));
+        assert_eq!(
+            intent(&mut app, Intent::LoadMorePlans),
+            [Effect::LoadPlans {
+                filter: PlanFilter::All,
+                after: Some(next),
+                generation: 0,
+            }]
+        );
+        app.update(plans_loaded(0, true, vec![older], None));
+        assert!(
+            matches!(&app.view().screen, ScreenView::Plans { view } if view.rows.len() == 2 && !view.has_more)
+        );
+        assert_eq!(intent(&mut app, Intent::LoadMorePlans), []);
+
+        // A screen that asks for the plans to be reloaded gets the list's own first-page load.
+        intent(
+            &mut app,
+            Intent::SetPlanFilter {
+                filter: PlanFilter::Blocked,
+            },
+        );
+        let mut effects = vec![Effect::Ping, Effect::ReloadPlans, Effect::ReloadPlans];
+        app.resolve_reload_plans(&mut effects);
+        assert_eq!(
+            effects,
+            [
+                Effect::Ping,
+                Effect::LoadPlans {
+                    filter: PlanFilter::Blocked,
+                    after: None,
+                    generation: 2,
+                }
+            ]
+        );
+    }
+
     #[test]
     fn connecting_subscribes_from_the_cursor_and_the_stream_triggers_the_reload() {
         let mut app = App::new(AppConfig::default(), None, 0);
@@ -803,7 +888,14 @@ mod tests {
             app.update(Event::Connection(ConnectionEvent::Connected)),
             [Effect::Subscribe { since: None }]
         );
-        assert_eq!(app.update(Event::StatusSubscribed), [Effect::LoadPlans]);
+        assert_eq!(
+            app.update(Event::StatusSubscribed),
+            [Effect::LoadPlans {
+                filter: PlanFilter::All,
+                after: None,
+                generation: 1,
+            }]
+        );
     }
 
     #[test]
@@ -1048,12 +1140,15 @@ mod tests {
         let mut app = app();
         let p = plan("Spikes", WorkStatus::Pending, 1);
         let t = task(p.id, 1, WorkStatus::Pending);
-        app.update(Event::Plans(plans::Event::Loaded(vec![
-            plans::PlanSnapshot {
+        app.update(plans_loaded(
+            0,
+            false,
+            vec![plans::PlanSnapshot {
                 plan: p.clone(),
                 tasks: vec![(t.id, t.status)],
-            },
-        ])));
+            }],
+            None,
+        ));
         let change = |event_id, status| {
             Event::StatusChanged(TaskStatusChanged {
                 event_id,
@@ -1073,12 +1168,15 @@ mod tests {
     fn the_cache_round_trips_through_a_new_app_and_a_stale_one_drops_its_cursor() {
         let mut first = app();
         let p = plan("Spikes", WorkStatus::Pending, 1);
-        first.update(Event::Plans(plans::Event::Loaded(vec![
-            plans::PlanSnapshot {
+        first.update(plans_loaded(
+            0,
+            false,
+            vec![plans::PlanSnapshot {
                 plan: p,
                 tasks: Vec::new(),
-            },
-        ])));
+            }],
+            None,
+        ));
         first.update(Event::StatusChanged(TaskStatusChanged {
             event_id: 4,
             task_id: ot_client::domain::TaskId::new_v7(),

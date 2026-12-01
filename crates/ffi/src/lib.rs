@@ -204,6 +204,7 @@ pub enum Intent {
     SetPlanFilter {
         filter: PlanFilter,
     },
+    LoadMorePlans,
     StartRun,
     CancelRun,
     SetQuery {
@@ -255,6 +256,9 @@ pub struct PlansView {
     pub filter: PlanFilter,
     pub total: u32,
     pub loading: bool,
+    pub has_more: bool,
+    pub can_load_more: bool,
+    pub loading_more: bool,
     pub stale: bool,
     pub empty_message: Option<String>,
     pub banner: Option<String>,

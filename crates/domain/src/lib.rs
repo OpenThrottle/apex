@@ -39,8 +39,8 @@ pub use note::{NewNote, Note, NotePatch};
 pub use output::OutputChunk;
 pub use patch::Patch;
 pub use plan::{
-    NewPlan, NewPlanTag, Plan, PlanDraft, PlanPatch, PlanTag, TagDimension, TagError, TagSource,
-    check_tag,
+    NewPlan, NewPlanTag, Plan, PlanDraft, PlanListItem, PlanPatch, PlanTag, TagDimension, TagError,
+    TagSource, check_tag,
 };
 pub use repository::{
     Checkout, CheckoutKind, NewCheckout, NewRepository, PathError, Repository, ResolvedCheckout,

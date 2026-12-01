@@ -368,7 +368,7 @@ impl RunScreen {
                     if was_open && !self.is_open() {
                         // The plan's own status changed with the run: refresh the list.
                         self.cancelling = false;
-                        effects.push(Effect::LoadPlans);
+                        effects.push(Effect::ReloadPlans);
                     }
                 }
                 if full || (got && !self.is_open()) {
@@ -728,7 +728,7 @@ mod tests {
             run: Some(settled.clone()),
         });
         assert!(
-            effects.contains(&Effect::LoadPlans),
+            effects.contains(&Effect::ReloadPlans),
             "the plan's status may have changed"
         );
         assert_eq!(

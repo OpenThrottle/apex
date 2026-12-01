@@ -5,6 +5,7 @@
 
 mod error;
 mod event;
+mod page;
 mod pairing;
 mod phone;
 mod system;
@@ -19,10 +20,12 @@ use ot_domain::{
     OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, Repository,
     RepositoryId, ResolvedCheckout, RunId, RunSkill, RunStatus, SearchResults, SearchSource,
     SessionId, Task, TaskDraft, TaskId, TaskPatch, UnixMillis, WorkArtifact, WorkSession,
+    WorkStatus,
 };
 
 pub use error::{ApiError, codes};
 pub use event::TaskStatusChanged;
+pub use page::{Cursor, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PlanPage, plan_page_limit};
 pub use pairing::{
     PAIR_PATH, PairedDevice, PairingInvite, PairingPayload, PayloadError, fingerprint_of,
     normalize_fingerprint, to_hex,
@@ -102,6 +105,20 @@ pub trait OtApi {
     /// Every plan, newest first.
     #[method(name = "plan.list")]
     async fn plan_list(&self) -> RpcResult<Vec<Plan>>;
+
+    /// One page of plans, newest first (as `plan.list`), each with its tasks' `(id, status)` in run
+    /// order, plus how many plans the whole table holds in each status. Pass a page's `next` as
+    /// `after` for the page after it; a plan created meanwhile sorts before the first page, so the
+    /// walk neither repeats nor skips a row. `limit` defaults to [`PLAN_PAGE_DEFAULT`] and is
+    /// clamped to `1..=`[`PLAN_PAGE_MAX`]; `statuses`, when given, keeps only plans in one of them.
+    /// A cursor no page produced is invalid.
+    #[method(name = "plan.page", param_kind = map)]
+    async fn plan_page(
+        &self,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+        statuses: Option<Vec<WorkStatus>>,
+    ) -> RpcResult<PlanPage>;
 
     #[method(name = "plan.update", param_kind = map)]
     async fn plan_update(&self, id: PlanId, patch: PlanPatch) -> RpcResult<Plan>;

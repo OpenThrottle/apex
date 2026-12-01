@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT plan_id AS \"plan_id!\", id AS \"id!\", status AS \"status!\" FROM tasks\n               WHERE plan_id IN (SELECT value FROM json_each(?1))\n               ORDER BY plan_id, sort_order, created_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "plan_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "status"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c2628050fe9fc983eab1d24d1a68bbe1ca06e8adbc5f1fe4af89b975ba985c73"
+}

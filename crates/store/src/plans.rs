@@ -1,8 +1,10 @@
 //! The `plans` table.
 
+use std::collections::HashMap;
+
 use ot_api::domain::{
-    NewPlan, NewPlanTag, Plan, PlanDraft, PlanId, PlanPatch, PlanTag, UnixMillis, WorkStatus,
-    check_tag,
+    NewPlan, NewPlanTag, Plan, PlanDraft, PlanId, PlanListItem, PlanPatch, PlanTag, TaskId,
+    UnixMillis, WorkStatus, check_tag,
 };
 use serde_json::Value;
 use sqlx::SqliteConnection;
@@ -53,6 +55,19 @@ impl TryFrom<PlanRow> for Plan {
             repository_id: row.repository_id,
         })
     }
+}
+
+/// One page of the plans list, from [`Store::page_plans`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanPageRows {
+    /// The page's plans, newest first, each with its tasks' statuses in run order.
+    pub items: Vec<PlanListItem>,
+    /// The key to pass as `after` for the next page: the last row's `(created_at, id)`. `None`
+    /// on the last page.
+    pub next: Option<(UnixMillis, PlanId)>,
+    /// Plans per status across the whole table, whatever the filter; statuses with none are left
+    /// out. Ordered by status name.
+    pub counts: Vec<(WorkStatus, u32)>,
 }
 
 /// Insert one plan row on `conn`. The caller owns the transaction (or accepts a lone statement).
@@ -206,6 +221,119 @@ impl Store {
         .into_iter()
         .map(Plan::try_from)
         .collect()
+    }
+
+    /// One page of plans, newest first (`created_at DESC, id DESC`, as [`Store::list_plans`]),
+    /// starting after the key `after` and at most `limit` long, optionally only those whose
+    /// status is in `statuses`. Keyset paging: a plan created between two page loads sorts before
+    /// the first page, so it neither repeats a row nor opens a gap in the pages after it.
+    ///
+    /// The page's tasks come from one query, not one per plan, and the counts from one
+    /// `GROUP BY`. All three read one snapshot.
+    pub async fn page_plans(
+        &self,
+        after: Option<(UnixMillis, PlanId)>,
+        limit: u32,
+        statuses: Option<&[WorkStatus]>,
+    ) -> Result<PlanPageRows, StoreError> {
+        // No key starts before every row: no id sorts above "~" (ids are lower-case hex).
+        let (after_at, after_id) = after.map_or((i64::MAX, "~".to_owned()), |(at, id)| {
+            (at.0, id.to_string())
+        });
+        let statuses = statuses.map(|statuses| {
+            serde_json::Value::from(
+                statuses
+                    .iter()
+                    .map(|status| status.as_str())
+                    .collect::<Vec<_>>(),
+            )
+            .to_string()
+        });
+        // One row more than asked for says whether there is a next page.
+        let fetch = i64::from(limit) + 1;
+        let limit = usize::try_from(limit).map_err(StoreError::corrupt)?;
+
+        // A deferred transaction: the reads below share one snapshot and take no write lock.
+        let mut tx = self.pool.begin().await?;
+        let mut plans = sqlx::query_as!(
+            PlanRow,
+            r#"SELECT id AS "id!", title AS "title!", description, status AS "status!",
+                      author AS "author!", category AS "category!", summary,
+                      created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
+                      assignee, run_config_json, job_run_hooks_json, repository_id
+               FROM plans
+               WHERE (created_at, id) < (?1, ?2)
+                 AND (?3 IS NULL OR status IN (SELECT value FROM json_each(?3)))
+               ORDER BY created_at DESC, id DESC
+               LIMIT ?4"#,
+            after_at,
+            after_id,
+            statuses,
+            fetch,
+        )
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(Plan::try_from)
+        .collect::<Result<Vec<_>, _>>()?;
+        let next = if plans.len() > limit {
+            plans.truncate(limit);
+            plans.last().map(|plan| (plan.created_at, plan.id))
+        } else {
+            None
+        };
+
+        let ids = serde_json::Value::from(
+            plans
+                .iter()
+                .map(|plan| plan.id.to_string())
+                .collect::<Vec<_>>(),
+        )
+        .to_string();
+        let mut tasks: HashMap<PlanId, Vec<(TaskId, WorkStatus)>> = HashMap::new();
+        for row in sqlx::query!(
+            r#"SELECT plan_id AS "plan_id!", id AS "id!", status AS "status!" FROM tasks
+               WHERE plan_id IN (SELECT value FROM json_each(?1))
+               ORDER BY plan_id, sort_order, created_at, id"#,
+            ids,
+        )
+        .fetch_all(&mut *tx)
+        .await?
+        {
+            let plan_id: PlanId = row.plan_id.parse().map_err(StoreError::corrupt)?;
+            let id: TaskId = row.id.parse().map_err(StoreError::corrupt)?;
+            let status: WorkStatus = row.status.parse().map_err(StoreError::corrupt)?;
+            tasks.entry(plan_id).or_default().push((id, status));
+        }
+
+        let counts = sqlx::query!(
+            r#"SELECT status AS "status!", count(*) AS "n!: i64" FROM plans
+               GROUP BY status ORDER BY status"#,
+        )
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok((
+                row.status.parse().map_err(StoreError::corrupt)?,
+                u32::try_from(row.n).map_err(StoreError::corrupt)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+        tx.commit().await?;
+
+        let items = plans
+            .into_iter()
+            .map(|plan| PlanListItem {
+                tasks: tasks.remove(&plan.id).unwrap_or_default(),
+                plan,
+            })
+            .collect();
+        Ok(PlanPageRows {
+            items,
+            next,
+            counts,
+        })
     }
 
     /// Apply a patch. A plan is refused `COMPLETED` (an [`StoreError::Invalid`]) while any of its

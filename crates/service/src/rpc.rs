@@ -10,11 +10,11 @@ use ot_api::domain::{
     NoteId, NotePatch, OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun,
     PlanTag, Repository, RepositoryId, ResolvedCheckout, RunId, RunSkill, RunStatus, SearchResults,
     SearchSource, SessionId, Task, TaskDraft, TaskId, TaskPatch, UnixMillis, WorkArtifact,
-    WorkSession, activity_window,
+    WorkSession, WorkStatus, activity_window,
 };
 use ot_api::{
-    ApiError, DaemonInfo, ModelCacheInfo, OtApiServer, PairedDevice, PairedDevices, PairingInvite,
-    PhoneAccess, PhoneAccessUpdate, RpcResult,
+    ApiError, Cursor, DaemonInfo, ModelCacheInfo, OtApiServer, Page, PairedDevice, PairedDevices,
+    PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, RpcResult, plan_page_limit,
 };
 use ot_loop::{LoopError, SearchError, StartOptions};
 use ot_store::StoreError;
@@ -260,6 +260,27 @@ impl OtApiServer for Service {
 
     async fn plan_list(&self) -> RpcResult<Vec<Plan>> {
         self.store.list_plans().await.map_err(store_error)
+    }
+
+    async fn plan_page(
+        &self,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+        statuses: Option<Vec<WorkStatus>>,
+    ) -> RpcResult<PlanPage> {
+        let after = after.map(|cursor| cursor.decode::<PlanId>()).transpose()?;
+        let rows = self
+            .store
+            .page_plans(after, plan_page_limit(limit), statuses.as_deref())
+            .await
+            .map_err(store_error)?;
+        Ok(PlanPage {
+            page: Page {
+                items: rows.items,
+                next: rows.next.map(|(at, id)| Cursor::new(at, id)),
+            },
+            counts: rows.counts,
+        })
     }
 
     async fn plan_update(&self, id: PlanId, patch: PlanPatch) -> RpcResult<Plan> {

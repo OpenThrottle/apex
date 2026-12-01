@@ -51,6 +51,17 @@ pub fn PlansScreen(view: PlansView) -> Element {
                         }
                     }
                 }
+                if view.loading_more {
+                    div { class: "list-footer",
+                        span { class: "spinner", "Loading more plans…" }
+                    }
+                } else if view.can_load_more {
+                    div { class: "list-footer",
+                        button { class: "btn", onclick: move |_| send(Intent::LoadMorePlans),
+                            "Load more"
+                        }
+                    }
+                }
             }
         }
     }

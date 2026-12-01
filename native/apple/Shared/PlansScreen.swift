@@ -23,12 +23,33 @@ struct PlansScreen: View {
                             Button { send(.openPlan(planId: row.id)) } label: { PlanRow(row: row) }
                                 .buttonStyle(.plain)
                         }
+                        LoadMoreFooter(view: view, send: send)
                     }
                 }
             }
             .padding(Tokens.Space.lg)
         }
         .refreshable { send(.refresh) }
+    }
+}
+
+/// The end of the list: scrolling it into view asks for the next page, and a spinner shows while
+/// it loads. It follows `canLoadMore`, which app-core turns off while a page is on its way, so the
+/// view never asks twice for one page. It is keyed by the row count, so a page that leaves it on
+/// screen still makes a fresh view whose `onAppear` asks for the page after.
+private struct LoadMoreFooter: View {
+    let view: PlansView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        if view.loadingMore {
+            ProgressView().frame(maxWidth: .infinity).padding(Tokens.Space.lg)
+        } else if view.canLoadMore {
+            Color.clear
+                .frame(height: 1)
+                .id(view.rows.count)
+                .onAppear { send(.loadMorePlans) }
+        }
     }
 }
 

@@ -148,6 +148,7 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .input { flex: 1; min-width: 0; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface-raised); color: inherit; padding: var(--ot-space-sm) var(--ot-space-md); font: inherit; outline: none; }
 .input:focus { border-color: var(--ot-color-tone-active); }
 .spinner { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); white-space: nowrap; }
+.list-footer { display: flex; justify-content: center; padding: var(--ot-space-lg) 0; }
 
 /* The run screen: tasks, then a log that takes the rest. column-reverse keeps the newest line in
    view without any scrolling code. */

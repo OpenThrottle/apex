@@ -32,6 +32,7 @@ pub use db::open_pool;
 pub use error::StoreError;
 pub use events::EVENT_RETENTION_DAYS;
 pub use ot_api::domain;
+pub use plans::PlanPageRows;
 pub use runs::NewRun;
 pub use search::{DirtyEntity, SearchText};
 

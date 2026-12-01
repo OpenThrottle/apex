@@ -30,10 +30,11 @@ pub use jsonrpsee::async_client::Client;
 pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
 pub use ot_api::{
-    DEFAULT_PHONE_BIND, DaemonInfo, ModelCacheInfo, OtApiClient, PAIR_PATH, PairedDevice,
-    PairedDevices, PairingInvite, PairingPayload, PayloadError, PhoneAccess, PhoneAccessUpdate,
-    TaskStatusChanged, check_advertise, codes, domain, fingerprint_of, normalize_fingerprint,
-    parse_bind,
+    Cursor, DEFAULT_PHONE_BIND, DaemonInfo, ModelCacheInfo, OtApiClient, PAIR_PATH,
+    PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices, PairingInvite,
+    PairingPayload, PayloadError, PhoneAccess, PhoneAccessUpdate, PlanPage, TaskStatusChanged,
+    check_advertise, codes, domain, fingerprint_of, normalize_fingerprint, parse_bind,
+    plan_page_limit,
 };
 
 /// How long reaching a daemon over TCP (connect, TLS, WebSocket upgrade) may take before giving

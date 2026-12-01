@@ -143,42 +143,121 @@ async fn browse_plans_open_a_plan_start_its_run_and_watch_it_finish() -> anyhow:
 }
 
 #[tokio::test]
-async fn a_plan_whose_tasks_fail_to_load_stays_listed_and_the_rest_load() -> anyhow::Result<()> {
+async fn the_list_loads_a_page_at_a_time_and_a_filter_pages_on_the_daemon() -> anyhow::Result<()> {
     let daemon = MemoryDaemon::new(quick_demo());
-    let all = daemon
-        .plan_list()
-        .await
-        .map_err(|f| anyhow::anyhow!(f.message))?;
-    let bad = all
-        .iter()
-        .find(|p| p.title == "Import v1 data")
-        .ok_or_else(|| anyhow::anyhow!("no Import v1 data plan"))?;
-    daemon.refuse_task_list(bad.id, "internal error: corrupt row");
     let (controller, frames) = start(&daemon, options(None));
 
     let view = frames
-        .until("the plans list with a banner", |v| {
-            v.connection.online && plans(v).is_some_and(|p| p.banner.is_some())
+        .until("the first page", |v| {
+            v.connection.online && plans(v).is_some_and(|p| !p.stale && !p.loading)
         })
         .await?;
     let list = plans(&view).ok_or_else(|| anyhow::anyhow!("plans"))?;
-    assert_eq!(list.rows.len(), all.len(), "every plan is listed");
+    assert_eq!(list.rows.len(), 100, "one page");
+    assert_eq!(
+        daemon.plan_page_calls(),
+        1,
+        "the first open is one plan.page call"
+    );
+    assert_eq!(list.total, 350, "the total is every plan");
+    assert!(list.has_more && list.can_load_more);
+
+    // Load more until the last page: every plan once, newest first.
+    let mut pages = 1;
+    let mut shown = list.rows.len();
+    let all = loop {
+        controller.intent(Intent::LoadMorePlans);
+        pages += 1;
+        let view = frames
+            .until("the next page", |v| {
+                plans(v).is_some_and(|p| p.rows.len() > shown && !p.loading_more)
+            })
+            .await?;
+        let list = plans(&view)
+            .ok_or_else(|| anyhow::anyhow!("plans"))?
+            .clone();
+        shown = list.rows.len();
+        if !list.has_more {
+            break list;
+        }
+    };
+    assert_eq!(pages, 4);
+    assert_eq!(all.rows.len(), 350);
+    let mut ids: Vec<_> = all.rows.iter().map(|r| r.id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 350, "no plan twice");
     assert!(
-        !list.stale,
-        "the rest loaded, so nothing shown is from the cache"
+        all.rows
+            .windows(2)
+            .all(|w| w[0].created_at_ms >= w[1].created_at_ms),
+        "newest first across pages"
     );
-    assert_eq!(
-        list.banner.as_deref(),
-        Some(
-            "Could not load the tasks of \u{201c}Import v1 data\u{201d}: internal error: corrupt row"
-        )
+    assert_eq!(daemon.plan_page_calls(), 4, "one call a page");
+
+    // A plan created mid-scroll leaves the loaded pages as they are and appears on refresh.
+    let now = ot_app_core::domain::UnixMillis::now();
+    daemon.insert_plan(
+        ot_app_core::domain::Plan {
+            id: PlanId::new_v7(),
+            title: "Created mid-scroll".to_owned(),
+            description: None,
+            status: WorkStatus::Pending,
+            author: "matt".to_owned(),
+            category: "feature".to_owned(),
+            summary: None,
+            created_at: now,
+            updated_at: now,
+            completed_at: None,
+            assignee: None,
+            run_config: None,
+            job_run_hooks: None,
+            repository_id: None,
+        },
+        Vec::new(),
     );
-    let done = list.rows.iter().find(|r| r.title == "Search quality pass");
-    assert_eq!(
-        done.map(|r| r.progress_label.as_str()),
-        Some("2 of 2 tasks done"),
-        "other plans keep their progress"
-    );
+    let still =
+        plans(&frames.last().ok_or_else(|| anyhow::anyhow!("a frame"))?).map(|p| p.rows.len());
+    assert_eq!(still, Some(350), "the loaded pages are untouched");
+    controller.intent(Intent::Refresh);
+    let view = frames
+        .until("the new plan on top", |v| {
+            plans(v).is_some_and(|p| {
+                p.rows
+                    .first()
+                    .is_some_and(|r| r.title == "Created mid-scroll")
+            })
+        })
+        .await?;
+    let refreshed = plans(&view).ok_or_else(|| anyhow::anyhow!("plans"))?;
+    assert_eq!(refreshed.rows.len(), 100, "refresh goes back to page one");
+    assert_eq!(refreshed.total, 351);
+
+    // A filter loads its own first page from the daemon; chips count every plan.
+    controller.intent(Intent::SetPlanFilter {
+        filter: PlanFilter::Closed,
+    });
+    let view = frames
+        .until("the closed filter's first page", |v| {
+            plans(v).is_some_and(|p| p.filter == PlanFilter::Closed && !p.loading)
+        })
+        .await?;
+    let closed = plans(&view).ok_or_else(|| anyhow::anyhow!("plans"))?;
+    assert_eq!(closed.rows.len(), 100);
+    assert!(closed.rows.iter().all(|r| r.tone != Tone::Active));
+    let chip = |f: PlanFilter| {
+        closed
+            .filters
+            .iter()
+            .find(|c| c.filter == f)
+            .map(|c| c.count)
+    };
+    assert_eq!(chip(PlanFilter::All), Some(351));
+    // The archive's 344 are half completed, a quarter canceled, a quarter skipped; the seeds add
+    // one completed and one canceled.
+    assert_eq!(chip(PlanFilter::Closed), Some(172 + 1));
+    assert_eq!(chip(PlanFilter::Completed), Some(172 + 1));
+    assert!(closed.has_more);
     drop(controller);
     Ok(())
 }

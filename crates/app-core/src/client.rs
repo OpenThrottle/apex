@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use ot_client::domain::{
     Device, DeviceId, OutputChunk, Plan, PlanId, PlanRun, RunId, SearchResults, Task, TaskId,
+    WorkStatus,
 };
 use ot_client::{
-    OtApiClient, PairingInvite, PhoneAccess, PhoneAccessUpdate, TaskStatusChanged, codes,
+    Cursor, OtApiClient, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage,
+    TaskStatusChanged, codes,
 };
 use tokio::sync::mpsc;
 
@@ -78,7 +80,13 @@ pub type StatusStream = mpsc::UnboundedReceiver<TaskStatusChanged>;
 /// The daemon calls the screen models use.
 pub trait AppClient: Send + Sync + 'static {
     fn ping(&self) -> impl Future<Output = Fallible<()>> + Send;
-    fn plan_list(&self) -> impl Future<Output = Fallible<Vec<Plan>>> + Send;
+    /// One page of plans with their tasks' statuses and the per-status counts (`plan.page`).
+    fn plan_page(
+        &self,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+        statuses: Option<Vec<WorkStatus>>,
+    ) -> impl Future<Output = Fallible<PlanPage>> + Send;
     fn plan_get(&self, id: PlanId) -> impl Future<Output = Fallible<Option<Plan>>> + Send;
     fn task_list_by_plan(
         &self,
@@ -149,8 +157,15 @@ impl AppClient for ot_client::Client {
         OtApiClient::ping(self).await.map(|_| ()).map_err(failure)
     }
 
-    async fn plan_list(&self) -> Fallible<Vec<Plan>> {
-        OtApiClient::plan_list(self).await.map_err(failure)
+    async fn plan_page(
+        &self,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+        statuses: Option<Vec<WorkStatus>>,
+    ) -> Fallible<PlanPage> {
+        OtApiClient::plan_page(self, after, limit, statuses)
+            .await
+            .map_err(failure)
     }
 
     async fn plan_get(&self, id: PlanId) -> Fallible<Option<Plan>> {
