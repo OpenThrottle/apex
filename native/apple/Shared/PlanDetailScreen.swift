@@ -12,19 +12,25 @@ struct PlanDetailScreen: View {
                 header
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 if let doc = view.descriptionDoc {
-                    MarkdownView(doc: doc)
+                    MarkdownView(doc: doc, references: view.references) { send(.openReference(id: $0)) }
                 } else if let summary = view.summary {
                     Text(summary).otFont(.body).foregroundStyle(Tokens.Colors.text)
                 }
-                fields
-                if let edit = view.projectEdit { ProjectPicker(edit: edit, send: send) }
-                RunConfigSection(config: view.runConfig, send: send)
                 tasks
                 runs
             }
             .otPadding(.lg)
             .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
+        }
+        .detailInspector(open: view.inspectorOpen, send: send) {
+            fields
+            ActionButton(
+                title: "Change project", enabled: view.canChangeProject && view.projectEdit == nil,
+                reason: view.changeProjectDisabledReason, prominent: false, destructive: false
+            ) { send(.changePlanProject) }
+            if let edit = view.projectEdit { ProjectPicker(edit: edit, send: send) }
+            RunConfigSection(config: view.runConfig, send: send)
         }
     }
 
@@ -45,10 +51,6 @@ struct PlanDetailScreen: View {
                     title: "Cancel run", enabled: view.canCancelRun, reason: view.cancelDisabledReason,
                     prominent: false
                 ) { send(.cancelRun) }
-                ActionButton(
-                    title: "Change project", enabled: view.canChangeProject && view.projectEdit == nil,
-                    reason: view.changeProjectDisabledReason, prominent: false, destructive: false
-                ) { send(.changePlanProject) }
                 Spacer(minLength: 0)
             }
         }

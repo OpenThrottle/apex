@@ -86,6 +86,11 @@ pub enum Intent {
         plan_id: String,
         task_id: String,
     },
+    /// Open what a resolved reference in a description names (`ReferenceView::id`): its plan, or
+    /// its task. An id that is not one of the screen's resolved references is ignored.
+    OpenReference {
+        id: String,
+    },
     /// Push the live run screen: `run_id`, or by default the plan's active run, else its newest.
     OpenRun {
         plan_id: String,
@@ -375,6 +380,9 @@ pub enum Intent {
     /// Open or close the session drawer (OT plan 180bae08), and remember it for the current width
     /// class.
     ToggleChatDrawer,
+    /// Open or close the plan and task inspector (details and run configuration, OT plan
+    /// 2472466d), and remember it for the current width class. One choice covers both screens.
+    ToggleInspector,
     /// The window's width class. The UI sends it at startup and again whenever the window crosses
     /// its wide/narrow breakpoint (macOS is always wide, iOS narrow); until then the app assumes
     /// wide. It picks which remembered drawer state, or default, a chat opens with.
@@ -1921,6 +1929,19 @@ impl App {
                 effects.extend(self.remember_task(plan_id, task_id, None, None));
                 effects
             }
+            Intent::OpenReference { id } => {
+                let target = self.detail.as_ref().and_then(|d| d.reference_target(&id));
+                match target {
+                    Some((plan_id, None)) => self.intent(Intent::OpenPlan {
+                        plan_id: plan_id.to_string(),
+                    }),
+                    Some((plan_id, Some(task_id))) => self.intent(Intent::OpenTask {
+                        plan_id: plan_id.to_string(),
+                        task_id: task_id.to_string(),
+                    }),
+                    None => Vec::new(),
+                }
+            }
             Intent::OpenRun { plan_id, run_id } => {
                 let Ok(plan_id) = plan_id.parse() else {
                     return Vec::new();
@@ -2329,6 +2350,10 @@ impl App {
             Intent::ToggleChatDrawer => {
                 let open = self.composer.drawer_open(self.width);
                 self.composer.set_drawer_open(self.width, !open)
+            }
+            Intent::ToggleInspector => {
+                let open = self.composer.inspector_open(self.width);
+                self.composer.set_inspector_open(self.width, !open)
             }
             Intent::SetWidthClass { width } => {
                 self.width = width;
@@ -2808,18 +2833,20 @@ impl App {
                 "Plans".to_owned(),
             ),
             Route::Detail(plan_id) => {
-                let view = match self.detail.as_ref().filter(|d| d.plan_id() == *plan_id) {
+                let mut view = match self.detail.as_ref().filter(|d| d.plan_id() == *plan_id) {
                     Some(screen) => screen.view(),
                     None => PlanDetailScreen::new(*plan_id).view(),
                 };
+                view.inspector_open = self.composer.inspector_open(self.width);
                 let title = view.title.clone();
                 (ScreenView::PlanDetail { view }, title)
             }
             Route::Task { plan_id, task_id } => {
-                let view = match self.detail.as_ref().filter(|d| d.plan_id() == *plan_id) {
+                let mut view = match self.detail.as_ref().filter(|d| d.plan_id() == *plan_id) {
                     Some(screen) => task::view(screen, *task_id),
                     None => task::view(&PlanDetailScreen::new(*plan_id), *task_id),
                 };
+                view.inspector_open = self.composer.inspector_open(self.width);
                 let title = view.title.clone();
                 (ScreenView::TaskDetail { view }, title)
             }
@@ -3062,6 +3089,9 @@ impl History {
 #[cfg(test)]
 mod tests {
     use ot_client::domain::{RunStatus, WorkStatus};
+
+    use ot_client::{ResolvedItem, ResolvedKind};
+    use uuid::Uuid;
 
     use super::*;
     use crate::testing::{plan, run, task};
@@ -3887,6 +3917,67 @@ mod tests {
     }
 
     #[test]
+    fn the_inspector_opens_by_width_class_and_one_toggle_covers_plan_and_task() {
+        let mut app = app();
+        let (plan_id, task_id) = (PlanId::new_v7(), TaskId::new_v7());
+        let open = |app: &App| match app.view().screen {
+            ScreenView::PlanDetail { view } => view.inspector_open,
+            ScreenView::TaskDetail { view } => view.inspector_open,
+            other => panic!("not a plan or task: {other:?}"),
+        };
+        open_plan(&mut app, plan_id);
+        // Never toggled: open on wide, closed on narrow.
+        assert!(open(&app));
+        intent(
+            &mut app,
+            Intent::SetWidthClass {
+                width: WidthClass::Narrow,
+            },
+        );
+        assert!(!open(&app));
+        intent(
+            &mut app,
+            Intent::SetWidthClass {
+                width: WidthClass::Wide,
+            },
+        );
+
+        // Closing it on the task closes it on the plan too, and is saved.
+        open_task(&mut app, plan_id, task_id);
+        let effects = intent(&mut app, Intent::ToggleInspector);
+        let [Effect::SaveChatPrefs { prefs }] = effects.as_slice() else {
+            panic!("expected a save, got {effects:?}");
+        };
+        assert_eq!(
+            (prefs.inspector_wide, prefs.inspector_narrow),
+            (Some(false), None)
+        );
+        assert!(!open(&app));
+        intent(&mut app, Intent::Back);
+        assert!(!open(&app));
+        intent(
+            &mut app,
+            Intent::SetWidthClass {
+                width: WidthClass::Narrow,
+            },
+        );
+        assert!(!open(&app), "narrow keeps its own default");
+
+        // A new app session with those prefs starts the same way.
+        let mut next = App::new(
+            AppConfig {
+                chat_prefs: prefs.clone().for_new_session(),
+                ..AppConfig::default()
+            },
+            None,
+            0,
+        );
+        next.update(Event::Connection(ConnectionEvent::Connected));
+        open_plan(&mut next, plan_id);
+        assert!(!open(&next));
+    }
+
+    #[test]
     fn a_new_chat_drawer_shows_the_composers_environment_and_session_only() {
         let mut app = App::new(
             AppConfig {
@@ -4238,6 +4329,89 @@ mod tests {
             view.can_go_history_back,
             view.can_go_forward,
         )
+    }
+
+    #[test]
+    fn a_resolved_reference_opens_its_plan_or_task_and_history_returns() {
+        let mut app = app();
+        let other = plan("Rebuild", WorkStatus::InProgress, 0);
+        let step = task(other.id, 1, WorkStatus::Completed);
+        let mut p = plan("Links", WorkStatus::Pending, 1);
+        p.description = Some(format!("See {} and {}.", other.id, step.id));
+        let resolved = detail::Event::ItemsResolved {
+            plan_id: p.id,
+            items: vec![
+                ResolvedItem {
+                    id: other.id.as_uuid(),
+                    kind: ResolvedKind::Plan {
+                        title: other.title.clone(),
+                        status: other.status,
+                    },
+                },
+                ResolvedItem {
+                    id: step.id.as_uuid(),
+                    kind: ResolvedKind::Task {
+                        plan_id: other.id,
+                        title: step.title.clone(),
+                        status: step.status,
+                    },
+                },
+            ],
+        };
+        // The plan screen loads, and resolves its references.
+        let arrive = |app: &mut App| {
+            app.update(Event::Detail(detail::Event::Loaded {
+                plan_id: p.id,
+                plan: Some(p.clone()),
+                tasks: Vec::new(),
+                runs: Vec::new(),
+            }));
+            app.update(Event::Detail(resolved.clone()));
+        };
+        open_plan(&mut app, p.id);
+        let unknown = Uuid::from_u128(9).to_string();
+        assert!(
+            intent(
+                &mut app,
+                Intent::OpenReference {
+                    id: unknown.clone()
+                }
+            )
+            .is_empty(),
+            "nothing is resolved yet"
+        );
+        arrive(&mut app);
+        assert!(
+            intent(&mut app, Intent::OpenReference { id: unknown }).is_empty(),
+            "an unresolved reference opens nothing"
+        );
+
+        intent(
+            &mut app,
+            Intent::OpenReference {
+                id: step.id.to_string(),
+            },
+        );
+        assert_eq!(
+            app.stack.last(),
+            Some(&Route::Task {
+                plan_id: other.id,
+                task_id: step.id
+            })
+        );
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(app.stack.last(), Some(&Route::Detail(p.id)));
+
+        arrive(&mut app);
+        intent(
+            &mut app,
+            Intent::OpenReference {
+                id: other.id.to_string(),
+            },
+        );
+        assert_eq!(app.stack.last(), Some(&Route::Detail(other.id)));
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(app.stack.last(), Some(&Route::Detail(p.id)));
     }
 
     #[test]

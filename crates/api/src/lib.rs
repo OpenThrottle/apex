@@ -42,7 +42,10 @@ pub use chat::{
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
 pub use error::{ApiError, Conflict, FieldError, ScheduleField, codes};
 pub use event::{Change, EntityChanged, TaskStatusChanged};
-pub use id::{ID_RESOLVE_DEFAULT, ID_RESOLVE_MAX, IdMatch, id_resolve_limit};
+pub use id::{
+    ID_RESOLVE_DEFAULT, ID_RESOLVE_MAX, ITEM_RESOLVE_MAX, IdMatch, ResolvedItem, ResolvedKind,
+    id_resolve_limit, item_resolve_ids,
+};
 pub use page::{Cursor, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PlanPage, plan_page_limit};
 pub use pairing::{
     PAIR_PATH, PairedDevice, PairingInvite, PairingPayload, PayloadError, fingerprint_of,
@@ -57,6 +60,7 @@ pub use scheduling::{
 pub use settings::WorktreeSettingsState;
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
 pub use usage::{UsageCostByType, UsageSummary};
+pub use uuid::Uuid;
 
 /// The result every method returns over the wire.
 pub type RpcResult<T> = Result<T, ErrorObjectOwned>;
@@ -532,6 +536,14 @@ pub trait OtApi {
     /// id returns an empty list, never an error.
     #[method(name = "id.resolve", param_kind = map)]
     async fn id_resolve(&self, query: String, limit: Option<u32>) -> RpcResult<Vec<IdMatch>>;
+
+    /// What each of `ids` is: a plan (`title`, `status`) or a task (`planId`, `title`, `status`),
+    /// so a screen can link the UUIDs in its text. An id that is neither (a run, a repository,
+    /// unknown) is omitted; duplicates collapse. Results follow the order of `ids`. At most
+    /// [`ITEM_RESOLVE_MAX`] distinct ids per call, else [`ApiError::Invalid`]; an empty list
+    /// reads nothing.
+    #[method(name = "item.resolve", param_kind = map)]
+    async fn item_resolve(&self, ids: Vec<Uuid>) -> RpcResult<Vec<ResolvedItem>>;
 
     /// What happened across plans in a window of time: commits the work ledger recorded, plan
     /// output, tasks and plans created or changed (completing counts), work sessions and plan

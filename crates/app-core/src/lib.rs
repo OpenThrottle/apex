@@ -134,8 +134,8 @@ pub use conversation::{
     TurnItemView, TurnView, UsageView,
 };
 pub use detail::{
-    PlanDetailView, PlanProjectEditView, ProjectChoiceView, RunConfigView, RunRowView,
-    TaskDetailRowView,
+    PlanDetailView, PlanProjectEditView, ProjectChoiceView, ReferenceKind, ReferenceView,
+    RunConfigView, RunRowView, TaskDetailRowView,
 };
 pub use dictation::{DictationEngine, DictationPhase, DictationSink, DictationView};
 pub use dictation_model::{

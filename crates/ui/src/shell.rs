@@ -34,6 +34,13 @@ const typing = (target) => target && target.closest
   && target.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])');
 document.addEventListener('keydown', (event) => {
   const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+  // The inspector's sheet is over the plan or task: Esc closes it before anything else.
+  if (plain && event.key === 'Escape' && document.querySelector('.drawer.inspector.sheet')
+      && !document.querySelector('.cmd-panel')) {
+    event.preventDefault();
+    dioxus.send('inspector');
+    return;
+  }
   const task = document.querySelector('[data-task-keys]');
   if (task && plain && !typing(event.target) && !document.querySelector('.cmd-panel')) {
     const step = { ArrowLeft: 'previous', ArrowRight: 'next' }[event.key];
@@ -162,6 +169,7 @@ fn Hotkeys(
                     }
                     "next" => step(flags.task.as_ref().and_then(|t| t.next_task_id.clone())),
                     "back" if flags.task.is_some() => send(Intent::Back),
+                    "inspector" => send(Intent::ToggleInspector),
                     "dictate" if flags.can_dictate => send(Intent::ToggleDictation),
                     _ => {}
                 }
@@ -307,7 +315,13 @@ pub fn Shell(view: AppView) -> Element {
         }),
         _ => None,
     };
-    let content_class = if on_chats || on_schedules {
+    // A plan or task detail has an inspector: its own scroll column, so the content does not scroll.
+    let inspector = match &view.screen {
+        ScreenView::PlanDetail { view } => Some(view.inspector_open),
+        ScreenView::TaskDetail { view } => Some(view.inspector_open),
+        _ => None,
+    };
+    let content_class = if on_chats || on_schedules || inspector.is_some() {
         "content fill"
     } else {
         "content"
@@ -334,6 +348,7 @@ pub fn Shell(view: AppView) -> Element {
                     can_go_back: view.can_go_back,
                     connection: view.connection.clone(),
                     drawer: can_drawer.then_some(drawer_open),
+                    inspector,
                 }
                 if stale {
                     div { class: "stale",
@@ -397,6 +412,7 @@ fn Header(
     can_go_back: bool,
     connection: ConnectionView,
     drawer: Option<bool>,
+    inspector: Option<bool>,
 ) -> Element {
     rsx! {
         header { class: "header",
@@ -411,6 +427,16 @@ fn Header(
                     aria_pressed: "{open}",
                     title: if open { "Hide session details (Cmd+Shift+D)" } else { "Show session details (Cmd+Shift+D)" },
                     onclick: move |_| send(Intent::ToggleChatDrawer),
+                    Icon { d: ICON_DRAWER }
+                }
+            }
+            if let Some(open) = inspector {
+                button {
+                    class: if open { "icon-btn pressed" } else { "icon-btn" },
+                    aria_label: if open { "Hide details" } else { "Show details" },
+                    aria_pressed: "{open}",
+                    title: if open { "Hide details" } else { "Show details" },
+                    onclick: move |_| send(Intent::ToggleInspector),
                     Icon { d: ICON_DRAWER }
                 }
             }

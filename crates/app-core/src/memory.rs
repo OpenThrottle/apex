@@ -20,8 +20,9 @@ use ot_client::domain::{
 use ot_client::{
     Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict, Cursor, EntityChanged,
     IdMatch, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings,
-    UsageSummary, WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit, plan_page_limit,
+    ResolvedItem, ResolvedKind, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    TaskStatusChanged, TurnSettings, UsageSummary, WorktreeCleanupEntry, WorktreeSettingsState,
+    id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -122,6 +123,8 @@ struct Inner {
     reachable: AtomicBool,
     /// `plan.page` calls answered, for tests that count round trips.
     plan_pages: AtomicUsize,
+    /// `item.resolve` calls answered, for the same reason.
+    resolves: AtomicUsize,
     /// How long the simulated chat turn waits between steps, in milliseconds.
     chat_step_ms: AtomicU64,
     demo: Demo,
@@ -177,7 +180,8 @@ const BENCH_TITLES: &[&str] = &[
 ];
 
 /// The first demo plan's description uses every Markdown construct the apps render, so both UIs
-/// can be checked against it (ADR-23).
+/// can be checked against it (ADR-23), and references two other demo plans by id and one id that
+/// names nothing (OT plan 2472466d).
 const SCREENS_DESCRIPTION: &str = r#"The plans list, plan detail, live run view, search and settings, **shared by both UIs**.
 
 ## Goal
@@ -185,6 +189,10 @@ const SCREENS_DESCRIPTION: &str = r#"The plans list, plan detail, live run view,
 Every screen is a typed `app-core` model first; the two view layers *render it and decide
 nothing*. See [ADR-22](https://github.com/OpenThrottle/apex/blob/main/docs/decisions/0022-swiftui-and-dioxus-both-kept.md)
 and https://dioxuslabs.com for the cross-platform side. ~~One framework~~ Two frameworks.
+
+Builds on the spikes, `00000000-0000-7000-8000-000000000001`, and comes before
+00000000-0000-7000-8000-000000000003. An id that names nothing stays text:
+00000000-0000-7000-8000-0000000fffff.
 
 ### Checklist
 
@@ -353,6 +361,7 @@ impl MemoryDaemon {
                 }),
                 reachable: AtomicBool::new(true),
                 plan_pages: AtomicUsize::new(0),
+                resolves: AtomicUsize::new(0),
                 chat_step_ms: AtomicU64::new(40),
                 demo: Demo::default(),
             }),
@@ -858,6 +867,12 @@ impl MemoryDaemon {
         self.inner.plan_pages.load(Ordering::SeqCst)
     }
 
+    /// How many `item.resolve` calls this daemon has answered.
+    #[must_use]
+    pub fn resolve_calls(&self) -> usize {
+        self.inner.resolves.load(Ordering::SeqCst)
+    }
+
     pub fn insert_plan(&self, plan: Plan, tasks: Vec<Task>) {
         let mut state = self.state();
         state.plans.push(plan);
@@ -1101,6 +1116,37 @@ impl AppClient for MemoryDaemon {
     async fn plan_get(&self, id: PlanId) -> Fallible<Option<Plan>> {
         self.reach()?;
         Ok(self.state().plans.iter().find(|p| p.id == id).cloned())
+    }
+
+    async fn resolve_items(&self, ids: Vec<Uuid>) -> Fallible<Vec<ResolvedItem>> {
+        self.reach()?;
+        self.inner.resolves.fetch_add(1, Ordering::SeqCst);
+        let state = self.state();
+        let mut seen = Vec::new();
+        Ok(ids
+            .into_iter()
+            .filter(|id| {
+                let fresh = !seen.contains(id);
+                seen.push(*id);
+                fresh
+            })
+            .filter_map(|id| {
+                let kind = if let Some(plan) = state.plans.iter().find(|p| p.id.as_uuid() == id) {
+                    ResolvedKind::Plan {
+                        title: plan.title.clone(),
+                        status: plan.status,
+                    }
+                } else {
+                    let task = state.tasks.iter().find(|t| t.id.as_uuid() == id)?;
+                    ResolvedKind::Task {
+                        plan_id: task.plan_id,
+                        title: task.title.clone(),
+                        status: task.status,
+                    }
+                };
+                Some(ResolvedItem { id, kind })
+            })
+            .collect())
     }
 
     async fn task_list_by_plan(&self, plan_id: PlanId) -> Fallible<Vec<Task>> {

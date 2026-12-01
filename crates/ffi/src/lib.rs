@@ -35,21 +35,21 @@ use ot_app_core::{
     MisfireChoiceView, PairView, PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView,
     PlanFilter, PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge,
     ProjectChoiceView, ProjectDetailView, ProjectEditorView, ProjectRefView,
-    ProjectRepositoryRowView, ProjectRowView, ProjectsView, QueuedTurnView, RepositoriesView,
-    RepositoryChoiceView, RepositoryDetailView, RepositoryRowView, RowAction, RowActionView,
-    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
-    ScheduleDetailView, ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView,
-    ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScreenView, SearchGroupView,
-    SearchHitView, SearchView, SessionView, SettingsReveal, SettingsView, SourceKind, SwatchView,
-    Tab, TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView,
-    TextScale, TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView,
-    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
-    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
-    UsageTileView, UsageView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
-    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup,
-    WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView, WorktreePreviewView,
-    WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind,
-    WorktreeTextView, WorktreeToggleView,
+    ProjectRepositoryRowView, ProjectRowView, ProjectsView, QueuedTurnView, ReferenceKind,
+    ReferenceView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView, RepositoryRowView,
+    RowAction, RowActionView, RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView,
+    ScheduleDestinationChoiceView, ScheduleDetailView, ScheduleEditorView, ScheduleKind,
+    ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView, ScheduleWorkspaceChoiceView,
+    ScheduledView, ScreenView, SearchGroupView, SearchHitView, SearchView, SessionView,
+    SettingsReveal, SettingsView, SourceKind, SwatchView, Tab, TargetChoiceView, TargetGroupView,
+    TaskDetailRowView, TaskDetailView, TaskRowView, TextScale, TokenRow, Tone, ToolCallView,
+    ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown, UsageBreakdownChoiceView,
+    UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
+    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView, WeekdayChipView, WidthClass,
+    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
+    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
+    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink,
@@ -165,6 +165,11 @@ pub enum Inline {
         title: Option<String>,
         content: Vec<Inline>,
     },
+    Reference {
+        id: String,
+        text: String,
+        code: bool,
+    },
     SoftBreak,
     HardBreak,
 }
@@ -245,6 +250,9 @@ pub enum Intent {
     OpenTask {
         plan_id: String,
         task_id: String,
+    },
+    OpenReference {
+        id: String,
     },
     OpenRun {
         plan_id: String,
@@ -449,6 +457,7 @@ pub enum Intent {
     InstallDictationModel,
     OpenDictationSettings,
     ToggleChatDrawer,
+    ToggleInspector,
     SetWidthClass {
         width: WidthClass,
     },
@@ -1300,6 +1309,22 @@ pub struct TaskDetailRowView {
     pub requirements: Vec<String>,
 }
 
+#[uniffi::remote(Enum)]
+pub enum ReferenceKind {
+    Plan,
+    Task,
+}
+
+#[uniffi::remote(Record)]
+pub struct ReferenceView {
+    pub id: String,
+    pub kind: ReferenceKind,
+    pub title: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub plan_id: String,
+}
+
 #[uniffi::remote(Record)]
 pub struct RunRowView {
     pub id: String,
@@ -1323,6 +1348,7 @@ pub struct PlanDetailView {
     pub tone: Tone,
     pub description: Option<String>,
     pub description_doc: Option<Document>,
+    pub references: Vec<ReferenceView>,
     pub summary: Option<String>,
     pub author: String,
     pub category: String,
@@ -1349,6 +1375,7 @@ pub struct PlanDetailView {
     pub stale: bool,
     pub banner: Option<String>,
     pub banner_tone: Tone,
+    pub inspector_open: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -1542,6 +1569,7 @@ pub struct TaskDetailView {
     pub position: String,
     pub description: Option<String>,
     pub description_doc: Option<Document>,
+    pub references: Vec<ReferenceView>,
     pub summary: Option<String>,
     pub category: Option<String>,
     pub assignee: Option<String>,
@@ -1559,6 +1587,7 @@ pub struct TaskDetailView {
     pub stale: bool,
     pub banner: Option<String>,
     pub banner_tone: Tone,
+    pub inspector_open: bool,
 }
 
 #[uniffi::remote(Record)]

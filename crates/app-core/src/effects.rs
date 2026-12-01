@@ -107,6 +107,17 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Detail(event));
         }
+        Effect::ResolveItems { plan_id, ids } => match client.resolve_items(ids).await {
+            Ok(items) => out.send(Event::Detail(detail::Event::ItemsResolved {
+                plan_id,
+                items,
+            })),
+            // Unresolved references stay text; the next load asks again.
+            Err(failure) => {
+                out.failed(&failure);
+                out.send(Event::Detail(detail::Event::ResolveFailed { plan_id }));
+            }
+        },
         Effect::LoadRun { plan_id } => {
             let event = match load_plan(client, plan_id).await {
                 Ok((Some(plan), tasks, runs)) => run_screen::Event::Loaded {

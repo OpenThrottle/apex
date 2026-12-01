@@ -15,11 +15,12 @@ use ot_client::domain::{SettingsScope, WorktreeSettingsPatch};
 use ot_client::{
     Base64Bytes, ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor,
     EntityChanged, FieldError, IdMatch, OtApiClient, Page, PairingInvite, PhoneAccess,
-    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ScheduleListChanged,
+    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem, ScheduleListChanged,
     ScheduleListItem, SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings,
     UsageSummary, WorktreeCleanupEntry, WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 /// How many output chunks one `output.list` page asks for. A full page means there is more.
 pub const OUTPUT_PAGE: i64 = 1000;
@@ -127,6 +128,12 @@ pub trait AppClient: Send + Sync + 'static {
         project_id: Option<ProjectId>,
     ) -> impl Future<Output = Fallible<PlanPage>> + Send;
     fn plan_get(&self, id: PlanId) -> impl Future<Output = Fallible<Option<Plan>>> + Send;
+    /// Which of `ids` name a plan or a task (`item.resolve`), in request order; the rest are
+    /// left out.
+    fn resolve_items(
+        &self,
+        ids: Vec<Uuid>,
+    ) -> impl Future<Output = Fallible<Vec<ResolvedItem>>> + Send;
     /// Set or clear a plan's project and repository (`plan.update`).
     fn plan_update(
         &self,
@@ -463,6 +470,10 @@ impl AppClient for ot_client::Client {
 
     async fn plan_get(&self, id: PlanId) -> Fallible<Option<Plan>> {
         OtApiClient::plan_get(self, id).await.map_err(failure)
+    }
+
+    async fn resolve_items(&self, ids: Vec<Uuid>) -> Fallible<Vec<ResolvedItem>> {
+        OtApiClient::item_resolve(self, ids).await.map_err(failure)
     }
 
     async fn plan_update(&self, id: PlanId, patch: PlanPatch) -> Fallible<Plan> {

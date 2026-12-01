@@ -7,15 +7,28 @@ import SwiftUI
 
 struct MarkdownView: View {
     let doc: Document
+    /// The resolved references the view carries; a reference not listed here stays plain text.
+    var references: [ReferenceView] = []
+    /// Opens a resolved reference (`.openReference`). Nil leaves every reference plain.
+    var onReference: ((String) -> Void)?
     @Environment(\.otTextScale) private var textScale
     /// Dynamic Type's factor on iOS (1 on macOS), applied like `otFont` applies it.
     @ScaledMetric(relativeTo: .body) private var dynamicType: CGFloat = 1
 
     var body: some View {
-        MarkdownBlocks(blocks: doc.blocks, style: MarkdownStyle(textScale: textScale * dynamicType), depth: 0)
-            .environment(\.openURL, OpenURLAction { url in
-                markdownIsSafeLink(url: url.absoluteString) ? .systemAction : .discarded
-            })
+        let refs = onReference == nil ? [:] : Dictionary(references.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        MarkdownBlocks(
+            blocks: doc.blocks,
+            style: MarkdownStyle(textScale: textScale * dynamicType, references: refs), depth: 0
+        )
+        .environment(\.openURL, OpenURLAction { url in
+            // A reference link never reaches the system: it opens inside the app or is dropped.
+            if url.scheme == referenceScheme {
+                if let id = url.host(percentEncoded: false) ?? url.host { onReference?(id) }
+                return .handled
+            }
+            return markdownIsSafeLink(url: url.absoluteString) ? .systemAction : .discarded
+        })
     }
 }
 
@@ -25,6 +38,7 @@ private struct MarkdownStyle {
     var textScale: CGFloat = 1
     /// Inside a quote: text is muted, like the Dioxus blockquote.
     var quoted = false
+    var references: [String: ReferenceView] = [:]
 
     var size: CGFloat { scaled(Tokens.FontSize.body) }
     var monoSize: CGFloat { scaled(Tokens.FontSize.mono) }
@@ -119,7 +133,7 @@ private struct MarkdownBlock: View {
     }
 
     private func attributed(_ content: [Inline], size: CGFloat, weight: Font.Weight = .regular) -> AttributedString {
-        markdownInlines(content, style: InlineStyle(size: size, monoSize: style.monoSize, weight: weight))
+        markdownInlines(content, style: InlineStyle(size: size, monoSize: style.monoSize, weight: weight, references: style.references))
     }
 }
 
@@ -181,7 +195,7 @@ private struct MarkdownTable: View {
 
     private func cells(_ row: TableRow, weight: Font.Weight, background: Color) -> some View {
         ForEach(Array(row.cells.enumerated()), id: \.offset) { column, cell in
-            Text(markdownInlines(cell.content, style: InlineStyle(size: style.size, monoSize: style.monoSize, weight: weight)))
+            Text(markdownInlines(cell.content, style: InlineStyle(size: style.size, monoSize: style.monoSize, weight: weight, references: style.references)))
                 .foregroundStyle(style.color)
                 .textSelection(.enabled)
                 .otPadding(.vertical, .xs)
@@ -221,6 +235,7 @@ private struct InlineStyle {
     var italic = false
     var strikethrough = false
     var link: URL?
+    var references: [String: ReferenceView] = [:]
 
     var font: Font {
         let font = Font.system(size: size, weight: weight)
@@ -249,10 +264,15 @@ private func markdownInlines(_ inlines: [Inline], style: InlineStyle) -> Attribu
             inner.strikethrough = true
             out += markdownInlines(content, style: inner)
         case let .code(text):
-            var code = run(text, style: style)
-            code.font = .system(size: style.monoSize, design: .monospaced)
-            code.backgroundColor = Tokens.Colors.codeBackground
-            out += code
+            out += codeRun(text, style: style)
+        case let .reference(id, text, isCode):
+            var inner = style
+            // Resolved: a link-styled run the view's OpenURLAction routes to `.openReference`.
+            // Unresolved, a reference is the text it was written as.
+            if style.references[id] != nil, let target = URL(string: "\(referenceScheme)://\(id)") {
+                inner.link = target
+            }
+            out += isCode ? codeRun(text, style: inner) : run(text, style: inner)
         case let .link(url, _, content):
             var inner = style
             if markdownIsSafeLink(url: url), let target = URL(string: url) {
@@ -266,6 +286,16 @@ private func markdownInlines(_ inlines: [Inline], style: InlineStyle) -> Attribu
         }
     }
     return out
+}
+
+/// The URL scheme of a resolved reference's link; only `MarkdownView`'s OpenURLAction sees it.
+private let referenceScheme = "ot-ref"
+
+private func codeRun(_ text: String, style: InlineStyle) -> AttributedString {
+    var code = run(text, style: style)
+    code.font = .system(size: style.monoSize, design: .monospaced)
+    code.backgroundColor = Tokens.Colors.codeBackground
+    return code
 }
 
 private func run(_ text: String, style: InlineStyle) -> AttributedString {

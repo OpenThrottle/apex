@@ -103,7 +103,11 @@ fn check_inlines(inlines: &[Inline], in_link: bool) {
                 assert!(!content.is_empty(), "an empty span");
                 check_inlines(content, in_link);
             }
-            Inline::Text { .. } | Inline::Code { .. } | Inline::SoftBreak | Inline::HardBreak => {}
+            Inline::Text { .. }
+            | Inline::Code { .. }
+            | Inline::Reference { .. }
+            | Inline::SoftBreak
+            | Inline::HardBreak => {}
         }
     }
     for pair in inlines.windows(2) {

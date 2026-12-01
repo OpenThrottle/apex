@@ -4,102 +4,114 @@ use dioxus::prelude::*;
 use ot_app_core::{Intent, TaskDetailView};
 
 use crate::common::{Empty, Field, Pill, date_time, send};
+use crate::inspector::DetailLayout;
 use crate::markdown::Markdown;
 use crate::shell::ScreenBanner;
 
 #[component]
 pub fn TaskScreen(view: TaskDetailView) -> Element {
     let plan_id = view.plan_id.clone();
-    let open = move |task_id: String| {
-        let plan_id = plan_id.clone();
-        move |_| {
-            send(Intent::OpenTask {
-                plan_id: plan_id.clone(),
-                task_id: task_id.clone(),
-            });
-        }
-    };
+    let open_task = use_callback(move |task_id: String| {
+        send(Intent::OpenTask {
+            plan_id: plan_id.clone(),
+            task_id,
+        });
+    });
+    let open = move |task_id: String| move |_| open_task.call(task_id.clone());
     rsx! {
-        div {
-            class: "screen",
-            "data-task-keys": "",
-            "data-step-previous": "{view.previous_task_id.is_some()}",
-            "data-step-next": "{view.next_task_id.is_some()}",
-            ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
-            section { class: "card pad",
-                div { class: "subtitle", "{view.plan_title}" }
-                div { class: "title-row",
-                    h2 { class: "h2", "{view.title}" }
-                    if !view.status_label.is_empty() {
-                        Pill { label: view.status_label.clone(), tone: view.tone }
-                    }
-                }
-                if !view.position.is_empty() {
-                    div { class: "subtitle", "{view.position}" }
-                }
-                if let Some(doc) = &view.description_doc {
-                    Markdown { doc: doc.clone() }
-                }
-                div { class: "fields",
-                    if let Some(category) = &view.category {
-                        Field { label: "Category", value: category.clone() }
-                    }
-                    if let Some(assignee) = &view.assignee {
-                        Field { label: "Assignee", value: assignee.clone() }
-                    }
-                    if let Some(wave) = view.wave {
-                        Field { label: "Wave", value: wave.to_string() }
-                    }
-                    if let Some(skill) = &view.skill {
-                        Field { label: "Skill", value: skill.clone() }
-                    }
-                    if view.created_at_ms > 0 {
-                        Field { label: "Created", value: date_time(view.created_at_ms) }
-                        Field { label: "Updated", value: date_time(view.updated_at_ms) }
-                    }
-                    if let Some(completed) = view.completed_at_ms {
-                        Field { label: "Completed", value: date_time(completed) }
-                    }
-                }
-                if let Some(parent_id) = view.parent_task_id.clone() {
-                    div { class: "actions",
-                        button { class: "btn", onclick: open(parent_id),
-                            match &view.parent_task_title {
-                                Some(title) => rsx! { "Split from: {title}" },
-                                None => rsx! { "Split from another task" },
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some(summary) = &view.summary {
-                h3 { class: "section", "Summary" }
+        DetailLayout {
+            open: view.inspector_open,
+            inspector: rsx! {
+                Inspector { view: view.clone(), onopen: open_task }
+            },
+            div {
+                class: "screen",
+                "data-task-keys": "",
+                "data-step-previous": "{view.previous_task_id.is_some()}",
+                "data-step-next": "{view.next_task_id.is_some()}",
+                ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
                 section { class: "card pad",
-                    p { class: "para pre", "{summary}" }
+                    div { class: "subtitle", "{view.plan_title}" }
+                    div { class: "title-row",
+                        h2 { class: "h2", "{view.title}" }
+                        if !view.status_label.is_empty() {
+                            Pill { label: view.status_label.clone(), tone: view.tone }
+                        }
+                    }
+                    if !view.position.is_empty() {
+                        div { class: "subtitle", "{view.position}" }
+                    }
+                    if let Some(doc) = &view.description_doc {
+                        Markdown { doc: doc.clone(), references: view.references.clone() }
+                    }
                 }
-            }
-            h3 { class: "section", "Requirements" }
-            if view.requirements.is_empty() {
-                Empty { text: "No requirements recorded" }
-            } else {
-                ul { class: "card list",
-                    for (n, requirement) in view.requirements.iter().enumerate() {
-                        li { key: "{n}", class: "row static",
-                            span { class: "req-mark", "•" }
-                            div { class: "row-main",
-                                div { class: "row-sub pre", "{requirement}" }
-                            }
+                if let Some(summary) = &view.summary {
+                    h3 { class: "section", "Summary" }
+                    section { class: "card pad",
+                        p { class: "para pre", "{summary}" }
+                    }
+                }
+                if view.previous_task_id.is_some() || view.next_task_id.is_some() {
+                    div { class: "actions step",
+                        if let Some(id) = view.previous_task_id.clone() {
+                            button { class: "btn", onclick: open(id), "‹ Previous task" }
+                        }
+                        if let Some(id) = view.next_task_id.clone() {
+                            button { class: "btn step-next", onclick: open(id), "Next task ›" }
                         }
                     }
                 }
             }
-            if view.previous_task_id.is_some() || view.next_task_id.is_some() {
-                div { class: "actions step",
-                    if let Some(id) = view.previous_task_id.clone() {
-                        button { class: "btn", onclick: open(id), "‹ Previous task" }
+        }
+    }
+}
+
+/// The task's fields, parent and requirements, beside its description.
+#[component]
+fn Inspector(view: TaskDetailView, onopen: Callback<String>) -> Element {
+    rsx! {
+        div { class: "fields",
+            if let Some(category) = &view.category {
+                Field { label: "Category", value: category.clone() }
+            }
+            if let Some(assignee) = &view.assignee {
+                Field { label: "Assignee", value: assignee.clone() }
+            }
+            if let Some(wave) = view.wave {
+                Field { label: "Wave", value: wave.to_string() }
+            }
+            if let Some(skill) = &view.skill {
+                Field { label: "Skill", value: skill.clone() }
+            }
+            if view.created_at_ms > 0 {
+                Field { label: "Created", value: date_time(view.created_at_ms) }
+                Field { label: "Updated", value: date_time(view.updated_at_ms) }
+            }
+            if let Some(completed) = view.completed_at_ms {
+                Field { label: "Completed", value: date_time(completed) }
+            }
+        }
+        if let Some(parent_id) = view.parent_task_id.clone() {
+            div { class: "actions",
+                button { class: "btn", onclick: move |_| onopen.call(parent_id.clone()),
+                    match &view.parent_task_title {
+                        Some(title) => rsx! { "Split from: {title}" },
+                        None => rsx! { "Split from another task" },
                     }
-                    if let Some(id) = view.next_task_id.clone() {
-                        button { class: "btn step-next", onclick: open(id), "Next task ›" }
+                }
+            }
+        }
+        h3 { class: "section", "Requirements" }
+        if view.requirements.is_empty() {
+            Empty { text: "No requirements recorded" }
+        } else {
+            ul { class: "card list",
+                for (n, requirement) in view.requirements.iter().enumerate() {
+                    li { key: "{n}", class: "row static",
+                        span { class: "req-mark", "•" }
+                        div { class: "row-main",
+                            div { class: "row-sub pre", "{requirement}" }
+                        }
                     }
                 }
             }

@@ -16,6 +16,7 @@ mod composer;
 mod detail;
 mod drawer;
 mod history;
+mod inspector;
 mod markdown;
 mod pairing;
 mod phone;

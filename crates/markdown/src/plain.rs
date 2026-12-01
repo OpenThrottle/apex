@@ -45,7 +45,9 @@ fn block_text(block: &Block, out: &mut String) {
 fn inlines_text(inlines: &[Inline], out: &mut String) {
     for inline in inlines {
         match inline {
-            Inline::Text { text } | Inline::Code { text } => out.push_str(text),
+            Inline::Text { text } | Inline::Code { text } | Inline::Reference { text, .. } => {
+                out.push_str(text)
+            }
             Inline::Emphasis { content }
             | Inline::Strong { content }
             | Inline::Strikethrough { content }

@@ -13,9 +13,8 @@ struct TaskDetailScreen: View {
                 header
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 if let doc = view.descriptionDoc {
-                    MarkdownView(doc: doc)
+                    MarkdownView(doc: doc, references: view.references) { send(.openReference(id: $0)) }
                 }
-                fields
                 if let summary = view.summary {
                     OTVStack(alignment: .leading, spacing: .sm) {
                         SectionHeader(text: "Summary")
@@ -25,7 +24,6 @@ struct TaskDetailScreen: View {
                             .textSelection(.enabled)
                     }
                 }
-                requirements
                 steps
             }
             .otPadding(.lg)
@@ -33,6 +31,10 @@ struct TaskDetailScreen: View {
             .frame(maxWidth: .infinity)
         }
         .background { shortcuts }
+        .detailInspector(open: view.inspectorOpen, send: send) {
+            fields
+            requirements
+        }
     }
 
     /// ← / → step to the previous / next task and Esc goes back to the plan. Hidden buttons rather
