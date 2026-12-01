@@ -78,6 +78,10 @@ swift-smoke. While CI is paused, run it before every push. Change anything in `c
 regenerate the bindings with `cargo xtask codegen`, committing the result. Add or change a
 `sqlx::query!` or a migration and run `cargo xtask sqlx-prepare`, committing `.sqlx/`.
 
+A worktree made with the `ot-worktree` skill needs neither once-per-clone command:
+`.worktree/provision.sh` runs the skill sync when it creates one, and `.worktree/heal.sh` reruns it on
+heal. The git hooks already apply, since `core.hooksPath` is shared by every worktree of a clone.
+
 ## Speed
 
 Keep crates small: the compile loop is the agent loop. Linux links with mold (`.cargo/config.toml`;
@@ -119,7 +123,8 @@ Skills are authored in `skills/`, once. The `ot-skill-sync` skill generates the 
 `.agents/skills/<name>` → `skills/<name>`, and `.claude/skills/<name>` → `.agents/skills/<name>`. The
 links are gitignored by its managed `.gitignore` block, so never commit them. Third-party skills are the
 exception: they are vendored as real folders in `.agents/skills/` and pinned in `skills-lock.json`.
-After cloning, or after adding or renaming a skill, run:
+After cloning, or after adding or renaming a skill, run (an `ot-worktree` worktree runs the sync
+itself, from `.worktree/provision.sh`):
 
 ```bash
 bash skills/ot-skill-sync/scripts/sync.sh           # create the links
