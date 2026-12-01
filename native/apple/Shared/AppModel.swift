@@ -85,7 +85,7 @@ final class AppModel: ObservableObject {
     }
 
     // Screenshot driver: `OT_APP_SCRIPT=plan,run` opens the first plan, then its first run;
-    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…"; `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). Each step fires once, when its screen is showing; `provider:codex` filters the Usage tab to one provider.
+    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…"; `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). Each step fires once, when its screen is showing; `provider:codex` filters the Usage tab to one provider; `newchat` opens a new chat's composer, `mic` presses its microphone; `install` presses Settings › Dictation's Download.
     private var script: [String] = (ProcessInfo.processInfo.environment["OT_APP_SCRIPT"] ?? "")
         .split(separator: ",").map(String.init)
 
@@ -136,6 +136,15 @@ final class AppModel: ObservableObject {
             script.removeFirst()
             send(.setQuery(query: String(step.dropFirst(6))))
             send(.submitQuery)
+        case let ("install", .settings(settings)) where settings.dictation.actionLabel != nil:
+            script.removeFirst()
+            send(.installDictationModel)
+        case ("newchat", .chatList):
+            script.removeFirst()
+            send(.selectChat(chatId: nil))
+        case ("mic", .chatList(_, .some)):
+            script.removeFirst()
+            send(.toggleDictation)
         case (_, .usage) where step.hasPrefix("provider:"):
             script.removeFirst()
             send(.setUsageProvider(provider: String(step.dropFirst(9))))

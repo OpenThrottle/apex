@@ -2,10 +2,17 @@
 // SpeechAnalyzer + SpeechTranscriber (macOS 26 / iOS 26), with AVAudioEngine capturing the mic.
 //
 // app-core owns the session state; this file only turns audio into text. Each `start` opens one
-// session: it asks for the microphone, makes sure the speech model is installed (a download on
-// first use), then streams the mic into the analyzer. Every result is reported through the sink as
-// the whole transcript so far (finalized text plus the volatile tail), `stop` finalizes and reports
-// `finished`, `cancel` drops everything. Nothing here logs the transcript.
+// session: it asks for the microphone, checks the speech model is installed, then streams the mic
+// into the analyzer. Every result is reported through the sink as the whole transcript so far
+// (finalized text plus the volatile tail), `stop` finalizes and reports `finished`, `cancel` drops
+// everything. Nothing here logs the transcript.
+//
+// A session never downloads the model: app-core starts one only once `checkModel` says the model
+// is installed, and Settings › Dictation downloads it through `installModel`.
+//
+// Screenshots and demos: `OT_DICTATION_FAKE_MODEL` pretends the model is missing, whatever the
+// device has. `missing` then downloads it in a few seconds, `fail` fails the download, and `stuck`
+// stops it at 40%. Sessions still need the real model.
 //
 // Below macOS 26 / iOS 26 there is no engine (`makeDictationEngine()` returns nil) and app-core
 // hides the control: the spike (OT task 01a22f57-cf37) chose no SFSpeechRecognizer fallback.
@@ -54,12 +61,103 @@ final class SpeechDictationEngine: DictationEngine, @unchecked Sendable {
     private func session(_ id: UInt64) -> DictationSession? {
         lock.withLock { current?.id == id ? current : nil }
     }
+
+    // MARK: The speech model
+
+    /// `OT_DICTATION_FAKE_MODEL`, read once (see the header).
+    private static let fakeModel = ProcessInfo.processInfo.environment["OT_DICTATION_FAKE_MODEL"]
+    private var fakeInstalled = false
+
+    /// Where the model stands. `AssetInventory.status` is the only reliable signal: on macOS 26.6
+    /// `installedLocales` listed a locale before its model was downloaded, and
+    /// `assetInstallationRequest` still returned a request once it was installed (OT plan 60ef2bf5).
+    func checkModel(sink: ModelSink) {
+        if Self.fakeModel != nil {
+            let installed = lock.withLock { fakeInstalled }
+            sink.status(availability: installed ? .installed : .notInstalled, language: Self.languageName(Locale(identifier: "en-US")))
+            return
+        }
+        Task {
+            let (transcriber, locale) = await Self.transcriber()
+            let status = await AssetInventory.status(forModules: [transcriber])
+            sink.status(availability: Self.availability(status), language: Self.languageName(locale))
+        }
+    }
+
+    /// Download and install the model, reporting progress, then where it stands.
+    func installModel(sink: ModelSink) {
+        if let fake = Self.fakeModel {
+            fakeInstall(fake, sink: sink)
+            return
+        }
+        Task {
+            let (transcriber, locale) = await Self.transcriber()
+            do {
+                if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                    // 0 until the platform knows more: draw a spinner rather than "0%".
+                    let observation = request.progress.observe(\.fractionCompleted, options: [.initial]) { progress, _ in
+                        let fraction = progress.fractionCompleted
+                        sink.progress(fraction: fraction > 0 ? fraction : nil)
+                    }
+                    defer { observation.invalidate() }
+                    try await request.downloadAndInstall()
+                }
+                let status = await AssetInventory.status(forModules: [transcriber])
+                sink.status(availability: Self.availability(status), language: Self.languageName(locale))
+            } catch {
+                sink.failed(message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func fakeInstall(_ mode: String, sink: ModelSink) {
+        Task {
+            sink.progress(fraction: nil)
+            for step in 1...4 {
+                try? await Task.sleep(for: .milliseconds(700))
+                sink.progress(fraction: Double(step) * 0.2)
+                if mode == "stuck", step == 2 { return }
+            }
+            try? await Task.sleep(for: .milliseconds(700))
+            if mode == "fail" {
+                sink.failed(message: "The network connection was lost.")
+            } else {
+                lock.withLock { fakeInstalled = true }
+                sink.status(availability: .installed, language: Self.languageName(Locale(identifier: "en-US")))
+            }
+        }
+    }
+
+    /// The transcriber a session uses, for the device's language (English when it has none).
+    static func transcriber() async -> (SpeechTranscriber, Locale) {
+        let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current)
+            ?? Locale(identifier: "en-US")
+        let transcriber = SpeechTranscriber(
+            locale: locale, transcriptionOptions: [],
+            reportingOptions: [.volatileResults], attributeOptions: []
+        )
+        return (transcriber, locale)
+    }
+
+    private static func availability(_ status: AssetInventory.Status) -> ModelAvailability {
+        switch status {
+        case .installed: .installed
+        case .unsupported: .unsupported
+        // Supported but missing, or the OS is already fetching it: either way not usable yet.
+        default: .notInstalled
+        }
+    }
+
+    private static func languageName(_ locale: Locale) -> String? {
+        Locale.current.localizedString(forIdentifier: locale.identifier)
+    }
 }
 
 enum DictationFailure: LocalizedError {
     case microphoneDenied
     case noMicrophone
     case unsupportedAudio
+    case modelMissing
 
     var errorDescription: String? {
         switch self {
@@ -71,6 +169,7 @@ enum DictationFailure: LocalizedError {
             #endif
         case .noMicrophone: "No microphone is available."
         case .unsupportedAudio: "The microphone's audio format is not supported for dictation."
+        case .modelMissing: "The speech model is not installed. Download it in Settings › Dictation."
         }
     }
 }
@@ -129,15 +228,11 @@ private final class DictationSession: @unchecked Sendable {
             guard await AVAudioApplication.requestRecordPermission() else {
                 throw DictationFailure.microphoneDenied
             }
-            let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current)
-                ?? Locale(identifier: "en-US")
-            let transcriber = SpeechTranscriber(
-                locale: locale, transcriptionOptions: [],
-                reportingOptions: [.volatileResults], attributeOptions: []
-            )
-            // The model ships with the OS on most systems; the first use elsewhere downloads it.
-            if let install = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                try await install.downloadAndInstall()
+            let (transcriber, _) = await SpeechDictationEngine.transcriber()
+            // app-core only starts a session once the model is installed; this is the backstop for
+            // a model the OS removed since the last check.
+            guard await AssetInventory.status(forModules: [transcriber]) == .installed else {
+                throw DictationFailure.modelMissing
             }
             guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
                 throw DictationFailure.unsupportedAudio

@@ -35,13 +35,16 @@ mod usage;
 
 use std::sync::{Arc, OnceLock};
 
-pub use commander::toggle_commander;
+pub use commander::{check_dictation_model, toggle_commander};
 use dioxus::prelude::*;
 pub use history::{HistoryState, history_back, history_forward, use_history_state};
 use ot_app_core::AppView;
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
-pub use ot_app_core::{DictationEngine, DictationSink, Intent, SourceError, Tab, source_from_env};
+pub use ot_app_core::{
+    DictationEngine, DictationSink, Intent, ModelAvailability, ModelSink, SourceError, Tab,
+    source_from_env,
+};
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};
 use tokio::sync::mpsc;
 

@@ -6,6 +6,7 @@ import SwiftUI
 
 struct AppShell: View {
     @ObservedObject var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -46,6 +47,10 @@ struct AppShell: View {
                     .accessibilityHidden(true)
                 }
             #endif
+        }
+        // The OS can install or remove the speech model while the app is away: ask again on return.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.send(.checkDictationModel) }
         }
     }
 }

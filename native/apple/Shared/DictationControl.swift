@@ -1,12 +1,15 @@
 // Dictation for a text field, driven entirely by app-core's `DictationView`: a mic button that
-// starts and stops a session, and, while one runs, a strip with the live transcript and a cancel
-// button. Where there is no engine (below macOS 26 / iOS 26) both stay hidden. On the Mac,
-// Shift+Command+M toggles dictation: press to talk, press again to finish (Escape is already the
-// chat's Stop, so cancelling is the strip's button).
+// starts and stops a session (or, while the speech model is missing, opens Settings › Dictation),
+// and, while one runs, a strip with the live transcript and a cancel button. Where there is no
+// engine (below macOS 26 / iOS 26) both stay hidden. On the Mac, Shift+Command+M toggles
+// dictation: press to talk, press again to finish (Escape is already the chat's Stop, so
+// cancelling is the strip's button).
 
 import SwiftUI
 
-/// The mic button for a field's toolbar.
+/// The mic button for a field's toolbar. While the speech model is missing it shows a badge and
+/// opens Settings › Dictation (app-core routes the same intent there); while the model downloads it
+/// shows the download's progress and is disabled.
 struct DictationButton: View {
     let dictation: DictationView
     let send: (Intent) -> Void
@@ -15,28 +18,54 @@ struct DictationButton: View {
         if dictation.available {
             let listening = dictation.phase != .idle
             Button { send(.toggleDictation) } label: {
-                Label(
-                    listening ? "Finish dictation" : "Dictate",
-                    systemImage: listening ? "mic.fill" : "mic"
-                )
-                .labelStyle(.iconOnly)
-                .otFont(.body)
-                .foregroundStyle(listening ? Tokens.Colors.toneDanger : Tokens.Colors.text)
-                .symbolEffect(.pulse, isActive: dictation.phase == .listening)
+                icon
+                    .labelStyle(.iconOnly)
+                    .otFont(.body)
+                    .foregroundStyle(listening ? Tokens.Colors.toneDanger : Tokens.Colors.text)
+                    .symbolEffect(.pulse, isActive: dictation.phase == .listening)
             }
             .buttonStyle(.plain)
-            .disabled(listening ? !dictation.canStop : !dictation.canStart)
+            .disabled(!enabled)
             .help(help)
-            .accessibilityLabel(listening ? "Finish dictation" : "Dictate")
+            .accessibilityLabel(label)
             #if os(macOS)
             .keyboardShortcut("m", modifiers: [.command, .shift])
             #endif
         }
     }
 
+    private var enabled: Bool {
+        if dictation.needsModel { return true }
+        return dictation.phase == .idle ? dictation.canStart : dictation.canStop
+    }
+
+    @ViewBuilder private var icon: some View {
+        if dictation.phase == .idle, dictation.model.status == .downloading {
+            if let percent = dictation.model.percent {
+                ProgressView(value: Double(percent), total: 100).progressViewStyle(.circular).controlSize(.small)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        } else {
+            Label(label, systemImage: symbol)
+        }
+    }
+
+    private var symbol: String {
+        if dictation.phase != .idle { return "mic.fill" }
+        if dictation.needsModel { return dictation.model.status == .unsupported ? "mic.slash" : "mic.badge.plus" }
+        return "mic"
+    }
+
+    private var label: String {
+        if dictation.phase != .idle { return "Finish dictation" }
+        if let hint = dictation.modelHint { return hint }
+        return "Dictate"
+    }
+
     private var help: String {
         switch dictation.phase {
-        case .idle: dictation.startDisabledReason ?? "Dictate (⇧⌘M)"
+        case .idle: dictation.modelHint ?? dictation.startDisabledReason ?? "Dictate (⇧⌘M)"
         case .listening: "Finish dictation (⇧⌘M)"
         case .stopping: "Finishing…"
         }

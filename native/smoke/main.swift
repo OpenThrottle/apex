@@ -71,6 +71,13 @@ final class ScriptedEngine: DictationEngine, @unchecked Sendable {
         sink?.finished(text: "add a test")
     }
     func cancel(session: UInt64) {}
+    func checkModel(sink: ModelSink) {
+        sink.status(availability: .notInstalled, language: "English (United States)")
+    }
+    func installModel(sink: ModelSink) {
+        sink.progress(fraction: 0.5)
+        sink.status(availability: .installed, language: nil)
+    }
 }
 
 func composer(_ view: AppView) -> ComposerView? {
@@ -90,6 +97,12 @@ dictating.send(intent: .openTab(tab: .chats))
 dictating.send(intent: .selectChat(chatId: nil))
 dictating.send(intent: .setChatDraft(text: "please"))
 var dictation = "unavailable"
+// The scripted model starts missing: install it across the FFI before dictating.
+if waitFor(spoken, { composer($0).flatMap { $0.dictation.model.canInstall ? true : nil } }) != nil {
+    dictating.send(intent: .installDictationModel)
+} else {
+    dictation = "model never reported"
+}
 if waitFor(spoken, { composer($0).flatMap { $0.dictation.canStart ? true : nil } }) != nil {
     dictating.send(intent: .toggleDictation)
     if waitFor(spoken, { composer($0).flatMap { $0.dictation.partial == "add a te" ? true : nil } }) != nil {

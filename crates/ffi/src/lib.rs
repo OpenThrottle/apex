@@ -29,28 +29,32 @@ use ot_app_core::{
     ChatListView, ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView,
     CheckoutRowView, ChoiceView, CommanderGroupView, CommanderRowKind, CommanderRowView,
     CommanderView, ComposerView, ConnectionStatus, ConnectionView, ContextView, CostView,
-    Credentials, DeviceRowView, DictationPhase, DictationView, DrawerView, DriverChoiceView,
-    EnvironmentRow, FilterChipView, HighlightRange, InFlightView, Intent, IntervalUnitChoiceView,
-    LastRunView, MisfireChoiceView, PairView, PairingView, PermissionOutcome, PhoneAccessView,
-    PlanDetailView, PlanFilter, PlanProjectEditView, PlanRowView, PlansView, PreviewFireView,
-    ProjectBadge, ProjectChoiceView, ProjectDetailView, ProjectEditorView, ProjectRefView,
+    Credentials, DeviceRowView, DictationModelStatus, DictationModelView, DictationPhase,
+    DictationSettingsView, DictationView, DrawerView, DriverChoiceView, EnvironmentRow,
+    FilterChipView, HighlightRange, InFlightView, Intent, IntervalUnitChoiceView, LastRunView,
+    MisfireChoiceView, PairView, PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView,
+    PlanFilter, PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge,
+    ProjectChoiceView, ProjectDetailView, ProjectEditorView, ProjectRefView,
     ProjectRepositoryRowView, ProjectRowView, ProjectsView, QueuedTurnView, RepositoriesView,
     RepositoryChoiceView, RepositoryDetailView, RepositoryRowView, RowAction, RowActionView,
     RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
     ScheduleDetailView, ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView,
     ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScreenView, SearchGroupView,
-    SearchHitView, SearchView, SessionView, SettingsView, SourceKind, SwatchView, Tab,
-    TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale,
-    TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown,
-    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView,
-    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView,
-    WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
-    WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
-    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
-    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
-    WorktreeToggleView,
+    SearchHitView, SearchView, SessionView, SettingsReveal, SettingsView, SourceKind, SwatchView,
+    Tab, TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView,
+    TextScale, TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView,
+    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
+    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
+    UsageTileView, UsageView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
+    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup,
+    WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView, WorktreePreviewView,
+    WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind,
+    WorktreeTextView, WorktreeToggleView,
 };
-use ot_app_core::{DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink};
+use ot_app_core::{
+    DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink,
+    ModelAvailability as CoreModelAvailability, ModelSink as CoreModelSink,
+};
 
 uniffi::setup_scaffolding!();
 
@@ -441,6 +445,9 @@ pub enum Intent {
     StopDictation,
     CancelDictation,
     ToggleDictation,
+    CheckDictationModel,
+    InstallDictationModel,
+    OpenDictationSettings,
     ToggleChatDrawer,
     SetWidthClass {
         width: WidthClass,
@@ -1869,7 +1876,8 @@ pub struct SettingsView {
     pub devices_error: Option<String>,
     pub devices_notice: Option<String>,
     pub worktrees: WorktreeSettingsView,
-    pub dictation_usage: Option<String>,
+    pub dictation: DictationSettingsView,
+    pub reveal: Option<SettingsReveal>,
 }
 
 #[uniffi::remote(Enum)]
@@ -2215,6 +2223,75 @@ pub struct DictationView {
     pub can_stop: bool,
     pub can_cancel: bool,
     pub error: Option<String>,
+    pub model: DictationModelView,
+    pub needs_model: bool,
+    pub model_hint: Option<String>,
+}
+
+/// Where the speech model stands: see `ot_app_core::DictationModelStatus`.
+#[uniffi::remote(Enum)]
+pub enum DictationModelStatus {
+    Unknown,
+    NotInstalled,
+    Downloading,
+    Installed,
+    Unsupported,
+    Failed,
+}
+
+/// The speech model, ready to draw: see `ot_app_core::DictationModelView`.
+#[uniffi::remote(Record)]
+pub struct DictationModelView {
+    pub status: DictationModelStatus,
+    pub percent: Option<u8>,
+    pub language: Option<String>,
+    pub error: Option<String>,
+    pub can_install: bool,
+}
+
+/// A section Settings should scroll to: see `ot_app_core::SettingsReveal`.
+#[uniffi::remote(Record)]
+pub struct SettingsReveal {
+    pub anchor: String,
+    pub token: u64,
+}
+
+/// Settings › Dictation: see `ot_app_core::DictationSettingsView`.
+#[uniffi::remote(Record)]
+pub struct DictationSettingsView {
+    pub anchor: String,
+    pub title: String,
+    pub available: bool,
+    pub unavailable_note: Option<String>,
+    pub model: DictationModelView,
+    pub model_title: String,
+    pub status_label: String,
+    pub status_tone: Tone,
+    pub detail: Option<String>,
+    pub action_label: Option<String>,
+    pub language: Option<String>,
+    pub usage: Option<String>,
+}
+
+/// What an engine says about its speech model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ModelAvailability {
+    /// It can be downloaded but is not on this device.
+    NotInstalled,
+    /// It is on this device: dictation can start.
+    Installed,
+    /// No model exists for the device's language.
+    Unsupported,
+}
+
+impl From<ModelAvailability> for CoreModelAvailability {
+    fn from(availability: ModelAvailability) -> Self {
+        match availability {
+            ModelAvailability::NotInstalled => Self::NotInstalled,
+            ModelAvailability::Installed => Self::Installed,
+            ModelAvailability::Unsupported => Self::Unsupported,
+        }
+    }
 }
 
 /// Implemented in Swift: turns speech into text for the chat composer. The same interface fits any
@@ -2231,6 +2308,35 @@ pub trait DictationEngine: Send + Sync {
     fn stop(&self, session: u64);
     /// Discard the session: deliver nothing more for it.
     fn cancel(&self, session: u64);
+    /// Say where the speech model stands, once, with `ModelSink.status` (or `failed`).
+    fn check_model(&self, sink: Arc<ModelSink>);
+    /// Download and install the speech model: report `ModelSink.progress` while it runs, then
+    /// `status` with `installed`, or `failed`.
+    fn install_model(&self, sink: Arc<ModelSink>);
+}
+
+/// How a `DictationEngine` reports on one speech-model request. Safe to call from any thread.
+#[derive(Debug, uniffi::Object)]
+pub struct ModelSink {
+    inner: CoreModelSink,
+}
+
+#[uniffi::export]
+impl ModelSink {
+    /// Where the model stands, and the language it is for, as a name to show.
+    pub fn status(&self, availability: ModelAvailability, language: Option<String>) {
+        self.inner.status(availability.into(), language);
+    }
+
+    /// How far a download has come, from 0 to 1, or nil when the platform cannot tell.
+    pub fn progress(&self, fraction: Option<f64>) {
+        self.inner.progress(fraction);
+    }
+
+    /// The check or download failed. `message` is shown to the user.
+    pub fn failed(&self, message: String) {
+        self.inner.failed(message);
+    }
 }
 
 /// How a `DictationEngine` reports back for one session. Safe to call from any thread.
@@ -2274,6 +2380,14 @@ impl CoreDictationEngine for EngineAdapter {
 
     fn cancel(&self, session: u64) {
         self.0.cancel(session);
+    }
+
+    fn check_model(&self, sink: CoreModelSink) {
+        self.0.check_model(Arc::new(ModelSink { inner: sink }));
+    }
+
+    fn install_model(&self, sink: CoreModelSink) {
+        self.0.install_model(Arc::new(ModelSink { inner: sink }));
     }
 }
 

@@ -1,5 +1,5 @@
-// Settings: connection, search, cache, phone access, and phone pairing with the paired devices, as a
-// grouped Form.
+// Settings: connection, search, agents, cache, dictation, phone access, worktrees, and phone pairing
+// with the paired devices, as a grouped Form.
 
 import SwiftUI
 
@@ -10,6 +10,17 @@ struct SettingsScreen: View {
     @State private var revoking: DeviceRowView?
 
     var body: some View {
+        // Another screen can send the user to one section (the composer's mic to Dictation).
+        ScrollViewReader { proxy in
+            form.onChange(of: view.reveal?.token, initial: true) { _, _ in
+                guard let reveal = view.reveal else { return }
+                // Just below the top edge, so the section's heading clears the window's title bar.
+                withAnimation { proxy.scrollTo(reveal.anchor, anchor: UnitPoint(x: 0.5, y: 0.08)) }
+            }
+        }
+    }
+
+    private var form: some View {
         Form {
             Section("Connection") {
                 LabeledContent("Status") {
@@ -59,11 +70,7 @@ struct SettingsScreen: View {
                     "Saved", value: view.cacheSavedAtMs.map(formatDate(ms:)) ?? "Never"
                 )
             }
-            if let usage = view.dictationUsage {
-                Section("Dictation") {
-                    Text(usage).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-                }
-            }
+            DictationSettingsSection(view: view.dictation, send: send)
             if let phone = view.phoneAccess {
                 // A phone cannot change phone access, so only the desktop shows the section.
                 PhoneAccessSection(phone: phone, send: send)
@@ -267,5 +274,51 @@ private struct AgentRow: View {
                     .textSelection(.enabled)
             }
         }
+    }
+}
+
+/// Settings › Dictation: the speech model, the button that downloads it, and how dictation has been
+/// used. app-core's `DictationSettingsView` decides every word; later dictation settings become
+/// more rows here.
+private struct DictationSettingsSection: View {
+    let view: DictationSettingsView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        Section(view.title) {
+            if let note = view.unavailableNote {
+                Text(note).foregroundStyle(Tokens.Colors.textMuted)
+            } else {
+                LabeledContent(view.modelTitle) {
+                    OTHStack(spacing: .sm) {
+                        if view.model.status == .downloading, view.model.percent == nil {
+                            ProgressView().controlSize(.small)
+                        }
+                        Text(view.statusLabel).foregroundStyle(view.statusTone.color)
+                    }
+                }
+                if view.model.status == .downloading, let percent = view.model.percent {
+                    ProgressView(value: Double(percent), total: 100)
+                        .accessibilityLabel("Speech model download")
+                }
+                if let language = view.language {
+                    LabeledContent("Language", value: language)
+                }
+                if let detail = view.detail {
+                    Text(detail)
+                        .otFont(.caption)
+                        .foregroundStyle(view.model.status == .failed ? Tokens.Colors.toneDanger : Tokens.Colors.textMuted)
+                }
+                if let action = view.actionLabel {
+                    Button(action) { send(.installDictationModel) }
+                }
+            }
+            if let usage = view.usage {
+                LabeledContent("Usage") {
+                    Text(usage).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+            }
+        }
+        .id(view.anchor)
     }
 }

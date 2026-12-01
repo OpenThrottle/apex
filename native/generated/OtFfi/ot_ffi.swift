@@ -1148,6 +1148,17 @@ public protocol DictationEngine: AnyObject, Sendable {
      */
     func cancel(session: UInt64) 
     
+    /**
+     * Say where the speech model stands, once, with `ModelSink.status` (or `failed`).
+     */
+    func checkModel(sink: ModelSink) 
+    
+    /**
+     * Download and install the speech model: report `ModelSink.progress` while it runs, then
+     * `status` with `installed`, or `failed`.
+     */
+    func installModel(sink: ModelSink) 
+    
 }
 /**
  * Implemented in Swift: turns speech into text for the chat composer. The same interface fits any
@@ -1247,6 +1258,31 @@ open func cancel(session: UInt64)  {try! rustCall() {
 }
 }
     
+    /**
+     * Say where the speech model stands, once, with `ModelSink.status` (or `failed`).
+     */
+open func checkModel(sink: ModelSink)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_dictationengine_check_model(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeModelSink_lower(sink),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Download and install the speech model: report `ModelSink.progress` while it runs, then
+     * `status` with `installed`, or `failed`.
+     */
+open func installModel(sink: ModelSink)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_dictationengine_install_model(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeModelSink_lower(sink),uniffiCallStatus
+    )
+}
+}
+    
 
     
 }
@@ -1341,6 +1377,56 @@ fileprivate struct UniffiCallbackInterfaceDictationEngine {
                 }
                 return uniffiObj.cancel(
                      session: try FfiConverterUInt64.lift(session)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        checkModel: { (
+            uniffiHandle: UInt64,
+            sink: UInt64,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeDictationEngine.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.checkModel(
+                     sink: try FfiConverterTypeModelSink_lift(sink)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        installModel: { (
+            uniffiHandle: UInt64,
+            sink: UInt64,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+
+            let makeCall: @Sendable () throws -> () = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeDictationEngine.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.installModel(
+                     sink: try FfiConverterTypeModelSink_lift(sink)
                 )
             }
 
@@ -1591,6 +1677,170 @@ public func FfiConverterTypeDictationSink_lift(_ handle: UInt64) throws -> Dicta
 #endif
 @Sendable public func FfiConverterTypeDictationSink_lower(_ value: DictationSink) -> UInt64 {
     return FfiConverterTypeDictationSink.lower(value)
+}
+
+
+
+
+
+
+/**
+ * How a `DictationEngine` reports on one speech-model request. Safe to call from any thread.
+ */
+public protocol ModelSinkProtocol: AnyObject, Sendable {
+    
+    /**
+     * The check or download failed. `message` is shown to the user.
+     */
+    func failed(message: String) 
+    
+    /**
+     * How far a download has come, from 0 to 1, or nil when the platform cannot tell.
+     */
+    func progress(fraction: Double?) 
+    
+    /**
+     * Where the model stands, and the language it is for, as a name to show.
+     */
+    func status(availability: ModelAvailability, language: String?) 
+    
+}
+/**
+ * How a `DictationEngine` reports on one speech-model request. Safe to call from any thread.
+ */
+open class ModelSink: ModelSinkProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_ot_ffi_fn_clone_modelsink(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_ot_ffi_fn_free_modelsink(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The check or download failed. `message` is shown to the user.
+     */
+open func failed(message: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_modelsink_failed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(message),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * How far a download has come, from 0 to 1, or nil when the platform cannot tell.
+     */
+open func progress(fraction: Double?)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_modelsink_progress(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionDouble.lower(fraction),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Where the model stands, and the language it is for, as a name to show.
+     */
+open func status(availability: ModelAvailability, language: String?)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_method_modelsink_status(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeModelAvailability_lower(availability),
+        FfiConverterOptionString.lower(language),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeModelSink: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = ModelSink
+
+    public static func lift(_ handle: UInt64) throws -> ModelSink {
+        return ModelSink(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: ModelSink) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ModelSink {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: ModelSink, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeModelSink_lift(_ handle: UInt64) throws -> ModelSink {
+    return try FfiConverterTypeModelSink.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeModelSink_lower(_ value: ModelSink) -> UInt64 {
+    return FfiConverterTypeModelSink.lower(value)
 }
 
 
@@ -3581,6 +3831,172 @@ public func FfiConverterTypeDeviceRowView_lift(_ buf: RustBuffer) throws -> Devi
 
 
 /**
+ * The speech model, ready to draw: see `ot_app_core::DictationModelView`.
+ */
+public struct DictationModelView: Equatable, Hashable {
+    public var status: DictationModelStatus
+    public var percent: UInt8?
+    public var language: String?
+    public var error: String?
+    public var canInstall: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(status: DictationModelStatus, percent: UInt8?, language: String?, error: String?, canInstall: Bool) {
+        self.status = status
+        self.percent = percent
+        self.language = language
+        self.error = error
+        self.canInstall = canInstall
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DictationModelView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDictationModelView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DictationModelView {
+        return
+            try DictationModelView(
+                status: FfiConverterTypeDictationModelStatus.read(from: &buf), 
+                percent: FfiConverterOptionUInt8.read(from: &buf), 
+                language: FfiConverterOptionString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                canInstall: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DictationModelView, into buf: inout [UInt8]) {
+        FfiConverterTypeDictationModelStatus.write(value.status, into: &buf)
+        FfiConverterOptionUInt8.write(value.percent, into: &buf)
+        FfiConverterOptionString.write(value.language, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterBool.write(value.canInstall, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDictationModelView_lift(_ buf: RustBuffer) throws -> DictationModelView {
+    return try FfiConverterTypeDictationModelView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDictationModelView_lower(_ value: DictationModelView) -> RustBuffer {
+    return FfiConverterTypeDictationModelView.lower(value)
+}
+
+
+/**
+ * Settings › Dictation: see `ot_app_core::DictationSettingsView`.
+ */
+public struct DictationSettingsView: Equatable, Hashable {
+    public var anchor: String
+    public var title: String
+    public var available: Bool
+    public var unavailableNote: String?
+    public var model: DictationModelView
+    public var modelTitle: String
+    public var statusLabel: String
+    public var statusTone: Tone
+    public var detail: String?
+    public var actionLabel: String?
+    public var language: String?
+    public var usage: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(anchor: String, title: String, available: Bool, unavailableNote: String?, model: DictationModelView, modelTitle: String, statusLabel: String, statusTone: Tone, detail: String?, actionLabel: String?, language: String?, usage: String?) {
+        self.anchor = anchor
+        self.title = title
+        self.available = available
+        self.unavailableNote = unavailableNote
+        self.model = model
+        self.modelTitle = modelTitle
+        self.statusLabel = statusLabel
+        self.statusTone = statusTone
+        self.detail = detail
+        self.actionLabel = actionLabel
+        self.language = language
+        self.usage = usage
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DictationSettingsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDictationSettingsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DictationSettingsView {
+        return
+            try DictationSettingsView(
+                anchor: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                available: FfiConverterBool.read(from: &buf), 
+                unavailableNote: FfiConverterOptionString.read(from: &buf), 
+                model: FfiConverterTypeDictationModelView.read(from: &buf), 
+                modelTitle: FfiConverterString.read(from: &buf), 
+                statusLabel: FfiConverterString.read(from: &buf), 
+                statusTone: FfiConverterTypeTone.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf), 
+                actionLabel: FfiConverterOptionString.read(from: &buf), 
+                language: FfiConverterOptionString.read(from: &buf), 
+                usage: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DictationSettingsView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.anchor, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterBool.write(value.available, into: &buf)
+        FfiConverterOptionString.write(value.unavailableNote, into: &buf)
+        FfiConverterTypeDictationModelView.write(value.model, into: &buf)
+        FfiConverterString.write(value.modelTitle, into: &buf)
+        FfiConverterString.write(value.statusLabel, into: &buf)
+        FfiConverterTypeTone.write(value.statusTone, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+        FfiConverterOptionString.write(value.actionLabel, into: &buf)
+        FfiConverterOptionString.write(value.language, into: &buf)
+        FfiConverterOptionString.write(value.usage, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDictationSettingsView_lift(_ buf: RustBuffer) throws -> DictationSettingsView {
+    return try FfiConverterTypeDictationSettingsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDictationSettingsView_lower(_ value: DictationSettingsView) -> RustBuffer {
+    return FfiConverterTypeDictationSettingsView.lower(value)
+}
+
+
+/**
  * The composer's dictation control: see `ot_app_core::DictationView`.
  */
 public struct DictationView: Equatable, Hashable {
@@ -3592,10 +4008,13 @@ public struct DictationView: Equatable, Hashable {
     public var canStop: Bool
     public var canCancel: Bool
     public var error: String?
+    public var model: DictationModelView
+    public var needsModel: Bool
+    public var modelHint: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(available: Bool, phase: DictationPhase, partial: String, canStart: Bool, startDisabledReason: String?, canStop: Bool, canCancel: Bool, error: String?) {
+    public init(available: Bool, phase: DictationPhase, partial: String, canStart: Bool, startDisabledReason: String?, canStop: Bool, canCancel: Bool, error: String?, model: DictationModelView, needsModel: Bool, modelHint: String?) {
         self.available = available
         self.phase = phase
         self.partial = partial
@@ -3604,6 +4023,9 @@ public struct DictationView: Equatable, Hashable {
         self.canStop = canStop
         self.canCancel = canCancel
         self.error = error
+        self.model = model
+        self.needsModel = needsModel
+        self.modelHint = modelHint
     }
 
     
@@ -3629,7 +4051,10 @@ public struct FfiConverterTypeDictationView: FfiConverterRustBuffer {
                 startDisabledReason: FfiConverterOptionString.read(from: &buf), 
                 canStop: FfiConverterBool.read(from: &buf), 
                 canCancel: FfiConverterBool.read(from: &buf), 
-                error: FfiConverterOptionString.read(from: &buf)
+                error: FfiConverterOptionString.read(from: &buf), 
+                model: FfiConverterTypeDictationModelView.read(from: &buf), 
+                needsModel: FfiConverterBool.read(from: &buf), 
+                modelHint: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -3642,6 +4067,9 @@ public struct FfiConverterTypeDictationView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.canStop, into: &buf)
         FfiConverterBool.write(value.canCancel, into: &buf)
         FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterTypeDictationModelView.write(value.model, into: &buf)
+        FfiConverterBool.write(value.needsModel, into: &buf)
+        FfiConverterOptionString.write(value.modelHint, into: &buf)
     }
 }
 
@@ -7919,6 +8347,63 @@ public func FfiConverterTypeSessionView_lift(_ buf: RustBuffer) throws -> Sessio
 }
 
 
+/**
+ * A section Settings should scroll to: see `ot_app_core::SettingsReveal`.
+ */
+public struct SettingsReveal: Equatable, Hashable {
+    public var anchor: String
+    public var token: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(anchor: String, token: UInt64) {
+        self.anchor = anchor
+        self.token = token
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SettingsReveal: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSettingsReveal: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SettingsReveal {
+        return
+            try SettingsReveal(
+                anchor: FfiConverterString.read(from: &buf), 
+                token: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SettingsReveal, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.anchor, into: &buf)
+        FfiConverterUInt64.write(value.token, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSettingsReveal_lift(_ buf: RustBuffer) throws -> SettingsReveal {
+    return try FfiConverterTypeSettingsReveal.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSettingsReveal_lower(_ value: SettingsReveal) -> RustBuffer {
+    return FfiConverterTypeSettingsReveal.lower(value)
+}
+
+
 public struct SettingsView: Equatable, Hashable {
     public var socketPath: String
     public var connectionLabel: String
@@ -7947,11 +8432,12 @@ public struct SettingsView: Equatable, Hashable {
     public var devicesError: String?
     public var devicesNotice: String?
     public var worktrees: WorktreeSettingsView
-    public var dictationUsage: String?
+    public var dictation: DictationSettingsView
+    public var reveal: SettingsReveal?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], devicesEmptyMessage: String, pairing: PairingView?, phoneAccess: PhoneAccessView?, agents: [AgentRowView], agentsLoaded: Bool, agentsRefreshing: Bool, canRefreshAgents: Bool, refreshAgentsDisabledReason: String?, agentsError: String?, canPair: Bool, pairDisabledReason: String?, pairNeedsPhoneAccess: Bool, pairingBusy: Bool, devicesError: String?, devicesNotice: String?, worktrees: WorktreeSettingsView, dictationUsage: String?) {
+    public init(socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], devicesEmptyMessage: String, pairing: PairingView?, phoneAccess: PhoneAccessView?, agents: [AgentRowView], agentsLoaded: Bool, agentsRefreshing: Bool, canRefreshAgents: Bool, refreshAgentsDisabledReason: String?, agentsError: String?, canPair: Bool, pairDisabledReason: String?, pairNeedsPhoneAccess: Bool, pairingBusy: Bool, devicesError: String?, devicesNotice: String?, worktrees: WorktreeSettingsView, dictation: DictationSettingsView, reveal: SettingsReveal?) {
         self.socketPath = socketPath
         self.connectionLabel = connectionLabel
         self.connectionTone = connectionTone
@@ -7979,7 +8465,8 @@ public struct SettingsView: Equatable, Hashable {
         self.devicesError = devicesError
         self.devicesNotice = devicesNotice
         self.worktrees = worktrees
-        self.dictationUsage = dictationUsage
+        self.dictation = dictation
+        self.reveal = reveal
     }
 
     
@@ -8025,7 +8512,8 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
                 devicesError: FfiConverterOptionString.read(from: &buf), 
                 devicesNotice: FfiConverterOptionString.read(from: &buf), 
                 worktrees: FfiConverterTypeWorktreeSettingsView.read(from: &buf), 
-                dictationUsage: FfiConverterOptionString.read(from: &buf)
+                dictation: FfiConverterTypeDictationSettingsView.read(from: &buf), 
+                reveal: FfiConverterOptionTypeSettingsReveal.read(from: &buf)
         )
     }
 
@@ -8057,7 +8545,8 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.devicesError, into: &buf)
         FfiConverterOptionString.write(value.devicesNotice, into: &buf)
         FfiConverterTypeWorktreeSettingsView.write(value.worktrees, into: &buf)
-        FfiConverterOptionString.write(value.dictationUsage, into: &buf)
+        FfiConverterTypeDictationSettingsView.write(value.dictation, into: &buf)
+        FfiConverterOptionTypeSettingsReveal.write(value.reveal, into: &buf)
     }
 }
 
@@ -11525,6 +12014,103 @@ public func FfiConverterTypeDestination_lift(_ buf: RustBuffer) throws -> Destin
 
 
 /**
+ * Where the speech model stands: see `ot_app_core::DictationModelStatus`.
+ */
+
+public enum DictationModelStatus: Equatable, Hashable {
+    
+    case unknown
+    case notInstalled
+    case downloading
+    case installed
+    case unsupported
+    case failed
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension DictationModelStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDictationModelStatus: FfiConverterRustBuffer {
+    typealias SwiftType = DictationModelStatus
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DictationModelStatus {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .unknown
+        
+        case 2: return .notInstalled
+        
+        case 3: return .downloading
+        
+        case 4: return .installed
+        
+        case 5: return .unsupported
+        
+        case 6: return .failed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: DictationModelStatus, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .notInstalled:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .downloading:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .installed:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .unsupported:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDictationModelStatus_lift(_ buf: RustBuffer) throws -> DictationModelStatus {
+    return try FfiConverterTypeDictationModelStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeDictationModelStatus_lower(_ value: DictationModelStatus) -> RustBuffer {
+    return FfiConverterTypeDictationModelStatus.lower(value)
+}
+
+
+
+/**
  * Where a dictation is: see `ot_app_core::DictationPhase`.
  */
 
@@ -11873,6 +12459,9 @@ public enum Intent: Equatable, Hashable {
     case stopDictation
     case cancelDictation
     case toggleDictation
+    case checkDictationModel
+    case installDictationModel
+    case openDictationSettings
     case toggleChatDrawer
     case setWidthClass(width: WidthClass
     )
@@ -12197,122 +12786,128 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         
         case 87: return .toggleDictation
         
-        case 88: return .toggleChatDrawer
+        case 88: return .checkDictationModel
         
-        case 89: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
+        case 89: return .installDictationModel
+        
+        case 90: return .openDictationSettings
+        
+        case 91: return .toggleChatDrawer
+        
+        case 92: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
         )
         
-        case 90: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
+        case 93: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 91: return .openCommander
+        case 94: return .openCommander
         
-        case 92: return .closeCommander
+        case 95: return .closeCommander
         
-        case 93: return .toggleCommander
+        case 96: return .toggleCommander
         
-        case 94: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
+        case 97: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 95: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
+        case 98: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 96: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
+        case 99: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
         )
         
-        case 97: return .activateCommanderSelection
+        case 100: return .activateCommanderSelection
         
-        case 98: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
+        case 101: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
         )
         
-        case 99: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
+        case 102: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 100: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
+        case 103: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 101: return .runScheduleNow
+        case 104: return .runScheduleNow
         
-        case 102: return .duplicateSchedule
+        case 105: return .duplicateSchedule
         
-        case 103: return .deleteSchedule
+        case 106: return .deleteSchedule
         
-        case 104: return .confirmDeleteSchedule
+        case 107: return .confirmDeleteSchedule
         
-        case 105: return .cancelDeleteSchedule
+        case 108: return .cancelDeleteSchedule
         
-        case 106: return .loadMoreScheduleRuns
+        case 109: return .loadMoreScheduleRuns
         
-        case 107: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 110: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 108: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
+        case 111: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 109: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
+        case 112: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
         )
         
-        case 110: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
+        case 113: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
         )
         
-        case 111: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
+        case 114: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 112: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 115: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 113: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
+        case 116: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 114: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
+        case 117: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
         )
         
-        case 115: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
+        case 118: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 116: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
+        case 119: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 117: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
+        case 120: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 118: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 121: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 119: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
+        case 122: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
         )
         
-        case 120: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
+        case 123: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 121: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
+        case 124: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
         )
         
-        case 122: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
+        case 125: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
         )
         
-        case 123: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
+        case 126: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 124: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
+        case 127: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
         )
         
-        case 125: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
+        case 128: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
         )
         
-        case 126: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 129: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 127: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
+        case 130: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
         )
         
-        case 128: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
+        case 131: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
         )
         
-        case 129: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        case 132: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 130: return .saveSchedule
+        case 133: return .saveSchedule
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -12737,208 +13332,220 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             writeInt(&buf, Int32(87))
         
         
-        case .toggleChatDrawer:
+        case .checkDictationModel:
             writeInt(&buf, Int32(88))
         
         
-        case let .setWidthClass(width):
+        case .installDictationModel:
             writeInt(&buf, Int32(89))
+        
+        
+        case .openDictationSettings:
+            writeInt(&buf, Int32(90))
+        
+        
+        case .toggleChatDrawer:
+            writeInt(&buf, Int32(91))
+        
+        
+        case let .setWidthClass(width):
+            writeInt(&buf, Int32(92))
             FfiConverterTypeWidthClass.write(width, into: &buf)
             
         
         case let .setUtcOffset(seconds):
-            writeInt(&buf, Int32(90))
+            writeInt(&buf, Int32(93))
             FfiConverterInt32.write(seconds, into: &buf)
             
         
         case .openCommander:
-            writeInt(&buf, Int32(91))
+            writeInt(&buf, Int32(94))
         
         
         case .closeCommander:
-            writeInt(&buf, Int32(92))
+            writeInt(&buf, Int32(95))
         
         
         case .toggleCommander:
-            writeInt(&buf, Int32(93))
+            writeInt(&buf, Int32(96))
         
         
         case let .setCommanderQuery(query):
-            writeInt(&buf, Int32(94))
+            writeInt(&buf, Int32(97))
             FfiConverterString.write(query, into: &buf)
             
         
         case let .moveCommanderSelection(delta):
-            writeInt(&buf, Int32(95))
+            writeInt(&buf, Int32(98))
             FfiConverterInt32.write(delta, into: &buf)
             
         
         case let .activateCommanderRow(rowId):
-            writeInt(&buf, Int32(96))
+            writeInt(&buf, Int32(99))
             FfiConverterString.write(rowId, into: &buf)
             
         
         case .activateCommanderSelection:
-            writeInt(&buf, Int32(97))
+            writeInt(&buf, Int32(100))
         
         
         case let .openSchedule(scheduleId):
-            writeInt(&buf, Int32(98))
+            writeInt(&buf, Int32(101))
             FfiConverterString.write(scheduleId, into: &buf)
             
         
         case let .openScheduleEditor(scheduleId):
-            writeInt(&buf, Int32(99))
+            writeInt(&buf, Int32(102))
             FfiConverterOptionString.write(scheduleId, into: &buf)
             
         
         case let .setScheduleEnabled(scheduleId,enabled):
-            writeInt(&buf, Int32(100))
+            writeInt(&buf, Int32(103))
             FfiConverterString.write(scheduleId, into: &buf)
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .runScheduleNow:
-            writeInt(&buf, Int32(101))
-        
-        
-        case .duplicateSchedule:
-            writeInt(&buf, Int32(102))
-        
-        
-        case .deleteSchedule:
-            writeInt(&buf, Int32(103))
-        
-        
-        case .confirmDeleteSchedule:
             writeInt(&buf, Int32(104))
         
         
-        case .cancelDeleteSchedule:
+        case .duplicateSchedule:
             writeInt(&buf, Int32(105))
         
         
-        case .loadMoreScheduleRuns:
+        case .deleteSchedule:
             writeInt(&buf, Int32(106))
         
         
-        case let .setDeviceTimezone(timezone):
+        case .confirmDeleteSchedule:
             writeInt(&buf, Int32(107))
+        
+        
+        case .cancelDeleteSchedule:
+            writeInt(&buf, Int32(108))
+        
+        
+        case .loadMoreScheduleRuns:
+            writeInt(&buf, Int32(109))
+        
+        
+        case let .setDeviceTimezone(timezone):
+            writeInt(&buf, Int32(110))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleName(name):
-            writeInt(&buf, Int32(108))
+            writeInt(&buf, Int32(111))
             FfiConverterString.write(name, into: &buf)
             
         
         case let .setSchedulePrompt(prompt):
-            writeInt(&buf, Int32(109))
+            writeInt(&buf, Int32(112))
             FfiConverterString.write(prompt, into: &buf)
             
         
         case let .setScheduleDestination(destination):
-            writeInt(&buf, Int32(110))
+            writeInt(&buf, Int32(113))
             FfiConverterTypeDestination.write(destination, into: &buf)
             
         
         case let .setScheduleProject(projectId):
-            writeInt(&buf, Int32(111))
+            writeInt(&buf, Int32(114))
             FfiConverterOptionString.write(projectId, into: &buf)
             
         
         case let .setScheduleRepository(repositoryId):
-            writeInt(&buf, Int32(112))
+            writeInt(&buf, Int32(115))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case let .setScheduleWorkspace(checkoutId):
-            writeInt(&buf, Int32(113))
+            writeInt(&buf, Int32(116))
             FfiConverterOptionString.write(checkoutId, into: &buf)
             
         
         case let .setScheduleBaseBranch(branch):
-            writeInt(&buf, Int32(114))
+            writeInt(&buf, Int32(117))
             FfiConverterString.write(branch, into: &buf)
             
         
         case let .setScheduleDriver(driver):
-            writeInt(&buf, Int32(115))
+            writeInt(&buf, Int32(118))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setScheduleModel(model):
-            writeInt(&buf, Int32(116))
+            writeInt(&buf, Int32(119))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setScheduleEffort(effort):
-            writeInt(&buf, Int32(117))
+            writeInt(&buf, Int32(120))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setScheduleAccess(access):
-            writeInt(&buf, Int32(118))
+            writeInt(&buf, Int32(121))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .setScheduleKind(kind):
-            writeInt(&buf, Int32(119))
+            writeInt(&buf, Int32(122))
             FfiConverterTypeScheduleKind.write(kind, into: &buf)
             
         
         case let .setScheduleTime(time):
-            writeInt(&buf, Int32(120))
-            FfiConverterString.write(time, into: &buf)
-            
-        
-        case let .toggleScheduleWeekday(weekday):
-            writeInt(&buf, Int32(121))
-            FfiConverterTypeWeekday.write(weekday, into: &buf)
-            
-        
-        case let .setScheduleOnceDate(date):
-            writeInt(&buf, Int32(122))
-            FfiConverterString.write(date, into: &buf)
-            
-        
-        case let .setScheduleOnceTime(time):
             writeInt(&buf, Int32(123))
             FfiConverterString.write(time, into: &buf)
             
         
-        case let .setScheduleInterval(every):
+        case let .toggleScheduleWeekday(weekday):
             writeInt(&buf, Int32(124))
+            FfiConverterTypeWeekday.write(weekday, into: &buf)
+            
+        
+        case let .setScheduleOnceDate(date):
+            writeInt(&buf, Int32(125))
+            FfiConverterString.write(date, into: &buf)
+            
+        
+        case let .setScheduleOnceTime(time):
+            writeInt(&buf, Int32(126))
+            FfiConverterString.write(time, into: &buf)
+            
+        
+        case let .setScheduleInterval(every):
+            writeInt(&buf, Int32(127))
             FfiConverterString.write(every, into: &buf)
             
         
         case let .setScheduleIntervalUnit(unit):
-            writeInt(&buf, Int32(125))
+            writeInt(&buf, Int32(128))
             FfiConverterTypeIntervalUnit.write(unit, into: &buf)
             
         
         case let .setScheduleTimezone(timezone):
-            writeInt(&buf, Int32(126))
+            writeInt(&buf, Int32(129))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleMisfire(policy):
-            writeInt(&buf, Int32(127))
+            writeInt(&buf, Int32(130))
             FfiConverterTypeMisfirePolicy.write(policy, into: &buf)
             
         
         case let .setScheduleTimeout(minutes):
-            writeInt(&buf, Int32(128))
+            writeInt(&buf, Int32(131))
             FfiConverterString.write(minutes, into: &buf)
             
         
         case let .setScheduleDraftEnabled(enabled):
-            writeInt(&buf, Int32(129))
+            writeInt(&buf, Int32(132))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .saveSchedule:
-            writeInt(&buf, Int32(130))
+            writeInt(&buf, Int32(133))
         
         }
     }
@@ -13096,6 +13703,91 @@ public func FfiConverterTypeMisfirePolicy_lift(_ buf: RustBuffer) throws -> Misf
 #endif
 @Sendable public func FfiConverterTypeMisfirePolicy_lower(_ value: MisfirePolicy) -> RustBuffer {
     return FfiConverterTypeMisfirePolicy.lower(value)
+}
+
+
+
+/**
+ * What an engine says about its speech model.
+ */
+
+public enum ModelAvailability: Equatable, Hashable {
+    
+    /**
+     * It can be downloaded but is not on this device.
+     */
+    case notInstalled
+    /**
+     * It is on this device: dictation can start.
+     */
+    case installed
+    /**
+     * No model exists for the device's language.
+     */
+    case unsupported
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ModelAvailability: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeModelAvailability: FfiConverterRustBuffer {
+    typealias SwiftType = ModelAvailability
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ModelAvailability {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .notInstalled
+        
+        case 2: return .installed
+        
+        case 3: return .unsupported
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ModelAvailability, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .notInstalled:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .installed:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unsupported:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeModelAvailability_lift(_ buf: RustBuffer) throws -> ModelAvailability {
+    return try FfiConverterTypeModelAvailability.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeModelAvailability_lower(_ value: ModelAvailability) -> RustBuffer {
+    return FfiConverterTypeModelAvailability.lower(value)
 }
 
 
@@ -15207,6 +15899,30 @@ public func FfiConverterTypeWorktreeSourceKind_lift(_ buf: RustBuffer) throws ->
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionUInt8: FfiConverterRustBuffer {
+    typealias SwiftType = UInt8?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt8.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt8.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
     typealias SwiftType = UInt32?
 
@@ -15799,6 +16515,30 @@ fileprivate struct FfiConverterOptionTypeSessionView: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeSessionView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeSettingsReveal: FfiConverterRustBuffer {
+    typealias SwiftType = SettingsReveal?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSettingsReveal.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSettingsReveal.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -17810,6 +18550,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_ot_ffi_checksum_method_dictationengine_cancel() != 11986) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_ot_ffi_checksum_method_dictationengine_check_model() != 48526) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_dictationengine_install_model() != 2010) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ot_ffi_checksum_method_dictationsink_failed() != 11995) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -17817,6 +18563,15 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_method_dictationsink_partial() != 52633) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_modelsink_failed() != 28104) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_modelsink_progress() != 54570) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_method_modelsink_status() != 48905) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_method_pairflow_credentials() != 53573) {

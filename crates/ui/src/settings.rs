@@ -1,12 +1,13 @@
-//! Settings: connection, search, cache, phone access and paired devices.
+//! Settings: connection, search, agents, cache, dictation, phone access, worktrees and paired
+//! devices.
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AgentRowView, Intent, SettingsView, Tone, WorktreeField, WorktreeGroup, WorktreeInput,
-    WorktreeSettingsView,
+    AgentRowView, DictationModelStatus, DictationSettingsView, Intent, SettingsView, Tone,
+    WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
-use crate::common::{ActionButton, Banner, Field, Pill, date_time, send};
+use crate::common::{ActionButton, Banner, Field, Pill, Progress, date_time, send};
 use crate::pairing::DevicesSection;
 use crate::phone::PhoneAccessSection;
 use crate::settings_rows::{
@@ -19,6 +20,19 @@ fn worktrees(input: WorktreeInput) {
 
 #[component]
 pub fn SettingsScreen(view: SettingsView) -> Element {
+    // Another screen can send the user to one section (the composer's mic to Dictation): scroll
+    // there once per request.
+    let reveal = view.reveal.clone();
+    use_effect(use_reactive!(|reveal| {
+        if let Some(reveal) = reveal {
+            let anchor = serde_json::to_string(&reveal.anchor).unwrap_or_default();
+            // After the next frame, so the section is laid out; instant, because a smooth scroll is
+            // cut short when the page re-renders under it.
+            document::eval(&format!(
+                "requestAnimationFrame(() => document.getElementById({anchor})?.scrollIntoView({{block: 'start'}}));"
+            ));
+        }
+    }));
     rsx! {
         div { class: "screen",
             h3 { class: "section", "Connection" }
@@ -74,11 +88,71 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
                     }
                 }
             }
+            DictationSection { view: view.dictation.clone() }
             if let Some(phone) = view.phone_access.clone() {
                 PhoneAccessSection { view: phone }
             }
             WorktreesSection { view: view.worktrees.clone() }
             DevicesSection { view: view.clone() }
+        }
+    }
+}
+
+/// Settings › Dictation: the speech model, the button that downloads it, and how dictation has been
+/// used. app-core's view decides every word; later dictation settings become more rows here.
+#[component]
+fn DictationSection(view: DictationSettingsView) -> Element {
+    let downloading = view.model.status == DictationModelStatus::Downloading;
+    rsx! {
+        div { id: "{view.anchor}",
+            SettingsSection { title: view.title.clone(),
+                if let Some(note) = &view.unavailable_note {
+                    div { class: "ws-row",
+                        div { class: "ws-row-text",
+                            div { class: "ws-row-desc", "{note}" }
+                        }
+                    }
+                } else {
+                    div { class: "ws-row",
+                        div { class: "ws-row-text",
+                            div { class: "ws-row-title", "{view.model_title}" }
+                            if let Some(language) = &view.language {
+                                div { class: "ws-row-desc", "{language}" }
+                            }
+                            if let Some(detail) = &view.detail {
+                                if view.model.status == DictationModelStatus::Failed {
+                                    div { class: "ws-error", role: "alert", "{detail}" }
+                                } else {
+                                    div { class: "ws-row-desc", "{detail}" }
+                                }
+                            }
+                            if downloading && let Some(percent) = view.model.percent {
+                                Progress { value: f32::from(percent) / 100.0, tone: None }
+                            }
+                        }
+                        div { class: "ws-row-control ws-row-actions",
+                            Pill { label: view.status_label.clone(), tone: view.status_tone }
+                            if let Some(action) = view.action_label.clone() {
+                                ActionButton {
+                                    label: action,
+                                    enabled: true,
+                                    reason: None,
+                                    primary: true,
+                                    onclick: move |()| send(Intent::InstallDictationModel),
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(usage) = &view.usage {
+                    div { class: "ws-row",
+                        div { class: "ws-row-text",
+                            div { class: "ws-row-title", "Usage" }
+                            div { class: "ws-row-desc", "{usage}" }
+                        }
+                    }
+                }
+            }
         }
     }
 }

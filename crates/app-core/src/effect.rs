@@ -375,6 +375,15 @@ pub enum Effect {
     CancelDictation {
         session: u64,
     },
+    /// Ask the dictation engine where its speech model stands. The driver's own: the engine
+    /// reports back with `dictation_model::ModelEvent`s.
+    CheckDictationModel {
+        request: u64,
+    },
+    /// Tell the dictation engine to download and install its speech model.
+    InstallDictationModel {
+        request: u64,
+    },
     /// A dictation session is settled: log it and append it to the local usage file. The driver's
     /// own; the record holds no transcript text.
     RecordDictation {

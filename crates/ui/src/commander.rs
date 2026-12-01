@@ -65,6 +65,12 @@ pub fn toggle_commander() {
     send_outside(Intent::ToggleCommander);
 }
 
+/// Ask again whether the dictation speech model is installed: the window came to the front, and
+/// the OS may have installed or removed it meanwhile.
+pub fn check_dictation_model() {
+    send_outside(Intent::CheckDictationModel);
+}
+
 /// Send `intent` from outside the component tree (a menu handler).
 pub(crate) fn send_outside(intent: Intent) {
     let controller = CONTROLLER.lock().ok().and_then(|slot| slot.clone());

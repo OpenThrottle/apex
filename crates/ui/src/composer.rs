@@ -5,7 +5,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    ChoiceView, ComposerView, DictationPhase, DictationView, DriverChoiceView, Intent,
+    ChoiceView, ComposerView, DictationModelStatus, DictationPhase, DictationView,
+    DriverChoiceView, Intent,
 };
 
 use crate::common::{Icon, send};
@@ -16,6 +17,8 @@ const ICON_QUEUE: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 7v5l3 2";
 const ICON_WARN: &str = "M12 3l10 18H2zM12 10v5M12 18h.01";
 const ICON_MIC: &str =
     "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3";
+/// The mic with a plus: dictation needs its speech model first.
+const ICON_MIC_SETUP: &str = "M10 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM17 10v2a7 7 0 0 1-14 0v-2M10 19v3M20 2v6M17 5h6";
 const ICON_WAVE: &str = "M3 12h1M7 8v8M11 5v14M15 8v8M19 10v4";
 const ICON_DISCARD: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM15 9l-6 6M9 9l6 6";
 
@@ -241,36 +244,46 @@ pub(crate) fn Picker(
     }
 }
 
-/// The mic: starts a dictation, or finishes the one running. Hidden with no engine.
+/// The mic: starts a dictation, or finishes the one running. While the speech model is missing it
+/// carries a plus and opens Settings › Dictation (app-core routes the intent there); while the
+/// model downloads it is disabled and says how far along it is. Hidden with no engine.
 #[component]
 fn DictationButton(dictation: DictationView) -> Element {
     if !dictation.available {
         return rsx! {};
     }
     let listening = dictation.phase != DictationPhase::Idle;
-    let (label, title) = match dictation.phase {
-        DictationPhase::Idle => (
-            "Dictate",
+    let (label, title) = match (dictation.phase, dictation.model_hint.clone()) {
+        (DictationPhase::Idle, Some(hint)) => (hint.clone(), hint),
+        (DictationPhase::Idle, None) => (
+            "Dictate".to_owned(),
             dictation
                 .start_disabled_reason
                 .clone()
                 .unwrap_or_else(|| "Dictate (Cmd+Shift+M)".to_owned()),
         ),
-        DictationPhase::Listening => (
-            "Finish dictation",
+        (DictationPhase::Listening, _) => (
+            "Finish dictation".to_owned(),
             "Finish dictation (Cmd+Shift+M)".to_owned(),
         ),
-        DictationPhase::Stopping => ("Finish dictation", "Finishing…".to_owned()),
+        (DictationPhase::Stopping, _) => ("Finish dictation".to_owned(), "Finishing…".to_owned()),
     };
     let disabled = if listening {
         !dictation.can_stop
     } else {
-        !dictation.can_start
+        !dictation.can_start && !dictation.needs_model
     };
     let class = if dictation.phase == DictationPhase::Listening {
         "dictate listening"
+    } else if dictation.model.status == DictationModelStatus::Downloading {
+        "dictate downloading"
     } else {
         "dictate"
+    };
+    let icon = if dictation.needs_model {
+        ICON_MIC_SETUP
+    } else {
+        ICON_MIC
     };
     rsx! {
         button {
@@ -280,7 +293,7 @@ fn DictationButton(dictation: DictationView) -> Element {
             title: "{title}",
             disabled,
             onclick: move |_| send(Intent::ToggleDictation),
-            Icon { d: ICON_MIC }
+            Icon { d: icon }
         }
     }
 }
