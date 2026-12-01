@@ -10,8 +10,8 @@ use std::time::Duration;
 use ot_client::domain::{
     AgentAccount, AgentAccountIdentity, AgentStatus, Chat, ChatAccess, ChatEvent, ChatId,
     ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CredentialKind,
-    DriverCapabilities, JobId, LoginStatus, ModelOption, Repository, RepositoryId, TokenUsage,
-    TurnEdit, TurnStatus, UnattributedReason, UnixMillis, derive_title,
+    DriverCapabilities, JobId, LoginStatus, ModelOption, Repository, RepositoryId, ScheduleId,
+    TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis, derive_title,
 };
 use ot_client::{
     ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Cursor, Page,
@@ -59,6 +59,79 @@ fn sort_key(chat: &Chat, archived: bool) -> (Reverse<bool>, Reverse<i64>, Revers
 }
 
 impl ChatState {
+    /// The registered checkouts (the composer's, and a schedule's, targets).
+    pub(super) fn checkouts(&self) -> &[Checkout] {
+        &self.checkouts
+    }
+
+    pub(super) fn chats(&self) -> &[Chat] {
+        &self.chats
+    }
+
+    pub(super) fn turns(&self) -> &[ChatTurn] {
+        &self.turns
+    }
+
+    /// Mark chats as made by `schedule` (the sidebar's "Scheduled" marker).
+    pub(super) fn mark_scheduled(&mut self, chats: &[ChatId], schedule: ScheduleId) {
+        for chat in self.chats.iter_mut().filter(|c| chats.contains(&c.id)) {
+            chat.schedule_id = Some(schedule);
+        }
+    }
+
+    /// A chat and a finished turn, as a fired schedule writes them.
+    pub(super) fn scheduled_turn(
+        &mut self,
+        name: &str,
+        prompt: &str,
+        schedule: ScheduleId,
+        now: UnixMillis,
+    ) -> (Chat, ChatTurn) {
+        self.next_event += 1;
+        let chat = Chat {
+            id: ChatId::new_v7(),
+            title: format!("{name} · just now"),
+            title_set_by_user: true,
+            pinned: false,
+            driver: "claude".to_owned(),
+            model: Some("opus".to_owned()),
+            effort: Some("medium".to_owned()),
+            access: ChatAccess::AutoAcceptEdits,
+            targets: Vec::new(),
+            resume_session_id: None,
+            schedule_id: Some(schedule),
+            deleted_at: None,
+            archived_at: None,
+            unread: true,
+            forked_from_chat_id: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let turn = ChatTurn {
+            id: ChatTurnId::new_v7(),
+            chat_id: chat.id,
+            seq: 1,
+            prompt: prompt.to_owned(),
+            model: chat.model.clone(),
+            effort: chat.effort.clone(),
+            access: chat.access,
+            targets: Vec::new(),
+            status: TurnStatus::Completed,
+            job_id: None,
+            outcome: None,
+            cost_usd: Some(0.08),
+            created_at: now,
+            started_at: Some(now),
+            finished_at: Some(now),
+            cancel_requested_at: None,
+            agent_account: None,
+        };
+        self.chats.push(chat.clone());
+        self.turns.push(turn.clone());
+        self.publish_chat(chat.id);
+        (chat, turn)
+    }
+
     fn is_open(turn: &ChatTurn) -> bool {
         match turn.status {
             TurnStatus::Running => true,
@@ -314,6 +387,7 @@ impl MemoryDaemon {
                 access: ChatAccess::Supervised,
                 targets,
                 resume_session_id: None,
+                schedule_id: None,
                 deleted_at: None,
                 archived_at: None,
                 unread: false,
@@ -1067,6 +1141,7 @@ impl MemoryDaemon {
                         access: ChatAccess::Supervised,
                         targets,
                         resume_session_id: None,
+                        schedule_id: None,
                         deleted_at: None,
                         archived_at: None,
                         unread: false,

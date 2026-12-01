@@ -225,6 +225,13 @@ pub struct ChatRowView {
     pub updated_at_ms: i64,
     /// A turn finished since the chat was last read, or it was marked unread.
     pub unread: bool,
+    /// A schedule made this chat (D3): draw a small "Scheduled" marker.
+    pub scheduled: bool,
+    /// The schedule that made it; open it with `Intent::OpenSchedule`.
+    pub schedule_id: Option<String>,
+    /// The schedule's name, for the marker's hover text and secondary line. `None` until the
+    /// schedules list has loaded: say just "Scheduled".
+    pub schedule_name: Option<String>,
     /// The conversation open next to the list.
     pub selected: bool,
     /// The context menu, in order.
@@ -912,6 +919,9 @@ impl ChatListScreen {
                 running: item.running,
                 updated_at_ms: item.chat.updated_at.0,
                 unread: item.chat.unread,
+                scheduled: item.chat.schedule_id.is_some(),
+                schedule_id: item.chat.schedule_id.map(|id| id.to_string()),
+                schedule_name: None,
                 selected: selected == Some(item.chat.id),
                 actions: self.row_actions(item),
                 can_rename: self.online,
@@ -1006,6 +1016,7 @@ pub(crate) mod tests {
             access: ChatAccess::Supervised,
             targets: Vec::new(),
             resume_session_id: None,
+            schedule_id: None,
             deleted_at: None,
             archived_at: None,
             unread: false,

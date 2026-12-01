@@ -21,6 +21,8 @@ mod phone;
 mod plans;
 mod projects;
 mod run;
+mod schedule_editor;
+mod scheduled;
 mod search;
 mod settings;
 mod settings_rows;
@@ -97,9 +99,18 @@ pub fn App(launch: Launch) -> Element {
             },
             Arc::new(ChannelSink(tx)),
         );
-        for intent in launch.start_intents.iter().cloned() {
-            controller.intent(intent);
-        }
+        // Spaced out, so each screen is drawn once before the next intent replaces it (a detail
+        // opened at once would never show the list beneath it).
+        let starter = controller.clone();
+        let intents = launch.start_intents.clone();
+        runtime().spawn(async move {
+            for (index, intent) in intents.into_iter().enumerate() {
+                if index > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                }
+                starter.intent(intent);
+            }
+        });
         // "Today" starts at local midnight: tell the sidebar the local offset, seconds east of UTC.
         let for_offset = controller.clone();
         spawn(async move {

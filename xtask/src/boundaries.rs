@@ -30,20 +30,24 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-markdown", &[]),
     // The command palette's catalogue, scoring and ranking (plan e563d222): pure client-side logic.
     ("ot-commander", &["ot-domain"]),
+    // Schedule rules (plan 9be2c046): the next fire of a schedule spec and its validation. Pure.
+    ("ot-schedule", &["ot-domain"]),
+    // Running git and creating worktrees: a leaf shared by ot-loop and ot-chat.
+    ("ot-git", &[]),
     ("ot-api", &["ot-domain"]),
-    ("ot-store", &["ot-api"]),
+    ("ot-store", &["ot-api", "ot-schedule"]),
     ("ot-jobs", &["ot-api"]),
     ("ot-search", &["ot-api"]),
     // The v1 importer (ADR-18) writes the SQLite file and its search index directly; retired at
     // cutover. Only `ot` may use it.
-    ("ot-import", &["ot-store", "ot-search"]),
+    ("ot-import", &["ot-store", "ot-search", "ot-schedule"]),
     ("ot-agents", &["ot-api"]),
     (
         "ot-loop",
-        &["ot-store", "ot-jobs", "ot-search", "ot-agents"],
+        &["ot-store", "ot-jobs", "ot-search", "ot-agents", "ot-git"],
     ),
     // Chat turns (ADR-24): a sibling of ot-loop, never on it.
-    ("ot-chat", &["ot-store", "ot-jobs", "ot-agents"]),
+    ("ot-chat", &["ot-store", "ot-jobs", "ot-agents", "ot-git"]),
     ("ot-service", &["ot-loop", "ot-chat"]),
     ("otd", &["ot-service"]),
     ("ot-client", &["ot-api"]),

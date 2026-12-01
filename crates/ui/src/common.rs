@@ -137,6 +137,99 @@ pub fn ConfirmButton(
     }
 }
 
+/// An on/off switch. It follows the view's `can_*` flag; `reason` becomes its tooltip when off.
+#[component]
+pub fn Switch(
+    label: String,
+    on: bool,
+    enabled: bool,
+    reason: Option<String>,
+    onchange: EventHandler<bool>,
+) -> Element {
+    let tip = if enabled {
+        String::new()
+    } else {
+        reason.unwrap_or_default()
+    };
+    rsx! {
+        button {
+            class: if on { "switch on" } else { "switch" },
+            role: "switch",
+            aria_checked: "{on}",
+            aria_label: "{label}",
+            disabled: !enabled,
+            title: "{tip}",
+            onclick: move |_| onchange.call(!on),
+            span { class: "switch-knob" }
+        }
+    }
+}
+
+/// A dialog over the screen: a title, a scrolling body and a footer of buttons. Escape and a click
+/// on the backdrop call `onclose`. `small` sizes it for a question; otherwise it is a form, and a
+/// narrow window gives it the whole screen.
+#[component]
+pub fn Modal(
+    title: String,
+    small: Option<bool>,
+    onclose: EventHandler<()>,
+    footer: Element,
+    children: Element,
+) -> Element {
+    let class = if small.unwrap_or(false) {
+        "modal small"
+    } else {
+        "modal"
+    };
+    rsx! {
+        div {
+            class: "modal-overlay",
+            role: "dialog",
+            aria_modal: "true",
+            aria_label: "{title}",
+            onkeydown: move |event| {
+                if event.key() == Key::Escape {
+                    onclose.call(());
+                }
+            },
+            div { class: "modal-backdrop", onclick: move |_| onclose.call(()) }
+            div {
+                class: "{class}",
+                tabindex: "-1",
+                onmounted: move |event| async move {
+                    let _ = event.set_focus(true).await;
+                },
+                header { class: "modal-head", h2 { class: "h2", "{title}" } }
+                div { class: "modal-body", {children} }
+                footer { class: "modal-foot", {footer} }
+            }
+        }
+    }
+}
+
+/// A row of mutually exclusive choices; `selected` marks the current one.
+#[component]
+pub fn Segmented(
+    label: String,
+    items: Vec<(String, bool)>,
+    onpick: EventHandler<usize>,
+) -> Element {
+    rsx! {
+        div { class: "segmented", role: "radiogroup", aria_label: "{label}",
+            for (index, (text, selected)) in items.iter().enumerate() {
+                button {
+                    key: "{index}",
+                    class: if *selected { "seg selected" } else { "seg" },
+                    role: "radio",
+                    aria_checked: "{selected}",
+                    onclick: move |_| onpick.call(index),
+                    "{text}"
+                }
+            }
+        }
+    }
+}
+
 /// A random number for the model's `seed` fields (a new project's colour, a shuffle).
 pub(crate) fn seed() -> u64 {
     getrandom::u64().unwrap_or_else(|_| {

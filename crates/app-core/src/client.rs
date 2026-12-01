@@ -6,16 +6,18 @@ use std::sync::Arc;
 
 use ot_client::domain::{
     AgentStatus, AvatarMime, Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, Device,
-    DeviceId, DriverCapabilities, NewProject, OutputChunk, Plan, PlanId, PlanPatch, PlanRun,
-    ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, SearchResults, Task,
-    TaskId, TurnEdit, WorkStatus,
+    DeviceId, DriverCapabilities, NewProject, NewSchedule, OutputChunk, Plan, PlanId, PlanPatch,
+    PlanRun, ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TurnEdit,
+    WorkStatus,
 };
 use ot_client::domain::{SettingsScope, WorktreeSettingsPatch};
 use ot_client::{
     Base64Bytes, ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor,
-    EntityChanged, IdMatch, OtApiClient, Page, PairingInvite, PhoneAccess, PhoneAccessUpdate,
-    PlanPage, ProjectAvatar, ProjectSummary, TaskStatusChanged, TurnSettings, WorktreeCleanupEntry,
-    WorktreeSettingsState, codes,
+    EntityChanged, FieldError, IdMatch, OtApiClient, Page, PairingInvite, PhoneAccess,
+    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ScheduleListChanged,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings,
+    WorktreeCleanupEntry, WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 
@@ -36,6 +38,8 @@ pub enum FailureKind {
     Invalid,
     /// The event cursor is older than the daemon keeps: reload everything.
     CursorTooOld,
+    /// One field of a schedule is wrong: [`ClientFailure::field`] says which.
+    Field,
     Other,
 }
 
@@ -44,6 +48,9 @@ pub enum FailureKind {
 pub struct ClientFailure {
     pub kind: FailureKind,
     pub message: String,
+    /// For [`FailureKind::Field`]: the schedule field at fault, so an editor shows `message`
+    /// beside it.
+    pub field: Option<FieldError>,
 }
 
 impl ClientFailure {
@@ -52,6 +59,17 @@ impl ClientFailure {
         Self {
             kind,
             message: message.into(),
+            field: None,
+        }
+    }
+
+    /// A schedule field the daemon refused.
+    #[must_use]
+    pub fn field(error: FieldError) -> Self {
+        Self {
+            kind: FailureKind::Field,
+            message: error.message.clone(),
+            field: Some(error),
         }
     }
 
@@ -92,6 +110,8 @@ pub type ChatStream = mpsc::UnboundedReceiver<ChatStreamEvent>;
 
 /// The sidebar's live changes. The channel closing means the stream ended.
 pub type ChatListStream = mpsc::UnboundedReceiver<ChatListItem>;
+/// The schedules list's live changes. The channel closing means the stream ended.
+pub type ScheduleListStream = mpsc::UnboundedReceiver<ScheduleListChanged>;
 /// Project and repository changes, as they arrive; ends like [`StatusStream`].
 pub type EntityStream = mpsc::UnboundedReceiver<EntityChanged>;
 
@@ -313,6 +333,56 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         since: Option<i64>,
     ) -> impl Future<Output = Fallible<EntityStream>> + Send;
+
+    // ----- scheduled runs (plan 9be2c046) -----
+
+    /// Every schedule that is not deleted, newest first (`scheduling.list`).
+    fn scheduling_list(&self) -> impl Future<Output = Fallible<Vec<ScheduleListItem>>> + Send;
+    fn scheduling_get(
+        &self,
+        id: ScheduleId,
+    ) -> impl Future<Output = Fallible<Option<ScheduleListItem>>> + Send;
+    fn scheduling_create(
+        &self,
+        schedule: NewSchedule,
+    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
+    fn scheduling_update(
+        &self,
+        id: ScheduleId,
+        schedule: ScheduleDraft,
+    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
+    fn scheduling_duplicate(
+        &self,
+        id: ScheduleId,
+    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
+    fn scheduling_set_enabled(
+        &self,
+        id: ScheduleId,
+        enabled: bool,
+    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
+    fn scheduling_delete(
+        &self,
+        id: ScheduleId,
+    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
+    fn scheduling_run_now(
+        &self,
+        id: ScheduleId,
+    ) -> impl Future<Output = Fallible<ScheduleRunStarted>> + Send;
+    /// One page of a schedule's run history, newest first.
+    fn scheduling_runs(
+        &self,
+        schedule_id: ScheduleId,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> impl Future<Output = Fallible<Page<ScheduleRun>>> + Send;
+    /// The next fire times of a timing, for the editor.
+    fn scheduling_preview(
+        &self,
+        spec: ScheduleSpec,
+        timezone: String,
+    ) -> impl Future<Output = Fallible<SchedulePreview>> + Send;
+    /// Follow the schedules list (`scheduling.subscribeList`).
+    fn subscribe_schedule_list(&self) -> impl Future<Output = Fallible<ScheduleListStream>> + Send;
 }
 
 /// Makes (and re-makes) the connection to a daemon.
@@ -330,6 +400,9 @@ pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
     use ot_client::ClientError;
     match err {
         ClientError::Call(call) => {
+            if let Some(field) = FieldError::from_error(call) {
+                return ClientFailure::field(field);
+            }
             let message = call.message().to_owned();
             if let Some(conflict) = Conflict::from_error(call) {
                 return ClientFailure::new(
@@ -754,6 +827,94 @@ impl AppClient for ot_client::Client {
 
     async fn subscribe_entities(&self, since: Option<i64>) -> Fallible<EntityStream> {
         let mut changes = OtApiClient::entity_subscribe_changes(self, since)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(change)) = changes.next().await {
+                if tx.send(change).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn scheduling_list(&self) -> Fallible<Vec<ScheduleListItem>> {
+        OtApiClient::scheduling_list(self).await.map_err(failure)
+    }
+
+    async fn scheduling_get(&self, id: ScheduleId) -> Fallible<Option<ScheduleListItem>> {
+        OtApiClient::scheduling_get(self, id).await.map_err(failure)
+    }
+
+    async fn scheduling_create(&self, schedule: NewSchedule) -> Fallible<ScheduleListItem> {
+        OtApiClient::scheduling_create(self, schedule)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_update(
+        &self,
+        id: ScheduleId,
+        schedule: ScheduleDraft,
+    ) -> Fallible<ScheduleListItem> {
+        OtApiClient::scheduling_update(self, id, schedule)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_duplicate(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {
+        OtApiClient::scheduling_duplicate(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_set_enabled(
+        &self,
+        id: ScheduleId,
+        enabled: bool,
+    ) -> Fallible<ScheduleListItem> {
+        OtApiClient::scheduling_set_enabled(self, id, enabled)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_delete(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {
+        OtApiClient::scheduling_delete(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_run_now(&self, id: ScheduleId) -> Fallible<ScheduleRunStarted> {
+        OtApiClient::scheduling_run_now(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_runs(
+        &self,
+        schedule_id: ScheduleId,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> Fallible<Page<ScheduleRun>> {
+        OtApiClient::scheduling_runs(self, schedule_id, after, limit)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_preview(
+        &self,
+        spec: ScheduleSpec,
+        timezone: String,
+    ) -> Fallible<SchedulePreview> {
+        OtApiClient::scheduling_preview(self, spec, timezone)
+            .await
+            .map_err(failure)
+    }
+
+    async fn subscribe_schedule_list(&self) -> Fallible<ScheduleListStream> {
+        let mut changes = OtApiClient::scheduling_subscribe_list(self, None)
             .await
             .map_err(failure)?;
         let (tx, rx) = mpsc::unbounded_channel();

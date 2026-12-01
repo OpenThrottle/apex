@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT repository_id AS \"repository_id!\" FROM repository_checkouts WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "repository_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "repository_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "056ee12461f50331207f561c7deee9e5ce8320e94eadff5664efc25be705f2f9"
+}

@@ -1,0 +1,353 @@
+//! The pure rules of the scheduled-job import (plan 9be2c046, D14): how a v1 cron pattern maps onto
+//! apex's schedule kinds, and how v1's run statuses and triggers map onto D11's.
+//!
+//! | v1 cron | becomes |
+//! | --- | --- |
+//! | `M H * * *` | `atTime` at `H:M`, every day |
+//! | `M H * * <days>` | `atTime` on those weekdays (`1-5`, `1,3,5`, `MON-FRI`, `0`/`7` = Sunday) |
+//! | `*/N * * * *`, N a divisor of 60 in 5..=60 | `interval` of N minutes |
+//! | `0 */N * * *`, N a divisor of 24 | `interval` of N hours |
+//! | anything else | a placeholder spec, the original cron kept in `imported_cron` |
+//!
+//! A 6-field pattern is read when its seconds field is exactly `0`.
+
+use std::collections::BTreeSet;
+
+use ot_store::domain::{
+    IntervalUnit, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, Weekday,
+};
+
+use crate::v1::ScheduledJob;
+
+/// What a job's schedule became.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Mapped {
+    pub spec: ScheduleSpec,
+    /// Set when the spec is only a placeholder: what v1 had, in words or as the cron pattern.
+    pub imported: Option<String>,
+}
+
+/// The spec every unmappable schedule imports with (the schedule is disabled, so it never fires).
+fn placeholder() -> ScheduleSpec {
+    ScheduleSpec::Interval {
+        every: 1,
+        unit: IntervalUnit::Days,
+    }
+}
+
+fn fallback(imported: String) -> Mapped {
+    Mapped {
+        spec: placeholder(),
+        imported: Some(imported),
+    }
+}
+
+/// Map a job's schedule (cron, interval or once) to a spec.
+pub(crate) fn map_job(job: &ScheduledJob) -> Mapped {
+    match job.schedule_kind.as_str() {
+        "interval" => match job.interval_ms {
+            Some(ms) => interval_from_ms(ms)
+                .map(|spec| Mapped {
+                    spec,
+                    imported: None,
+                })
+                .unwrap_or_else(|| fallback(format!("every {ms} ms"))),
+            None => fallback("interval (no length recorded)".to_owned()),
+        },
+        "once" => fallback(match job.run_at {
+            Some(at) => format!("once, at {at} (Unix ms)"),
+            None => "once".to_owned(),
+        }),
+        _ => {
+            let cron = job.cron_pattern.as_deref().unwrap_or("").trim();
+            match parse_cron(cron) {
+                Some(spec) => Mapped {
+                    spec,
+                    imported: None,
+                },
+                None => fallback(cron.to_owned()),
+            }
+        }
+    }
+}
+
+/// An interval in whole minutes, hours or days within apex's bounds (5 minutes to 7 days).
+fn interval_from_ms(ms: i64) -> Option<ScheduleSpec> {
+    if ms <= 0 || ms % 60_000 != 0 {
+        return None;
+    }
+    let minutes = ms / 60_000;
+    if !(5..=7 * 24 * 60).contains(&minutes) {
+        return None;
+    }
+    let (every, unit) = if minutes % (24 * 60) == 0 {
+        (minutes / (24 * 60), IntervalUnit::Days)
+    } else if minutes % 60 == 0 {
+        (minutes / 60, IntervalUnit::Hours)
+    } else {
+        (minutes, IntervalUnit::Minutes)
+    };
+    Some(ScheduleSpec::Interval {
+        every: u32::try_from(every).ok()?,
+        unit,
+    })
+}
+
+/// Parse a 5-field (or `0`-seconds 6-field) cron pattern into a spec, when one fits.
+pub(crate) fn parse_cron(cron: &str) -> Option<ScheduleSpec> {
+    let mut fields: Vec<&str> = cron.split_whitespace().collect();
+    if fields.len() == 6 {
+        if fields[0] != "0" {
+            return None;
+        }
+        fields.remove(0);
+    }
+    let [minute, hour, dom, month, dow] = fields.as_slice() else {
+        return None;
+    };
+    if *dom != "*" || *month != "*" {
+        return None;
+    }
+
+    if let Some(step) = minute.strip_prefix("*/") {
+        if *hour != "*" || *dow != "*" {
+            return None;
+        }
+        let every: u32 = parse_number(step)?;
+        return ((5..=60).contains(&every) && 60 % every == 0).then_some(ScheduleSpec::Interval {
+            every,
+            unit: IntervalUnit::Minutes,
+        });
+    }
+    if let Some(step) = hour.strip_prefix("*/") {
+        if *minute != "0" || *dow != "*" {
+            return None;
+        }
+        let every: u32 = parse_number(step)?;
+        return ((1..=24).contains(&every) && 24 % every == 0).then_some(ScheduleSpec::Interval {
+            every,
+            unit: IntervalUnit::Hours,
+        });
+    }
+
+    let minute: u32 = parse_number(minute)?;
+    let hour: u32 = parse_number(hour)?;
+    if minute > 59 || hour > 23 {
+        return None;
+    }
+    let weekdays = parse_weekdays(dow)?;
+    Some(ScheduleSpec::AtTime {
+        time: format!("{hour:02}:{minute:02}"),
+        weekdays,
+    })
+}
+
+/// A plain decimal number (no sign, no spaces).
+fn parse_number(text: &str) -> Option<u32> {
+    (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| text.parse().ok())
+        .flatten()
+}
+
+/// The weekdays a day-of-week field names, Monday first; `*` is every day.
+fn parse_weekdays(field: &str) -> Option<Vec<Weekday>> {
+    if field == "*" {
+        return Some(all_days());
+    }
+    let mut days: BTreeSet<Weekday> = BTreeSet::new();
+    for item in field.split(',') {
+        match item.split_once('-') {
+            Some((from, to)) => {
+                // Cron numbers Sunday 0 (and 7); a range runs in that order, so `FRI-SUN` is 5-7.
+                let from = day_number(from)?;
+                let mut to = day_number(to)?;
+                if to == 0 && from > 0 {
+                    to = 7;
+                }
+                if from > to {
+                    return None;
+                }
+                for n in from..=to {
+                    days.insert(weekday_of(n)?);
+                }
+            }
+            None => {
+                days.insert(weekday_of(day_number(item)?)?);
+            }
+        }
+    }
+    (!days.is_empty()).then(|| days.into_iter().collect())
+}
+
+fn all_days() -> Vec<Weekday> {
+    use Weekday::{Fri, Mon, Sat, Sun, Thu, Tue, Wed};
+    vec![Mon, Tue, Wed, Thu, Fri, Sat, Sun]
+}
+
+/// 0..=7 (Sunday is 0 and 7) or a three-letter name, case-insensitive.
+fn day_number(text: &str) -> Option<u32> {
+    match text.to_ascii_lowercase().as_str() {
+        "sun" => Some(0),
+        "mon" => Some(1),
+        "tue" => Some(2),
+        "wed" => Some(3),
+        "thu" => Some(4),
+        "fri" => Some(5),
+        "sat" => Some(6),
+        other => parse_number(other).filter(|n| *n <= 7),
+    }
+}
+
+const fn weekday_of(n: u32) -> Option<Weekday> {
+    Some(match n {
+        0 | 7 => Weekday::Sun,
+        1 => Weekday::Mon,
+        2 => Weekday::Tue,
+        3 => Weekday::Wed,
+        4 => Weekday::Thu,
+        5 => Weekday::Fri,
+        6 => Weekday::Sat,
+        _ => return None,
+    })
+}
+
+/// A v1 run status as D11's, and whether a run that was still open in v1 had to be interrupted.
+pub(crate) fn run_status(v1: &str) -> ScheduleRunStatus {
+    match v1 {
+        "succeeded" | "no_op" => ScheduleRunStatus::Completed,
+        "cancelled" => ScheduleRunStatus::Cancelled,
+        "usage_limited" => ScheduleRunStatus::UsageLimited,
+        "missed" => ScheduleRunStatus::Skipped,
+        // Open in v1: nothing in apex will ever finish it.
+        "queued" | "running" | "stalled" => ScheduleRunStatus::Interrupted,
+        _ => ScheduleRunStatus::Failed,
+    }
+}
+
+/// A v1 run trigger as D11's. `resume` and `webhook` have no counterpart and become `schedule`.
+pub(crate) fn run_trigger(v1: &str) -> ScheduleRunTrigger {
+    if v1 == "manual" {
+        ScheduleRunTrigger::RunNow
+    } else {
+        ScheduleRunTrigger::Schedule
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Weekday::{Fri, Mon, Sat, Sun, Thu, Tue, Wed};
+
+    fn at(time: &str, weekdays: &[Weekday]) -> Option<ScheduleSpec> {
+        Some(ScheduleSpec::AtTime {
+            time: time.to_owned(),
+            weekdays: weekdays.to_vec(),
+        })
+    }
+
+    fn every(every: u32, unit: IntervalUnit) -> Option<ScheduleSpec> {
+        Some(ScheduleSpec::Interval { every, unit })
+    }
+
+    #[test]
+    fn daily_and_weekday_times_map_to_at_time() {
+        assert_eq!(
+            parse_cron("30 9 * * *"),
+            at("09:30", &[Mon, Tue, Wed, Thu, Fri, Sat, Sun])
+        );
+        assert_eq!(parse_cron("0 0 * * *"), at("00:00", &all_days()));
+        assert_eq!(
+            parse_cron("15 17 * * 1-5"),
+            at("17:15", &[Mon, Tue, Wed, Thu, Fri])
+        );
+        assert_eq!(parse_cron("0 8 * * 1,3,5"), at("08:00", &[Mon, Wed, Fri]));
+        assert_eq!(
+            parse_cron("0 8 * * MON-FRI"),
+            at("08:00", &[Mon, Tue, Wed, Thu, Fri])
+        );
+        assert_eq!(parse_cron("0 8 * * sat,sun"), at("08:00", &[Sat, Sun]));
+        assert_eq!(parse_cron("0 8 * * 0"), at("08:00", &[Sun]));
+        assert_eq!(parse_cron("0 8 * * 7"), at("08:00", &[Sun]));
+        assert_eq!(parse_cron("0 8 * * 5-7"), at("08:00", &[Fri, Sat, Sun]));
+        assert_eq!(parse_cron("0 8 * * FRI-SUN"), at("08:00", &[Fri, Sat, Sun]));
+        assert_eq!(parse_cron("0 8 * * 0,6"), at("08:00", &[Sat, Sun]));
+    }
+
+    #[test]
+    fn a_six_field_pattern_needs_a_zero_seconds_field() {
+        assert_eq!(parse_cron("0 30 9 * * 1"), at("09:30", &[Mon]));
+        assert_eq!(parse_cron("30 30 9 * * 1"), None);
+        assert_eq!(parse_cron("*/5 * * * * *"), None);
+    }
+
+    #[test]
+    fn steps_map_to_intervals() {
+        assert_eq!(parse_cron("*/15 * * * *"), every(15, IntervalUnit::Minutes));
+        assert_eq!(parse_cron("*/5 * * * *"), every(5, IntervalUnit::Minutes));
+        assert_eq!(parse_cron("*/60 * * * *"), every(60, IntervalUnit::Minutes));
+        assert_eq!(parse_cron("0 */6 * * *"), every(6, IntervalUnit::Hours));
+        assert_eq!(parse_cron("0 */1 * * *"), every(1, IntervalUnit::Hours));
+        // Below the 5 minute floor, or not an even divisor (the fires would not be evenly spaced).
+        assert_eq!(parse_cron("*/2 * * * *"), None);
+        assert_eq!(parse_cron("*/7 * * * *"), None);
+        assert_eq!(parse_cron("0 */5 * * *"), None);
+        assert_eq!(parse_cron("*/15 9 * * *"), None);
+        assert_eq!(parse_cron("30 */6 * * *"), None);
+    }
+
+    #[test]
+    fn everything_else_is_left_to_the_fallback() {
+        for cron in [
+            "",
+            "* * * * *",
+            "0,30 * * * *",
+            "0 9 1 * *",
+            "0 9 * 6 *",
+            "0 9-17 * * *",
+            "0 9,17 * * *",
+            "0 9 * * 8",
+            "0 24 * * *",
+            "60 9 * * *",
+            "0 9 * * FOO",
+            "0 9 * * 5-1",
+            "0 9 * *",
+            "@daily",
+        ] {
+            assert_eq!(parse_cron(cron), None, "{cron:?}");
+        }
+    }
+
+    #[test]
+    fn interval_jobs_keep_whole_units_in_bounds() {
+        assert_eq!(
+            interval_from_ms(30 * 60_000),
+            every(30, IntervalUnit::Minutes)
+        );
+        assert_eq!(
+            interval_from_ms(2 * 3_600_000),
+            every(2, IntervalUnit::Hours)
+        );
+        assert_eq!(interval_from_ms(86_400_000), every(1, IntervalUnit::Days));
+        assert_eq!(interval_from_ms(60_000), None);
+        assert_eq!(interval_from_ms(90_500), None);
+        assert_eq!(interval_from_ms(8 * 86_400_000), None);
+    }
+
+    #[test]
+    fn statuses_and_triggers_map_to_d11() {
+        assert_eq!(run_status("succeeded"), ScheduleRunStatus::Completed);
+        assert_eq!(run_status("no_op"), ScheduleRunStatus::Completed);
+        assert_eq!(run_status("failed"), ScheduleRunStatus::Failed);
+        assert_eq!(run_status("cancelled"), ScheduleRunStatus::Cancelled);
+        assert_eq!(run_status("usage_limited"), ScheduleRunStatus::UsageLimited);
+        assert_eq!(run_status("missed"), ScheduleRunStatus::Skipped);
+        assert_eq!(run_status("queued"), ScheduleRunStatus::Interrupted);
+        assert_eq!(run_status("running"), ScheduleRunStatus::Interrupted);
+        assert_eq!(run_status("stalled"), ScheduleRunStatus::Interrupted);
+        assert_eq!(run_status("something new"), ScheduleRunStatus::Failed);
+        assert_eq!(run_trigger("manual"), ScheduleRunTrigger::RunNow);
+        assert_eq!(run_trigger("schedule"), ScheduleRunTrigger::Schedule);
+        assert_eq!(run_trigger("resume"), ScheduleRunTrigger::Schedule);
+        assert_eq!(run_trigger("webhook"), ScheduleRunTrigger::Schedule);
+    }
+}

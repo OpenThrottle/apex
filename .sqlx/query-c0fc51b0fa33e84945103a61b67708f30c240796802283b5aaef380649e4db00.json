@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE schedule_runs SET status = 'RUNNING', started_at = ?2\n           WHERE turn_id = ?1 AND status = 'QUEUED'\n           RETURNING schedule_id AS \"schedule_id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "schedule_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "schedule_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c0fc51b0fa33e84945103a61b67708f30c240796802283b5aaef380649e4db00"
+}

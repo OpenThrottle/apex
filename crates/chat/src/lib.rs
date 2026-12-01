@@ -15,10 +15,14 @@
 //!                           FAILED, CANCELLED, INTERRUPTED: the queue pauses
 //! ```
 //!
+//! A turn that carries a worktree request (a scheduled run on a new worktree) first creates it,
+//! before the agent runs: see [`worktrees`].
+//!
 //! The chat title comes from the first prompt when the API creates the chat; the runner never
 //! touches it, so a name the user chose stays.
 
 mod runner;
+pub mod worktrees;
 
 pub use ot_store::CHAT_TURN_JOB;
 pub use runner::{ChatConfig, ChatRunner, ChatTurnPayload};

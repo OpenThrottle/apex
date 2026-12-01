@@ -8,6 +8,11 @@ import SwiftUI
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var view: AppView?
+    /// The Mac shows the schedule list and an open schedule side by side, but app-core's screen is
+    /// only the top of its stack. These keep the last list and detail seen, so the editor sheet
+    /// opens over them. The detail is dropped when the stack is back at the list.
+    @Published private(set) var scheduleList: ScheduledView?
+    @Published private(set) var scheduleDetail: ScheduleDetailView?
     private var handle: AppHandle?
 
     init(source: Source, startTab: Tab? = nil, script: [String]? = nil) {
@@ -48,6 +53,7 @@ final class AppModel: ObservableObject {
 
     private func sendUtcOffset() {
         send(.setUtcOffset(seconds: Int32(TimeZone.autoupdatingCurrent.secondsFromGMT())))
+        send(.setDeviceTimezone(timezone: TimeZone.autoupdatingCurrent.identifier))
     }
 
     func send(_ intent: Intent) {
@@ -65,12 +71,17 @@ final class AppModel: ObservableObject {
     }
 
     fileprivate func receive(_ view: AppView) {
+        switch view.screen {
+        case let .scheduled(list): scheduleList = list; scheduleDetail = nil
+        case let .scheduleDetail(detail): scheduleDetail = detail
+        default: break
+        }
         self.view = view
         advanceScript(view)
     }
 
     // Screenshot driver: `OT_APP_SCRIPT=plan,run` opens the first plan, then its first run;
-    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…"; `send:hello` types and sends a message; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). Each step fires once, when its screen is showing.
+    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…"; `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). Each step fires once, when its screen is showing.
     private var script: [String] = (ProcessInfo.processInfo.environment["OT_APP_SCRIPT"] ?? "")
         .split(separator: ",").map(String.init)
 
@@ -102,6 +113,21 @@ final class AppModel: ObservableObject {
             let text = String(step.dropFirst(5))
             send(.openCommander)
             send(.setCommanderQuery(query: text == "#" ? String(row.id.suffix(8)) : text))
+        case let ("sched", .scheduled(list)):
+            if let row = list.rows.first { script.removeFirst(); send(.openSchedule(scheduleId: row.id)) }
+        case ("schedit", .scheduleDetail):
+            script.removeFirst()
+            send(.openScheduleEditor(scheduleId: scheduleDetail?.scheduleId))
+        case ("schednew", .scheduled):
+            script.removeFirst()
+            send(.openScheduleEditor(scheduleId: nil))
+        case (_, .scheduleEditor) where step.hasPrefix("kind:"):
+            script.removeFirst()
+            switch step.dropFirst(5) {
+            case "once": send(.setScheduleKind(kind: .once))
+            case "interval": send(.setScheduleKind(kind: .interval))
+            default: send(.setScheduleKind(kind: .atTime))
+            }
         case (_, .search) where step.hasPrefix("query:"):
             script.removeFirst()
             send(.setQuery(query: String(step.dropFirst(6))))
@@ -137,11 +163,12 @@ final class AppModel: ObservableObject {
             )
         }
 
-        /// `OT_APP_START_TAB=plans|chats|projects|repositories|search|settings`, for screenshots.
+        /// `OT_APP_START_TAB=plans|chats|scheduled|projects|repositories|search|settings`, for screenshots.
         static func startTabFromEnvironment() -> Tab? {
             switch ProcessInfo.processInfo.environment["OT_APP_START_TAB"] {
             case "plans": .plans
             case "chats": .chats
+            case "scheduled": .scheduled
             case "projects": .projects
             case "repositories": .repositories
             case "search": .search

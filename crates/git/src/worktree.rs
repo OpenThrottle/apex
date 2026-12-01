@@ -1,0 +1,235 @@
+//! Creating a git worktree: the branch and base-ref rules and `git worktree add`, shared by the
+//! OT Loop and by chat turns that run in a new worktree. Every command is a typed argv through
+//! [`Git`].
+
+use std::path::{Path, PathBuf};
+
+use tokio_util::sync::CancellationToken;
+
+use crate::git::{Git, GitError};
+
+/// A folder-name-safe slug of `text`: lower-case ASCII letters, digits and single dashes.
+pub fn slug(text: &str, max: usize) -> String {
+    let mut slug = String::new();
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+        if slug.len() >= max {
+            break;
+        }
+    }
+    slug.trim_matches('-').to_owned()
+}
+
+/// Whether `name` is a branch name git accepts (and cannot be read as an option).
+pub async fn valid_branch(
+    git: &Git,
+    dir: &Path,
+    name: &str,
+    cancel: &CancellationToken,
+) -> Result<bool, GitError> {
+    if name.is_empty() || name.starts_with('-') {
+        return Ok(false);
+    }
+    Ok(git
+        .output(dir, &["check-ref-format", "--branch", name], cancel)
+        .await?
+        .success)
+}
+
+pub async fn resolves(git: &Git, dir: &Path, rev: &str, cancel: &CancellationToken) -> bool {
+    let object = format!("{rev}^{{commit}}");
+    git.output(dir, &["rev-parse", "--verify", "--quiet", &object], cancel)
+        .await
+        .is_ok_and(|out| out.success)
+}
+
+/// The ref a run branches from: the repository's default branch, or, with no default branch
+/// recorded, whatever the primary checkout is on.
+///
+/// With `start_from_remote`, the branch is fetched from `remote` first (a failed fetch is a
+/// warning, never an error) and the start is the branch's configured upstream, else
+/// `<remote>/<branch>`, else the local branch. Without it, the local branch wins and the remote
+/// copy is only the fallback when no local branch exists.
+pub async fn base_ref(
+    git: &Git,
+    primary: &Path,
+    default_branch: Option<&str>,
+    remote: &str,
+    start_from_remote: bool,
+    cancel: &CancellationToken,
+) -> Result<String, GitError> {
+    let branch = match default_branch.map(str::trim).filter(|b| !b.is_empty()) {
+        Some(branch) => branch.to_owned(),
+        None => git
+            .run(primary, &["symbolic-ref", "--short", "HEAD"], cancel)
+            .await?
+            .trim()
+            .to_owned(),
+    };
+    if branch.starts_with('-') {
+        return Err(GitError::Failed(format!("{branch:?} is not a branch name")));
+    }
+    let mut candidates = Vec::new();
+    if start_from_remote {
+        fetch_base(git, primary, remote, &branch, cancel).await?;
+        if let Some(upstream) = upstream_of(git, primary, &branch, cancel).await {
+            candidates.push(upstream);
+        }
+        candidates.push(format!("{remote}/{branch}"));
+        candidates.push(branch.clone());
+    } else {
+        candidates.push(branch.clone());
+        candidates.push(format!("{remote}/{branch}"));
+    }
+    for candidate in candidates {
+        if resolves(git, primary, &candidate, cancel).await {
+            return Ok(candidate);
+        }
+    }
+    Err(GitError::Failed(format!(
+        "the base branch {branch:?} does not exist in {}",
+        primary.display()
+    )))
+}
+
+/// `git fetch <remote> <branch>`. A repository without that remote is skipped quietly; any other
+/// failure is a warning. Only a lost lease is an error.
+async fn fetch_base(
+    git: &Git,
+    primary: &Path,
+    remote: &str,
+    branch: &str,
+    cancel: &CancellationToken,
+) -> Result<(), GitError> {
+    if remote.starts_with('-') {
+        return Ok(());
+    }
+    let configured = git
+        .output(primary, &["remote", "get-url", remote], cancel)
+        .await?;
+    if !configured.success {
+        tracing::debug!(remote, "no such remote; starting from the local branch");
+        return Ok(());
+    }
+    match git.run(primary, &["fetch", remote, branch], cancel).await {
+        Ok(_) => Ok(()),
+        Err(GitError::Cancelled) => Err(GitError::Cancelled),
+        Err(err) => {
+            tracing::warn!(remote, branch, %err, "could not fetch the base branch; using what is local");
+            Ok(())
+        }
+    }
+}
+
+/// The upstream the local `branch` tracks (`origin/main`), if it has one.
+async fn upstream_of(
+    git: &Git,
+    primary: &Path,
+    branch: &str,
+    cancel: &CancellationToken,
+) -> Option<String> {
+    let spec = format!("{branch}@{{upstream}}");
+    let out = git
+        .output(
+            primary,
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &spec],
+            cancel,
+        )
+        .await
+        .ok()?;
+    let name = out.stdout.trim();
+    (out.success && !name.is_empty()).then(|| name.to_owned())
+}
+
+/// The branch a worktree is on, if it is a git worktree at all.
+pub async fn branch_of(git: &Git, dir: &Path, cancel: &CancellationToken) -> Option<String> {
+    let out = git
+        .output(dir, &["symbolic-ref", "--short", "HEAD"], cancel)
+        .await
+        .ok()?;
+    out.success.then(|| out.stdout.trim().to_owned())
+}
+
+/// Where a run's worktree goes.
+#[derive(Clone, Copy, Debug)]
+pub struct Placement<'a> {
+    /// The repository's primary checkout, where `git worktree add` runs.
+    pub primary: &'a Path,
+    /// The folder worktrees are created in, and the run's folder name there.
+    pub root: &'a Path,
+    pub folder: &'a str,
+    /// The folder an earlier attempt of the run recorded.
+    pub existing: Option<&'a Path>,
+    pub branch: &'a str,
+    pub base: &'a str,
+}
+
+/// Reuse the run's worktree if it still exists on its branch, else create one under the root:
+/// a new branch from the base, or the existing branch when an earlier run left it. Returns the
+/// path and whether it was created.
+pub async fn prepare(
+    git: &Git,
+    placement: Placement<'_>,
+    cancel: &CancellationToken,
+) -> Result<(PathBuf, bool), GitError> {
+    let Placement {
+        primary,
+        root,
+        folder,
+        existing,
+        branch,
+        base,
+    } = placement;
+    let path = root.join(folder);
+    for candidate in existing.into_iter().chain([path.as_path()]) {
+        if candidate.is_dir() {
+            match branch_of(git, candidate, cancel).await {
+                Some(on) if on == branch => return Ok((candidate.to_path_buf(), false)),
+                on if candidate == path => {
+                    return Err(GitError::Failed(format!(
+                        "{} exists but is not a worktree on {branch} (it is on {on:?})",
+                        path.display()
+                    )));
+                }
+                _ => {}
+            }
+        }
+    }
+    std::fs::create_dir_all(root)
+        .map_err(|err| GitError::Failed(format!("could not create {}: {err}", root.display())))?;
+    // A worktree folder deleted by hand is still registered until pruned.
+    git.run(primary, &["worktree", "prune"], cancel).await?;
+    let path_text = path.to_string_lossy().into_owned();
+    let local = format!("refs/heads/{branch}");
+    if resolves(git, primary, &local, cancel).await {
+        git.run(primary, &["worktree", "add", &path_text, branch], cancel)
+            .await?;
+    } else {
+        git.run(
+            primary,
+            &["worktree", "add", "-b", branch, &path_text, base],
+            cancel,
+        )
+        .await?;
+    }
+    Ok((path, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugs_are_folder_safe() {
+        assert_eq!(
+            slug("Add the OT Loop: runner!", 60),
+            "add-the-ot-loop-runner"
+        );
+        assert_eq!(slug("--x--", 60), "x");
+        assert_eq!(slug("abcdefghij", 4), "abcd");
+    }
+}

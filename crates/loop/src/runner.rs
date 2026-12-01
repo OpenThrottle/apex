@@ -48,13 +48,13 @@ use uuid::Uuid;
 use crate::availability::{DriverCheck, RegistryCheck};
 use crate::config::RunConfig;
 use crate::forge::{Forge, ForgeError, PullRequestRequest};
-use crate::git::{Git, GitError};
 use crate::hooks::{self, HookConfig, RUN_ID_ENV, SOCKET_ENV};
 use crate::output::{Lines, PlanOutput};
 use crate::prompt::{PromptInput, build_prompt, commit_fix_prompt, tail, validation_fix_prompt};
 use crate::routing;
-use crate::worktree::{self, Committed, Placement, Workspace, slug};
+use crate::worktree::{self, Committed, Workspace};
 use crate::{PLAN_RUN, PlanRunPayload, STUB_DRIVER, StubPlanRunner};
+use ot_git::{Git, GitError, slug};
 
 /// The longest task summary kept.
 const MAX_SUMMARY: usize = 4000;
@@ -602,10 +602,10 @@ impl Inner {
             .await?
             .settings;
         let branch = branch_name(run, plan, &settings.branch_prefix);
-        if !worktree::valid_branch(&self.git, &primary, &branch, cancel).await? {
+        if !ot_git::valid_branch(&self.git, &primary, &branch, cancel).await? {
             return Err(Stop::Fail(format!("{branch:?} is not a valid branch name")));
         }
-        let base = worktree::base_ref(
+        let base = ot_git::base_ref(
             &self.git,
             &primary,
             repository.default_branch.as_deref(),
@@ -630,7 +630,7 @@ impl Inner {
         let existing = self.existing_worktrees(run, &repository, &branch).await?;
         let (path, created) = worktree::prepare(
             &self.git,
-            Placement {
+            worktree::Placement {
                 primary: &primary,
                 path: &path,
                 existing: &existing,

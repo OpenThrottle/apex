@@ -1,7 +1,7 @@
 //! The durable `events` table: replay for subscribers that were away, and pruning.
 
 use ot_api::TaskStatusChanged;
-use ot_api::domain::{PlanId, ProjectId, RepositoryId, SettingsScope, UnixMillis};
+use ot_api::domain::{PlanId, ProjectId, RepositoryId, ScheduleId, SettingsScope, UnixMillis};
 pub(crate) use ot_api::{Change, EntityChanged};
 use sqlx::SqliteConnection;
 
@@ -21,6 +21,9 @@ const REPOSITORY_DELETED: &str = "repository.deleted";
 const WORKTREE_SETTINGS_CHANGED: &str = "settings.worktreesChanged";
 /// The `entity_id` of a change to the global scope's settings.
 const GLOBAL_SCOPE: &str = "global";
+const SCHEDULE_CHANGED: &str = "schedule.changed";
+const SCHEDULE_DELETED: &str = "schedule.deleted";
+const SCHEDULE_RUN_CHANGED: &str = "schedule.runChanged";
 
 fn change_parts(change: Change) -> (&'static str, String) {
     match change {
@@ -35,12 +38,16 @@ fn change_parts(change: Change) -> (&'static str, String) {
         Change::WorktreeSettingsChanged(SettingsScope::Repository(id)) => {
             (WORKTREE_SETTINGS_CHANGED, id.to_string())
         }
+        Change::ScheduleChanged(id) => (SCHEDULE_CHANGED, id.to_string()),
+        Change::ScheduleDeleted(id) => (SCHEDULE_DELETED, id.to_string()),
+        Change::ScheduleRunChanged(id) => (SCHEDULE_RUN_CHANGED, id.to_string()),
     }
 }
 
 fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
     let project = || id.parse::<ProjectId>().map_err(StoreError::corrupt);
     let repository = || id.parse::<RepositoryId>().map_err(StoreError::corrupt);
+    let schedule = || id.parse::<ScheduleId>().map_err(StoreError::corrupt);
     Ok(match kind {
         PROJECT_CHANGED => Change::ProjectChanged(project()?),
         PROJECT_DELETED => Change::ProjectDeleted(project()?),
@@ -53,6 +60,9 @@ fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
         WORKTREE_SETTINGS_CHANGED => {
             Change::WorktreeSettingsChanged(SettingsScope::Repository(repository()?))
         }
+        SCHEDULE_CHANGED => Change::ScheduleChanged(schedule()?),
+        SCHEDULE_DELETED => Change::ScheduleDeleted(schedule()?),
+        SCHEDULE_RUN_CHANGED => Change::ScheduleRunChanged(schedule()?),
         other => return Err(StoreError::corrupt(format!("unknown event kind {other}"))),
     })
 }
@@ -150,7 +160,7 @@ impl Store {
         .collect()
     }
 
-    /// Up to `limit` project, repository and settings change events with an id above `after`, oldest first.
+    /// Up to `limit` project, repository, schedule and settings change events with an id above `after`, oldest first.
     pub async fn changes_after(
         &self,
         after: i64,
@@ -159,7 +169,7 @@ impl Store {
         sqlx::query!(
             r#"SELECT id AS "id!", kind AS "kind!", entity_id, at AS "at!"
                FROM events
-               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'settings.%')
+               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%')
                ORDER BY id
                LIMIT ?2"#,
             after,

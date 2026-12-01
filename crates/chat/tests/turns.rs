@@ -287,6 +287,7 @@ impl Harness {
             ChatConfig {
                 cancel_poll: Duration::from_millis(20),
                 busy_poll: Duration::from_millis(20),
+                ..ChatConfig::default()
             },
         );
         if let Some(accounts) = &self.accounts {

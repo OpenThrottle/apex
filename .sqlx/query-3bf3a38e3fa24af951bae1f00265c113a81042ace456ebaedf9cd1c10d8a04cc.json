@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO schedules (id, name, prompt, driver, model, effort, access, destination,\n                                    repository_id, checkout_id, new_worktree, base_branch, spec,\n                                    timezone, anchor_at, misfire, timeout_minutes, enabled,\n                                    next_fire_at, imported_cron, created_at, updated_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,\n                     ?18, ?19, ?20, ?15, ?15)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 20
+    },
+    "nullable": []
+  },
+  "hash": "3bf3a38e3fa24af951bae1f00265c113a81042ace456ebaedf9cd1c10d8a04cc"
+}

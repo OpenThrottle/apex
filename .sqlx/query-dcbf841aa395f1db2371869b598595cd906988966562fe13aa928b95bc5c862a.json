@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE schedule_runs SET outcome = ?2\n               WHERE id = ?1 AND status = 'RUNNING' AND outcome IS NULL\n               RETURNING chat_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "chat_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "dcbf841aa395f1db2371869b598595cd906988966562fe13aa928b95bc5c862a"
+}

@@ -25,9 +25,15 @@ use crate::projects::{self, ProjectWrite};
 use crate::repositories::{self, RepositoryWrite};
 use crate::run_config;
 use crate::run_screen::{self, TaskSnapshot};
+use crate::schedule_detail;
+use crate::schedule_editor::{self, ScheduleSave};
+use crate::scheduled::{self, ScheduleWrite, ScheduleWritten};
 use crate::search;
 use crate::settings;
 use crate::worktree_settings as worktrees;
+
+/// How many of a chat's newest turns a run's cost is looked for in.
+const COST_TURNS: u32 = 20;
 
 /// Where results go.
 #[derive(Clone, Debug)]
@@ -782,6 +788,176 @@ pub(crate) async fn perform<C: AppClient>(
                 out.send(Event::Avatar(avatars::Event::Failed((project_id, version))));
             }
         },
+        Effect::LoadSchedules { generation } => {
+            let event = match client.scheduling_list().await {
+                Ok(items) => scheduled::Event::Loaded { generation, items },
+                Err(failure) => {
+                    out.failed(&failure);
+                    scheduled::Event::LoadFailed {
+                        generation,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Scheduled(event));
+        }
+        Effect::LoadSchedule { schedule_id } => {
+            let outcome = client.scheduling_get(schedule_id).await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::ScheduleLoaded {
+                schedule_id,
+                outcome,
+            });
+        }
+        Effect::LoadScheduleRuns {
+            schedule_id,
+            after,
+            generation,
+        } => {
+            let more = after.is_some();
+            let event = match client.scheduling_runs(schedule_id, after, None).await {
+                Ok(page) => schedule_detail::Event::RunsLoaded {
+                    generation,
+                    more,
+                    page,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    schedule_detail::Event::RunsFailed {
+                        generation,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::ScheduleDetail(event));
+        }
+        Effect::LoadRunCosts { runs } => {
+            // One read per chat: a chat that several runs share is asked once. A run whose turn
+            // is not in the newest window, or a failed read, simply shows no cost.
+            let mut costs = Vec::new();
+            let mut seen = Vec::new();
+            for (_, chat_id, _) in &runs {
+                if seen.contains(chat_id) {
+                    continue;
+                }
+                seen.push(*chat_id);
+                match client.chat_turns(*chat_id, None, Some(COST_TURNS)).await {
+                    Ok(page) => {
+                        for (run_id, chat, turn_id) in &runs {
+                            if chat != chat_id {
+                                continue;
+                            }
+                            let cost = page
+                                .turns
+                                .iter()
+                                .find(|t| t.turn.id == *turn_id)
+                                .and_then(|t| t.turn.cost_usd);
+                            if let Some(cost) = cost {
+                                costs.push((*run_id, cost));
+                            }
+                        }
+                    }
+                    Err(failure) => {
+                        out.failed(&failure);
+                        break;
+                    }
+                }
+            }
+            out.send(Event::ScheduleDetail(schedule_detail::Event::CostsLoaded {
+                costs,
+            }));
+        }
+        Effect::LoadScheduleSetup => {
+            let loaded = async {
+                let capabilities = client.chat_capabilities().await?;
+                let checkouts = client.checkout_list(None).await?;
+                Ok::<_, ClientFailure>((capabilities, checkouts))
+            }
+            .await;
+            out.send(match loaded {
+                Ok((capabilities, checkouts)) => Event::ScheduleSetupLoaded {
+                    capabilities,
+                    checkouts,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    Event::ScheduleSetupFailed { failure }
+                }
+            });
+        }
+        Effect::WriteSchedule { schedule_id, write } => {
+            let outcome: Fallible<ScheduleWritten> = match write {
+                ScheduleWrite::SetEnabled(enabled) => client
+                    .scheduling_set_enabled(schedule_id, enabled)
+                    .await
+                    .map(ScheduleWritten::Item),
+                ScheduleWrite::Duplicate => client
+                    .scheduling_duplicate(schedule_id)
+                    .await
+                    .map(ScheduleWritten::Duplicated),
+                ScheduleWrite::Delete => client
+                    .scheduling_delete(schedule_id)
+                    .await
+                    .map(|_| ScheduleWritten::Deleted),
+                ScheduleWrite::RunNow => client
+                    .scheduling_run_now(schedule_id)
+                    .await
+                    .map(|_| ScheduleWritten::RunStarted),
+            };
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::ScheduleWritten {
+                schedule_id,
+                outcome,
+            });
+        }
+        Effect::PreviewSchedule {
+            spec,
+            timezone,
+            generation,
+        } => {
+            let event = match client.scheduling_preview(spec, timezone).await {
+                Ok(preview) => schedule_editor::Event::PreviewLoaded {
+                    generation,
+                    preview,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    schedule_editor::Event::PreviewFailed {
+                        generation,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::ScheduleEditor(event));
+        }
+        Effect::SaveSchedule { save } => {
+            let saved = match save {
+                ScheduleSave::Create(new) => client.scheduling_create(new).await,
+                ScheduleSave::Update { id, draft, enabled } => {
+                    match client.scheduling_update(id, draft).await {
+                        Ok(item) => match enabled {
+                            Some(enabled) => client.scheduling_set_enabled(id, enabled).await,
+                            None => Ok(item),
+                        },
+                        Err(failure) => Err(failure),
+                    }
+                }
+            };
+            let event = match saved {
+                Ok(item) => schedule_editor::Event::Saved {
+                    item: Box::new(item),
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    schedule_editor::Event::SaveFailed { failure }
+                }
+            };
+            out.send(Event::ScheduleEditor(event));
+        }
         // The driver's own: streams and files.
         Effect::Persist
         | Effect::ReloadPlans
@@ -789,6 +965,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::Debounce { .. }
         | Effect::Subscribe { .. }
         | Effect::SubscribeChatList { .. }
+        | Effect::SubscribeScheduleList { .. }
         | Effect::SubscribeChat { .. }
         | Effect::UnsubscribeChat
         | Effect::SaveChatPrefs { .. }

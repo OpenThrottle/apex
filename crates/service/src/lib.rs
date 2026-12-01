@@ -8,11 +8,13 @@ mod dispatch;
 mod pairing;
 mod phone;
 mod rpc;
+mod scheduler;
+mod scheduling;
 mod serve;
 mod tls;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ot_api::OtApiServer as _;
@@ -21,9 +23,8 @@ use ot_chat::{CHAT_TURN_JOB, ChatConfig, ChatRunner};
 use ot_jobs::KindFilter;
 use ot_jobs::{Jobs, JobsError, Worker, WorkerConfig};
 use ot_loop::{
-    Drivers, FakeForge, Forge, GhForge, HarvestRunner, LedgerHarvests, PlanRunner, PlanRuns,
-    Reaper, ReaperConfig, RunnerConfig, SEARCH_INDEX, Search, SearchError, SearchQueue,
-    WORKTREE_REAP,
+    FakeForge, Forge, GhForge, HarvestRunner, LedgerHarvests, PlanRunner, PlanRuns, Reaper,
+    ReaperConfig, RunnerConfig, SEARCH_INDEX, Search, SearchError, SearchQueue, WORKTREE_REAP,
 };
 use ot_store::domain::UnixMillis;
 use ot_store::{EVENT_RETENTION_DAYS, Store, StoreError};
@@ -32,8 +33,10 @@ use tokio::sync::{Notify, broadcast, watch};
 use crate::dispatch::Dispatch;
 use crate::pairing::{Pairing, hashes_equal, sha256_hex, split_token};
 use crate::phone::PhoneState;
+use crate::scheduler::SchedulerState;
 
-pub use ot_loop::HookConfig;
+pub use ot_loop::{Drivers, HookConfig};
+pub use scheduler::{Clock, ManualClock, SystemClock, TickReport};
 pub use serve::{Listeners, ServeError, Serving, TcpListen, serve};
 pub use tls::{TlsError, TlsIdentity, load_or_create as load_tls_identity};
 
@@ -105,6 +108,14 @@ pub struct Config {
     pub tls_dir: Option<PathBuf>,
     /// How long a pairing secret works (ADR-10).
     pub pairing_ttl: Duration,
+    /// Where the scheduler and every scheduling call get the time. Tests inject a [`ManualClock`].
+    pub clock: Arc<dyn Clock>,
+    /// The agent drivers; `None` is the real ones (`claude` on PATH, or `OT_CLAUDE_BIN`). Tests
+    /// pass a stand-in.
+    pub drivers: Option<Drivers>,
+    /// Whether `spawn_worker` also starts the scheduler. Tests that drive
+    /// [`Service::scheduler_tick`] by hand turn it off.
+    pub run_scheduler: bool,
 }
 
 /// `~/.openthrottle/models/nomic-ai/nomic-embed-text-v1.5`, v1's shared model cache (ADR-13).
@@ -134,6 +145,9 @@ impl Default for Config {
             log_dir: None,
             tls_dir: None,
             pairing_ttl: Duration::from_secs(5 * 60),
+            clock: Arc::new(SystemClock),
+            drivers: None,
+            run_scheduler: true,
         }
     }
 }
@@ -175,6 +189,11 @@ pub struct Service {
     phone: Arc<PhoneState>,
     /// Told the id of each device as it is revoked, so its open connections can close.
     revoked: broadcast::Sender<DeviceId>,
+    /// Notified after every schedule write, so the scheduler (which sleeps until the next fire)
+    /// looks again at once.
+    schedule_changed: Arc<Notify>,
+    /// What the scheduler remembers between ticks.
+    scheduler: Arc<Mutex<SchedulerState>>,
 }
 
 impl Service {
@@ -213,7 +232,7 @@ impl Service {
             jobs,
             search,
             search_queue,
-            drivers: Drivers::standard(),
+            drivers: config.drivers.clone().unwrap_or_else(Drivers::standard),
             forge,
             reaper,
             config,
@@ -225,6 +244,8 @@ impl Service {
             pairing: Arc::new(Pairing::new(config_ttl)),
             phone: Arc::new(PhoneState::load(path.with_file_name(phone::FILE))),
             revoked: broadcast::channel(64).0,
+            schedule_changed: Arc::new(Notify::new()),
+            scheduler: Arc::new(Mutex::new(SchedulerState::default())),
         })
     }
 
@@ -333,6 +354,19 @@ impl Service {
         Arc::clone(&self.shutdown_requested)
     }
 
+    /// Notified after every successful schedule create, update, enable or disable, duplicate,
+    /// delete and run-now (`notify_one`, so a change made while nobody waits is kept). The
+    /// scheduler waits on it beside its sleep until the next fire.
+    #[must_use]
+    pub fn schedule_changed(&self) -> Arc<Notify> {
+        Arc::clone(&self.schedule_changed)
+    }
+
+    /// The time every scheduling call uses. One place, so the scheduler can make it injectable.
+    pub(crate) fn now(&self) -> UnixMillis {
+        self.config.clock.now()
+    }
+
     /// Settle `STALE` the open runs nothing will finish: see [`Store::sweep_stale_runs`]. Returns
     /// how many it settled.
     pub async fn sweep_stale_runs(&self) -> Result<usize, StoreError> {
@@ -377,7 +411,10 @@ impl Service {
             chats: ChatRunner::new(
                 self.store.clone(),
                 self.drivers.clone(),
-                ChatConfig::default(),
+                ChatConfig {
+                    worktrees_root: self.config.worktrees_root.clone(),
+                    ..ChatConfig::default()
+                },
             ),
             harvests: HarvestRunner::new(self.store.clone()),
             reaper: self.reaper.clone(),
@@ -439,6 +476,8 @@ impl Service {
         let reap_shutdown = shutdown.clone();
         let reap_schedule_shutdown = shutdown.clone();
         let reap_service = self.clone();
+        let scheduler_shutdown = shutdown.clone();
+        let scheduler_service = self.clone();
         Ok(tokio::spawn(async move {
             tokio::join!(
                 run_lanes(chat_workers, chat_shutdown),
@@ -448,6 +487,11 @@ impl Service {
                 reap_service.reap_loop(reap_schedule_shutdown),
                 service.sweep_loop(sweep_shutdown),
                 wake_service.search_wake_loop(wake_shutdown),
+                async move {
+                    if scheduler_service.config.run_scheduler {
+                        scheduler_service.scheduler_loop(scheduler_shutdown).await;
+                    }
+                },
             );
         }))
     }

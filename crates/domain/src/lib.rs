@@ -18,6 +18,7 @@ mod plan;
 mod project;
 mod repository;
 mod run;
+mod schedule;
 mod search;
 mod session;
 mod status;
@@ -43,7 +44,8 @@ pub use device::Device;
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
     AgentAccountId, ArtifactId, ChatId, ChatTurnId, CheckoutId, DeviceId, IdParseError, JobId,
-    MessageId, NoteId, PlanId, ProjectId, RepositoryId, RunId, SessionId, TaskId,
+    MessageId, NoteId, PlanId, ProjectId, RepositoryId, RunId, ScheduleId, ScheduleRunId,
+    SessionId, TaskId,
 };
 pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,
@@ -66,6 +68,11 @@ pub use repository::{
     ResolvedCheckout, normalize_path, normalize_remote_url,
 };
 pub use run::{PlanRun, RunSkill, RunStatus};
+pub use schedule::{
+    Destination, IntervalUnit, MisfirePolicy, NewSchedule, Schedule, ScheduleDraft,
+    ScheduleParseError, ScheduleRun, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, Weekday,
+    Workspace, WorktreeRequest, describe, describe_in_zone,
+};
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
 pub use session::WorkSession;
 pub use status::{StatusParseError, WorkStatus};

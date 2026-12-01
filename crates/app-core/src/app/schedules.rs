@@ -1,0 +1,347 @@
+//! The app's wiring of scheduled runs (plan 9be2c046): which screen an intent reaches, what a
+//! finished write does to the list, the detail and the navigation stack, and the chat list's
+//! "Scheduled" marker. The screens themselves are [`crate::scheduled`],
+//! [`crate::schedule_detail`] and [`crate::schedule_editor`].
+
+use ot_client::ScheduleListItem;
+use ot_client::domain::ScheduleId;
+
+use super::{App, Intent, Route};
+use crate::chat_list::ChatListView;
+use crate::client::ClientFailure;
+use crate::effect::Effect;
+use crate::schedule_detail::{self, ScheduleDetailScreen};
+use crate::schedule_editor::{self, ScheduleEditorScreen};
+use crate::scheduled::{self, ScheduleWritten};
+
+impl App {
+    /// The chat sidebar with each scheduled chat's schedule named, when the schedules list has
+    /// loaded (a chat a schedule made carries a "Scheduled" marker either way).
+    pub(super) fn chat_list_view(&self) -> ChatListView {
+        let mut view = self.chat_list.view(self.selected_chat());
+        for row in view.sections.iter_mut().flat_map(|s| s.rows.iter_mut()) {
+            row.schedule_name = row
+                .schedule_id
+                .as_deref()
+                .and_then(|id| id.parse::<ScheduleId>().ok())
+                .and_then(|id| self.scheduled.name_of(id))
+                .map(str::to_owned);
+        }
+        view
+    }
+
+    /// The editor's events; a clean save leaves it: a new schedule opens on its own detail (with
+    /// Back to the list), an edit goes back to where it came from.
+    pub(super) fn schedule_editor_event(&mut self, event: schedule_editor::Event) -> Vec<Effect> {
+        let saved = match &event {
+            schedule_editor::Event::Saved { item } => Some((**item).clone()),
+            _ => None,
+        };
+        let created = self
+            .schedule_editor
+            .as_ref()
+            .is_some_and(|e| e.schedule_id().is_none());
+        let mut effects = self
+            .schedule_editor
+            .as_mut()
+            .map_or_else(Vec::new, |e| e.update(event));
+        if let Some(item) = saved {
+            let id = item.schedule.id;
+            self.scheduled.upsert(item.clone());
+            if let Some(detail) = self.schedule.as_mut().filter(|d| d.schedule_id() == id) {
+                effects.extend(detail.update(schedule_detail::Event::Written { item: Some(item) }));
+                effects.extend(detail.update(schedule_detail::Event::Refresh));
+            }
+            if self.stack.last() == Some(&Route::ScheduleEditor) {
+                if created {
+                    if let Some(top) = self.stack.last_mut() {
+                        *top = Route::Schedule(id);
+                    }
+                } else {
+                    self.stack.pop();
+                }
+                effects.extend(self.enter());
+            }
+        }
+        effects
+    }
+
+    /// `scheduling.get` answered: for the detail, the editor still waiting for its schedule, and
+    /// the list when it is open.
+    pub(super) fn schedule_loaded(
+        &mut self,
+        id: ScheduleId,
+        outcome: Result<Option<ScheduleListItem>, ClientFailure>,
+    ) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if let Ok(Some(item)) = &outcome
+            && self.scheduled.is_open()
+        {
+            self.scheduled.upsert(item.clone());
+        }
+        if let Some(detail) = self.schedule.as_mut().filter(|d| d.schedule_id() == id) {
+            effects.extend(detail.update(match &outcome {
+                Ok(item) => schedule_detail::Event::Loaded { item: item.clone() },
+                Err(failure) => schedule_detail::Event::LoadFailed {
+                    failure: failure.clone(),
+                },
+            }));
+        }
+        if let Some(editor) = self
+            .schedule_editor
+            .as_mut()
+            .filter(|e| e.schedule_id() == Some(id))
+        {
+            match outcome {
+                Ok(Some(item)) => effects.extend(editor.schedule_loaded(&item)),
+                Ok(None) => editor.set_error("That schedule no longer exists".to_owned()),
+                Err(failure) => {
+                    if let Some(message) = failure.display() {
+                        editor.set_error(message);
+                    }
+                }
+            }
+        }
+        effects
+    }
+
+    /// A write from the list's toggle or the detail's buttons answered.
+    pub(super) fn schedule_written(
+        &mut self,
+        id: ScheduleId,
+        outcome: Result<ScheduleWritten, ClientFailure>,
+    ) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        match outcome {
+            Ok(ScheduleWritten::Item(item)) => {
+                effects.extend(
+                    self.scheduled
+                        .update(scheduled::Event::Written { item: item.clone() }),
+                );
+                if let Some(detail) = self.schedule.as_mut().filter(|d| d.schedule_id() == id) {
+                    effects.extend(
+                        detail.update(schedule_detail::Event::Written { item: Some(item) }),
+                    );
+                }
+            }
+            Ok(ScheduleWritten::RunStarted) => {
+                if let Some(detail) = self.schedule.as_mut().filter(|d| d.schedule_id() == id) {
+                    effects.extend(detail.update(schedule_detail::Event::Written { item: None }));
+                }
+            }
+            Ok(ScheduleWritten::Duplicated(copy)) => {
+                let copy_id = copy.schedule.id;
+                self.scheduled.upsert(copy);
+                if let Some(detail) = self.schedule.as_mut().filter(|d| d.schedule_id() == id) {
+                    effects.extend(detail.update(schedule_detail::Event::Written { item: None }));
+                }
+                // The copy opens, with Back to the schedule it was made from.
+                if self.stack.last() == Some(&Route::Schedule(id)) {
+                    self.stack.push(Route::Schedule(copy_id));
+                    effects.extend(self.enter());
+                }
+            }
+            Ok(ScheduleWritten::Deleted) => {
+                self.scheduled.remove(id);
+                if self.stack.last() == Some(&Route::Schedule(id)) {
+                    self.stack.pop();
+                    effects.extend(self.enter());
+                }
+                if self
+                    .schedule
+                    .as_ref()
+                    .is_some_and(|d| d.schedule_id() == id)
+                {
+                    self.schedule = None;
+                }
+            }
+            Err(failure) => {
+                effects.extend(self.scheduled.update(scheduled::Event::WriteFailed {
+                    schedule_id: id,
+                    failure: failure.clone(),
+                }));
+                if let Some(detail) = self.schedule.as_mut().filter(|d| d.schedule_id() == id) {
+                    effects.extend(detail.update(schedule_detail::Event::WriteFailed { failure }));
+                }
+            }
+        }
+        effects
+    }
+
+    fn open_schedule_editor(&mut self, schedule_id: Option<String>) -> Vec<Effect> {
+        let id = match schedule_id.map(|text| text.parse::<ScheduleId>()) {
+            Some(Ok(id)) => Some(id),
+            Some(Err(_)) => return Vec::new(),
+            None => None,
+        };
+        let clock = self.config.clock.clone();
+        let mut editor = match id {
+            Some(id) => {
+                let known = self
+                    .schedule
+                    .as_ref()
+                    .filter(|d| d.schedule_id() == id)
+                    .and_then(ScheduleDetailScreen::item)
+                    .or_else(|| self.scheduled.item(id));
+                ScheduleEditorScreen::edit(id, known, clock, self.timezone.clone())
+            }
+            None => ScheduleEditorScreen::create(clock, self.timezone.clone()),
+        };
+        editor.set_online(self.online());
+        editor.set_catalog(&self.catalog);
+        if let Some(setup) = &self.schedule_setup {
+            editor.set_setup(setup);
+        }
+        self.schedule_editor = Some(editor);
+        self.stack.push(Route::ScheduleEditor);
+        self.enter()
+    }
+
+    /// An event for the editor, when it is on top.
+    fn schedule_editor_intent(&mut self, event: schedule_editor::Event) -> Vec<Effect> {
+        match (self.stack.last(), self.schedule_editor.as_mut()) {
+            (Some(Route::ScheduleEditor), Some(editor)) => editor.update(event),
+            _ => Vec::new(),
+        }
+    }
+
+    /// An event for a schedule's detail, when it is on top.
+    fn schedule_detail_intent(&mut self, event: schedule_detail::Event) -> Vec<Effect> {
+        match (self.stack.last(), self.schedule.as_mut()) {
+            (Some(Route::Schedule(id)), Some(screen)) if screen.schedule_id() == *id => {
+                screen.update(event)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The intents of the schedule screens; every other intent is not one of them.
+    pub(super) fn schedule_intent(&mut self, intent: Intent) -> Vec<Effect> {
+        use schedule_editor::Event as E;
+        match intent {
+            Intent::OpenSchedule { schedule_id } => match schedule_id.parse() {
+                Ok(id) => {
+                    self.stack.push(Route::Schedule(id));
+                    self.enter()
+                }
+                Err(_) => Vec::new(),
+            },
+            Intent::OpenScheduleEditor { schedule_id } => self.open_schedule_editor(schedule_id),
+            Intent::SetScheduleEnabled {
+                schedule_id,
+                enabled,
+            } => {
+                let Ok(id) = schedule_id.parse::<ScheduleId>() else {
+                    return Vec::new();
+                };
+                match self.stack.last() {
+                    Some(Route::Schedule(on)) if *on == id => self
+                        .schedule_detail_intent(schedule_detail::Event::EnabledTapped { enabled }),
+                    Some(Route::Scheduled) => {
+                        self.scheduled.update(scheduled::Event::ToggleTapped {
+                            schedule_id: id,
+                            enabled,
+                        })
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            Intent::RunScheduleNow => {
+                self.schedule_detail_intent(schedule_detail::Event::RunNowTapped)
+            }
+            Intent::DuplicateSchedule => {
+                self.schedule_detail_intent(schedule_detail::Event::DuplicateTapped)
+            }
+            Intent::DeleteSchedule => {
+                self.schedule_detail_intent(schedule_detail::Event::DeleteTapped)
+            }
+            Intent::ConfirmDeleteSchedule => {
+                self.schedule_detail_intent(schedule_detail::Event::DeleteConfirmed)
+            }
+            Intent::CancelDeleteSchedule => {
+                self.schedule_detail_intent(schedule_detail::Event::DeleteCancelled)
+            }
+            Intent::LoadMoreScheduleRuns => {
+                self.schedule_detail_intent(schedule_detail::Event::LoadMoreTapped)
+            }
+            Intent::SetDeviceTimezone { timezone } => {
+                let timezone = timezone.trim();
+                if !timezone.is_empty() {
+                    self.timezone = timezone.to_owned();
+                }
+                Vec::new()
+            }
+            Intent::SetScheduleName { name } => self.schedule_editor_intent(E::NameChanged(name)),
+            Intent::SetSchedulePrompt { prompt } => {
+                self.schedule_editor_intent(E::PromptChanged(prompt))
+            }
+            Intent::SetScheduleDestination { destination } => {
+                self.schedule_editor_intent(E::DestinationSelected(destination))
+            }
+            Intent::SetScheduleProject { project_id } => {
+                match project_id.map(|text| text.parse()) {
+                    Some(Ok(id)) => self.schedule_editor_intent(E::ProjectSelected(Some(id))),
+                    Some(Err(_)) => Vec::new(),
+                    None => self.schedule_editor_intent(E::ProjectSelected(None)),
+                }
+            }
+            Intent::SetScheduleRepository { repository_id } => match repository_id.parse() {
+                Ok(id) => self.schedule_editor_intent(E::RepositorySelected(id)),
+                Err(_) => Vec::new(),
+            },
+            Intent::SetScheduleWorkspace { checkout_id } => {
+                match checkout_id.map(|text| text.parse()) {
+                    Some(Ok(id)) => self.schedule_editor_intent(E::WorkspaceSelected(Some(id))),
+                    Some(Err(_)) => Vec::new(),
+                    None => self.schedule_editor_intent(E::WorkspaceSelected(None)),
+                }
+            }
+            Intent::SetScheduleBaseBranch { branch } => {
+                self.schedule_editor_intent(E::BaseBranchChanged(branch))
+            }
+            Intent::SetScheduleDriver { driver } => {
+                self.schedule_editor_intent(E::DriverSelected(driver))
+            }
+            Intent::SetScheduleModel { model } => {
+                self.schedule_editor_intent(E::ModelSelected(model))
+            }
+            Intent::SetScheduleEffort { effort } => {
+                self.schedule_editor_intent(E::EffortSelected(effort))
+            }
+            Intent::SetScheduleAccess { access } => {
+                self.schedule_editor_intent(E::AccessSelected(access))
+            }
+            Intent::SetScheduleKind { kind } => self.schedule_editor_intent(E::KindSelected(kind)),
+            Intent::SetScheduleTime { time } => self.schedule_editor_intent(E::TimeChanged(time)),
+            Intent::ToggleScheduleWeekday { weekday } => {
+                self.schedule_editor_intent(E::WeekdayToggled(weekday))
+            }
+            Intent::SetScheduleOnceDate { date } => {
+                self.schedule_editor_intent(E::OnceDateChanged(date))
+            }
+            Intent::SetScheduleOnceTime { time } => {
+                self.schedule_editor_intent(E::OnceTimeChanged(time))
+            }
+            Intent::SetScheduleInterval { every } => {
+                self.schedule_editor_intent(E::EveryChanged(every))
+            }
+            Intent::SetScheduleIntervalUnit { unit } => {
+                self.schedule_editor_intent(E::UnitSelected(unit))
+            }
+            Intent::SetScheduleTimezone { timezone } => {
+                self.schedule_editor_intent(E::TimezoneChanged(timezone))
+            }
+            Intent::SetScheduleMisfire { policy } => {
+                self.schedule_editor_intent(E::MisfireSelected(policy))
+            }
+            Intent::SetScheduleTimeout { minutes } => {
+                self.schedule_editor_intent(E::TimeoutChanged(minutes))
+            }
+            Intent::SetScheduleDraftEnabled { enabled } => {
+                self.schedule_editor_intent(E::EnabledChanged(enabled))
+            }
+            Intent::SaveSchedule => self.schedule_editor_intent(E::SaveTapped),
+            _ => Vec::new(),
+        }
+    }
+}

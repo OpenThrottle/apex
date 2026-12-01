@@ -374,7 +374,11 @@ async fn a_subscriber_gets_the_session_as_a_turn_runs_and_ends() -> anyhow::Resu
     store
         .finish_chat_turn(turn.id, TurnStatus::Completed, None, Some(0.25))
         .await?;
-    let session = session_where(&mut sub, |s| !s.activity.running).await?;
+    // The turn's settle and its cost can arrive as separate session updates: wait for both.
+    let session = session_where(&mut sub, |s| {
+        !s.activity.running && s.cost.last_turn_usd.is_some()
+    })
+    .await?;
     assert_eq!(session.cost.last_turn_usd, Some(0.25));
     Ok(())
 }

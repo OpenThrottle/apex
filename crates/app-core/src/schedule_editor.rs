@@ -1,0 +1,1775 @@
+//! The schedule editor (plan 9be2c046): creates a schedule (no id) or edits one, as a sheet over
+//! the list or the detail.
+//!
+//! The draft lives here, so both UIs share the rules the daemon also enforces at save (D4, D13):
+//! "continue one chat" has no new worktree (a worktree per run would lose the session), full
+//! access is only for a new worktree, and the supervised warning. The daemon stays the authority:
+//! its `ApiError::Field` answers come back as [`ClientFailure::field`] and are shown beside the
+//! field they name, any other failure as the banner.
+//!
+//! Next fire times come from `scheduling.preview`, requested whenever a timing field or the
+//! timezone changes (no debounce); an answer for an older request is ignored. The base branch is
+//! free text with the default as its placeholder: no API lists branches yet.
+//!
+//! The timezone starts as the device's (see [`device_timezone`]); native shells that know better
+//! send `Intent::SetDeviceTimezone`, and the field itself is `Intent::SetScheduleTimezone`.
+
+use std::collections::HashMap;
+
+use ot_client::domain::{
+    ChatAccess, CheckoutId, CheckoutKind, Destination, DriverCapabilities, IntervalUnit,
+    MisfirePolicy, NewSchedule, ProjectId, RepositoryId, ScheduleDraft, ScheduleId, ScheduleSpec,
+    Weekday, Workspace,
+};
+use ot_client::{ScheduleField, ScheduleListItem, SchedulePreview};
+
+use crate::badge::ProjectRefView;
+use crate::catalog::Catalog;
+use crate::client::ClientFailure;
+use crate::common::{Clock, OFFLINE_REASON, Tone};
+use crate::composer::{DEFAULT_DRIVER, access_text};
+use crate::detail::ProjectChoiceView;
+use crate::effect::Effect;
+use crate::projects::RepositoryChoiceView;
+use crate::scheduled::{ScheduleSetup, relative_time};
+
+const DEFAULT_TIME: &str = "09:00";
+const DEFAULT_EVERY: &str = "30";
+const DEFAULT_TIMEOUT: &str = "15";
+
+/// The device's IANA time zone: the `TZ` variable, else the target of `/etc/localtime`, else
+/// `UTC`. Kept simple on purpose (no tz database here): a shell that knows better sends
+/// `Intent::SetDeviceTimezone`.
+#[must_use]
+pub fn device_timezone() -> String {
+    let from_env = std::env::var("TZ")
+        .ok()
+        .map(|tz| tz.trim_start_matches(':').to_owned())
+        .filter(|tz| !tz.is_empty() && tz.contains('/'));
+    from_env
+        .or_else(|| {
+            let link = std::fs::read_link("/etc/localtime").ok()?;
+            let text = link.to_string_lossy();
+            let (_, zone) = text.split_once("zoneinfo/")?;
+            Some(zone.to_owned())
+        })
+        .unwrap_or_else(|| "UTC".to_owned())
+}
+
+/// Which timing fields the editor shows: the schedule kind's segmented control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleKind {
+    /// A time of day on chosen weekdays.
+    AtTime,
+    /// Once, at a date and time.
+    Once,
+    /// Every N minutes, hours or days.
+    Interval,
+}
+
+/// The schedule write of a save.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScheduleSave {
+    Create(NewSchedule),
+    /// `enabled` is set only when the switch changed: it is a separate write.
+    Update {
+        id: ScheduleId,
+        draft: ScheduleDraft,
+        enabled: Option<bool>,
+    },
+}
+
+/// What can happen to the editor.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    NameChanged(String),
+    PromptChanged(String),
+    DestinationSelected(Destination),
+    /// `None`: no project, every repository is offered.
+    ProjectSelected(Option<ProjectId>),
+    RepositorySelected(RepositoryId),
+    /// An existing checkout, or `None` for a new worktree each run.
+    WorkspaceSelected(Option<CheckoutId>),
+    BaseBranchChanged(String),
+    DriverSelected(String),
+    ModelSelected(String),
+    EffortSelected(String),
+    AccessSelected(ChatAccess),
+    KindSelected(ScheduleKind),
+    TimeChanged(String),
+    WeekdayToggled(Weekday),
+    OnceDateChanged(String),
+    OnceTimeChanged(String),
+    EveryChanged(String),
+    UnitSelected(IntervalUnit),
+    TimezoneChanged(String),
+    MisfireSelected(MisfirePolicy),
+    TimeoutChanged(String),
+    EnabledChanged(bool),
+    SaveTapped,
+    PreviewLoaded {
+        generation: u64,
+        preview: SchedulePreview,
+    },
+    PreviewFailed {
+        generation: u64,
+        failure: ClientFailure,
+    },
+    Saved {
+        item: Box<ScheduleListItem>,
+    },
+    SaveFailed {
+        failure: ClientFailure,
+    },
+}
+
+/// One destination choice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleDestinationChoiceView {
+    pub destination: Destination,
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+}
+
+/// One kind of the segmented control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleKindChoiceView {
+    pub kind: ScheduleKind,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// A weekday chip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WeekdayChipView {
+    pub weekday: Weekday,
+    /// "Mon".
+    pub label: String,
+    pub selected: bool,
+}
+
+/// One unit of an interval.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntervalUnitChoiceView {
+    pub unit: IntervalUnit,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// One misfire policy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MisfireChoiceView {
+    pub policy: MisfirePolicy,
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+}
+
+/// One place a run can work: a new worktree each run, or an existing checkout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleWorkspaceChoiceView {
+    /// The checkout's id to send with `Intent::SetScheduleWorkspace`; `None` for a new worktree.
+    pub checkout_id: Option<String>,
+    pub label: String,
+    /// "primary · main · /Users/me/apex", or what a new worktree is.
+    pub detail: String,
+    pub selected: bool,
+    pub can_select: bool,
+    pub disabled_reason: Option<String>,
+}
+
+/// One access mode, capped by D4.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleAccessChoiceView {
+    pub access: ChatAccess,
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+    pub can_select: bool,
+    pub disabled_reason: Option<String>,
+}
+
+/// One next fire time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewFireView {
+    /// The instant, in Unix milliseconds: format it in `ScheduleEditorView::timezone`.
+    pub at_ms: i64,
+    /// "in 3 h".
+    pub relative_label: String,
+}
+
+/// The editor, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScheduleEditorView {
+    /// `None` while creating.
+    pub schedule_id: Option<String>,
+    pub is_new: bool,
+    pub name: String,
+    pub name_error: Option<String>,
+    pub prompt: String,
+    pub prompt_error: Option<String>,
+
+    pub destination_choices: Vec<ScheduleDestinationChoiceView>,
+    pub destination_error: Option<String>,
+
+    /// By name; "No project" is `no_project_selected`.
+    pub projects: Vec<ProjectChoiceView>,
+    pub no_project_selected: bool,
+    /// The selected project's active repositories; with no project, every active repository.
+    pub repositories: Vec<RepositoryChoiceView>,
+    pub selected_repository_id: Option<String>,
+    /// New worktree first, then the repository's checkouts. Empty until a repository is chosen.
+    pub workspaces: Vec<ScheduleWorkspaceChoiceView>,
+    pub workspace_error: Option<String>,
+    /// A new worktree is chosen: show the base branch field.
+    pub show_base_branch: bool,
+    pub base_branch: String,
+    /// "origin/main (latest)": what an empty base branch means.
+    pub base_branch_placeholder: String,
+    pub base_branch_error: Option<String>,
+
+    pub drivers: Vec<ChoiceView>,
+    pub driver_error: Option<String>,
+    pub models: Vec<ChoiceView>,
+    pub model_error: Option<String>,
+    pub efforts: Vec<ChoiceView>,
+    pub effort_error: Option<String>,
+    pub access_modes: Vec<ScheduleAccessChoiceView>,
+    pub access_error: Option<String>,
+    /// One line under the access picker (the supervised warning, D4).
+    pub access_warning: Option<String>,
+
+    pub kinds: Vec<ScheduleKindChoiceView>,
+    pub kind: ScheduleKind,
+    /// At a time: `HH:MM`, 24-hour.
+    pub time: String,
+    pub weekdays: Vec<WeekdayChipView>,
+    /// Once: `YYYY-MM-DD` and `HH:MM`.
+    pub once_date: String,
+    pub once_time: String,
+    /// Interval: the number as typed, and the unit.
+    pub every: String,
+    pub unit_choices: Vec<IntervalUnitChoiceView>,
+    pub spec_error: Option<String>,
+    /// An IANA name such as `Europe/London`.
+    pub timezone: String,
+    pub timezone_error: Option<String>,
+    /// The next fire times from `scheduling.preview`; empty while unknown.
+    pub preview: Vec<PreviewFireView>,
+    pub preview_description: Option<String>,
+    pub preview_loading: bool,
+
+    pub misfire_choices: Vec<MisfireChoiceView>,
+    /// Minutes, as typed.
+    pub timeout: String,
+    pub timeout_error: Option<String>,
+    pub enabled: bool,
+    /// "Runs on this Mac": read-only.
+    pub runs_on: String,
+
+    /// The drivers' capabilities and checkouts have loaded.
+    pub ready: bool,
+    pub can_save: bool,
+    pub save_disabled_reason: Option<String>,
+    pub saving: bool,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+pub use crate::composer::ChoiceView;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkspaceDraft {
+    Unset,
+    NewWorktree,
+    Checkout(CheckoutId),
+}
+
+#[derive(Debug)]
+pub struct ScheduleEditorScreen {
+    /// `None` while creating.
+    schedule_id: Option<ScheduleId>,
+    /// The schedule as last saved, when editing.
+    original: Option<ScheduleListItem>,
+    name: String,
+    prompt: String,
+    driver: String,
+    model: Option<String>,
+    effort: Option<String>,
+    access: ChatAccess,
+    destination: Destination,
+    project: Option<ProjectId>,
+    repository: Option<RepositoryId>,
+    workspace: WorkspaceDraft,
+    base_branch: String,
+    kind: ScheduleKind,
+    time: String,
+    weekdays: Vec<Weekday>,
+    once_date: String,
+    once_time: String,
+    every: String,
+    unit: IntervalUnit,
+    timezone: String,
+    misfire: MisfirePolicy,
+    timeout: String,
+    enabled: bool,
+    setup: Option<ScheduleSetup>,
+    catalog: Catalog,
+    preview: Option<SchedulePreview>,
+    preview_generation: u64,
+    preview_loading: bool,
+    field_errors: HashMap<ScheduleField, String>,
+    saving: bool,
+    online: bool,
+    error: Option<String>,
+    clock: Clock,
+}
+
+/// "2026-12-02" for the day after `now_ms` (UTC): the date a new once-schedule starts on.
+fn tomorrow(now_ms: i64) -> String {
+    let days = now_ms.div_euclid(86_400_000) + 1;
+    // Howard Hinnant's civil-from-days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// `HH:MM`, 24-hour.
+fn valid_clock(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.len() == 5
+        && b[2] == b':'
+        && b[..2].iter().chain(&b[3..]).all(u8::is_ascii_digit)
+        && text[..2].parse::<u32>().is_ok_and(|h| h < 24)
+        && text[3..].parse::<u32>().is_ok_and(|m| m < 60)
+}
+
+/// `YYYY-MM-DD`.
+fn valid_date(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[..4]
+            .iter()
+            .chain(&b[5..7])
+            .chain(&b[8..])
+            .all(u8::is_ascii_digit)
+        && text[5..7]
+            .parse::<u32>()
+            .is_ok_and(|m| (1..=12).contains(&m))
+        && text[8..]
+            .parse::<u32>()
+            .is_ok_and(|d| (1..=31).contains(&d))
+}
+
+const fn weekday_label(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Mon => "Mon",
+        Weekday::Tue => "Tue",
+        Weekday::Wed => "Wed",
+        Weekday::Thu => "Thu",
+        Weekday::Fri => "Fri",
+        Weekday::Sat => "Sat",
+        Weekday::Sun => "Sun",
+    }
+}
+
+const fn unit_label(unit: IntervalUnit) -> &'static str {
+    match unit {
+        IntervalUnit::Minutes => "Minutes",
+        IntervalUnit::Hours => "Hours",
+        IntervalUnit::Days => "Days",
+    }
+}
+
+const SUPERVISED_WARNING: &str = "Nobody is watching a scheduled run, so every tool it asks for is refused: \
+     a supervised run will mostly read.";
+const FULL_ACCESS_REASON: &str =
+    "Full access is only for a new worktree: nobody is watching, so it never runs on a checkout";
+const NO_WORKTREE_REASON: &str = "A schedule that continues one chat needs an existing checkout: a new worktree each run \
+     would lose the session";
+
+impl ScheduleEditorScreen {
+    /// An editor for a new schedule in `timezone`.
+    #[must_use]
+    pub fn create(clock: Clock, timezone: String) -> Self {
+        let tomorrow = tomorrow(clock.now_ms());
+        Self {
+            schedule_id: None,
+            original: None,
+            name: String::new(),
+            prompt: String::new(),
+            driver: DEFAULT_DRIVER.to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::AutoAcceptEdits,
+            destination: Destination::NewChat,
+            project: None,
+            repository: None,
+            workspace: WorkspaceDraft::Unset,
+            base_branch: String::new(),
+            kind: ScheduleKind::AtTime,
+            time: DEFAULT_TIME.to_owned(),
+            weekdays: Weekday::WEEKDAYS.to_vec(),
+            once_date: tomorrow,
+            once_time: DEFAULT_TIME.to_owned(),
+            every: DEFAULT_EVERY.to_owned(),
+            unit: IntervalUnit::Minutes,
+            timezone,
+            misfire: MisfirePolicy::RunOnce,
+            timeout: DEFAULT_TIMEOUT.to_owned(),
+            enabled: true,
+            setup: None,
+            catalog: Catalog::default(),
+            preview: None,
+            preview_generation: 0,
+            preview_loading: false,
+            field_errors: HashMap::new(),
+            saving: false,
+            online: false,
+            error: None,
+            clock,
+        }
+    }
+
+    /// An editor for `known`, or (`None`: it is not loaded yet) for the schedule `id` once it
+    /// loads. Until then it cannot save.
+    #[must_use]
+    pub fn edit(
+        id: ScheduleId,
+        known: Option<&ScheduleListItem>,
+        clock: Clock,
+        timezone: String,
+    ) -> Self {
+        let mut screen = Self::create(clock, timezone);
+        screen.schedule_id = Some(id);
+        if let Some(item) = known {
+            screen.load(item);
+        }
+        screen
+    }
+
+    fn load(&mut self, item: &ScheduleListItem) {
+        let draft = &item.schedule.draft;
+        self.name.clone_from(&draft.name);
+        self.prompt.clone_from(&draft.prompt);
+        self.driver.clone_from(&draft.driver);
+        self.model.clone_from(&draft.model);
+        self.effort.clone_from(&draft.effort);
+        self.access = draft.access;
+        self.destination = draft.destination;
+        self.repository = Some(draft.workspace.repository_id());
+        self.project = self
+            .catalog
+            .projects_of(draft.workspace.repository_id())
+            .first()
+            .map(|p| p.id);
+        match &draft.workspace {
+            Workspace::NewWorktree { base_branch, .. } => {
+                self.workspace = WorkspaceDraft::NewWorktree;
+                self.base_branch = base_branch.clone().unwrap_or_default();
+            }
+            Workspace::Checkout { checkout_id, .. } => {
+                self.workspace = WorkspaceDraft::Checkout(*checkout_id);
+                self.base_branch.clear();
+            }
+        }
+        match &draft.spec {
+            ScheduleSpec::AtTime { time, weekdays } => {
+                self.kind = ScheduleKind::AtTime;
+                self.time.clone_from(time);
+                self.weekdays.clone_from(weekdays);
+            }
+            ScheduleSpec::Once { at } => {
+                self.kind = ScheduleKind::Once;
+                let (date, time) = at.split_once('T').unwrap_or((at.as_str(), DEFAULT_TIME));
+                self.once_date = date.to_owned();
+                self.once_time = time.to_owned();
+            }
+            ScheduleSpec::Interval { every, unit } => {
+                self.kind = ScheduleKind::Interval;
+                self.every = every.to_string();
+                self.unit = *unit;
+            }
+        }
+        self.timezone.clone_from(&draft.timezone);
+        self.misfire = draft.misfire;
+        self.timeout = draft.timeout_minutes.to_string();
+        self.enabled = item.schedule.enabled;
+        self.original = Some(item.clone());
+        self.normalize();
+    }
+
+    #[must_use]
+    pub const fn schedule_id(&self) -> Option<ScheduleId> {
+        self.schedule_id
+    }
+
+    /// Whether the schedule being edited still has to load.
+    pub(crate) const fn needs_schedule(&self) -> bool {
+        self.schedule_id.is_some() && self.original.is_none()
+    }
+
+    /// The schedule arrived (or changed) while editing it: fill in an editor that opened before
+    /// it was known.
+    pub(crate) fn schedule_loaded(&mut self, item: &ScheduleListItem) -> Vec<Effect> {
+        if self.original.is_none() && self.schedule_id == Some(item.schedule.id) {
+            self.load(item);
+            return self.preview_effects();
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn set_online(&mut self, online: bool) {
+        self.online = online;
+        if !online {
+            self.saving = false;
+            self.preview_loading = false;
+        }
+    }
+
+    /// What the driver offers and the registered checkouts arrived.
+    pub(crate) fn set_setup(&mut self, setup: &ScheduleSetup) {
+        self.setup = Some(setup.clone());
+        self.normalize();
+    }
+
+    pub(crate) fn set_catalog(&mut self, catalog: &Catalog) {
+        self.catalog = catalog.clone();
+        if self.original.is_some()
+            && self.project.is_none()
+            && let Some(repository) = self.repository
+        {
+            self.project = self.catalog.projects_of(repository).first().map(|p| p.id);
+        }
+        self.normalize();
+    }
+
+    /// Show `message` as the banner (the schedule being edited could not be loaded).
+    pub(crate) fn set_error(&mut self, message: String) {
+        self.error = Some(message);
+    }
+
+    /// Ask for what the editor shows from the daemon: the first preview.
+    pub(crate) fn refresh(&mut self) -> Vec<Effect> {
+        self.preview_effects()
+    }
+
+    /// The title of the screen.
+    #[must_use]
+    pub fn title(&self) -> String {
+        if self.schedule_id.is_some() {
+            "Edit schedule".to_owned()
+        } else {
+            "New schedule".to_owned()
+        }
+    }
+
+    // ----- the driver's offer, and what depends on what -----
+
+    fn caps(&self) -> Option<&DriverCapabilities> {
+        let setup = self.setup.as_ref()?;
+        setup
+            .capabilities
+            .iter()
+            .find(|c| c.id == self.driver)
+            .or_else(|| setup.capabilities.first())
+    }
+
+    fn repositories(&self) -> Vec<&ot_client::domain::Repository> {
+        let active = |r: &&ot_client::domain::Repository| r.archived_at.is_none();
+        match self.project {
+            Some(id) => self
+                .catalog
+                .project_repositories(id)
+                .into_iter()
+                .filter(active)
+                .collect(),
+            None => self.catalog.repositories().iter().filter(active).collect(),
+        }
+    }
+
+    fn checkouts(&self) -> Vec<&ot_client::domain::Checkout> {
+        let (Some(repository), Some(setup)) = (self.repository, &self.setup) else {
+            return Vec::new();
+        };
+        let mut checkouts: Vec<_> = setup
+            .checkouts
+            .iter()
+            .filter(|c| c.repository_id == repository)
+            .collect();
+        checkouts.sort_by(|a, b| {
+            (a.kind != CheckoutKind::Primary, &a.path)
+                .cmp(&(b.kind != CheckoutKind::Primary, &b.path))
+        });
+        checkouts
+    }
+
+    /// Make every choice one that is allowed, filling in defaults. Idempotent.
+    fn normalize(&mut self) {
+        // The repository follows the project filter.
+        let offered: Vec<RepositoryId> = self.repositories().iter().map(|r| r.id).collect();
+        // Until the catalog has loaded nothing is offered, and nothing is dropped.
+        let catalog_loaded = !self.catalog.repositories().is_empty();
+        if catalog_loaded && !self.repository.is_some_and(|r| offered.contains(&r)) {
+            self.repository = (offered.len() == 1).then(|| offered[0]);
+        }
+        // The workspace follows the repository and the destination.
+        let checkouts: Vec<CheckoutId> = self.checkouts().iter().map(|c| c.id).collect();
+        let loaded = self.setup.is_some();
+        if self.repository.is_none() {
+            self.workspace = WorkspaceDraft::Unset;
+        } else if let WorkspaceDraft::Checkout(id) = self.workspace
+            && loaded
+            && !checkouts.contains(&id)
+        {
+            self.workspace = WorkspaceDraft::Unset;
+        }
+        if self.destination == Destination::Chat && self.workspace == WorkspaceDraft::NewWorktree {
+            self.workspace = WorkspaceDraft::Unset;
+        }
+        if self.repository.is_some() && self.workspace == WorkspaceDraft::Unset {
+            self.workspace = match (self.destination, checkouts.first()) {
+                (Destination::NewChat, _) => WorkspaceDraft::NewWorktree,
+                (Destination::Chat, Some(first)) => WorkspaceDraft::Checkout(*first),
+                (Destination::Chat, None) => WorkspaceDraft::Unset,
+            };
+        }
+        // The driver's offer.
+        if let Some(caps) = self.caps().cloned() {
+            self.driver = caps.id.clone();
+            if !self
+                .model
+                .as_ref()
+                .is_some_and(|m| caps.models.iter().any(|o| &o.id == m))
+            {
+                self.model = caps
+                    .models
+                    .iter()
+                    .find(|o| o.is_default)
+                    .or_else(|| caps.models.first())
+                    .map(|o| o.id.clone());
+            }
+            if !self
+                .effort
+                .as_ref()
+                .is_some_and(|e| caps.efforts.contains(e))
+            {
+                self.effort = Some(caps.default_effort.clone());
+            }
+            if !caps.access_modes.contains(&self.access) {
+                self.access = ChatAccess::Supervised;
+            }
+        }
+        // D4: full access only with a new worktree per run.
+        if self.access == ChatAccess::FullAccess && self.workspace != WorkspaceDraft::NewWorktree {
+            let capped = ChatAccess::AutoAcceptEdits;
+            self.access = if self.caps().is_none_or(|c| c.access_modes.contains(&capped)) {
+                capped
+            } else {
+                ChatAccess::Supervised
+            };
+        }
+    }
+
+    // ----- the timing -----
+
+    fn spec(&self) -> Result<ScheduleSpec, String> {
+        match self.kind {
+            ScheduleKind::AtTime => {
+                if !valid_clock(self.time.trim()) {
+                    return Err("Use a time like 09:00.".to_owned());
+                }
+                if self.weekdays.is_empty() {
+                    return Err("Pick at least one day.".to_owned());
+                }
+                Ok(ScheduleSpec::AtTime {
+                    time: self.time.trim().to_owned(),
+                    weekdays: self.weekdays.clone(),
+                })
+            }
+            ScheduleKind::Once => {
+                if !valid_date(self.once_date.trim()) || !valid_clock(self.once_time.trim()) {
+                    return Err("Pick a date and a time like 14:00.".to_owned());
+                }
+                Ok(ScheduleSpec::Once {
+                    at: format!("{}T{}", self.once_date.trim(), self.once_time.trim()),
+                })
+            }
+            ScheduleKind::Interval => match self.every.trim().parse::<u32>() {
+                Ok(every) if every >= 1 => Ok(ScheduleSpec::Interval {
+                    every,
+                    unit: self.unit,
+                }),
+                _ => Err("Enter a whole number, 1 or more.".to_owned()),
+            },
+        }
+    }
+
+    /// A new `scheduling.preview` for the timing as it stands, or none (and the old answer
+    /// dropped) when it is not a whole timing yet.
+    fn preview_effects(&mut self) -> Vec<Effect> {
+        self.preview_generation += 1;
+        self.preview = None;
+        self.preview_loading = false;
+        self.field_errors
+            .retain(|field, _| !matches!(field, ScheduleField::Spec | ScheduleField::Timezone));
+        let timezone = self.timezone.trim().to_owned();
+        match self.spec() {
+            Ok(spec) if self.online && !timezone.is_empty() => {
+                self.preview_loading = true;
+                vec![Effect::PreviewSchedule {
+                    spec,
+                    timezone,
+                    generation: self.preview_generation,
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn clear(&mut self, fields: &[ScheduleField]) {
+        for field in fields {
+            self.field_errors.remove(field);
+        }
+        self.error = None;
+    }
+
+    pub(crate) fn update(&mut self, event: Event) -> Vec<Effect> {
+        let mut preview = false;
+        match event {
+            Event::NameChanged(name) => {
+                self.name = name;
+                self.clear(&[ScheduleField::Name]);
+            }
+            Event::PromptChanged(prompt) => {
+                self.prompt = prompt;
+                self.clear(&[ScheduleField::Prompt]);
+            }
+            Event::DestinationSelected(destination) => {
+                self.destination = destination;
+                self.clear(&[ScheduleField::Destination, ScheduleField::Workspace]);
+            }
+            Event::ProjectSelected(project) => {
+                self.project = project;
+                self.clear(&[ScheduleField::Workspace]);
+            }
+            Event::RepositorySelected(repository) => {
+                if self.repositories().iter().any(|r| r.id == repository) {
+                    if self.repository != Some(repository) {
+                        self.workspace = WorkspaceDraft::Unset;
+                    }
+                    self.repository = Some(repository);
+                }
+                self.clear(&[ScheduleField::Workspace, ScheduleField::BaseBranch]);
+            }
+            Event::WorkspaceSelected(checkout) => {
+                match checkout {
+                    Some(id) if self.checkouts().iter().any(|c| c.id == id) => {
+                        self.workspace = WorkspaceDraft::Checkout(id);
+                    }
+                    None if self.destination == Destination::NewChat
+                        && self.repository.is_some() =>
+                    {
+                        self.workspace = WorkspaceDraft::NewWorktree;
+                    }
+                    _ => {}
+                }
+                self.clear(&[ScheduleField::Workspace, ScheduleField::BaseBranch]);
+            }
+            Event::BaseBranchChanged(branch) => {
+                self.base_branch = branch;
+                self.clear(&[ScheduleField::BaseBranch]);
+            }
+            Event::DriverSelected(driver) => {
+                if self
+                    .setup
+                    .as_ref()
+                    .is_some_and(|s| s.capabilities.iter().any(|c| c.id == driver))
+                {
+                    self.driver = driver;
+                    self.model = None;
+                    self.effort = None;
+                }
+                self.clear(&[
+                    ScheduleField::Driver,
+                    ScheduleField::Model,
+                    ScheduleField::Effort,
+                    ScheduleField::Access,
+                ]);
+            }
+            Event::ModelSelected(model) => {
+                self.model = Some(model);
+                self.clear(&[ScheduleField::Model]);
+            }
+            Event::EffortSelected(effort) => {
+                self.effort = Some(effort);
+                self.clear(&[ScheduleField::Effort]);
+            }
+            Event::AccessSelected(access) => {
+                let capped = access == ChatAccess::FullAccess
+                    && self.workspace != WorkspaceDraft::NewWorktree;
+                if !capped {
+                    self.access = access;
+                }
+                self.clear(&[ScheduleField::Access]);
+            }
+            Event::KindSelected(kind) => {
+                self.kind = kind;
+                preview = true;
+            }
+            Event::TimeChanged(time) => {
+                self.time = time;
+                preview = true;
+            }
+            Event::WeekdayToggled(day) => {
+                if self.weekdays.contains(&day) {
+                    self.weekdays.retain(|d| *d != day);
+                } else {
+                    self.weekdays.push(day);
+                    self.weekdays.sort_unstable();
+                }
+                preview = true;
+            }
+            Event::OnceDateChanged(date) => {
+                self.once_date = date;
+                preview = true;
+            }
+            Event::OnceTimeChanged(time) => {
+                self.once_time = time;
+                preview = true;
+            }
+            Event::EveryChanged(every) => {
+                self.every = every;
+                preview = true;
+            }
+            Event::UnitSelected(unit) => {
+                self.unit = unit;
+                preview = true;
+            }
+            Event::TimezoneChanged(timezone) => {
+                self.timezone = timezone;
+                preview = true;
+            }
+            Event::MisfireSelected(policy) => self.misfire = policy,
+            Event::TimeoutChanged(timeout) => {
+                self.timeout = timeout;
+                self.clear(&[ScheduleField::Timeout]);
+            }
+            Event::EnabledChanged(enabled) => self.enabled = enabled,
+            Event::SaveTapped => return self.save(),
+            Event::PreviewLoaded {
+                generation,
+                preview,
+            } => {
+                if generation == self.preview_generation {
+                    self.preview_loading = false;
+                    self.preview = Some(preview);
+                }
+                return Vec::new();
+            }
+            Event::PreviewFailed {
+                generation,
+                failure,
+            } => {
+                if generation == self.preview_generation {
+                    self.preview_loading = false;
+                    self.preview = None;
+                    match failure.field {
+                        Some(error) => {
+                            self.field_errors.insert(error.field, error.message);
+                        }
+                        None => self.error = failure.display(),
+                    }
+                }
+                return Vec::new();
+            }
+            Event::Saved { item } => {
+                self.saving = false;
+                self.error = None;
+                self.field_errors.clear();
+                self.schedule_id = Some(item.schedule.id);
+                self.load(&item);
+                return Vec::new();
+            }
+            Event::SaveFailed { failure } => {
+                self.saving = false;
+                match failure.field {
+                    Some(error) => {
+                        self.error = None;
+                        self.field_errors.insert(error.field, error.message);
+                    }
+                    None => self.error = failure.display(),
+                }
+                return Vec::new();
+            }
+        }
+        self.normalize();
+        if preview {
+            self.field_errors
+                .retain(|field, _| !matches!(field, ScheduleField::Spec | ScheduleField::Timezone));
+            return self.preview_effects();
+        }
+        Vec::new()
+    }
+
+    // ----- saving -----
+
+    fn workspace_value(&self) -> Option<Workspace> {
+        let repository_id = self.repository?;
+        match self.workspace {
+            WorkspaceDraft::Unset => None,
+            WorkspaceDraft::NewWorktree => Some(Workspace::NewWorktree {
+                repository_id,
+                base_branch: Some(self.base_branch.trim().to_owned()).filter(|b| !b.is_empty()),
+            }),
+            WorkspaceDraft::Checkout(checkout_id) => Some(Workspace::Checkout {
+                repository_id,
+                checkout_id,
+            }),
+        }
+    }
+
+    /// The draft a save would send, or why there is none.
+    fn build(&self) -> Result<ScheduleDraft, String> {
+        if self.name.trim().is_empty() {
+            return Err("Give the schedule a name".to_owned());
+        }
+        if self.prompt.trim().is_empty() {
+            return Err("Write the prompt it runs".to_owned());
+        }
+        if self.repository.is_none() {
+            return Err("Choose a repository".to_owned());
+        }
+        let Some(workspace) = self.workspace_value() else {
+            return Err("Choose where it runs".to_owned());
+        };
+        let spec = self
+            .spec()
+            .map_err(|message| message.trim_end_matches('.').to_owned())?;
+        if self.timezone.trim().is_empty() {
+            return Err("Choose a time zone".to_owned());
+        }
+        let Ok(timeout_minutes) = self.timeout.trim().parse::<u32>() else {
+            return Err("Enter the timeout in minutes".to_owned());
+        };
+        Ok(ScheduleDraft {
+            name: self.name.trim().to_owned(),
+            prompt: self.prompt.trim().to_owned(),
+            driver: self.driver.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            access: self.access,
+            destination: self.destination,
+            workspace,
+            spec,
+            timezone: self.timezone.trim().to_owned(),
+            misfire: self.misfire,
+            timeout_minutes,
+        })
+    }
+
+    /// The write a save would make, or why there is none.
+    fn plan(&self) -> Result<ScheduleSave, String> {
+        if !self.online {
+            return Err(OFFLINE_REASON.to_owned());
+        }
+        if self.saving {
+            return Err("Saving…".to_owned());
+        }
+        if self.setup.is_none() {
+            return Err("Loading the options…".to_owned());
+        }
+        if self.needs_schedule() {
+            return Err("The schedule has not loaded".to_owned());
+        }
+        let draft = self.build()?;
+        match (&self.schedule_id, &self.original) {
+            (Some(id), Some(original)) => {
+                let enabled = (original.schedule.enabled != self.enabled).then_some(self.enabled);
+                if draft == original.schedule.draft && enabled.is_none() {
+                    return Err("No changes to save".to_owned());
+                }
+                Ok(ScheduleSave::Update {
+                    id: *id,
+                    draft,
+                    enabled,
+                })
+            }
+            _ => Ok(ScheduleSave::Create(NewSchedule {
+                id: None,
+                draft,
+                enabled: self.enabled,
+                imported_cron: None,
+            })),
+        }
+    }
+
+    fn save(&mut self) -> Vec<Effect> {
+        match self.plan() {
+            Ok(save) => {
+                self.saving = true;
+                self.error = None;
+                self.field_errors.clear();
+                vec![Effect::SaveSchedule { save }]
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+
+    // ----- the view -----
+
+    fn error_of(&self, field: ScheduleField) -> Option<String> {
+        self.field_errors.get(&field).cloned()
+    }
+
+    fn workspace_choices(&self) -> Vec<ScheduleWorkspaceChoiceView> {
+        if self
+            .repository
+            .and_then(|id| self.catalog.repository(id))
+            .is_none()
+        {
+            return Vec::new();
+        }
+        let worktree_ok = self.destination == Destination::NewChat;
+        let mut choices = vec![ScheduleWorkspaceChoiceView {
+            checkout_id: None,
+            label: "New worktree".to_owned(),
+            detail: "A fresh checkout on its own branch for every run".to_owned(),
+            selected: self.workspace == WorkspaceDraft::NewWorktree,
+            can_select: worktree_ok,
+            disabled_reason: (!worktree_ok).then(|| NO_WORKTREE_REASON.to_owned()),
+        }];
+        for checkout in self.checkouts() {
+            let kind = match checkout.kind {
+                CheckoutKind::Primary => "primary",
+                CheckoutKind::Worktree => "worktree",
+            };
+            let mut detail = kind.to_owned();
+            if let Some(branch) = &checkout.branch {
+                detail.push_str(" · ");
+                detail.push_str(branch);
+            }
+            detail.push_str(" · ");
+            detail.push_str(&checkout.path);
+            choices.push(ScheduleWorkspaceChoiceView {
+                checkout_id: Some(checkout.id.to_string()),
+                label: checkout.display_name.clone(),
+                detail,
+                selected: self.workspace == WorkspaceDraft::Checkout(checkout.id),
+                can_select: true,
+                disabled_reason: None,
+            });
+        }
+        choices
+    }
+
+    fn base_branch_placeholder(&self) -> String {
+        let default = self
+            .repository
+            .and_then(|id| self.catalog.repository(id))
+            .and_then(|r| r.default_branch.as_deref());
+        format!(
+            "origin/{} (latest)",
+            default.unwrap_or("the default branch")
+        )
+    }
+
+    /// The editor as a UI draws it.
+    #[must_use]
+    pub fn view(&self) -> ScheduleEditorView {
+        let caps = self.caps();
+        let plan = self.plan();
+        let now = self.clock.now_ms();
+        let is_new_worktree = self.workspace == WorkspaceDraft::NewWorktree;
+        let choice = |id: &str, label: &str, selected: bool| ChoiceView {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            selected,
+        };
+        let access_modes: Vec<ScheduleAccessChoiceView> = ChatAccess::ALL
+            .into_iter()
+            .filter(|a| caps.is_none_or(|c| c.access_modes.contains(a)))
+            .map(|access| {
+                let (label, description) = access_text(access);
+                let blocked = access == ChatAccess::FullAccess && !is_new_worktree;
+                ScheduleAccessChoiceView {
+                    access,
+                    label: label.to_owned(),
+                    description: description.to_owned(),
+                    selected: self.access == access,
+                    can_select: !blocked,
+                    disabled_reason: blocked.then(|| FULL_ACCESS_REASON.to_owned()),
+                }
+            })
+            .collect();
+        let selected_repository = self.repository.map(|id| id.to_string());
+        let (save_disabled_reason, can_save) = match &plan {
+            Ok(_) => (None, true),
+            Err(reason) => (Some(reason.clone()), false),
+        };
+        ScheduleEditorView {
+            schedule_id: self.schedule_id.map(|id| id.to_string()),
+            is_new: self.schedule_id.is_none(),
+            name: self.name.clone(),
+            name_error: self.error_of(ScheduleField::Name),
+            prompt: self.prompt.clone(),
+            prompt_error: self.error_of(ScheduleField::Prompt),
+            destination_choices: [
+                (
+                    Destination::NewChat,
+                    "New chat each run",
+                    "Every run starts a fresh conversation",
+                ),
+                (
+                    Destination::Chat,
+                    "Continue one chat",
+                    "Every run is a new turn in the schedule's own chat",
+                ),
+            ]
+            .into_iter()
+            .map(
+                |(destination, label, description)| ScheduleDestinationChoiceView {
+                    destination,
+                    label: label.to_owned(),
+                    description: description.to_owned(),
+                    selected: self.destination == destination,
+                },
+            )
+            .collect(),
+            destination_error: self.error_of(ScheduleField::Destination),
+            projects: self
+                .catalog
+                .projects()
+                .iter()
+                .map(|p| ProjectChoiceView {
+                    project: ProjectRefView::of(&p.project),
+                    selected: self.project == Some(p.project.id),
+                })
+                .collect(),
+            no_project_selected: self.project.is_none(),
+            repositories: self
+                .repositories()
+                .into_iter()
+                .map(RepositoryChoiceView::of)
+                .collect(),
+            selected_repository_id: selected_repository,
+            workspaces: self.workspace_choices(),
+            workspace_error: self.error_of(ScheduleField::Workspace),
+            show_base_branch: is_new_worktree,
+            base_branch: self.base_branch.clone(),
+            base_branch_placeholder: self.base_branch_placeholder(),
+            base_branch_error: self.error_of(ScheduleField::BaseBranch),
+            drivers: self
+                .setup
+                .iter()
+                .flat_map(|s| &s.capabilities)
+                .map(|c| choice(&c.id, &c.name, c.id == self.driver))
+                .collect(),
+            driver_error: self.error_of(ScheduleField::Driver),
+            models: caps
+                .iter()
+                .flat_map(|c| &c.models)
+                .map(|m| choice(&m.id, &m.name, self.model.as_deref() == Some(m.id.as_str())))
+                .collect(),
+            model_error: self.error_of(ScheduleField::Model),
+            efforts: caps
+                .iter()
+                .flat_map(|c| &c.efforts)
+                .map(|e| choice(e, e, self.effort.as_deref() == Some(e.as_str())))
+                .collect(),
+            effort_error: self.error_of(ScheduleField::Effort),
+            access_modes,
+            access_error: self.error_of(ScheduleField::Access),
+            access_warning: (self.access == ChatAccess::Supervised)
+                .then(|| SUPERVISED_WARNING.to_owned()),
+            kinds: [
+                (ScheduleKind::AtTime, "At a time"),
+                (ScheduleKind::Once, "Once"),
+                (ScheduleKind::Interval, "Every…"),
+            ]
+            .into_iter()
+            .map(|(kind, label)| ScheduleKindChoiceView {
+                kind,
+                label: label.to_owned(),
+                selected: self.kind == kind,
+            })
+            .collect(),
+            kind: self.kind,
+            time: self.time.clone(),
+            weekdays: [
+                Weekday::Mon,
+                Weekday::Tue,
+                Weekday::Wed,
+                Weekday::Thu,
+                Weekday::Fri,
+                Weekday::Sat,
+                Weekday::Sun,
+            ]
+            .into_iter()
+            .map(|weekday| WeekdayChipView {
+                weekday,
+                label: weekday_label(weekday).to_owned(),
+                selected: self.weekdays.contains(&weekday),
+            })
+            .collect(),
+            once_date: self.once_date.clone(),
+            once_time: self.once_time.clone(),
+            every: self.every.clone(),
+            unit_choices: [
+                IntervalUnit::Minutes,
+                IntervalUnit::Hours,
+                IntervalUnit::Days,
+            ]
+            .into_iter()
+            .map(|unit| IntervalUnitChoiceView {
+                unit,
+                label: unit_label(unit).to_owned(),
+                selected: self.unit == unit,
+            })
+            .collect(),
+            spec_error: self
+                .error_of(ScheduleField::Spec)
+                .or_else(|| self.spec().err()),
+            timezone: self.timezone.clone(),
+            timezone_error: self.error_of(ScheduleField::Timezone),
+            preview: self
+                .preview
+                .iter()
+                .flat_map(|p| &p.next_fires)
+                .map(|at| PreviewFireView {
+                    at_ms: at.0,
+                    relative_label: relative_time(now, at.0),
+                })
+                .collect(),
+            preview_description: self.preview.as_ref().map(|p| p.description.clone()),
+            preview_loading: self.preview_loading,
+            misfire_choices: [
+                (
+                    MisfirePolicy::RunOnce,
+                    "Run once",
+                    "If a run was missed by up to an hour, run it once late",
+                ),
+                (
+                    MisfirePolicy::Skip,
+                    "Skip",
+                    "Never run late: record the miss and wait for the next one",
+                ),
+            ]
+            .into_iter()
+            .map(|(policy, label, description)| MisfireChoiceView {
+                policy,
+                label: label.to_owned(),
+                description: description.to_owned(),
+                selected: self.misfire == policy,
+            })
+            .collect(),
+            timeout: self.timeout.clone(),
+            timeout_error: self.error_of(ScheduleField::Timeout),
+            enabled: self.enabled,
+            runs_on: "Runs on this Mac".to_owned(),
+            ready: self.setup.is_some(),
+            can_save,
+            save_disabled_reason,
+            saving: self.saving,
+            stale: !self.online,
+            banner_tone: if self.error.is_some() {
+                Tone::Danger
+            } else {
+                Tone::Neutral
+            },
+            banner: self.error.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_client::FieldError;
+    use ot_client::domain::{
+        Checkout, ModelOption, Project, Repository, UnixMillis, project_color_for,
+    };
+    use ot_client::{ProjectSummary, SchedulePreview};
+
+    use super::*;
+    use crate::catalog::Event as CatalogEvent;
+    use crate::client::FailureKind;
+    use crate::scheduled::tests::{NOW, item};
+
+    fn repository(name: &str) -> Repository {
+        Repository {
+            id: RepositoryId::new_v7(),
+            name: name.to_owned(),
+            remote_url: None,
+            default_branch: Some("main".to_owned()),
+            created_at: UnixMillis(1),
+            updated_at: UnixMillis(1),
+            archived_at: None,
+        }
+    }
+
+    fn checkout(repository: &Repository, path: &str, kind: CheckoutKind) -> Checkout {
+        Checkout {
+            id: CheckoutId::new_v7(),
+            repository_id: repository.id,
+            kind,
+            path: path.to_owned(),
+            branch: Some("main".to_owned()),
+            display_name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            foreign_skill_injection_enabled: false,
+            busy: false,
+            managed: false,
+            created_at: UnixMillis(1),
+            updated_at: UnixMillis(1),
+        }
+    }
+
+    fn capabilities() -> DriverCapabilities {
+        DriverCapabilities {
+            id: "claude".to_owned(),
+            name: "Claude Code".to_owned(),
+            models: vec![
+                ModelOption {
+                    id: "sonnet".to_owned(),
+                    name: "Sonnet".to_owned(),
+                    is_default: false,
+                    context_window: None,
+                },
+                ModelOption {
+                    id: "opus".to_owned(),
+                    name: "Opus".to_owned(),
+                    is_default: true,
+                    context_window: None,
+                },
+            ],
+            efforts: vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()],
+            default_effort: "medium".to_owned(),
+            access_modes: ChatAccess::ALL.to_vec(),
+            max_targets: 4,
+            target_required: true,
+            fork: true,
+        }
+    }
+
+    struct Rig {
+        apex: Repository,
+        primary: Checkout,
+        screen: ScheduleEditorScreen,
+    }
+
+    fn rig() -> Rig {
+        let apex = repository("apex");
+        let primary = checkout(&apex, "/dev/apex", CheckoutKind::Primary);
+        let project = ProjectSummary {
+            project: Project {
+                id: ProjectId::new_v7(),
+                name: "Apex".to_owned(),
+                description: None,
+                abbreviation: None,
+                color: project_color_for("Apex"),
+                avatar_version: None,
+                created_at: UnixMillis(1),
+                updated_at: UnixMillis(1),
+            },
+            repository_ids: vec![apex.id],
+            plan_count: 0,
+        };
+        let mut catalog = Catalog::default();
+        catalog.update(CatalogEvent::Loaded {
+            projects: vec![project],
+            repositories: vec![apex.clone()],
+        });
+        let mut screen =
+            ScheduleEditorScreen::create(Clock::fixed(NOW), "Europe/London".to_owned());
+        screen.set_online(true);
+        screen.set_catalog(&catalog);
+        screen.set_setup(&ScheduleSetup {
+            capabilities: vec![capabilities()],
+            checkouts: vec![primary.clone()],
+        });
+        Rig {
+            apex,
+            primary,
+            screen,
+        }
+    }
+
+    fn preview(times: &[i64]) -> SchedulePreview {
+        SchedulePreview {
+            next_fires: times.iter().map(|t| UnixMillis(*t)).collect(),
+            description: "Weekdays at 09:00 (Europe/London)".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_new_schedule_starts_from_the_capabilities_defaults_and_the_only_repository() {
+        let rig = rig();
+        let v = rig.screen.view();
+        assert!(v.is_new && v.ready);
+        assert_eq!(v.selected_repository_id, Some(rig.apex.id.to_string()));
+        let selected =
+            |choices: &[ChoiceView]| choices.iter().find(|c| c.selected).map(|c| c.id.clone());
+        assert_eq!(selected(&v.models).as_deref(), Some("opus"));
+        assert_eq!(selected(&v.efforts).as_deref(), Some("medium"));
+        assert!(v.show_base_branch, "a new worktree each run is the default");
+        assert_eq!(v.base_branch_placeholder, "origin/main (latest)");
+        assert_eq!(v.timezone, "Europe/London");
+        assert_eq!(v.runs_on, "Runs on this Mac");
+        assert_eq!(v.kind, ScheduleKind::AtTime);
+        assert_eq!(v.time, "09:00");
+        assert_eq!(
+            v.weekdays.iter().filter(|d| d.selected).count(),
+            5,
+            "weekdays by default"
+        );
+        // The first workspace choice is the new worktree, then the checkout.
+        assert_eq!(v.workspaces.len(), 2);
+        assert!(v.workspaces[0].selected && v.workspaces[0].checkout_id.is_none());
+        assert_eq!(
+            v.workspaces[1].checkout_id,
+            Some(rig.primary.id.to_string())
+        );
+        // Needs a name and a prompt before it can save.
+        assert!(!v.can_save);
+        assert_eq!(
+            v.save_disabled_reason.as_deref(),
+            Some("Give the schedule a name")
+        );
+    }
+
+    #[test]
+    fn continuing_one_chat_disables_the_new_worktree_and_moves_to_a_checkout() {
+        let mut rig = rig();
+        rig.screen
+            .update(Event::DestinationSelected(Destination::Chat));
+        let v = rig.screen.view();
+        let [worktree, checkout] = v.workspaces.as_slice() else {
+            panic!("two choices");
+        };
+        assert!(!worktree.can_select && !worktree.selected);
+        assert!(worktree.disabled_reason.is_some());
+        assert!(checkout.selected, "falls to the first checkout");
+        assert!(!v.show_base_branch);
+        // Choosing the new worktree is refused.
+        rig.screen.update(Event::WorkspaceSelected(None));
+        assert!(rig.screen.view().workspaces[1].selected);
+        // Back to a new chat each run: nothing forces the worktree, the checkout stays.
+        rig.screen
+            .update(Event::DestinationSelected(Destination::NewChat));
+        assert!(rig.screen.view().workspaces[1].selected);
+        rig.screen.update(Event::WorkspaceSelected(None));
+        assert!(rig.screen.view().workspaces[0].selected);
+    }
+
+    #[test]
+    fn full_access_is_only_for_a_new_worktree_and_leaving_it_caps_the_access() {
+        let mut rig = rig();
+        rig.screen
+            .update(Event::AccessSelected(ChatAccess::FullAccess));
+        let v = rig.screen.view();
+        let full = v
+            .access_modes
+            .iter()
+            .find(|a| a.access == ChatAccess::FullAccess)
+            .expect("full access offered");
+        assert!(full.selected && full.can_select, "a new worktree allows it");
+        // Moving to a checkout drops it to auto-accept edits and disables it.
+        rig.screen
+            .update(Event::WorkspaceSelected(Some(rig.primary.id)));
+        let v = rig.screen.view();
+        let selected: Vec<_> = v.access_modes.iter().filter(|a| a.selected).collect();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].access, ChatAccess::AutoAcceptEdits);
+        let full = v
+            .access_modes
+            .iter()
+            .find(|a| a.access == ChatAccess::FullAccess)
+            .expect("full access listed");
+        assert!(!full.can_select && full.disabled_reason.is_some());
+        rig.screen
+            .update(Event::AccessSelected(ChatAccess::FullAccess));
+        assert_eq!(
+            rig.screen
+                .view()
+                .access_modes
+                .iter()
+                .find(|a| a.selected)
+                .map(|a| a.access),
+            Some(ChatAccess::AutoAcceptEdits),
+            "a capped choice is ignored"
+        );
+        // Supervised carries the one-line warning.
+        assert_eq!(rig.screen.view().access_warning, None);
+        rig.screen
+            .update(Event::AccessSelected(ChatAccess::Supervised));
+        assert!(rig.screen.view().access_warning.is_some());
+    }
+
+    #[test]
+    fn a_timing_change_asks_for_a_preview_and_a_stale_answer_is_ignored() {
+        let mut rig = rig();
+        let effects = rig.screen.update(Event::TimeChanged("10:30".to_owned()));
+        let [
+            Effect::PreviewSchedule {
+                spec,
+                timezone,
+                generation: first,
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("a preview is asked for: {effects:?}");
+        };
+        assert_eq!(timezone, "Europe/London");
+        assert_eq!(
+            *spec,
+            ScheduleSpec::AtTime {
+                time: "10:30".to_owned(),
+                weekdays: Weekday::WEEKDAYS.to_vec()
+            }
+        );
+        let first = *first;
+        let effects = rig.screen.update(Event::UnitSelected(IntervalUnit::Hours));
+        let [
+            Effect::PreviewSchedule {
+                generation: second, ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("asked again");
+        };
+        assert!(*second > first);
+        // The answer for the first request arrives late: ignored.
+        rig.screen.update(Event::PreviewLoaded {
+            generation: first,
+            preview: preview(&[NOW + 3_600_000]),
+        });
+        assert!(rig.screen.view().preview.is_empty());
+        rig.screen.update(Event::PreviewLoaded {
+            generation: *second,
+            preview: preview(&[NOW + 3_600_000, NOW + 2 * 3_600_000]),
+        });
+        let v = rig.screen.view();
+        assert_eq!(
+            v.preview
+                .iter()
+                .map(|p| p.relative_label.as_str())
+                .collect::<Vec<_>>(),
+            ["in 1 h", "in 2 h"]
+        );
+        assert_eq!(
+            v.preview_description.as_deref(),
+            Some("Weekdays at 09:00 (Europe/London)")
+        );
+    }
+
+    #[test]
+    fn an_unfinished_timing_asks_for_no_preview_and_says_what_is_missing() {
+        let mut rig = rig();
+        assert_eq!(rig.screen.update(Event::TimeChanged("9".to_owned())), []);
+        assert_eq!(
+            rig.screen.view().spec_error.as_deref(),
+            Some("Use a time like 09:00.")
+        );
+        rig.screen.update(Event::TimeChanged("09:15".to_owned()));
+        for day in Weekday::WEEKDAYS {
+            rig.screen.update(Event::WeekdayToggled(day));
+        }
+        assert_eq!(
+            rig.screen.view().spec_error.as_deref(),
+            Some("Pick at least one day.")
+        );
+        rig.screen
+            .update(Event::KindSelected(ScheduleKind::Interval));
+        rig.screen.update(Event::EveryChanged("abc".to_owned()));
+        assert!(rig.screen.view().spec_error.is_some());
+        let effects = rig.screen.update(Event::EveryChanged("45".to_owned()));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::PreviewSchedule {
+                spec: ScheduleSpec::Interval {
+                    every: 45,
+                    unit: IntervalUnit::Minutes
+                },
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn a_complete_draft_saves_a_create_and_a_daemon_field_error_shows_beside_its_field() {
+        let mut rig = rig();
+        rig.screen
+            .update(Event::NameChanged("Daily digest".to_owned()));
+        rig.screen
+            .update(Event::PromptChanged("Summarize yesterday".to_owned()));
+        rig.screen
+            .update(Event::BaseBranchChanged("release".to_owned()));
+        assert!(rig.screen.view().can_save);
+        let effects = rig.screen.update(Event::SaveTapped);
+        let [
+            Effect::SaveSchedule {
+                save: ScheduleSave::Create(new),
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("a create: {effects:?}");
+        };
+        assert!(new.enabled);
+        assert_eq!(new.draft.name, "Daily digest");
+        assert_eq!(new.draft.model.as_deref(), Some("opus"));
+        assert_eq!(new.draft.effort.as_deref(), Some("medium"));
+        assert_eq!(new.draft.access, ChatAccess::AutoAcceptEdits);
+        assert_eq!(new.draft.timeout_minutes, 15);
+        assert_eq!(
+            new.draft.workspace,
+            Workspace::NewWorktree {
+                repository_id: rig.apex.id,
+                base_branch: Some("release".to_owned())
+            }
+        );
+        assert!(rig.screen.view().saving);
+
+        // The daemon refuses the base branch: shown beside it, not as a banner.
+        rig.screen.update(Event::SaveFailed {
+            failure: ClientFailure::field(FieldError::new(
+                ScheduleField::BaseBranch,
+                "no branch named release",
+            )),
+        });
+        let v = rig.screen.view();
+        assert_eq!(
+            v.base_branch_error.as_deref(),
+            Some("no branch named release")
+        );
+        assert_eq!(v.banner, None);
+        assert!(!v.saving);
+        // Editing the field clears its error.
+        rig.screen.update(Event::BaseBranchChanged(String::new()));
+        assert_eq!(rig.screen.view().base_branch_error, None);
+        // Any other failure is the banner.
+        rig.screen.update(Event::SaveTapped);
+        rig.screen.update(Event::SaveFailed {
+            failure: ClientFailure::new(FailureKind::Other, "the daemon is busy"),
+        });
+        assert_eq!(
+            rig.screen.view().banner.as_deref(),
+            Some("the daemon is busy")
+        );
+    }
+
+    #[test]
+    fn a_spec_error_from_the_preview_shows_beside_the_timing() {
+        let mut rig = rig();
+        rig.screen
+            .update(Event::KindSelected(ScheduleKind::Interval));
+        let effects = rig.screen.update(Event::EveryChanged("2".to_owned()));
+        let [Effect::PreviewSchedule { generation, .. }] = effects.as_slice() else {
+            panic!("preview");
+        };
+        rig.screen.update(Event::PreviewFailed {
+            generation: *generation,
+            failure: ClientFailure::field(FieldError::new(
+                ScheduleField::Spec,
+                "an interval is at least 5 minutes",
+            )),
+        });
+        assert_eq!(
+            rig.screen.view().spec_error.as_deref(),
+            Some("an interval is at least 5 minutes")
+        );
+    }
+
+    #[test]
+    fn editing_saves_only_changes_and_the_enabled_switch_is_its_own_write() {
+        let mut rig = rig();
+        let mut existing = item("Weekly sweep", NOW - 3_600_000, true);
+        existing.schedule.draft.workspace = Workspace::Checkout {
+            repository_id: rig.apex.id,
+            checkout_id: rig.primary.id,
+        };
+        existing.schedule.draft.access = ChatAccess::AutoAcceptEdits;
+        let id = existing.schedule.id;
+        let mut editor = ScheduleEditorScreen::edit(id, None, Clock::fixed(NOW), "UTC".to_owned());
+        editor.set_online(true);
+        assert!(editor.needs_schedule());
+        assert_eq!(
+            editor.view().save_disabled_reason.as_deref(),
+            Some("Loading the options…")
+        );
+        let catalog = {
+            let mut c = Catalog::default();
+            c.update(CatalogEvent::Loaded {
+                projects: Vec::new(),
+                repositories: vec![rig.apex.clone()],
+            });
+            c
+        };
+        editor.set_catalog(&catalog);
+        editor.set_setup(&ScheduleSetup {
+            capabilities: vec![capabilities()],
+            checkouts: vec![rig.primary.clone()],
+        });
+        assert_eq!(
+            editor.view().save_disabled_reason.as_deref(),
+            Some("The schedule has not loaded")
+        );
+        let effects = editor.schedule_loaded(&existing);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::PreviewSchedule { .. }]
+        ));
+        let v = editor.view();
+        assert!(!v.is_new);
+        assert_eq!(v.name, "Weekly sweep");
+        assert_eq!(v.timezone, "Europe/London", "the schedule's own zone");
+        assert_eq!(
+            v.save_disabled_reason.as_deref(),
+            Some("No changes to save")
+        );
+        assert_eq!(editor.title(), "Edit schedule");
+
+        editor.update(Event::EnabledChanged(false));
+        let effects = editor.update(Event::SaveTapped);
+        let [
+            Effect::SaveSchedule {
+                save:
+                    ScheduleSave::Update {
+                        id: saved,
+                        draft,
+                        enabled,
+                    },
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("an update: {effects:?}");
+        };
+        assert_eq!(*saved, id);
+        assert_eq!(*draft, existing.schedule.draft);
+        assert_eq!(*enabled, Some(false));
+        let _ = &mut rig;
+    }
+
+    #[test]
+    fn it_cannot_save_offline_and_dates_default_to_tomorrow() {
+        let mut rig = rig();
+        rig.screen.set_online(false);
+        let v = rig.screen.view();
+        assert!(v.stale && !v.can_save);
+        assert_eq!(v.save_disabled_reason.as_deref(), Some(OFFLINE_REASON));
+        assert_eq!(rig.screen.update(Event::SaveTapped), []);
+        // 1_800_000_000_000 ms is 2027-01-15 08:00 UTC.
+        assert_eq!(rig.screen.view().once_date, "2027-01-16");
+        assert!(valid_date("2027-01-16") && !valid_date("27-01-16"));
+        assert!(valid_clock("23:59") && !valid_clock("24:00") && !valid_clock("9:00"));
+    }
+}

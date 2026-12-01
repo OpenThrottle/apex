@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use ot_client::domain::{
-    ChatId, ChatTurnId, DeviceId, PlanId, ProjectId, RepositoryId, RunId, SettingsScope,
-    WorktreeSettingsPatch,
+    ChatId, ChatTurnId, DeviceId, PlanId, ProjectId, RepositoryId, RunId, ScheduleId,
+    ScheduleRunId, ScheduleSpec, SettingsScope, WorktreeSettingsPatch,
 };
 use ot_client::{Cursor, PhoneAccessUpdate, TurnSettings};
 
@@ -16,6 +16,8 @@ use crate::project_editor::{AvatarChange, ProjectSave};
 use crate::projects::ProjectWrite;
 use crate::repositories::RepositoryWrite;
 use crate::run_config::RunSettings;
+use crate::schedule_editor::ScheduleSave;
+use crate::scheduled::ScheduleWrite;
 use crate::worktree_settings::WorktreeField;
 
 /// Every effect any screen can ask for.
@@ -290,5 +292,48 @@ pub enum Effect {
     /// Write the palette's recents (the driver's own: a file beside the chat prefs).
     SaveCommanderPrefs {
         prefs: CommanderPrefs,
+    },
+
+    // ----- scheduled runs (plan 9be2c046) -----
+    /// `scheduling.list`. `generation` is echoed back so an answer to an older load is dropped.
+    LoadSchedules {
+        generation: u64,
+    },
+    /// After `delay`, follow the schedules list (`scheduling.subscribeList`), replacing any earlier
+    /// follow.
+    SubscribeScheduleList {
+        generation: u64,
+        delay: Duration,
+    },
+    /// One schedule (`scheduling.get`).
+    LoadSchedule {
+        schedule_id: ScheduleId,
+    },
+    /// A page of a schedule's runs: the newest, or the page `after` a cursor. `generation` is
+    /// echoed back.
+    LoadScheduleRuns {
+        schedule_id: ScheduleId,
+        after: Option<Cursor>,
+        generation: u64,
+    },
+    /// The cost of runs, read from their chats' turns: (run, chat, turn).
+    LoadRunCosts {
+        runs: Vec<(ScheduleRunId, ChatId, ChatTurnId)>,
+    },
+    /// The drivers' capabilities and every registered checkout, for the schedule screens.
+    LoadScheduleSetup,
+    WriteSchedule {
+        schedule_id: ScheduleId,
+        write: ScheduleWrite,
+    },
+    /// `scheduling.preview`. `generation` is echoed back so a stale answer is ignored.
+    PreviewSchedule {
+        spec: ScheduleSpec,
+        timezone: String,
+        generation: u64,
+    },
+    /// Create or update a schedule (and, for an update, switch it on or off).
+    SaveSchedule {
+        save: ScheduleSave,
     },
 }

@@ -115,6 +115,14 @@ id_type!(
     /// An agent account's id: a row of `agent_accounts`.
     AgentAccountId
 );
+id_type!(
+    /// A schedule's id.
+    ScheduleId
+);
+id_type!(
+    /// A schedule run's id: a row of `schedule_runs`.
+    ScheduleRunId
+);
 
 #[cfg(test)]
 mod tests {

@@ -9,10 +9,13 @@
 //!   on the daemon's machine (phone access must be on there): the credentials are saved and the
 //!   code is not needed again. `OT_DEVICE_NAME` names this machine. Anything else shows demo
 //!   data, and always does on iOS for now. See `docs/remote-access.md`.
-//! - `OT_APP_START_TAB=plans|chats|projects|repositories|search|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
+//! - `OT_APP_START_TAB=plans|chats|scheduled|projects|repositories|search|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
 //!   for its live run) and `OT_APP_QUERY=<text>` open that first (screenshots, demos).
 //! - `OT_APP_OPEN_CHAT=<chat id>` (or `new`) also opens a chat beside the chat list (screenshots,
 //!   demos; the demo's seeded ids run `00000000-0000-7000-8000-0000000103e9` upward).
+//! - `OT_APP_OPEN_SCHEDULE=<id>` opens a schedule and `OT_APP_OPEN_SCHEDULE_EDITOR=<id>|new` its editor
+//!   (screenshots; the demo's schedules are `00000000-0000-7000-8000-000000001770` upward).
+//! - `OT_APP_WINDOW_SIZE=980x700` sets the window's size in points (screenshots).
 //! - The text size (View menu, Cmd/Ctrl +, −, 0) is kept in `~/.openthrottle/apex/app-prefs.json`.
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
 
@@ -75,6 +78,7 @@ fn start_intents() -> Vec<Intent> {
             "search" => Tab::Search,
             "settings" => Tab::Settings,
             "chats" => Tab::Chats,
+            "scheduled" => Tab::Scheduled,
             _ => Tab::Plans,
         };
         intents.push(Intent::OpenTab { tab });
@@ -95,11 +99,32 @@ fn start_intents() -> Vec<Intent> {
             chat_id: (chat != "new").then_some(chat),
         });
     }
+    if let Some(schedule_id) = var("OT_APP_OPEN_SCHEDULE") {
+        intents.push(Intent::OpenSchedule { schedule_id });
+    }
+    if let Some(editor) = var("OT_APP_OPEN_SCHEDULE_EDITOR") {
+        intents.push(Intent::OpenScheduleEditor {
+            schedule_id: (editor != "new").then_some(editor),
+        });
+    }
     if let Some(query) = var("OT_APP_QUERY") {
         intents.push(Intent::SetQuery { query });
         intents.push(Intent::SubmitQuery);
     }
     intents
+}
+
+/// 980x700, or `OT_APP_WINDOW_SIZE=<width>x<height>` (screenshots of what is below the fold).
+#[cfg(feature = "desktop")]
+fn window_size() -> dioxus::desktop::LogicalSize<f64> {
+    let (width, height) = std::env::var("OT_APP_WINDOW_SIZE")
+        .ok()
+        .and_then(|size| {
+            let (w, h) = size.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((980.0, 700.0));
+    dioxus::desktop::LogicalSize::new(width, height)
 }
 
 fn main() {
@@ -115,7 +140,7 @@ fn main() {
     let config = dioxus::desktop::Config::new().with_window(
         dioxus::desktop::WindowBuilder::new()
             .with_title("OpenThrottle")
-            .with_inner_size(dioxus::desktop::LogicalSize::new(980.0, 700.0)),
+            .with_inner_size(window_size()),
     );
     #[cfg(all(
         feature = "desktop",

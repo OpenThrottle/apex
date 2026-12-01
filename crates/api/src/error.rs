@@ -20,6 +20,8 @@ pub mod codes {
     pub const RUN_TARGET_AMBIGUOUS: i32 = -32015;
     /// The plan has no repository to run in.
     pub const RUN_TARGET_NONE: i32 = -32016;
+    /// A field of a request is wrong: `data` is a [`FieldError`](super::FieldError).
+    pub const INVALID_FIELD: i32 = -32017;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -98,6 +100,75 @@ impl Conflict {
     }
 }
 
+/// The field of a schedule an [`ApiError::Field`] is about, so an editor shows the message beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleField {
+    Name,
+    Prompt,
+    /// The timing: the time of day, weekdays, date or interval.
+    Spec,
+    Timezone,
+    /// The repository or checkout.
+    Workspace,
+    BaseBranch,
+    Driver,
+    Model,
+    Effort,
+    Access,
+    Destination,
+    Timeout,
+}
+
+impl ScheduleField {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Prompt => "prompt",
+            Self::Spec => "spec",
+            Self::Timezone => "timezone",
+            Self::Workspace => "workspace",
+            Self::BaseBranch => "baseBranch",
+            Self::Driver => "driver",
+            Self::Model => "model",
+            Self::Effort => "effort",
+            Self::Access => "access",
+            Self::Destination => "destination",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+/// A request refused because one field is wrong. It travels as the JSON-RPC error's `data`, so a
+/// client switches on `field` and shows `message` beside it.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[error("{}: {message}", field.as_str())]
+#[serde(rename_all = "camelCase")]
+pub struct FieldError {
+    pub field: ScheduleField,
+    pub message: String,
+}
+
+impl FieldError {
+    #[must_use]
+    pub fn new(field: ScheduleField, message: impl Into<String>) -> Self {
+        Self {
+            field,
+            message: message.into(),
+        }
+    }
+
+    /// The field error an error response carries, if it is one.
+    #[must_use]
+    pub fn from_error(err: &ErrorObject<'_>) -> Option<Self> {
+        if err.code() != codes::INVALID_FIELD {
+            return None;
+        }
+        serde_json::from_str(err.data()?.get()).ok()
+    }
+}
+
 /// What a method can fail with. The service maps its errors into one of these.
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
@@ -111,6 +182,9 @@ pub enum ApiError {
     /// A rule refused it; the code and `data` say which.
     #[error("{0}")]
     Conflict(Conflict),
+    /// One field of the request is wrong; the code and `data` say which.
+    #[error("{0}")]
+    Field(FieldError),
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -122,10 +196,12 @@ impl From<ApiError> for ErrorObjectOwned {
             ApiError::NotFound(_) => codes::NOT_FOUND,
             ApiError::Invalid(_) => codes::INVALID,
             ApiError::Conflict(conflict) => conflict.code(),
+            ApiError::Field(_) => codes::INVALID_FIELD,
             ApiError::Internal(_) => codes::INTERNAL,
         };
         match err {
             ApiError::Conflict(conflict) => Self::owned(code, conflict.to_string(), Some(conflict)),
+            ApiError::Field(field) => Self::owned(code, field.to_string(), Some(field)),
             other => Self::owned(code, other.to_string(), None::<()>),
         }
     }
@@ -147,5 +223,14 @@ mod tests {
         assert_eq!(Conflict::from_error(&object), Some(conflict));
         let plain: ErrorObjectOwned = ApiError::Invalid("x".to_owned()).into();
         assert_eq!(Conflict::from_error(&plain), None);
+    }
+
+    #[test]
+    fn a_field_error_round_trips_through_the_error_object() {
+        let field = FieldError::new(ScheduleField::BaseBranch, "no such branch");
+        let object: ErrorObjectOwned = ApiError::Field(field.clone()).into();
+        assert_eq!(object.code(), codes::INVALID_FIELD);
+        assert_eq!(FieldError::from_error(&object), Some(field));
+        assert_eq!(Conflict::from_error(&object), None);
     }
 }

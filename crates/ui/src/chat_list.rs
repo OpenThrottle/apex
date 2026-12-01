@@ -176,6 +176,18 @@ fn ChatRow(row: ChatRowView, wide: bool, renaming: bool, menu: Signal<Option<Str
                             span { class: "running", "Running" }
                             span { "·" }
                         }
+                        if row.scheduled {
+                            span {
+                                class: "sched-mark",
+                                title: row.schedule_name.clone().unwrap_or_else(|| "Made by a schedule".to_owned()),
+                                Icon { d: crate::scheduled::ICON_CLOCK }
+                                match &row.schedule_name {
+                                    Some(name) => format!("Scheduled · {name}"),
+                                    None => "Scheduled".to_owned(),
+                                }
+                            }
+                            span { "·" }
+                        }
                         "{relative_time(row.updated_at_ms, now)}"
                     }
                 }

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT archived_at IS NOT NULL AS \"archived!: bool\" FROM repositories WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "archived!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7e7ab3e3ef9936a1a67a7998070ffac5f84dd2fb2bc03c5db389815e17f2bb9c"
+}

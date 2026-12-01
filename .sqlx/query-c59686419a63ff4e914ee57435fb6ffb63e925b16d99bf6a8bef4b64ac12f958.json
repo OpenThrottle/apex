@@ -1,0 +1,194 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", schedule_id AS \"schedule_id!\", trigger AS \"trigger!\",\n                  status AS \"status!\", chat_id, turn_id, checkout_id, checkout_path,\n                  scheduled_for AS \"scheduled_for!\", outcome, usage_limit_window,\n                  usage_limit_resets_at, created_at AS \"created_at!\", started_at, finished_at\n           FROM schedule_runs\n           WHERE (?1 IS NULL OR id = ?1)\n             AND (?2 IS NULL OR schedule_id = ?2)\n             AND (?3 IS NULL OR checkout_id = ?3)\n             AND (?4 IS NULL OR turn_id = ?4)\n             AND (?5 IS NULL OR schedule_id <> ?5)\n             AND (?6 = 0 OR status IN ('QUEUED', 'RUNNING'))\n             AND (created_at, id) < (?7, ?8)\n           ORDER BY created_at DESC, id DESC\n           LIMIT ?9",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "schedule_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "schedule_id"
+          }
+        }
+      },
+      {
+        "name": "trigger!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "trigger"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "turn_id",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "turn_id"
+          }
+        }
+      },
+      {
+        "name": "checkout_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "checkout_id"
+          }
+        }
+      },
+      {
+        "name": "checkout_path",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "checkout_path"
+          }
+        }
+      },
+      {
+        "name": "scheduled_for!",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "scheduled_for"
+          }
+        }
+      },
+      {
+        "name": "outcome",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "name": "usage_limit_window",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "usage_limit_window"
+          }
+        }
+      },
+      {
+        "name": "usage_limit_resets_at",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "usage_limit_resets_at"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "finished_at",
+        "ordinal": 14,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "finished_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "c59686419a63ff4e914ee57435fb6ffb63e925b16d99bf6a8bef4b64ac12f958"
+}

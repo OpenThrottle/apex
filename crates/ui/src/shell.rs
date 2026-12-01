@@ -7,8 +7,9 @@ use crate::chat::ChatScreen;
 use crate::chat_list::{ChatListScreen, open_chat};
 use crate::common::{Banner, Icon, Pill, Wide, send};
 use crate::drawer::{Drawer, DrawerSheet};
+use crate::scheduled::ScheduledLayout;
 use crate::{commander, detail, plans, projects, run, search, settings, task};
-use ot_app_core::{ChatListView, ChatView};
+use ot_app_core::{ChatListView, ChatView, ScheduleDetailView, ScheduledView};
 
 /// Tells the page's width class (the `700px` breakpoint of `app.css`) to Rust.
 const WIDE_LISTENER: &str = r"
@@ -120,8 +121,33 @@ fn ChatsLayout(list: ChatListView, chat: Option<ChatView>, open: bool, online: b
     }
 }
 
+/// The schedule list and detail last seen: the screen is only the top of the navigation stack, but
+/// the editor opens over them and a wide window shows both.
+#[derive(Default)]
+struct ScheduleCache {
+    list: Option<ScheduledView>,
+    detail: Option<ScheduleDetailView>,
+}
+
 #[component]
 pub fn Shell(view: AppView) -> Element {
+    let schedules =
+        use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(ScheduleCache::default())));
+    match &view.screen {
+        ScreenView::Scheduled { view } => {
+            let mut cache = schedules.borrow_mut();
+            cache.list = Some(view.clone());
+            cache.detail = None;
+        }
+        ScreenView::ScheduleDetail { view } => schedules.borrow_mut().detail = Some(view.clone()),
+        _ => {}
+    }
+    let on_schedules = matches!(
+        view.screen,
+        ScreenView::Scheduled { .. }
+            | ScreenView::ScheduleDetail { .. }
+            | ScreenView::ScheduleEditor { .. }
+    );
     let stale = match &view.screen {
         ScreenView::Plans { view } => view.stale,
         ScreenView::PlanDetail { view } => view.stale,
@@ -136,6 +162,9 @@ pub fn Shell(view: AppView) -> Element {
         ScreenView::Settings { .. } => false,
         ScreenView::ChatList { view, .. } => view.stale,
         ScreenView::Chat { list, .. } => list.stale,
+        ScreenView::Scheduled { view } => view.stale,
+        ScreenView::ScheduleDetail { view } => view.stale,
+        ScreenView::ScheduleEditor { view } => view.stale,
     };
     let mut wide = use_signal(|| true);
     use_context_provider(|| Wide(wide));
@@ -173,7 +202,11 @@ pub fn Shell(view: AppView) -> Element {
         view.screen,
         ScreenView::ChatList { .. } | ScreenView::Chat { .. }
     );
-    let content_class = if on_chats { "content fill" } else { "content" };
+    let content_class = if on_chats || on_schedules {
+        "content fill"
+    } else {
+        "content"
+    };
     let online = view.connection.online;
     let commander = view.commander.clone();
     rsx! {
@@ -217,6 +250,23 @@ pub fn Shell(view: AppView) -> Element {
                         },
                         ScreenView::Chat { view, list } => rsx! {
                             ChatsLayout { list, chat: Some(view), open: true, online }
+                        },
+                        ScreenView::Scheduled { .. }
+                        | ScreenView::ScheduleDetail { .. } => rsx! {
+                            ScheduledLayout {
+                                list: schedules.borrow().list.clone(),
+                                detail: schedules.borrow().detail.clone(),
+                                editor: None,
+                                online,
+                            }
+                        },
+                        ScreenView::ScheduleEditor { view } => rsx! {
+                            ScheduledLayout {
+                                list: schedules.borrow().list.clone(),
+                                detail: schedules.borrow().detail.clone(),
+                                editor: Some(view),
+                                online,
+                            }
                         },
                     }
                 }
@@ -272,6 +322,7 @@ fn TabBar(selected: Tab) -> Element {
             div { class: "brand", "OpenThrottle" }
             TabButton { tab: Tab::Plans, selected, label: "Plans", icon: "M4 6h16M4 12h16M4 18h10" }
             TabButton { tab: Tab::Chats, selected, label: "Chats", icon: "M4 5h16v11H9l-5 4zM8 9h8M8 12h5" }
+            TabButton { tab: Tab::Scheduled, selected, label: "Scheduled", icon: "M12 7v5l3 2M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z" }
             TabButton { tab: Tab::Projects, selected, label: "Projects", icon: "M3 7h6l2 2h10v10H3zM3 7V5h6l2 2" }
             TabButton { tab: Tab::Repositories, selected, label: "Repositories", icon: "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9" }
             TabButton { tab: Tab::Search, selected, label: "Search", icon: "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4" }

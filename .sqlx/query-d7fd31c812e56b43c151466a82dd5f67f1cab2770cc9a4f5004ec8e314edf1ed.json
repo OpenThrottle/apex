@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT worktree FROM chat_turns WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "worktree",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "worktree"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "d7fd31c812e56b43c151466a82dd5f67f1cab2770cc9a4f5004ec8e314edf1ed"
+}

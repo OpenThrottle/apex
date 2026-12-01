@@ -10,7 +10,6 @@
 mod availability;
 mod config;
 mod forge;
-mod git;
 mod harvest;
 mod hooks;
 mod output;

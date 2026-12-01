@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+ot-schedule.workspace = true
 ot-search.workspace = true
 ot-store.workspace = true
 serde_json.workspace = true
