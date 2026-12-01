@@ -9,7 +9,8 @@ use ot_agents::claude::events::{Line, parse_line};
 use ot_agents::replay::Recording;
 use ot_agents::testing::assert_usage_limited;
 use ot_agents::{
-    AgentDriver, AgentEvent, CommandSpec, Open, Outcome, PermissionMode, RunRequest, Session,
+    AgentDriver, AgentEvent, CommandSpec, Open, Outcome, PermissionDecision, PermissionMode,
+    RunRequest, Session,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -52,6 +53,10 @@ fn decode(recording: &Recording) -> Vec<AgentEvent> {
         .iter()
         .flat_map(|line| decoder.decode(line))
         .collect()
+}
+
+fn is_control_request(line: &str) -> bool {
+    serde_json::from_str::<Value>(line).is_ok_and(|v| v["type"] == "control_request")
 }
 
 #[test]
@@ -156,8 +161,18 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
         ..RunRequest::new(prompt, session)
     };
     for recording in recordings()? {
-        let prompt = recording.argv.last().cloned().unwrap_or_default();
+        // A prompting turn's prompt is its first stdin line, not an argument.
+        let prompting = !recording.stdin.is_empty();
+        let prompt = if prompting {
+            user_prompt(&recording.stdin[0])?
+        } else {
+            recording.argv.last().cloned().unwrap_or_default()
+        };
         let expected = match recording.header.scenario.as_str() {
+            "permission-prompt-allow" | "permission-prompt-deny" => RunRequest {
+                permission_prompts: true,
+                ..request(&prompt)
+            },
             "accept-edits" => RunRequest {
                 permission: PermissionMode::AcceptEdits,
                 ..request(&prompt)
@@ -205,6 +220,119 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
             "{}",
             recording.header.scenario
         );
+    }
+    Ok(())
+}
+
+fn user_prompt(line: &str) -> anyhow::Result<String> {
+    let user: Value = serde_json::from_str(line)?;
+    anyhow::ensure!(user["type"] == "user", "{line}");
+    Ok(user["message"]["content"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned())
+}
+
+/// The permission-prompt recordings (decision: the SDK control protocol over the child's pipes):
+/// one `can_use_tool` request for Bash, one stdin answer for its request id, and the tool result.
+#[test]
+fn the_permission_prompt_recordings_hold_a_request_and_its_answer() -> anyhow::Result<()> {
+    for (scenario, behavior, is_error) in [
+        ("permission-prompt-allow", "allow", false),
+        ("permission-prompt-deny", "deny", true),
+    ] {
+        let recording = recording(scenario)?;
+        assert_eq!(
+            recording.stdin.len(),
+            2,
+            "{scenario}: prompt, then one answer"
+        );
+        assert_eq!(
+            user_prompt(&recording.stdin[0])?,
+            "Run the shell command `echo hello > out.txt` with the Bash tool, then reply DONE."
+        );
+        assert!(!recording.argv.contains(&"--".to_owned()));
+        let requests: Vec<Value> = recording
+            .stdout
+            .iter()
+            .filter(|l| is_control_request(l))
+            .map(|l| serde_json::from_str(l))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(requests.len(), 1, "{scenario}");
+        let request = &requests[0];
+        assert_eq!(request["request"]["subtype"], "can_use_tool");
+        assert_eq!(request["request"]["tool_name"], "Bash");
+        let answer: Value = serde_json::from_str(&recording.stdin[1])?;
+        assert_eq!(answer["type"], "control_response");
+        assert_eq!(answer["response"]["request_id"], request["request_id"]);
+        assert_eq!(answer["response"]["response"]["behavior"], behavior);
+        if behavior == "allow" {
+            assert_eq!(
+                answer["response"]["response"]["updatedInput"],
+                request["request"]["input"]
+            );
+        }
+        let events = decode(&recording);
+        assert!(!events.is_empty());
+        let requested: Vec<&AgentEvent> = events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::PermissionRequested { .. }))
+            .collect();
+        let [
+            AgentEvent::PermissionRequested {
+                request_id,
+                tool,
+                input,
+                tool_use_id,
+                description,
+                blocked_path,
+            },
+        ] = requested.as_slice()
+        else {
+            anyhow::bail!("{scenario}: want one PermissionRequested, got {requested:?}");
+        };
+        assert_eq!(tool, "Bash");
+        assert_eq!(
+            request_id,
+            request["request_id"].as_str().unwrap_or_default()
+        );
+        assert_eq!(input, &request["request"]["input"]);
+        assert_eq!(
+            description.as_deref(),
+            request["request"]["description"].as_str()
+        );
+        assert_eq!(
+            tool_use_id.as_deref(),
+            request["request"]["tool_use_id"].as_str()
+        );
+        assert!(
+            blocked_path
+                .as_deref()
+                .is_some_and(|p| p.ends_with("/out.txt"))
+        );
+        // The driver's answer for the recorded decision is the recorded stdin line, byte for byte.
+        let decision = if behavior == "allow" {
+            PermissionDecision::Allow {
+                input: input.clone(),
+            }
+        } else {
+            // The recorder's own deny text; the driver's default is not what it sent.
+            let sent = answer["response"]["response"]["message"].as_str();
+            PermissionDecision::Deny {
+                message: sent.map(str::to_owned),
+            }
+        };
+        assert_eq!(
+            ClaudeDriver::default().permission_response(request_id, &decision),
+            Some(recording.stdin[1].clone()),
+            "{scenario}"
+        );
+        let result = events.iter().find_map(|e| match e {
+            AgentEvent::ToolResult { is_error, .. } => Some(*is_error),
+            _ => None,
+        });
+        assert_eq!(result, Some(is_error), "{scenario}");
+        assert_eq!(recording.exit_code, Some(0));
     }
     Ok(())
 }
@@ -455,7 +583,7 @@ async fn replay_through_process(scenario: &str) -> anyhow::Result<Vec<AgentEvent
         env: Vec::new(),
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    ot_agents::process::run(&ClaudeDriver::default(), spec, tx).await?;
+    ot_agents::process::run(&ClaudeDriver::default(), spec, tx, None).await?;
     let mut events = Vec::new();
     while let Some(event) = rx.recv().await {
         events.push(event);
@@ -557,4 +685,33 @@ fn a_run_with_no_result_has_no_numbers() -> anyhow::Result<()> {
     let events = decode(&recording("simple-turn")?);
     assert!(finished_numbers(&events[..events.len() - 1]).is_none());
     Ok(())
+}
+
+#[test]
+fn a_prompting_run_sends_its_prompt_on_stdin_and_a_plan_run_does_not() {
+    let driver = ClaudeDriver::default();
+    let mut request = RunRequest::new("-hi \"there\"", Uuid::nil());
+    assert!(driver.stdin_prelude(&request).is_empty());
+    request.permission_prompts = true;
+    assert_eq!(
+        driver.stdin_prelude(&request),
+        [ClaudeDriver::user_message("-hi \"there\"")]
+    );
+}
+
+#[test]
+fn a_control_request_of_another_subtype_stays_other() {
+    let line = r#"{"type":"control_request","request_id":"r","request":{"subtype":"hook_callback","x":1}}"#;
+    let events = ClaudeDriver::default().decoder().decode(line);
+    assert!(
+        matches!(&events[..], [AgentEvent::Other { kind, .. }] if kind == "unknown/control_request"),
+        "{events:?}"
+    );
+    let malformed =
+        r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool"}}"#;
+    let events = ClaudeDriver::default().decoder().decode(malformed);
+    assert!(
+        matches!(&events[..], [AgentEvent::Other { kind, .. }] if kind == "malformed/can_use_tool"),
+        "{events:?}"
+    );
 }

@@ -17,7 +17,7 @@ use ot_app_core::charts::{
     BarSegment, ChartPoint, PathCommand, ProportionBar, SeriesPath, Tick, TimeSeriesChart, XLabel,
 };
 use ot_app_core::domain::{
-    ChatAccess, Destination, IntervalUnit, MisfirePolicy, UsageRange, Weekday,
+    ChatAccess, Destination, IntervalUnit, MisfirePolicy, PermissionChoice, UsageRange, Weekday,
 };
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::markdown::{
@@ -31,9 +31,9 @@ use ot_app_core::{
     CommanderView, ComposerView, ConnectionStatus, ConnectionView, ContextView, CostView,
     Credentials, DeviceRowView, DictationPhase, DictationView, DrawerView, DriverChoiceView,
     EnvironmentRow, FilterChipView, HighlightRange, InFlightView, Intent, IntervalUnitChoiceView,
-    LastRunView, MisfireChoiceView, PairView, PairingView, PhoneAccessView, PlanDetailView,
-    PlanFilter, PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge,
-    ProjectChoiceView, ProjectDetailView, ProjectEditorView, ProjectRefView,
+    LastRunView, MisfireChoiceView, PairView, PairingView, PermissionOutcome, PhoneAccessView,
+    PlanDetailView, PlanFilter, PlanProjectEditView, PlanRowView, PlansView, PreviewFireView,
+    ProjectBadge, ProjectChoiceView, ProjectDetailView, ProjectEditorView, ProjectRefView,
     ProjectRepositoryRowView, ProjectRowView, ProjectsView, QueuedTurnView, RepositoriesView,
     RepositoryChoiceView, RepositoryDetailView, RepositoryRowView, RowAction, RowActionView,
     RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
@@ -197,6 +197,13 @@ pub enum ChatAccess {
     Supervised,
     AutoAcceptEdits,
     FullAccess,
+}
+
+/// What the user picks on a permission prompt.
+#[uniffi::remote(Enum)]
+pub enum PermissionChoice {
+    Allow,
+    Deny,
 }
 
 #[uniffi::remote(Enum)]
@@ -380,6 +387,12 @@ pub enum Intent {
     CancelRenameChat,
     StopChat,
     LoadEarlierTurns,
+    AnswerPermission {
+        turn_id: String,
+        request_id: String,
+        choice: PermissionChoice,
+        message: Option<String>,
+    },
     EditQueuedTurn {
         turn_id: String,
         prompt: String,
@@ -939,6 +952,30 @@ pub enum TurnItemView {
         tool: String,
         message: String,
     },
+    PermissionPrompt {
+        request_id: String,
+        tool: String,
+        summary: String,
+        input: String,
+        reason: Option<String>,
+        blocked_path: Option<String>,
+        in_flight: bool,
+        can_respond: bool,
+    },
+    PermissionResolved {
+        tool: String,
+        summary: String,
+        outcome: PermissionOutcome,
+        message: Option<String>,
+    },
+}
+
+#[uniffi::remote(Enum)]
+pub enum PermissionOutcome {
+    Allowed,
+    Denied,
+    Cancelled,
+    Interrupted,
 }
 
 #[uniffi::remote(Record)]

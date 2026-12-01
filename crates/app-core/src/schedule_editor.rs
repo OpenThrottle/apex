@@ -1358,6 +1358,7 @@ mod tests {
             max_targets: 4,
             target_required: true,
             fork: true,
+            permission_prompts: false,
         }
     }
 

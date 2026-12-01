@@ -14,14 +14,15 @@ use ot_agents::claude::ClaudeDecoder;
 use ot_agents::replay::Recording;
 use ot_agents::{
     AccountResolver, AgentDriver, AgentEvent, CommandSpec, Decoder, DriverCapabilities,
-    DriverTraits, Drivers, Outcome, PermissionMode, RunRequest, Session, SessionIds,
+    DriverTraits, Drivers, Outcome, PermissionDecision, PermissionMode, RunRequest, Session,
+    SessionIds,
 };
 use ot_chat::{ChatConfig, ChatRunner};
 use ot_jobs::{Jobs, Worker, WorkerConfig};
 use ot_store::domain::{
     AgentAccount, AgentAccountIdentity, Chat, ChatAccess, ChatId, ChatTurn, ChatTurnId,
-    CheckoutKind, CredentialKind, NewChat, NewChatTurn, NewCheckout, NewRepository, TurnStatus,
-    UnattributedReason,
+    CheckoutKind, CredentialKind, NewChat, NewChatTurn, NewCheckout, NewRepository,
+    PermissionAnswer, PermissionResolvedBy, TurnStatus, UnattributedReason,
 };
 use ot_store::{Store, StoreError};
 use tokio::sync::watch;
@@ -124,6 +125,7 @@ impl AgentDriver for ReplayDriver {
             max_targets: 8,
             target_required: false,
             fork: true,
+            permission_prompts: false,
         }
     }
 
@@ -188,6 +190,7 @@ impl AgentDriver for StubDriver {
             max_targets: 1,
             target_required: false,
             fork: false,
+            permission_prompts: false,
         }
     }
 
@@ -250,12 +253,136 @@ impl Decoder for StubDecoder {
     }
 }
 
+/// A third CLI, one that asks before using a tool and waits on its stdin for the answer. Its
+/// stdout lines are `ask <request id> <tool>`, `answer <the stdin line it got>` and `done`; the
+/// answers it is given read `allow <id> <input>` or `deny <id> <message or ->`.
+#[derive(Debug)]
+struct PromptDriver {
+    /// How many requests a prompting run makes, one after another.
+    asks: usize,
+    requests: Mutex<Vec<RunRequest>>,
+}
+
+impl PromptDriver {
+    fn new(asks: usize) -> Arc<Self> {
+        Arc::new(Self {
+            asks,
+            requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn requests(&self) -> Vec<RunRequest> {
+        self.requests.lock().expect("requests").clone()
+    }
+}
+
+impl AgentDriver for PromptDriver {
+    fn id(&self) -> &'static str {
+        "prompt"
+    }
+
+    fn capabilities(&self) -> DriverCapabilities {
+        DriverCapabilities {
+            id: "prompt".to_owned(),
+            name: "Prompt".to_owned(),
+            models: Vec::new(),
+            efforts: Vec::new(),
+            default_effort: String::new(),
+            access_modes: ChatAccess::ALL.to_vec(),
+            max_targets: 1,
+            target_required: false,
+            fork: false,
+            permission_prompts: true,
+        }
+    }
+
+    fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        self.requests
+            .lock()
+            .expect("requests")
+            .push(request.clone());
+        let mut script = String::new();
+        if request.permission_prompts {
+            script.push_str("IFS= read -r prelude;");
+            for n in 1..=self.asks {
+                script.push_str(&format!(
+                    "echo 'ask req-{n} Bash'; IFS= read -r a; echo \"answer $a\";"
+                ));
+            }
+        }
+        script.push_str("echo done");
+        Ok(CommandSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: None,
+            env: Vec::new(),
+        })
+    }
+
+    fn stdin_prelude(&self, request: &RunRequest) -> Vec<String> {
+        vec![format!("prompt {}", request.prompt)]
+    }
+
+    fn permission_response(
+        &self,
+        request_id: &str,
+        decision: &PermissionDecision,
+    ) -> Option<String> {
+        Some(match decision {
+            PermissionDecision::Allow { input } => format!("allow {request_id} {input}"),
+            PermissionDecision::Deny { message } => {
+                format!("deny {request_id} {}", message.as_deref().unwrap_or("-"))
+            }
+        })
+    }
+
+    fn decoder(&self) -> Box<dyn Decoder> {
+        Box::new(PromptDecoder)
+    }
+}
+
+struct PromptDecoder;
+
+impl Decoder for PromptDecoder {
+    fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
+        let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+        vec![match kind {
+            "ask" => {
+                let (id, tool) = rest.split_once(' ').unwrap_or((rest, ""));
+                AgentEvent::PermissionRequested {
+                    request_id: id.to_owned(),
+                    tool: tool.to_owned(),
+                    input: serde_json::json!({"command": "ls"}),
+                    tool_use_id: None,
+                    description: Some("wants to run ls".to_owned()),
+                    blocked_path: None,
+                }
+            }
+            "answer" => AgentEvent::Text(rest.to_owned()),
+            "done" => AgentEvent::Finished {
+                outcome: Outcome::Success,
+                result: None,
+                cost_usd: None,
+                turns: None,
+                usage: None,
+                last_call_usage: None,
+                context_window: None,
+            },
+            _ => AgentEvent::Other {
+                kind: "noise".to_owned(),
+                raw: line.into(),
+            },
+        }]
+    }
+}
+
 struct Harness {
     dir: tempfile::TempDir,
     store: Store,
     jobs: Jobs,
     driver: Arc<ReplayDriver>,
     stub: Arc<StubDriver>,
+    prompt: Arc<PromptDriver>,
     shutdown: watch::Sender<bool>,
     /// Stands in for the drivers' account probes when set.
     accounts: Option<AccountResolver>,
@@ -273,6 +400,7 @@ impl Harness {
             jobs,
             driver,
             stub: Arc::default(),
+            prompt: PromptDriver::new(1),
             shutdown: watch::channel(false).0,
             accounts: None,
         })
@@ -283,7 +411,8 @@ impl Harness {
             self.store.clone(),
             Drivers::default()
                 .with("claude", self.driver.clone())
-                .with("stub", self.stub.clone()),
+                .with("stub", self.stub.clone())
+                .with("prompt", self.prompt.clone()),
             ChatConfig {
                 cancel_poll: Duration::from_millis(20),
                 busy_poll: Duration::from_millis(20),
@@ -322,6 +451,50 @@ impl Harness {
                 targets,
             })
             .await?)
+    }
+
+    /// A chat on the prompting driver.
+    async fn prompt_chat(&self, access: ChatAccess) -> anyhow::Result<Chat> {
+        Ok(self
+            .store
+            .create_chat(NewChat {
+                id: None,
+                title: "p".to_owned(),
+                title_set_by_user: true,
+                driver: "prompt".to_owned(),
+                model: None,
+                effort: None,
+                access,
+                targets: Vec::new(),
+            })
+            .await?)
+    }
+
+    /// Wait for the turn's oldest unanswered permission request.
+    async fn wait_pending(
+        &self,
+        turn: ChatTurnId,
+    ) -> anyhow::Result<ot_store::domain::PermissionRequest> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(request) = self.store.pending_permission_request(turn).await? {
+                return Ok(request);
+            }
+            ensure!(Instant::now() < deadline, "no permission request arrived");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The `text` events the turn stored, in order.
+    async fn texts(&self, chat: ChatId) -> anyhow::Result<Vec<String>> {
+        Ok(self
+            .store
+            .chat_events_after(chat, 0, 10_000)
+            .await?
+            .into_iter()
+            .filter(|event| event.kind == "text")
+            .filter_map(|event| event.payload["text"].as_str().map(str::to_owned))
+            .collect())
     }
 
     /// A chat on the stub driver, with the CLI's own model.
@@ -838,5 +1011,233 @@ async fn a_turn_cancelled_before_it_started_is_a_no_op() -> anyhow::Result<()> {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(h.driver.requests().is_empty());
     assert_eq!(h.status(one.id).await?, TurnStatus::Cancelled);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn an_allowed_request_reaches_the_agent_with_its_own_input() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::Supervised).await?;
+    let one = h.send(&chat, "list").await?;
+
+    let request = h.wait_pending(one.id).await?;
+    assert_eq!(
+        (request.request_id.as_str(), request.tool.as_str()),
+        ("req-1", "Bash")
+    );
+    // Waiting on the user: the turn is still running.
+    assert_eq!(h.status(one.id).await?, TurnStatus::Running);
+    h.store
+        .answer_permission_request(
+            one.id,
+            "req-1",
+            PermissionAnswer::Allow,
+            PermissionResolvedBy::User,
+        )
+        .await?;
+
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    assert_eq!(
+        h.texts(chat.id).await?,
+        ["allow req-1 {\"command\":\"ls\"}"]
+    );
+    let kinds = h.kinds(chat.id).await?;
+    assert_eq!(
+        kinds.iter().filter(|k| *k == "permissionRequested").count(),
+        1,
+        "recorded once: {kinds:?}"
+    );
+    assert_eq!(
+        kinds.iter().filter(|k| *k == "permissionResolved").count(),
+        1
+    );
+    let sent = h.prompt.requests();
+    assert!(sent[0].permission_prompts);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_denied_request_reaches_the_agent_with_the_message() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::AutoAcceptEdits).await?;
+    let one = h.send(&chat, "list").await?;
+
+    h.wait_pending(one.id).await?;
+    h.store
+        .answer_permission_request(
+            one.id,
+            "req-1",
+            PermissionAnswer::Deny {
+                message: Some("nope".to_owned()),
+            },
+            PermissionResolvedBy::User,
+        )
+        .await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    assert_eq!(h.texts(chat.id).await?, ["deny req-1 nope"]);
+    assert!(h.prompt.requests()[0].permission_prompts);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn cancel_while_a_request_is_pending_denies_it_by_cancel() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::Supervised).await?;
+    let one = h.send(&chat, "list").await?;
+    h.wait_pending(one.id).await?;
+
+    h.store
+        .request_chat_cancel(chat.id)
+        .await?
+        .context("a turn in flight")?;
+    h.wait_status(one.id, TurnStatus::Cancelled).await?;
+    let request = h
+        .store
+        .get_permission_request(one.id, "req-1")
+        .await?
+        .context("the request")?;
+    assert_eq!(
+        request.answer,
+        Some(PermissionAnswer::Deny { message: None })
+    );
+    assert_eq!(request.decided_by, Some(PermissionResolvedBy::Cancel));
+    assert!(h.store.pending_permission_request(one.id).await?.is_none());
+    assert!(
+        h.texts(chat.id).await?.is_empty(),
+        "nothing was sent to the agent"
+    );
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn several_requests_in_one_turn_are_answered_in_turn() -> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.prompt = PromptDriver::new(2);
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::Supervised).await?;
+    let one = h.send(&chat, "list").await?;
+
+    h.wait_pending(one.id).await?;
+    h.store
+        .answer_permission_request(
+            one.id,
+            "req-1",
+            PermissionAnswer::Allow,
+            PermissionResolvedBy::User,
+        )
+        .await?;
+    let second = h.wait_pending(one.id).await?;
+    assert_eq!(second.request_id, "req-2");
+    h.store
+        .answer_permission_request(
+            one.id,
+            "req-2",
+            PermissionAnswer::Deny { message: None },
+            PermissionResolvedBy::User,
+        )
+        .await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    assert_eq!(
+        h.texts(chat.id).await?,
+        ["allow req-1 {\"command\":\"ls\"}", "deny req-2 -"]
+    );
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn the_queues_next_turn_starts_only_after_the_prompting_turn_settles() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::Supervised).await?;
+    let one = h.send(&chat, "first").await?;
+    let two = h.send(&chat, "second").await?;
+
+    h.wait_pending(one.id).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(h.status(two.id).await?, TurnStatus::Queued);
+    assert_eq!(h.prompt.requests().len(), 1, "the second has not started");
+
+    h.store
+        .answer_permission_request(
+            one.id,
+            "req-1",
+            PermissionAnswer::Allow,
+            PermissionResolvedBy::User,
+        )
+        .await?;
+    let first = h.wait_status(one.id, TurnStatus::Completed).await?;
+    // The second turn asks too.
+    h.wait_pending(two.id).await?;
+    h.store
+        .answer_permission_request(
+            two.id,
+            "req-1",
+            PermissionAnswer::Allow,
+            PermissionResolvedBy::User,
+        )
+        .await?;
+    let second = h.wait_status(two.id, TurnStatus::Completed).await?;
+    assert!(second.started_at >= first.finished_at);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn full_access_never_prompts() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::FullAccess).await?;
+    let one = h.send(&chat, "list").await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    assert!(!h.prompt.requests()[0].permission_prompts);
+    assert!(
+        !h.kinds(chat.id)
+            .await?
+            .iter()
+            .any(|k| k == "permissionRequested")
+    );
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_driver_that_cannot_prompt_never_prompts() -> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![Script::scenario("resume.turn-1")?],
+        Duration::from_secs(30),
+    )
+    .await?;
+    let worker = h.start_worker();
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+    let one = h.send(&chat, "go").await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    assert!(!h.driver.requests()[0].permission_prompts);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_restart_with_a_request_pending_interrupts_the_turn_and_the_request() -> anyhow::Result<()>
+{
+    let h = Harness::new(Vec::new(), Duration::from_millis(300)).await?;
+    let chat = h.prompt_chat(ChatAccess::Supervised).await?;
+    let one = h.send(&chat, "list").await?;
+    // The first otd claims the job, starts the turn and records a request, then dies.
+    h.jobs.claim("dead-otd").await?.context("a job to claim")?;
+    h.store.start_chat_turn(one.id).await?;
+    h.store
+        .record_permission_request(one.id, "req-1", "Bash", &serde_json::json!({}), None, None)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    let worker = h.start_worker();
+    h.wait_status(one.id, TurnStatus::Interrupted).await?;
+    let request = h
+        .store
+        .get_permission_request(one.id, "req-1")
+        .await?
+        .context("the request")?;
+    assert_eq!(request.decided_by, Some(PermissionResolvedBy::Interrupted));
+    assert!(h.prompt.requests().is_empty(), "the prompt is never re-run");
     h.stop(worker).await
 }

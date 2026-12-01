@@ -1424,6 +1424,7 @@ pub(crate) mod tests {
             max_targets: 1,
             target_required: false,
             fork: true,
+            permission_prompts: false,
         }]);
     }
 

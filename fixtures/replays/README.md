@@ -72,12 +72,14 @@ tests are the check that the CLI has not drifted from it.
 `--permission-mode bypassPermissions`. They are apex's own, not v1's. `fork` (two turns) was added for `chat.fork`: the second turn runs
 `--resume <turn 1's session> --fork-session --session-id <new>`.
 
+`permission-prompt-allow` and `permission-prompt-deny` (Claude only; the recorder skips them for the other drivers, also under `all`) were added for chat permission prompts. They are apex's own, recorded on 2026-12-01 with Claude Code 2.1.332: the same prompt (one Bash command that writes `out.txt`) in the default posture, over the SDK control protocol on the child's pipes. The argv is the driver's with `RunRequest::permission_prompts`: `--permission-mode manual`, `--input-format stream-json --permission-prompts host --permission-prompt-tool stdio`, and no `-- <prompt>` (without `--permission-prompt-tool stdio` the CLI never asks and denies outright). The prompt is the first `stdin` frame, a `user` message. The CLI then writes a `control_request` (`subtype: "can_use_tool"`, `tool_name`, `input`, `permission_suggestions`, `tool_use_id`, `blocked_path`) on stdout, and the recorder answers on stdin with a `control_response` carrying that `request_id`: `behavior: "allow"` with `updatedInput` (the request's input unchanged), or `behavior: "deny"` with a `message`, which comes back as an error `tool_result` and no `permission_denied` event. It closes stdin when the `result` line arrives and the CLI exits 0. The response has no allow-always: `permission_suggestions` is in the request but not answered, so there is no recording of one.
+
 Each file is NDJSON, one frame per line:
 
 | `type` | Holds |
 | --- | --- |
 | `header` | backend, CLI version, model, scenario, schema version |
-| `outbound` | what was sent: `channel: "argv"` with the argument vector |
+| `outbound` | what was sent: `channel: "argv"` with the argument vector, or `channel: "stdin"` with one `data` line written to the CLI's stdin (a prompting turn only), placed after the stdout line it answers |
 | `inbound` | what came back: `channel: "stdout"` or `"stderr"`, `data` is the raw text |
 | `exit` | the exit `code` and `signal` |
 

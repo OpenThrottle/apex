@@ -185,6 +185,12 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         Conflict::RunTargetNone { .. } => {
             "This plan has no repository to run in. Set one on the plan or its project.".to_owned()
         }
+        Conflict::PermissionAlreadyAnswered { .. } => {
+            "That permission request was already answered.".to_owned()
+        }
+        Conflict::PermissionTurnSettled { .. } => {
+            "That turn has already ended, so the request can no longer be answered.".to_owned()
+        }
     }
 }
 

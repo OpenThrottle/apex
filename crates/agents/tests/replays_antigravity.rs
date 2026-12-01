@@ -396,7 +396,7 @@ async fn replay_through_process(scenario: &str) -> anyhow::Result<Vec<AgentEvent
         env: Vec::new(),
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    ot_agents::process::run(&AntigravityDriver::default(), spec, tx).await?;
+    ot_agents::process::run(&AntigravityDriver::default(), spec, tx, None).await?;
     let mut events = Vec::new();
     while let Some(event) = rx.recv().await {
         events.push(event);

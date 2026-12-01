@@ -6,15 +6,15 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use self::events::{
-    ApiStreamEvent, Content, ContentBlock, Delta, LimitStatus, Line, ModelUsage, StreamJson,
-    System, Tagged, parse_line, shape_error,
+    ApiStreamEvent, Content, ContentBlock, ControlRequest, ControlRequestBody, Delta, LimitStatus,
+    Line, ModelUsage, StreamJson, System, Tagged, parse_line, shape_error,
 };
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, HostEnv, Open, Outcome, PermissionMode,
-    RunRequest, Session, UsageLimit,
+    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, HostEnv, Open, Outcome,
+    PermissionDecision, PermissionMode, RunRequest, Session, UsageLimit,
 };
 
 /// The `claude` on PATH, or `$OT_CLAUDE_BIN`.
@@ -65,6 +65,11 @@ impl ClaudeDriver {
             args.extend(["--model".to_owned(), model.clone()]);
         }
         match request.permission {
+            // A prompting turn names the mode: left out, the CLI inherits the user's own
+            // `defaultMode` (`auto`, say) and never asks.
+            PermissionMode::Default if request.permission_prompts => {
+                args.extend(["--permission-mode".to_owned(), "manual".to_owned()]);
+            }
             PermissionMode::Default => {}
             PermissionMode::AcceptEdits => {
                 args.extend(["--permission-mode".to_owned(), "acceptEdits".to_owned()])
@@ -85,10 +90,64 @@ impl ClaudeDriver {
         if let Some(prompt) = &request.append_system_prompt {
             args.extend(["--append-system-prompt".to_owned(), prompt.clone()]);
         }
-        // `--` ends the options: a prompt starting with `-` is still a prompt.
-        args.extend(["--".to_owned(), request.prompt.clone()]);
+        if request.permission_prompts {
+            // The prompt is the first stdin line ([`Self::user_message`]), not an argument, and
+            // `--permission-prompt-tool stdio` is what makes the CLI ask rather than deny.
+            args.extend(
+                [
+                    "--input-format",
+                    "stream-json",
+                    "--permission-prompts",
+                    "host",
+                    "--permission-prompt-tool",
+                    "stdio",
+                ]
+                .map(str::to_owned),
+            );
+        } else {
+            // `--` ends the options: a prompt starting with `-` is still a prompt.
+            args.extend(["--".to_owned(), request.prompt.clone()]);
+        }
         args
     }
+
+    /// The first stdin line of a prompting turn ([`RunRequest::permission_prompts`]): the prompt as
+    /// a user message. No trailing newline.
+    #[must_use]
+    pub fn user_message(prompt: &str) -> String {
+        json!({"type": "user", "message": {"role": "user", "content": prompt}}).to_string()
+    }
+
+    /// The stdin line that lets the `can_use_tool` request `request_id` run, with `input` (the
+    /// request's own `input`, unchanged) as the tool's input. No trailing newline.
+    #[must_use]
+    pub fn allow_response(request_id: &str, input: &Value) -> String {
+        control_response(
+            request_id,
+            json!({"behavior": "allow", "updatedInput": input}),
+        )
+    }
+
+    /// The stdin line that refuses the `can_use_tool` request `request_id`; the model sees
+    /// `message` (or [`DEFAULT_DENY_MESSAGE`]) as the tool's error. No trailing newline.
+    #[must_use]
+    pub fn deny_response(request_id: &str, message: Option<&str>) -> String {
+        control_response(
+            request_id,
+            json!({"behavior": "deny", "message": message.unwrap_or(DEFAULT_DENY_MESSAGE)}),
+        )
+    }
+}
+
+/// What a refused tool call says when the user gave no reason.
+pub const DEFAULT_DENY_MESSAGE: &str = "The user denied this tool call.";
+
+fn control_response(request_id: &str, response: Value) -> String {
+    json!({
+        "type": "control_response",
+        "response": {"subtype": "success", "request_id": request_id, "response": response},
+    })
+    .to_string()
 }
 
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
@@ -125,6 +184,7 @@ impl AgentDriver for ClaudeDriver {
             max_targets: MAX_TARGETS,
             target_required: true,
             fork: true,
+            permission_prompts: true,
         }
     }
 
@@ -163,6 +223,27 @@ impl AgentDriver for ClaudeDriver {
             keys: &["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"],
             prefixes: &[],
         }
+    }
+
+    fn stdin_prelude(&self, request: &RunRequest) -> Vec<String> {
+        if request.permission_prompts {
+            vec![Self::user_message(&request.adapted(&self.traits()).prompt)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn permission_response(
+        &self,
+        request_id: &str,
+        decision: &PermissionDecision,
+    ) -> Option<String> {
+        Some(match decision {
+            PermissionDecision::Allow { input } => Self::allow_response(request_id, input),
+            PermissionDecision::Deny { message } => {
+                Self::deny_response(request_id, message.as_deref())
+            }
+        })
     }
 
     fn decoder(&self) -> Box<dyn Decoder> {
@@ -332,6 +413,24 @@ impl ClaudeDecoder {
                     Open::Unknown(raw) => vec![other("unknown/rate_limit_status", raw)],
                 }
             }
+            StreamJson::ControlRequest(ControlRequest {
+                request_id,
+                request: Open::Known(ControlRequestBody::CanUseTool(can_use)),
+            }) => vec![AgentEvent::PermissionRequested {
+                request_id,
+                tool: can_use.tool_name,
+                input: can_use.input,
+                tool_use_id: can_use.tool_use_id,
+                description: can_use.description,
+                blocked_path: can_use.blocked_path,
+            }],
+            StreamJson::ControlRequest(ControlRequest {
+                request: Open::Unknown(raw),
+                ..
+            }) => vec![unknown_or_malformed::<ControlRequestBody>(
+                "unknown/control_request",
+                &raw,
+            )],
             StreamJson::Result(result) => {
                 let outcome = if result.api_error_status == Some(429) {
                     Outcome::UsageLimited(self.rejected.take().unwrap_or(UsageLimit {
@@ -394,6 +493,80 @@ mod tests {
             .filter(|w| w[0] == flag)
             .map(|w| w[1].clone())
             .collect()
+    }
+
+    fn prompting(permission: PermissionMode) -> Vec<String> {
+        args(&RunRequest {
+            permission,
+            permission_prompts: true,
+            ..RunRequest::new("hi", Uuid::nil())
+        })
+    }
+
+    #[test]
+    fn a_prompting_turn_asks_over_stdin_and_has_no_prompt_argument() {
+        let args = prompting(PermissionMode::Default);
+        assert_eq!(pairs(&args, "--input-format"), ["stream-json"]);
+        assert_eq!(pairs(&args, "--permission-prompts"), ["host"]);
+        assert_eq!(pairs(&args, "--permission-prompt-tool"), ["stdio"]);
+        assert_eq!(pairs(&args, "--permission-mode"), ["manual"]);
+        assert!(!args.contains(&"--".to_owned()) && !args.contains(&"hi".to_owned()));
+        // The mode that prompts keeps its own flag; full access never asks.
+        assert_eq!(
+            pairs(&prompting(PermissionMode::AcceptEdits), "--permission-mode"),
+            ["acceptEdits"]
+        );
+    }
+
+    #[test]
+    fn without_prompts_the_argv_is_the_plain_one() {
+        let args = args(&RunRequest::new("hi", Uuid::nil()));
+        assert_eq!(args[args.len() - 2..], ["--", "hi"]);
+        for flag in [
+            "--input-format",
+            "--permission-prompts",
+            "--permission-prompt-tool",
+            "--permission-mode",
+        ] {
+            assert!(!args.contains(&flag.to_owned()), "{flag}");
+        }
+    }
+
+    #[test]
+    fn the_stdin_frames_have_the_protocol_shape() {
+        let user: Value =
+            serde_json::from_str(&ClaudeDriver::user_message("do \"it\"")).expect("json");
+        assert_eq!(
+            user,
+            json!({"type": "user", "message": {"role": "user", "content": "do \"it\""}})
+        );
+        let input = json!({"command": "echo hello > out.txt"});
+        let allow: Value =
+            serde_json::from_str(&ClaudeDriver::allow_response("r-1", &input)).expect("json");
+        assert_eq!(
+            allow,
+            json!({"type": "control_response", "response": {
+                "subtype": "success", "request_id": "r-1",
+                "response": {"behavior": "allow", "updatedInput": input},
+            }})
+        );
+        let deny: Value =
+            serde_json::from_str(&ClaudeDriver::deny_response("r-2", Some("no"))).expect("json");
+        assert_eq!(deny["response"]["request_id"], "r-2");
+        assert_eq!(
+            deny["response"]["response"],
+            json!({"behavior": "deny", "message": "no"})
+        );
+        let default: Value =
+            serde_json::from_str(&ClaudeDriver::deny_response("r-3", None)).expect("json");
+        assert_eq!(
+            default["response"]["response"]["message"],
+            DEFAULT_DENY_MESSAGE
+        );
+        assert!(
+            !ClaudeDriver::user_message("a\nb").contains('\n'),
+            "one line"
+        );
     }
 
     #[test]
@@ -507,6 +680,7 @@ mod tests {
         assert_eq!(caps.max_targets, 4);
         assert!(caps.target_required);
         assert!(caps.fork);
+        assert!(caps.permission_prompts);
     }
 
     #[test]
@@ -527,6 +701,7 @@ mod tests {
         let json = serde_json::to_value(ClaudeDriver::default().capabilities()).expect("json");
         assert_eq!(json["maxTargets"], 4);
         assert_eq!(json["targetRequired"], true);
+        assert_eq!(json["permissionPrompts"], true);
         assert_eq!(json["defaultEffort"], "medium");
         assert_eq!(json["accessModes"][2], "fullAccess");
         assert_eq!(json["models"][0]["isDefault"], true);

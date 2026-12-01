@@ -126,8 +126,8 @@ pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{AccessChoiceView, ChoiceView, ComposerView, TargetChoiceView, TargetGroupView};
 pub use conversation::{
-    ChatPhase, ChatView, QueuedTurnView, ToolCallView, ToolCategory, TurnItemView, TurnView,
-    UsageView,
+    ChatPhase, ChatView, PermissionOutcome, QueuedTurnView, ToolCallView, ToolCategory,
+    TurnItemView, TurnView, UsageView,
 };
 pub use detail::{
     PlanDetailView, PlanProjectEditView, ProjectChoiceView, RunConfigView, RunRowView,

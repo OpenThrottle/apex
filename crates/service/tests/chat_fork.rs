@@ -24,6 +24,7 @@ impl AgentDriver for NoFork {
     fn capabilities(&self) -> DriverCapabilities {
         DriverCapabilities {
             fork: false,
+            permission_prompts: false,
             ..self.0.capabilities()
         }
     }

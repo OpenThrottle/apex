@@ -8,6 +8,7 @@
 mod activity;
 mod agent_accounts;
 mod chat_hub;
+mod chat_permissions;
 mod chat_session;
 mod chats;
 mod db;

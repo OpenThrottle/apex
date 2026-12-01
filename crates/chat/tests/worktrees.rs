@@ -298,6 +298,7 @@ impl AgentDriver for Probe {
             max_targets: 8,
             target_required: false,
             fork: false,
+            permission_prompts: false,
         }
     }
 

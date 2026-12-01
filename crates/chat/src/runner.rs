@@ -4,17 +4,18 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ot_agents::process::{self, RunError};
+use ot_agents::process::{self, Input, RunError};
 use ot_agents::{
-    AccountResolver, AgentEvent, Drivers, Outcome, PermissionMode, RunRequest, Session,
+    AccountResolver, AgentDriver, AgentEvent, Drivers, Outcome, PermissionDecision, PermissionMode,
+    RunRequest, Session,
 };
 use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    AgentAccount, Chat, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId, TurnStatus,
-    UnattributedReason,
+    AgentAccount, Chat, ChatAccess, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId,
+    PermissionAnswer, PermissionResolvedBy, TurnStatus, UnattributedReason,
 };
-use ot_store::{CHAT_TURN_JOB, Store, StoreError};
+use ot_store::{CHAT_TURN_JOB, Refusal, Store, StoreError};
 
 use crate::worktrees::{WorktreeError, create_turn_worktree};
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,12 @@ enum Ended {
 #[derive(Default)]
 struct Seen {
     finished: Option<(Outcome, Option<f64>)>,
+    /// Permission requests recorded and not yet answered to the agent, oldest first. The answer
+    /// is read back from the store on each cancel poll.
+    waiting: Vec<String>,
+    /// Requests the store could not record: refused to the agent on the next poll, so it is
+    /// never left waiting on a prompt nobody can see.
+    unrecorded: Vec<String>,
 }
 
 impl ChatRunner {
@@ -109,8 +116,11 @@ impl ChatRunner {
         match turn.status {
             // Cancelled (or otherwise settled) before the job was claimed.
             status if status.is_settled() => return Ok(()),
-            // Only a dead runner leaves a turn RUNNING at a claim: never re-run the prompt.
+            // Only a dead runner leaves a turn RUNNING at a claim: never re-run the prompt. This
+            // is the startup sweep: a request it left unanswered is marked so too.
             TurnStatus::Running => {
+                self.resolve_pending(turn.id, PermissionResolvedBy::Interrupted)
+                    .await;
                 self.settle(
                     &turn,
                     TurnStatus::Interrupted,
@@ -198,6 +208,13 @@ impl ChatRunner {
                 .await;
             return Ok(());
         };
+        // Only the decided access modes prompt, and only on a driver that can be asked.
+        let mut request = request;
+        request.permission_prompts = driver.capabilities().permission_prompts
+            && matches!(
+                started.access,
+                ChatAccess::Supervised | ChatAccess::AutoAcceptEdits
+            );
         let spec = match driver.command(&request) {
             Ok(spec) => spec,
             Err(message) => {
@@ -208,10 +225,16 @@ impl ChatRunner {
         };
 
         let (tx, mut rx) = mpsc::unbounded_channel();
+        // The sender stays here for the whole run: dropping it would close the agent's stdin.
+        let (answers, later) = mpsc::unbounded_channel();
+        let input = request.permission_prompts.then(|| Input {
+            initial: driver.stdin_prelude(&request),
+            later,
+        });
         let mut seen = Seen::default();
         let ended = {
             // Dropping this future at the end of the block kills the child.
-            let run = process::run(&*driver, spec, tx);
+            let run = process::run(&*driver, spec, tx, input);
             tokio::pin!(run);
             let mut tick = tokio::time::interval(self.config.cancel_poll);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -223,6 +246,7 @@ impl ChatRunner {
                         if self.cancel_requested(started.id).await {
                             break Ended::Cancelled;
                         }
+                        self.deliver_answers(&*driver, &started, &mut seen, &answers).await;
                     }
                     () = cancel.cancelled() => break Ended::LeaseLost,
                 }
@@ -232,6 +256,14 @@ impl ChatRunner {
         while let Ok(event) = rx.try_recv() {
             self.record(&started, event, &mut seen).await;
         }
+
+        // A request still open now will never be answered to the agent.
+        let unanswered = match ended {
+            Ended::Cancelled => PermissionResolvedBy::Cancel,
+            Ended::LeaseLost | Ended::Exited(_) => PermissionResolvedBy::Interrupted,
+        };
+        self.resolve_pending(started.id, unanswered).await;
+        drop(answers);
 
         let cost = seen.finished.as_ref().and_then(|(_, cost)| *cost);
         match ended {
@@ -349,6 +381,8 @@ impl ChatRunner {
             cwd: paths.next(),
             add_dirs: paths.collect(),
             partial: true,
+            // Set by the caller, once the driver is known.
+            permission_prompts: false,
         })
     }
 
@@ -361,6 +395,36 @@ impl ChatRunner {
             }
             AgentEvent::Other { kind, .. } => {
                 tracing::debug!(kind, "agent event not shown in chat");
+                return;
+            }
+            // The store persists it and appends and publishes the chat event itself; the
+            // answer is picked up by `deliver_answers`.
+            AgentEvent::PermissionRequested {
+                request_id,
+                tool,
+                input,
+                description,
+                blocked_path,
+                ..
+            } => {
+                match self
+                    .store
+                    .record_permission_request(
+                        turn.id,
+                        &request_id,
+                        &tool,
+                        &input,
+                        description.as_deref(),
+                        blocked_path.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(_) => seen.waiting.push(request_id),
+                    Err(err) => {
+                        tracing::warn!(%err, turn = %turn.id, request_id, "could not record a permission request");
+                        seen.unrecorded.push(request_id);
+                    }
+                }
                 return;
             }
             AgentEvent::Text(text) => ChatAgentEvent::Text { text },
@@ -432,6 +496,89 @@ impl ChatRunner {
                 }
             }
             Err(err) => tracing::error!(%err, "could not encode a chat event"),
+        }
+    }
+
+    /// Send the agent the answer to every waiting request that has one, and a refusal for each
+    /// request that could not be recorded.
+    async fn deliver_answers(
+        &self,
+        driver: &dyn AgentDriver,
+        turn: &ChatTurn,
+        seen: &mut Seen,
+        answers: &mpsc::UnboundedSender<String>,
+    ) {
+        let send = |request_id: &str, decision: &PermissionDecision| match driver
+            .permission_response(request_id, decision)
+        {
+            Some(line) => {
+                if answers.send(line).is_err() {
+                    tracing::debug!(request_id, "the agent's input is closed");
+                }
+            }
+            None => tracing::warn!(request_id, "the driver cannot answer permission requests"),
+        };
+        for request_id in std::mem::take(&mut seen.unrecorded) {
+            send(
+                &request_id,
+                &PermissionDecision::Deny {
+                    message: Some("the permission request could not be recorded".to_owned()),
+                },
+            );
+        }
+        let mut still_waiting = Vec::with_capacity(seen.waiting.len());
+        for request_id in std::mem::take(&mut seen.waiting) {
+            match self
+                .store
+                .get_permission_request(turn.id, &request_id)
+                .await
+            {
+                Ok(Some(request)) => match request.answer {
+                    Some(PermissionAnswer::Allow) => send(
+                        &request_id,
+                        &PermissionDecision::Allow {
+                            input: request.input,
+                        },
+                    ),
+                    Some(PermissionAnswer::Deny { message }) => {
+                        send(&request_id, &PermissionDecision::Deny { message });
+                    }
+                    None => still_waiting.push(request_id),
+                },
+                Ok(None) => tracing::warn!(request_id, "a permission request vanished"),
+                Err(err) => {
+                    tracing::warn!(%err, request_id, "could not read a permission request");
+                    still_waiting.push(request_id);
+                }
+            }
+        }
+        seen.waiting = still_waiting;
+    }
+
+    /// Resolve every unanswered permission request of the turn as `by` (`Cancel` denies, with no
+    /// message). One that was answered meanwhile is left as it is.
+    async fn resolve_pending(&self, turn_id: ChatTurnId, by: PermissionResolvedBy) {
+        loop {
+            let request = match self.store.pending_permission_request(turn_id).await {
+                Ok(Some(request)) => request,
+                Ok(None) => return,
+                Err(err) => {
+                    tracing::warn!(%err, turn = %turn_id, "could not read pending permission requests");
+                    return;
+                }
+            };
+            let answer = PermissionAnswer::Deny { message: None };
+            match self
+                .store
+                .answer_permission_request(turn_id, &request.request_id, answer, by)
+                .await
+            {
+                Ok(_) | Err(StoreError::Refused(Refusal::PermissionAlreadyAnswered { .. })) => {}
+                Err(err) => {
+                    tracing::warn!(%err, turn = %turn_id, "could not resolve a permission request");
+                    return;
+                }
+            }
         }
     }
 

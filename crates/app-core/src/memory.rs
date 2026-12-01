@@ -9,12 +9,13 @@ use std::time::Duration;
 use ot_client::domain::{
     AgentAccountId, AgentAccountRecord, AgentStatus, AvatarMime, Chat, ChatId, ChatListItem,
     ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities,
-    IdQuery, MAX_AVATAR_BYTES, NewProject, NewSchedule, Note, NoteId, OutputChunk, Patch, Plan,
-    PlanId, PlanListItem, PlanPatch, PlanRun, Project, ProjectId, ProjectPatch, Repository,
-    RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId,
-    TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus, WorktreeOverrides, WorktreeSettings,
-    WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
+    IdQuery, MAX_AVATAR_BYTES, NewProject, NewSchedule, Note, NoteId, OutputChunk, Patch,
+    PermissionChoice, Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project, ProjectId,
+    ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource,
+    SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus,
+    WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch, project_color_for,
+    resolve_worktree_settings,
 };
 use ot_client::{
     Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict, Cursor, EntityChanged,
@@ -1916,6 +1917,18 @@ impl AppClient for MemoryDaemon {
     async fn chat_cancel(&self, chat_id: ChatId) -> Fallible<Option<ChatTurn>> {
         self.reach()?;
         self.chat_cancel_now(chat_id)
+    }
+
+    async fn chat_permission_respond(
+        &self,
+        _chat_id: ChatId,
+        _turn_id: ChatTurnId,
+        _request_id: String,
+        _decision: PermissionChoice,
+        _message: Option<String>,
+    ) -> Fallible<()> {
+        // The demo agent never asks, so there is nothing to answer.
+        self.reach()
     }
 
     async fn chat_queue_edit(&self, turn_id: ChatTurnId, edit: TurnEdit) -> Fallible<ChatTurn> {

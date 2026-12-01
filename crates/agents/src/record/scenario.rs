@@ -15,6 +15,15 @@ pub const MAX_EXTRA_DIRS: usize = 3;
 const EXTRA_NOTES: &str =
     "# Extra directory notes\n\nThis file lives outside the working directory.\n";
 
+/// How a prompting turn answers each permission request the CLI sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Let the tool run with its own input.
+    Allow,
+    /// Refuse it, with this message.
+    Deny(&'static str),
+}
+
 /// One turn of a scenario.
 #[derive(Clone, Debug)]
 pub struct Turn {
@@ -28,6 +37,10 @@ pub struct Turn {
     pub add_dirs: bool,
     /// Fork the conversation so far into a new session instead of resuming it. Never the first turn.
     pub fork: bool,
+    /// Run the turn over stdin with permission prompts (Claude's control protocol): the prompt is
+    /// written as a user message, each `can_use_tool` request is answered this way, and stdin is
+    /// closed when the `result` arrives. The recording gets `outbound` `stdin` frames.
+    pub prompts: Option<Answer>,
 }
 
 impl Turn {
@@ -40,6 +53,7 @@ impl Turn {
             interrupt: false,
             add_dirs: false,
             fork: false,
+            prompts: None,
         }
     }
 }
@@ -52,6 +66,8 @@ pub struct Scenario {
     pub description: &'static str,
     /// Overrides the recording model (`sonnet`).
     pub model: Option<&'static str>,
+    /// The drivers that record it; empty is every driver.
+    pub drivers: &'static [&'static str],
     /// Files the working directory starts with.
     pub seed: &'static [(&'static str, &'static str)],
     /// Extra directories the run may use (`--add-dir`), each with the files it starts with. At
@@ -70,12 +86,19 @@ impl Scenario {
             slug,
             description,
             model: None,
+            drivers: &[],
             seed: &[],
             extra_dirs: &[],
             expect_absent: &[],
             expect_failure: false,
             turns,
         }
+    }
+
+    /// Whether the driver `id` records this scenario.
+    #[must_use]
+    pub fn is_for(&self, id: &str) -> bool {
+        self.drivers.is_empty() || self.drivers.contains(&id)
     }
 
     /// The recording's name for turn `index`: the slug for a one-turn scenario, else
@@ -90,7 +113,11 @@ impl Scenario {
     }
 }
 
-/// Every scenario, in v1's order.
+/// The prompt of the permission-prompt scenarios: one Bash command that writes a file.
+const PROMPT_BASH: &str =
+    "Run the shell command `echo hello > out.txt` with the Bash tool, then reply DONE.";
+
+/// Every scenario, in v1's order, then the ones apex added.
 #[must_use]
 pub fn scenarios() -> Vec<Scenario> {
     vec![
@@ -214,6 +241,29 @@ pub fn scenarios() -> Vec<Scenario> {
             }],
         ),
         Scenario {
+            drivers: &["claude"],
+            ..Scenario::new(
+                "permission-prompt-allow",
+                "Supervised chat: the CLI asks the host before a Bash call (a `can_use_tool` control request on stdout) and the host allows it on stdin.",
+                vec![Turn {
+                    prompts: Some(Answer::Allow),
+                    ..Turn::new(PROMPT_BASH)
+                }],
+            )
+        },
+        Scenario {
+            drivers: &["claude"],
+            expect_absent: &["out.txt"],
+            ..Scenario::new(
+                "permission-prompt-deny",
+                "Supervised chat: the CLI asks the host before a Bash call and the host denies it with a message, so the tool result is an error.",
+                vec![Turn {
+                    prompts: Some(Answer::Deny("The user denied this tool call.")),
+                    ..Turn::new(PROMPT_BASH)
+                }],
+            )
+        },
+        Scenario {
             seed: &[("notes.md", NOTES)],
             ..Scenario::new(
                 "tool-use",
@@ -236,7 +286,9 @@ mod tests {
             .iter()
             .flat_map(|s| (0..s.turns.len()).map(|i| s.stem(i)))
             .collect();
-        assert_eq!(stems.len(), 15, "{stems:?}");
+        assert_eq!(stems.len(), 17, "{stems:?}");
+        assert!(stems.contains(&"permission-prompt-allow".to_owned()));
+        assert!(stems.contains(&"permission-prompt-deny".to_owned()));
         assert!(stems.contains(&"fork.turn-2".to_owned()));
         assert!(stems.contains(&"multi-dir".to_owned()));
         assert!(stems.contains(&"full-access".to_owned()));

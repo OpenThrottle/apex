@@ -277,6 +277,7 @@ fn other_capabilities(id: &str, name: &str, models: &[(&str, &str)]) -> DriverCa
         max_targets: 4,
         target_required: true,
         fork: false,
+        permission_prompts: false,
     }
 }
 
@@ -312,6 +313,7 @@ fn capabilities() -> DriverCapabilities {
         max_targets: 3,
         target_required: true,
         fork: true,
+        permission_prompts: false,
     }
 }
 

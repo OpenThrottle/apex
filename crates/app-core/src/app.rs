@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AgentStatus, ChatAccess, ChatId, ChatTurnId, Checkout, CheckoutId, Destination,
-    DriverCapabilities, IntervalUnit, MisfirePolicy, PlanId, PlanRun, ProjectId, Repository,
-    RepositoryId, RunId, ScheduleId, TaskId, UsageRange, Weekday,
+    DriverCapabilities, IntervalUnit, MisfirePolicy, PermissionChoice, PlanId, PlanRun, ProjectId,
+    Repository, RepositoryId, RunId, ScheduleId, TaskId, UsageRange, Weekday,
 };
 use ot_client::{
     Change, ChatSent, EntityChanged, ProjectSummary, ScheduleListItem, TaskStatusChanged,
@@ -294,6 +294,14 @@ pub enum Intent {
     /// Stop the running turn of the conversation on screen.
     StopChat,
     LoadEarlierTurns,
+    /// Answer a permission prompt on a running turn: `choice` allow, or deny with an optional
+    /// `message` (blank is none; ignored for allow).
+    AnswerPermission {
+        turn_id: String,
+        request_id: String,
+        choice: PermissionChoice,
+        message: Option<String>,
+    },
     EditQueuedTurn {
         turn_id: String,
         prompt: String,
@@ -2149,6 +2157,22 @@ impl App {
                 .update(chat_list::Event::SetUtcOffset(seconds)),
             Intent::StopChat => self.conversation_intent(conversation::Event::StopTapped),
             Intent::LoadEarlierTurns => self.conversation_intent(conversation::Event::LoadEarlier),
+            Intent::AnswerPermission {
+                turn_id,
+                request_id,
+                choice,
+                message,
+            } => match turn_id.parse::<ChatTurnId>() {
+                Ok(turn_id) => {
+                    self.conversation_intent(conversation::Event::PermissionAnswerTapped {
+                        turn_id,
+                        request_id,
+                        choice,
+                        message,
+                    })
+                }
+                Err(_) => Vec::new(),
+            },
             Intent::EditQueuedTurn { turn_id, prompt } => match turn_id.parse::<ChatTurnId>() {
                 Ok(turn_id) => self
                     .conversation_intent(conversation::Event::QueueEditTapped { turn_id, prompt }),
@@ -3845,6 +3869,7 @@ mod tests {
                 max_targets: 3,
                 target_required: true,
                 fork: false,
+                permission_prompts: false,
             }],
             checkouts,
             repositories: Vec::new(),

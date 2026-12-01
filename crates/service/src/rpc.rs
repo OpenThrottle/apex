@@ -9,11 +9,12 @@ use ot_api::domain::{
     ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities, IdQuery,
     JobId, LastActivity, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn,
     NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewSchedule, NewTask, Note, NoteId,
-    NotePatch, OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag,
-    ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId,
-    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
-    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId,
-    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
+    PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch,
+    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunSkill, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId, TaskPatch,
+    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
     WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
@@ -123,6 +124,16 @@ fn refusal_error(refusal: StoreRefusal) -> ApiError {
             plan_id,
             project_id,
         }),
+        StoreRefusal::PermissionAlreadyAnswered {
+            turn_id,
+            request_id,
+        } => ApiError::Conflict(Conflict::PermissionAlreadyAnswered {
+            turn_id,
+            request_id,
+        }),
+        StoreRefusal::PermissionTurnSettled { turn_id } => {
+            ApiError::Conflict(Conflict::PermissionTurnSettled { turn_id })
+        }
         StoreRefusal::Schedule(err) => crate::scheduling::schedule_error(err),
     }
 }
@@ -1609,6 +1620,36 @@ impl OtApiServer for Service {
             return Ok(None);
         };
         Ok(Some(turn))
+    }
+
+    async fn chat_permission_respond(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        decision: PermissionChoice,
+        message: Option<String>,
+    ) -> RpcResult<()> {
+        self.require_chat(chat_id).await?;
+        let turn = self
+            .store
+            .get_chat_turn(turn_id)
+            .await
+            .map_err(store_error)?
+            .filter(|turn| turn.chat_id == chat_id)
+            .ok_or_else(|| ApiError::NotFound("turn".to_owned()))?;
+        // The store records the answer and appends and publishes the `permissionResolved` event in
+        // one transaction; the runner, which polls the table, picks the answer up from there.
+        self.store
+            .answer_permission_request(
+                turn.id,
+                &request_id,
+                PermissionAnswer::from_choice(decision, message),
+                PermissionResolvedBy::User,
+            )
+            .await
+            .map_err(store_error)?;
+        Ok(())
     }
 
     async fn chat_queue_edit(&self, turn_id: ChatTurnId, edit: TurnEdit) -> RpcResult<ChatTurn> {

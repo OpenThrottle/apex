@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use ot_client::domain::{
-    ChatId, ChatTurnId, DeviceId, PlanId, ProjectId, RepositoryId, RunId, ScheduleId,
-    ScheduleRunId, ScheduleSpec, SettingsScope, UsageRange, WorktreeSettingsPatch,
+    ChatId, ChatTurnId, DeviceId, PermissionChoice, PlanId, ProjectId, RepositoryId, RunId,
+    ScheduleId, ScheduleRunId, ScheduleSpec, SettingsScope, UsageRange, WorktreeSettingsPatch,
 };
 use ot_client::{Cursor, PhoneAccessUpdate, TurnSettings};
 
@@ -261,6 +261,15 @@ pub enum Effect {
     },
     CancelChat {
         chat_id: ChatId,
+    },
+    /// Answer a pending permission prompt (`chat.permission.respond`). `message` is the deny
+    /// message, already trimmed, and only ever set with a deny.
+    RespondPermission {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        choice: PermissionChoice,
+        message: Option<String>,
     },
     EditQueuedTurn {
         turn_id: ChatTurnId,

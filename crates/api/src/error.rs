@@ -1,7 +1,7 @@
 //! Application errors and their JSON-RPC codes.
 
 use jsonrpsee::types::{ErrorObject, ErrorObjectOwned};
-use ot_domain::{PlanId, ProjectId, Repository, RepositoryId};
+use ot_domain::{ChatTurnId, PlanId, ProjectId, Repository, RepositoryId};
 use serde::{Deserialize, Serialize};
 
 /// Application error codes, in the JSON-RPC server-defined range.
@@ -22,6 +22,10 @@ pub mod codes {
     pub const RUN_TARGET_NONE: i32 = -32016;
     /// A field of a request is wrong: `data` is a [`FieldError`](super::FieldError).
     pub const INVALID_FIELD: i32 = -32017;
+    /// The permission request already has its answer.
+    pub const PERMISSION_ALREADY_ANSWERED: i32 = -32018;
+    /// The turn is no longer running, so its permission request cannot be answered.
+    pub const PERMISSION_TURN_SETTLED: i32 = -32019;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -76,6 +80,15 @@ pub enum Conflict {
         plan_id: PlanId,
         project_id: Option<ProjectId>,
     },
+    #[error("permission request {request_id} of turn {turn_id} is already answered")]
+    #[serde(rename_all = "camelCase")]
+    PermissionAlreadyAnswered {
+        turn_id: ChatTurnId,
+        request_id: String,
+    },
+    #[error("turn {turn_id} is no longer running: its permission request cannot be answered")]
+    #[serde(rename_all = "camelCase")]
+    PermissionTurnSettled { turn_id: ChatTurnId },
 }
 
 impl Conflict {
@@ -90,6 +103,8 @@ impl Conflict {
             Self::AvatarType { .. } => codes::AVATAR_TYPE,
             Self::RunTargetAmbiguous { .. } => codes::RUN_TARGET_AMBIGUOUS,
             Self::RunTargetNone { .. } => codes::RUN_TARGET_NONE,
+            Self::PermissionAlreadyAnswered { .. } => codes::PERMISSION_ALREADY_ANSWERED,
+            Self::PermissionTurnSettled { .. } => codes::PERMISSION_TURN_SETTLED,
         }
     }
 

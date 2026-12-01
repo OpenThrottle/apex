@@ -1200,6 +1200,7 @@ mod tests {
             max_targets: 2,
             target_required: true,
             fork: false,
+            permission_prompts: false,
         }
     }
 
@@ -2185,6 +2186,7 @@ mod tests {
             max_targets: 1,
             target_required: false,
             fork: false,
+            permission_prompts: false,
         }
     }
 

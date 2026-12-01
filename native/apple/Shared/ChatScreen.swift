@@ -140,7 +140,7 @@ private struct TurnBlock: View {
                     )
             }
             ForEach(Array(turn.items.enumerated()), id: \.offset) { _, item in
-                ItemView(item: item)
+                ItemView(item: item, turnId: turn.id, send: send)
             }
             if let streaming = turn.streaming {
                 MarkdownView(doc: streaming)
@@ -188,6 +188,9 @@ private struct TurnBlock: View {
 
 private struct ItemView: View {
     let item: TurnItemView
+    /// The turn the item belongs to; a permission answer names it.
+    let turnId: String
+    let send: (Intent) -> Void
 
     var body: some View {
         switch item {
@@ -227,7 +230,132 @@ private struct ItemView: View {
                 Tokens.Colors.toneWarning.opacity(0.12),
                 in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
             )
+        case let .permissionPrompt(requestId, tool, summary, input, reason, blockedPath, inFlight, canRespond):
+            PermissionCard(
+                tool: tool, summary: summary, input: input, reason: reason, blockedPath: blockedPath,
+                inFlight: inFlight, canRespond: canRespond
+            ) { choice in
+                send(.answerPermission(turnId: turnId, requestId: requestId, choice: choice, message: nil))
+            }
+        case let .permissionResolved(tool, summary, outcome, message):
+            PermissionResolvedRow(tool: tool, summary: summary, outcome: outcome, message: message)
         }
+    }
+}
+
+/// A tool call the agent is waiting on. Deny sends no message; there is no allow-always. No default or
+/// cancel shortcut: Esc is the chat's Stop key and Return sends the composer, so the card is tap/click
+/// only on both platforms.
+private struct PermissionCard: View {
+    let tool: String
+    let summary: String
+    let input: String
+    let reason: String?
+    let blockedPath: String?
+    let inFlight: Bool
+    let canRespond: Bool
+    let answer: (PermissionChoice) -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .sm) {
+            Label {
+                Text("Allow \(tool)?").otFont(.body, weight: .semibold)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+            }
+            .foregroundStyle(Tokens.Colors.toneWarning)
+            if !summary.isEmpty {
+                Text(summary)
+                    .otFont(.mono, design: tool == "Bash" ? .monospaced : .default)
+                    .foregroundStyle(Tokens.Colors.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .otPadding(.sm)
+                    .background(Tokens.Colors.codeBackground, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
+            }
+            if let reason {
+                Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let blockedPath {
+                Text("Needs access to \(blockedPath)").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Button(expanded ? "Hide full input" : "Show full input") { expanded.toggle() }
+                .buttonStyle(.borderless)
+                .otFont(.caption)
+            if expanded {
+                ScrollView(.horizontal) {
+                    Text(input)
+                        .otFont(.mono)
+                        .foregroundStyle(Tokens.Colors.text)
+                        .textSelection(.enabled)
+                        .fixedSize()
+                        .otPadding(.sm)
+                }
+                .background(Tokens.Colors.codeBackground, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
+            }
+            OTHStack(spacing: .sm) {
+                if inFlight {
+                    Text("Sending\u{2026}").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+                #if os(iOS)
+                // Two full-width, tall buttons on the phone, side by side.
+                button("Deny", .deny).buttonStyle(.bordered).frame(maxWidth: .infinity)
+                button("Allow", .allow).buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
+                #else
+                OTSpacer(minLength: .sm)
+                button("Deny", .deny).buttonStyle(.bordered)
+                button("Allow", .allow).buttonStyle(.borderedProminent)
+                #endif
+            }
+        }
+        .otPadding(.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Tokens.Colors.toneWarning.opacity(0.06), in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.toneWarning.opacity(0.6)))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Permission request for \(tool)")
+    }
+
+    private func button(_ title: String, _ choice: PermissionChoice) -> some View {
+        Button { answer(choice) } label: {
+            Text(title)
+                #if os(iOS)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                #endif
+        }
+        .disabled(!canRespond)
+        #if os(iOS)
+        .controlSize(.large)
+        #endif
+    }
+}
+
+private struct PermissionResolvedRow: View {
+    let tool: String
+    let summary: String
+    let outcome: PermissionOutcome
+    let message: String?
+
+    var body: some View {
+        let (verb, icon): (String, String) = switch outcome {
+        case .allowed: ("Allowed", "checkmark")
+        case .denied: ("Denied", "minus.circle")
+        case .cancelled: ("Cancelled", "stop.circle")
+        case .interrupted: ("Interrupted", "clock")
+        }
+        let firstLine = summary.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        Label {
+            Text("\(verb) \(tool): \(firstLine)" + (message.map { " \u{2014} \($0)" } ?? ""))
+                .otFont(.caption)
+        } icon: {
+            Image(systemName: icon)
+        }
+        .foregroundStyle(Tokens.Colors.textMuted)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

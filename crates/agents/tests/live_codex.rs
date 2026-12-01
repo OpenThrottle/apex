@@ -11,7 +11,7 @@ use uuid::Uuid;
 async fn run(driver: &CodexDriver, request: &RunRequest) -> anyhow::Result<Vec<AgentEvent>> {
     let spec = driver.command(request).map_err(anyhow::Error::msg)?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    ot_agents::process::run(driver, spec, tx).await?;
+    ot_agents::process::run(driver, spec, tx, None).await?;
     let mut events = Vec::new();
     while let Some(event) = rx.recv().await {
         events.push(event);

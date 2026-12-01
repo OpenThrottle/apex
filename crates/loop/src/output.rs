@@ -88,6 +88,7 @@ impl Lines {
             AgentEvent::SessionStarted { .. }
             | AgentEvent::Thinking(_)
             | AgentEvent::ToolResult { .. }
+            | AgentEvent::PermissionRequested { .. }
             | AgentEvent::Other { .. } => {}
         }
         lines

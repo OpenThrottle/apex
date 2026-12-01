@@ -1056,6 +1056,7 @@ impl Inner {
             cwd: Some(ctx.ws.path.clone()),
             add_dirs: Vec::new(),
             partial: true,
+            permission_prompts: false,
         };
         let mut spec = match ctx.driver.command(&request) {
             Ok(spec) => spec,
@@ -1073,7 +1074,7 @@ impl Inner {
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let driver = Arc::clone(&ctx.driver);
-        let process = async move { ot_agents::process::run(driver.as_ref(), spec, tx).await };
+        let process = async move { ot_agents::process::run(driver.as_ref(), spec, tx, None).await };
         let consume = async {
             let mut lines = Lines::default();
             let mut finished = None;

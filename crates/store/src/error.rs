@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use ot_api::domain::{PlanId, ProjectId, Repository, RepositoryId};
+use ot_api::domain::{ChatTurnId, PlanId, ProjectId, Repository, RepositoryId};
 use ot_schedule::ScheduleError;
 
 /// A rule that refused a request that was otherwise well formed (ADR-25). Each is its own variant
@@ -58,6 +58,15 @@ pub enum Refusal {
         plan_id: PlanId,
         project_id: Option<ProjectId>,
     },
+    /// A permission request already has its answer; it is answered once.
+    #[error("permission request {request_id} of turn {turn_id} is already answered")]
+    PermissionAlreadyAnswered {
+        turn_id: ChatTurnId,
+        request_id: String,
+    },
+    /// The turn is no longer running, so a user cannot answer its permission request.
+    #[error("turn {turn_id} is no longer running: its permission request cannot be answered")]
+    PermissionTurnSettled { turn_id: ChatTurnId },
     /// A schedule that cannot work was refused when it was saved or fired (plan 9be2c046, D13).
     #[error("{0}")]
     Schedule(ScheduleError),

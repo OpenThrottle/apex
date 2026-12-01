@@ -83,7 +83,10 @@ fn conflict_message(conflict: Conflict) -> String {
             );
         }
         Conflict::RunTargetNone { .. } => "set a repository on the plan or its project",
-        Conflict::AvatarTooLarge { .. } | Conflict::AvatarType { .. } => {
+        Conflict::AvatarTooLarge { .. }
+        | Conflict::AvatarType { .. }
+        | Conflict::PermissionAlreadyAnswered { .. }
+        | Conflict::PermissionTurnSettled { .. } => {
             return conflict.to_string();
         }
     };
