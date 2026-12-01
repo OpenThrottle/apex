@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM jobs\n                   WHERE status IN ('QUEUED', 'RUNNING') AND status = 'RUNNING'\n                     AND lease_expires_at < ?1 AND attempts >= max_attempts\n               ) AS \"any!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "any!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "eefe642246b53c06a7e5c3c8b21f0cbfb91c6e75570d19e6815459555788d767"
+}

@@ -37,6 +37,46 @@ async fn a_job_is_claimed_once() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn a_poll_with_nothing_due_touches_no_row() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pool = ot_store::open_pool(&dir.path().join("otd.db")).await?;
+    let jobs = Jobs::new(pool.clone(), Duration::from_secs(60));
+    // A job of each kind a poll must leave alone: held under a live lease, finished, and due later.
+    jobs.enqueue("held", &json!({})).await?;
+    let held = jobs
+        .claim("a")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("nothing claimed"))?;
+    jobs.enqueue("done", &json!({})).await?;
+    let done = jobs
+        .claim("a")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("nothing claimed"))?;
+    assert!(jobs.complete(&done).await?);
+    let later = jobs.enqueue("later", &json!({})).await?;
+    sqlx::query("UPDATE jobs SET run_after = run_after + 3600000 WHERE id = ?1")
+        .bind(later.id.to_string())
+        .execute(&pool)
+        .await?;
+
+    let snapshot = || {
+        sqlx::query_as::<_, (String, String, i64, Option<String>, Option<i64>, i64)>(
+            "SELECT id, status, attempts, lease_owner, lease_expires_at, updated_at
+             FROM jobs ORDER BY id",
+        )
+        .fetch_all(&pool)
+    };
+    let before = snapshot().await?;
+    // So a write would stamp a different `updated_at`.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+
+    assert!(jobs.claim("b").await?.is_none(), "nothing is due");
+    assert_eq!(snapshot().await?, before, "the empty poll wrote nothing");
+    assert!(jobs.complete(&held).await?, "the live lease is still held");
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_expired_lease_is_reclaimed_and_the_old_holder_is_locked_out() -> anyhow::Result<()> {
     let (_dir, jobs) = jobs(Duration::from_millis(50)).await?;
     jobs.enqueue("stub", &json!({})).await?;
@@ -83,20 +123,76 @@ async fn a_retryable_failure_requeues_and_a_fatal_one_does_not() -> anyhow::Resu
     Ok(())
 }
 
-#[tokio::test]
-async fn a_job_that_crashes_every_attempt_ends_failed() -> anyhow::Result<()> {
-    let (_dir, jobs) = jobs(Duration::from_millis(10)).await?;
+/// Claim a job and let its lease run out, five times: every attempt crashed.
+async fn crash_every_attempt(jobs: &Jobs) -> anyhow::Result<Job> {
     let job = jobs.enqueue("stub", &json!({})).await?;
     for _ in 0..5 {
         assert!(jobs.claim("w").await?.is_some());
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    Ok(job)
+}
+
+#[tokio::test]
+async fn a_job_that_crashes_every_attempt_is_never_claimed_again() -> anyhow::Result<()> {
+    let (_dir, jobs) = jobs(Duration::from_millis(10)).await?;
+    let job = crash_every_attempt(&jobs).await?;
+
+    // With no sweep run, the claim alone keeps it from a sixth attempt.
     assert!(jobs.claim("w").await?.is_none());
     let job = jobs
         .get(job.id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("gone"))?;
+    assert_eq!(job.attempts, 5);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_sweep_fails_a_job_out_of_attempts() -> anyhow::Result<()> {
+    let (_dir, jobs) = jobs(Duration::from_millis(10)).await?;
+    let job = crash_every_attempt(&jobs).await?;
+
+    assert_eq!(jobs.fail_exhausted_leases().await?, 1);
+    let job = jobs
+        .get(job.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("gone"))?;
     assert_eq!((job.status, job.attempts), (JobStatus::Failed, 5));
+    assert_eq!(
+        job.last_error.as_deref(),
+        Some("lease expired on the last attempt")
+    );
+    assert_eq!(jobs.fail_exhausted_leases().await?, 0, "only once");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_idle_poll_and_sweep_do_not_wait_for_the_write_lock() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pool = ot_store::open_pool(&dir.path().join("otd.db")).await?;
+    let jobs = Jobs::new(pool.clone(), Duration::from_secs(60));
+    jobs.enqueue("held", &json!({})).await?;
+    let held = jobs
+        .claim("a")
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("nothing claimed"))?;
+
+    // Another connection holds the writer, as a long transaction would. A write would wait for
+    // it up to the 5 s busy timeout; the reads that find nothing to do must not.
+    let mut writer = pool.acquire().await?;
+    sqlx::query("BEGIN IMMEDIATE").execute(&mut *writer).await?;
+    let idle = tokio::time::timeout(Duration::from_secs(1), async {
+        anyhow::Ok((
+            jobs.claim("b").await?.is_none(),
+            jobs.fail_exhausted_leases().await?,
+        ))
+    })
+    .await;
+    sqlx::query("ROLLBACK").execute(&mut *writer).await?;
+
+    assert_eq!(idle.ok().transpose()?, Some((true, 0)), "returned at once");
+    assert!(jobs.complete(&held).await?);
     Ok(())
 }
 

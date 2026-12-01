@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM jobs\n                   WHERE status IN ('QUEUED', 'RUNNING')\n                     AND run_after <= ?1\n                     AND attempts < max_attempts\n                     AND (status = 'QUEUED' OR (status = 'RUNNING' AND lease_expires_at < ?1))\n                     AND (?2 IS NULL OR kind IN (SELECT value FROM json_each(?2)))\n                     AND (?3 IS NULL OR kind NOT IN (SELECT value FROM json_each(?3)))\n               ) AS \"due!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "due!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b912c9409afe8c1bca49fa27447261942b5cdddc5fc8ee329c017ae65c719ab9"
+}

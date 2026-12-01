@@ -498,6 +498,8 @@ impl Service {
         if released > 0 {
             tracing::warn!(released, "reclaimed runs a crashed daemon left behind");
         }
+        // Released jobs with no attempts left will never be claimed again: settle them now.
+        self.fail_exhausted_leases().await;
         // Catch the ledger up with whatever landed while the daemon was down.
         match self.harvests.enqueue_all().await {
             Ok(queued) => tracing::info!(queued, "queued a footer harvest per repository"),
@@ -531,6 +533,8 @@ impl Service {
         let reap_shutdown = shutdown.clone();
         let reap_schedule_shutdown = shutdown.clone();
         let reap_service = self.clone();
+        let exhausted_shutdown = shutdown.clone();
+        let exhausted_service = self.clone();
         let scheduler_shutdown = shutdown.clone();
         let scheduler_service = self.clone();
         let usage_shutdown = shutdown.clone();
@@ -554,6 +558,7 @@ impl Service {
                 search_worker.run(search_shutdown),
                 reap_worker.run(reap_shutdown),
                 reap_service.reap_loop(reap_schedule_shutdown),
+                exhausted_service.exhausted_lease_loop(exhausted_shutdown),
                 service.sweep_loop(sweep_shutdown),
                 wake_service.search_wake_loop(wake_shutdown),
                 async move {
@@ -563,6 +568,29 @@ impl Service {
                 },
             );
         }))
+    }
+
+    /// Fail the jobs whose lease ran out on their last attempt, about once a lease; startup
+    /// already did it once. Kept off the claim path so an idle worker poll never writes.
+    async fn exhausted_lease_loop(&self, mut shutdown: watch::Receiver<bool>) {
+        let every = self.jobs.lease().max(Duration::from_millis(1));
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await; // the first tick is immediate; startup already swept
+        while !*shutdown.borrow() {
+            tokio::select! {
+                _ = tick.tick() => self.fail_exhausted_leases().await,
+                _ = shutdown.changed() => {}
+            }
+        }
+    }
+
+    async fn fail_exhausted_leases(&self) {
+        match self.jobs.fail_exhausted_leases().await {
+            Ok(0) => {}
+            Ok(failed) => tracing::warn!(failed, "failed jobs whose last attempt's lease ran out"),
+            Err(err) => tracing::warn!(%err, "could not fail jobs out of attempts"),
+        }
     }
 
     /// Queue a worktree cleanup pass `reap_first` after startup and every `reap_every` after that

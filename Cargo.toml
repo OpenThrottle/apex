@@ -119,6 +119,14 @@ opt-level = 3
 [profile.dev.package.tokenizers]
 opt-level = 3
 
+# The bundled SQLite and sqlite-vec are C built by `cc`, which follows these: at -O0 every statement,
+# and every transaction holding the write lock, runs several times slower in dev and test.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dev.package.sqlite-vec]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
