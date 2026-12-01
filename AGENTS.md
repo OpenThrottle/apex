@@ -8,15 +8,19 @@ OpenThrottle. Tier files add detail for their folder: [applications/AGENTS.md](a
 
 `otd`, a Rust daemon, owns one SQLite file, the job runner and agent runs. Every UI (the macOS and iOS
 apps, `ot`, `ot-mcp`) is a thin client of it over a typed JSON-RPC API. Local-only, single user, no
-Node on the user's machine. The decisions behind this are in [docs/decisions/](docs/decisions/README.md);
-read the relevant ADR before changing anything it covers, and supersede it with a new record rather than
-working around it.
+Node on the user's machine. The foundational decisions behind this are ADRs 01–25 in
+[docs/decisions/](docs/decisions/README.md). That set is closed: read the relevant ADR before changing
+anything it covers, but never add or edit a file there (see below).
 
-## Plans live in OpenThrottle
+## Plans and decisions live in OpenThrottle
 
-Plans and tasks live in OpenThrottle (OT), never in Markdown files here. Use the `ot-plans` skill to read
-or update them and `ot-loop` to execute one. The rebuild itself is plan
+Plans, tasks and the decisions behind them live in OpenThrottle (OT), never in Markdown files here. Use
+the `ot-plans` skill to read or update them and `ot-loop` to execute one. The rebuild itself is plan
 `9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8`.
+
+A decision grilled for a plan goes in that plan's description, under `## Decisions`. When it changes
+or overrides an ADR, it names the ADR by number (for example "extends ADR-06's scope"). A decision
+recorded in a plan wins over the ADR it names.
 
 ## Layout
 
@@ -30,7 +34,7 @@ or update them and `ot-loop` to execute one. The rebuild itself is plan
 | `fixtures/replays/` | Recorded agent streams, the agent drivers' spec |
 | `xtask/` | Repo automation (`cargo xtask …`) |
 | `skills/` | Agent skills authored or carried here; `ot-skill-sync` links them into `.agents/skills/` and `.claude/skills/` |
-| `docs/` | Decision records and other docs |
+| `docs/` | The closed set of ADRs (01–25) and other docs |
 
 Package names carry an `ot-` prefix (`crates/store` is `ot-store`); the binaries are `otd`, `ot`,
 `ot-mcp` and `ot-app`.

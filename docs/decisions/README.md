@@ -1,6 +1,8 @@
 # Decision records
 
-Foundational decisions for apex, grilled and accepted on 2026-11-29 in OT plan `9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8`, task 1. A decision changes by a new record that supersedes the old one, never by editing an accepted one.
+Foundational decisions for apex, grilled and accepted on 2026-11-29 in OT plan `9be2c046-27d7-4ba8-bf99-cb7f1dcb16d8`, task 1, and in the plans each later record names.
+
+**This set is closed.** Since 2026-11-30, new decisions live in OpenThrottle, in the `## Decisions` section of the plan they were grilled for, and no record is added here. These records stay as read-only history. When a plan's decision changes or overrides one of them, the plan names it by number, and the plan wins. Search OT for "ADR-NN" to find the decisions that touch a record.
 
 | ADR | Decision |
 | --- | --- |
