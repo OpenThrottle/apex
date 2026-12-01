@@ -8,7 +8,7 @@ use crate::chat_list::{ChatListScreen, open_chat};
 use crate::common::{Banner, Icon, Pill, Wide, send};
 use crate::drawer::{Drawer, DrawerSheet};
 use crate::scheduled::ScheduledLayout;
-use crate::{commander, detail, plans, projects, run, search, settings, task};
+use crate::{commander, detail, plans, projects, run, search, settings, task, usage};
 use ot_app_core::{ChatListView, ChatView, ScheduleDetailView, ScheduledView};
 
 /// Tells the page's width class (the `700px` breakpoint of `app.css`) to Rust.
@@ -251,6 +251,7 @@ pub fn Shell(view: AppView) -> Element {
         ScreenView::Repositories { view } => view.stale,
         ScreenView::RepositoryDetail { view } => view.stale,
         ScreenView::Search { view } => view.stale,
+        ScreenView::Usage { view } => view.stale,
         ScreenView::Settings { .. } => false,
         ScreenView::ChatList { view, .. } => view.stale,
         ScreenView::Chat { list, .. } => list.stale,
@@ -355,6 +356,7 @@ pub fn Shell(view: AppView) -> Element {
                         ScreenView::Repositories { view } => rsx! { projects::RepositoriesScreen { view } },
                         ScreenView::RepositoryDetail { view } => rsx! { projects::RepositoryDetailScreen { view } },
                         ScreenView::Search { view } => rsx! { search::SearchScreen { view } },
+                        ScreenView::Usage { view } => rsx! { usage::UsageScreen { view } },
                         ScreenView::Settings { view } => rsx! { settings::SettingsScreen { view } },
                         ScreenView::ChatList { view, selected } => rsx! {
                             ChatsLayout { list: view, chat: selected, open: false, online }
@@ -437,6 +439,7 @@ fn TabBar(selected: Tab) -> Element {
             TabButton { tab: Tab::Projects, selected, label: "Projects", icon: "M3 7h6l2 2h10v10H3zM3 7V5h6l2 2" }
             TabButton { tab: Tab::Repositories, selected, label: "Repositories", icon: "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9" }
             TabButton { tab: Tab::Search, selected, label: "Search", icon: "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4" }
+            TabButton { tab: Tab::Usage, selected, label: "Usage", icon: "M4 20V10M10 20V4M16 20v-8M22 20H2" }
             TabButton {
                 tab: Tab::Settings,
                 selected,

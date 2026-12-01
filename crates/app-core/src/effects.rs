@@ -30,6 +30,7 @@ use crate::schedule_editor::{self, ScheduleSave};
 use crate::scheduled::{self, ScheduleWrite, ScheduleWritten};
 use crate::search;
 use crate::settings;
+use crate::usage;
 use crate::worktree_settings as worktrees;
 
 /// How many of a chat's newest turns a run's cost is looked for in.
@@ -249,6 +250,25 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Search(event));
         }
+        Effect::LoadUsage {
+            range,
+            provider,
+            generation,
+        } => load_usage(client, range, provider, generation, out).await,
+        Effect::RefreshUsage {
+            range,
+            provider,
+            generation,
+        } => match client.usage_refresh().await {
+            Ok(_) => load_usage(client, range, provider, generation, out).await,
+            Err(failure) => {
+                out.failed(&failure);
+                out.send(Event::Usage(usage::Event::Failed {
+                    generation,
+                    failure,
+                }));
+            }
+        },
         Effect::ResolveIds {
             query,
             limit,
@@ -1068,4 +1088,27 @@ async fn save_project<C: AppClient>(
             })?,
     };
     Ok((summary, avatar_failure))
+}
+
+async fn load_usage<C: AppClient>(
+    client: &C,
+    range: ot_client::domain::UsageRange,
+    provider: Option<String>,
+    generation: u64,
+    out: &Out,
+) {
+    let event = match client.usage_summary(range, provider).await {
+        Ok(summary) => usage::Event::Loaded {
+            generation,
+            summary: Box::new(summary),
+        },
+        Err(failure) => {
+            out.failed(&failure);
+            usage::Event::Failed {
+                generation,
+                failure,
+            }
+        }
+    };
+    out.send(Event::Usage(event));
 }

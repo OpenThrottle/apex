@@ -12,6 +12,7 @@ mod scheduler;
 mod scheduling;
 mod serve;
 mod tls;
+mod usage;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -28,7 +29,9 @@ use ot_loop::{
 };
 use ot_store::domain::UnixMillis;
 use ot_store::{EVENT_RETENTION_DAYS, Store, StoreError};
+use ot_usage::{ClaudeReader, CodexReader, USAGE_SCAN, UsageQueue, UsageScanner};
 use tokio::sync::{Notify, broadcast, watch};
+use tokio_util::sync::CancellationToken;
 
 use crate::dispatch::Dispatch;
 use crate::pairing::{Pairing, hashes_equal, sha256_hex, split_token};
@@ -116,6 +119,38 @@ pub struct Config {
     /// Whether `spawn_worker` also starts the scheduler. Tests that drive
     /// [`Service::scheduler_tick`] by hand turn it off.
     pub run_scheduler: bool,
+    /// Where agent usage is read from.
+    pub usage: UsageSources,
+    /// How often usage is rescanned, besides once at startup and on `usage.refresh`.
+    pub usage_scan_every: Duration,
+}
+
+/// Which transcripts the usage scan reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UsageSources {
+    /// Claude Code and Codex at their default locations under the user's home.
+    #[default]
+    Local,
+    /// These folders instead, for tests and local checks.
+    Roots {
+        claude: Vec<PathBuf>,
+        codex: Vec<PathBuf>,
+    },
+}
+
+impl UsageSources {
+    fn scanner(&self, store: Store) -> UsageScanner {
+        match self {
+            Self::Local => UsageScanner::local(store),
+            Self::Roots { claude, codex } => UsageScanner::new(
+                store,
+                vec![
+                    Arc::new(ClaudeReader::new(claude.clone())),
+                    Arc::new(CodexReader::new(codex.clone())),
+                ],
+            ),
+        }
+    }
 }
 
 /// `~/.openthrottle/models/nomic-ai/nomic-embed-text-v1.5`, v1's shared model cache (ADR-13).
@@ -148,6 +183,8 @@ impl Default for Config {
             clock: Arc::new(SystemClock),
             drivers: None,
             run_scheduler: true,
+            usage: UsageSources::default(),
+            usage_scan_every: Duration::from_secs(5 * 60),
         }
     }
 }
@@ -172,6 +209,9 @@ pub struct Service {
     jobs: Jobs,
     search: Search,
     search_queue: SearchQueue,
+    /// Reads agent usage from local transcripts, as the `usage_scan` job.
+    usage: UsageScanner,
+    usage_queue: UsageQueue,
     /// The agent drivers; `chat.capabilities` reads what they declare.
     drivers: Drivers,
     /// Where finished runs' branches go, and what the cleanup's merged check asks.
@@ -209,6 +249,8 @@ impl Service {
         let harvests = LedgerHarvests::new(store.clone(), jobs.clone());
         let search = Search::open(store.clone(), &config.model_dir, config.embedder_idle).await?;
         let search_queue = SearchQueue::new(store.clone(), jobs.clone());
+        let usage = config.usage.scanner(store.clone());
+        let usage_queue = UsageQueue::new(jobs.clone());
         let config_ttl = config.pairing_ttl;
         let forge: Arc<dyn Forge> = match &config.forge {
             ForgeChoice::Gh => Arc::new(GhForge::default()),
@@ -235,6 +277,8 @@ impl Service {
             drivers: config.drivers.clone().unwrap_or_else(Drivers::standard),
             forge,
             reaper,
+            usage,
+            usage_queue,
             config,
             db_path: path.to_owned(),
             started_at: UnixMillis::now(),
@@ -395,6 +439,8 @@ impl Service {
         shutdown: watch::Receiver<bool>,
     ) -> Result<tokio::task::JoinHandle<()>, JobsError> {
         let forge = Arc::clone(&self.forge);
+        // Shutdown stops a usage scan between files, so quitting never waits out a long first one.
+        let usage_stop = CancellationToken::new();
         let runner_config = RunnerConfig {
             hooks: self.config.hooks.clone(),
             stub_step: self.config.stub_step,
@@ -419,6 +465,7 @@ impl Service {
             harvests: HarvestRunner::new(self.store.clone()),
             reaper: self.reaper.clone(),
             search: self.search.clone(),
+            usage: self.usage.clone().stop_on(usage_stop.clone()),
         });
         // Two lanes over the one queue: a plan run can take hours, and indexing must not wait
         // behind it, so search jobs have a worker of their own.
@@ -427,6 +474,7 @@ impl Service {
                 SEARCH_INDEX.to_owned(),
                 CHAT_TURN_JOB.to_owned(),
                 WORKTREE_REAP.to_owned(),
+                USAGE_SCAN.to_owned(),
             ]));
         // Chat turns get lanes of their own too, so a chat never waits behind a plan run. A turn
         // that waits behind another of its chat (send-now) holds a lane, hence more than one.
@@ -436,6 +484,9 @@ impl Service {
                     .with_kinds(KindFilter::Only(vec![CHAT_TURN_JOB.to_owned()]))
             })
             .collect();
+        // Usage scans get a lane of their own too, so `usage.refresh` never waits behind a run.
+        let usage_worker = Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
+            .with_kinds(KindFilter::Only(vec![USAGE_SCAN.to_owned()]));
         let search_worker =
             Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
                 .with_kinds(KindFilter::Only(vec![SEARCH_INDEX.to_owned()]));
@@ -461,6 +512,10 @@ impl Service {
         if let Err(err) = self.search_queue.enqueue_if_dirty().await {
             tracing::warn!(%err, "could not queue the startup search indexing");
         }
+        // Read whatever the agents did while the daemon was down.
+        if let Err(err) = self.usage_queue.enqueue_if_idle().await {
+            tracing::warn!(%err, "could not queue the startup usage scan");
+        }
         // After the orphan release, so a run whose job that release is about to resume is not
         // judged on a half-recovered queue.
         if let Err(err) = self.sweep_stale_runs().await {
@@ -478,9 +533,23 @@ impl Service {
         let reap_service = self.clone();
         let scheduler_shutdown = shutdown.clone();
         let scheduler_service = self.clone();
+        let usage_shutdown = shutdown.clone();
+        let usage_tick_shutdown = shutdown.clone();
+        let usage_service = self.clone();
+        let mut usage_stop_watch = shutdown.clone();
         Ok(tokio::spawn(async move {
             tokio::join!(
                 run_lanes(chat_workers, chat_shutdown),
+                usage_worker.run(usage_shutdown),
+                usage_service.usage_scan_loop(usage_tick_shutdown),
+                async move {
+                    while !*usage_stop_watch.borrow() {
+                        if usage_stop_watch.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                    usage_stop.cancel();
+                },
                 worker.run(shutdown),
                 search_worker.run(search_shutdown),
                 reap_worker.run(reap_shutdown),
@@ -529,6 +598,24 @@ impl Service {
                 () = wake.notified() => {
                     if let Err(err) = self.search_queue.enqueue_if_dirty().await {
                         tracing::warn!(%err, "could not queue search indexing");
+                    }
+                }
+                _ = shutdown.changed() => {}
+            }
+        }
+    }
+
+    /// Queue a usage scan every `usage_scan_every`; startup already queued one.
+    async fn usage_scan_loop(&self, mut shutdown: watch::Receiver<bool>) {
+        let every = self.config.usage_scan_every.max(Duration::from_millis(1));
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await; // the first tick is immediate; startup already queued a scan
+        while !*shutdown.borrow() {
+            tokio::select! {
+                _ = tick.tick() => {
+                    if let Err(err) = self.usage_queue.enqueue_if_idle().await {
+                        tracing::warn!(%err, "could not queue a usage scan");
                     }
                 }
                 _ = shutdown.changed() => {}

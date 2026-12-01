@@ -31,6 +31,7 @@ mod shell;
 mod target_picker;
 mod task;
 mod text_scale;
+mod usage;
 
 use std::sync::{Arc, OnceLock};
 

@@ -27,7 +27,7 @@ recorded in a plan wins over the ADR it names.
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `schedule`, `api`, `store`, `jobs`, `search`, `git`, `import`, `agents`, `loop`, `chat`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `schedule`, `api`, `store`, `jobs`, `search`, `git`, `import`, `agents`, `loop`, `chat`, `usage`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
 | `tests/` | Cross-crate integration tests |
@@ -42,12 +42,13 @@ Package names carry an `ot-` prefix (`crates/store` is `ot-store`); the binaries
 **Dependency direction** (an arrow points at what a crate may use):
 
 ```
-domain ← api ← {store, jobs, search, agents} ← {loop, chat} ← service ← daemon
+domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← service ← daemon
               api ← client ← app-core ← ui ← app
                      ffi ← {app-core, client}          mcp, cli ← client
       {store, search} ← import ← cli      (the v1 importer, retired at cutover: ADR-18)
 git ← {loop, chat}                 (a leaf: running git and creating worktrees, plan 9be2c046)
 markdown ← app-core                (a leaf with no internal dependencies, ADR-23)
+charts ← app-core                  (chart geometry both UIs draw, a leaf too: plan ed3dae8b)
 domain ← commander ← app-core      (the ⌘K palette's scoring and ranking, plan e563d222)
 domain ← schedule ← store          (next fire and validation of scheduled runs, plan 9be2c046)
 ```

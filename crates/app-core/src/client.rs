@@ -9,7 +9,7 @@ use ot_client::domain::{
     DeviceId, DriverCapabilities, NewProject, NewSchedule, OutputChunk, Plan, PlanId, PlanPatch,
     PlanRun, ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId,
     ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TurnEdit,
-    WorkStatus,
+    UsageRange, WorkStatus,
 };
 use ot_client::domain::{SettingsScope, WorktreeSettingsPatch};
 use ot_client::{
@@ -17,7 +17,7 @@ use ot_client::{
     EntityChanged, FieldError, IdMatch, OtApiClient, Page, PairingInvite, PhoneAccess,
     PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ScheduleListChanged,
     ScheduleListItem, SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings,
-    WorktreeCleanupEntry, WorktreeSettingsState, codes,
+    UsageSummary, WorktreeCleanupEntry, WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 
@@ -259,6 +259,17 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         since: Option<i64>,
     ) -> impl Future<Output = Fallible<StatusStream>> + Send;
+
+    // ----- usage (plan ed3dae8b) -----
+
+    /// Agent usage over `range`, optionally for one provider (`usage.summary`).
+    fn usage_summary(
+        &self,
+        range: UsageRange,
+        provider: Option<String>,
+    ) -> impl Future<Output = Fallible<UsageSummary>> + Send;
+    /// Scan transcripts now; `true` once the scan finished (`usage.refresh`).
+    fn usage_refresh(&self) -> impl Future<Output = Fallible<bool>> + Send;
 
     // ----- chat (ADR-24) -----
 
@@ -675,6 +686,20 @@ impl AppClient for ot_client::Client {
             }
         });
         Ok(rx)
+    }
+
+    async fn usage_summary(
+        &self,
+        range: UsageRange,
+        provider: Option<String>,
+    ) -> Fallible<UsageSummary> {
+        OtApiClient::usage_summary(self, range, provider)
+            .await
+            .map_err(failure)
+    }
+
+    async fn usage_refresh(&self) -> Fallible<bool> {
+        OtApiClient::usage_refresh(self).await.map_err(failure)
     }
 
     async fn chat_capabilities(&self) -> Fallible<Vec<DriverCapabilities>> {

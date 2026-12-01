@@ -15,6 +15,7 @@ mod project;
 mod scheduling;
 mod settings;
 mod system;
+mod usage;
 
 use jsonrpsee::core::SubscriptionResult;
 use jsonrpsee::proc_macros::rpc;
@@ -28,8 +29,8 @@ use ot_domain::{
     PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, Repository, RepositoryId,
     RepositoryPatch, ResolvedCheckout, RunId, RunSkill, RunStatus, ScheduleDraft, ScheduleId,
     ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId,
-    SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, WorkArtifact,
-    WorkSession, WorkStatus, WorktreeSettingsPatch,
+    SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange,
+    WorkArtifact, WorkSession, WorkStatus, WorktreeSettingsPatch,
 };
 
 pub use chat::{
@@ -55,6 +56,7 @@ pub use scheduling::{
 };
 pub use settings::WorktreeSettingsState;
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
+pub use usage::{UsageCostByType, UsageSummary};
 
 /// The result every method returns over the wire.
 pub type RpcResult<T> = Result<T, ErrorObjectOwned>;
@@ -723,6 +725,23 @@ pub trait OtApi {
     /// so it is the chat's next turn.
     #[method(name = "chat.queue.sendNow", param_kind = map)]
     async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> RpcResult<ChatTurn>;
+
+    /// Agent usage over `range` (plan ed3dae8b): totals, per provider, per model and per bucket
+    /// (hourly for one day, daily otherwise, in the daemon's time zone), aggregated from the
+    /// Claude Code and Codex transcripts on the daemon's machine. With `provider`, everything but
+    /// `providers` is that provider's alone. Costs are list-price estimates where the CLI reported
+    /// none; an unpriced model's calls are counted apart, never as $0.
+    #[method(name = "usage.summary", param_kind = map)]
+    async fn usage_summary(
+        &self,
+        range: UsageRange,
+        provider: Option<String>,
+    ) -> RpcResult<UsageSummary>;
+
+    /// Scan the transcripts for new usage now. Returns `true` once the scan finished, or `false`
+    /// if it is still running after a few seconds (it carries on; `usage.summary` shows it later).
+    #[method(name = "usage.refresh")]
+    async fn usage_refresh(&self) -> RpcResult<bool>;
 
     /// Follow one chat. With `since` (the `id` of the last event seen, or a page's
     /// `lastEventId`) every later stored event is replayed first, in order, then the running

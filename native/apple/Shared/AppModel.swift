@@ -85,7 +85,7 @@ final class AppModel: ObservableObject {
     }
 
     // Screenshot driver: `OT_APP_SCRIPT=plan,run` opens the first plan, then its first run;
-    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…"; `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). Each step fires once, when its screen is showing.
+    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…"; `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). Each step fires once, when its screen is showing; `provider:codex` filters the Usage tab to one provider.
     private var script: [String] = (ProcessInfo.processInfo.environment["OT_APP_SCRIPT"] ?? "")
         .split(separator: ",").map(String.init)
 
@@ -136,6 +136,9 @@ final class AppModel: ObservableObject {
             script.removeFirst()
             send(.setQuery(query: String(step.dropFirst(6))))
             send(.submitQuery)
+        case (_, .usage) where step.hasPrefix("provider:"):
+            script.removeFirst()
+            send(.setUsageProvider(provider: String(step.dropFirst(9))))
         default: break
         }
     }
@@ -167,7 +170,7 @@ final class AppModel: ObservableObject {
             )
         }
 
-        /// `OT_APP_START_TAB=plans|chats|scheduled|projects|repositories|search|settings`, for screenshots.
+        /// `OT_APP_START_TAB=plans|chats|scheduled|projects|repositories|search|usage|settings`, for screenshots.
         static func startTabFromEnvironment() -> Tab? {
             switch ProcessInfo.processInfo.environment["OT_APP_START_TAB"] {
             case "plans": .plans
@@ -176,6 +179,7 @@ final class AppModel: ObservableObject {
             case "projects": .projects
             case "repositories": .repositories
             case "search": .search
+            case "usage": .usage
             case "settings": .settings
             default: nil
             }

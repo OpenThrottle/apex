@@ -115,3 +115,10 @@ pub(crate) fn repository(view: &AppView) -> Option<&ot_app_core::RepositoryDetai
         _ => None,
     }
 }
+
+pub(crate) fn usage(view: &AppView) -> Option<&ot_app_core::UsageScreenView> {
+    match &view.screen {
+        ScreenView::Usage { view } => Some(view),
+        _ => None,
+    }
+}

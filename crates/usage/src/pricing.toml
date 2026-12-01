@@ -1,0 +1,74 @@
+# List prices for estimating what a model call cost, in USD per million tokens.
+#
+# Source: Anthropic's published model pricing (https://platform.claude.com/docs/en/about-claude/pricing),
+# read 2026-10-29, carried over from v1's anthropic-list-price table. An ESTIMATE at list price:
+# subscription plans do not pay per token, and server-tool fees (web search, web fetch) are left out.
+#
+# List a model by its exact id as the CLI writes it (`message.model`), never by a marketing name. A
+# dated id (`<id>-20261101`) matches its undated entry. A model missing here is unpriced: its calls
+# are counted apart, never as $0.
+#
+# A `[models.above]` table prices a call whose prompt (input + cache reads + cache writes) is over
+# `threshold_tokens`; every token of such a call pays the higher rates.
+
+[[models]]
+id = "claude-fable-5-1"
+provider = "claude"
+input = 10.0
+output = 50.0
+cache_read = 0.25
+cache_write_5m = 12.5
+cache_write_1h = 20.0
+
+[[models]]
+id = "claude-haiku-5-5"
+provider = "claude"
+input = 0.1
+output = 0.5
+cache_read = 0.01
+cache_write_5m = 0.125
+cache_write_1h = 0.2
+threshold_tokens = 100000
+
+[models.above]
+input = 0.5
+output = 2.5
+cache_read = 0.05
+cache_write_5m = 0.625
+cache_write_1h = 1.0
+
+[[models]]
+id = "claude-opus-5"
+provider = "claude"
+input = 5.0
+output = 25.0
+cache_read = 0.5
+cache_write_5m = 6.25
+cache_write_1h = 10.0
+
+[[models]]
+id = "claude-opus-5-5"
+provider = "claude"
+input = 4.0
+output = 20.0
+cache_read = 0.2
+cache_write_5m = 5.0
+cache_write_1h = 8.0
+
+[[models]]
+id = "claude-sonnet-5"
+provider = "claude"
+input = 2.0
+output = 10.0
+cache_read = 0.2
+cache_write_5m = 2.5
+cache_write_1h = 4.0
+
+[[models]]
+id = "claude-sonnet-5-5"
+provider = "claude"
+input = 2.0
+output = 10.0
+cache_read = 0.1
+cache_write_5m = 2.5
+cache_write_1h = 4.0

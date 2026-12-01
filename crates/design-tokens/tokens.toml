@@ -56,6 +56,20 @@ dark = "#FFB340"
 light = "#C5221F"
 dark = "#FF6961"
 
+# Usage charts (plan ed3dae8b): one colour per agent provider, so a provider reads the same in the
+# legend, the lines and the share bars. `chart-other` is the fallback for a provider without its own.
+[color.chart-claude]
+light = "#C2570C"
+dark = "#F08A4B"
+
+[color.chart-codex]
+light = "#0E7C86"
+dark = "#4CC3CE"
+
+[color.chart-other]
+light = "#6B54B8"
+dark = "#A593E8"
+
 # Sizes in px (CSS) and pt (SwiftUI). space, layout and font-size follow the user's text size;
 # radius does not (ADR-26). xxs exists for the hairline gaps inside pills, tags and rows.
 [space]

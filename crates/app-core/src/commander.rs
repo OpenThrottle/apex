@@ -651,13 +651,14 @@ pub(crate) enum Action {
     PairPhone,
 }
 
-const TABS: [Tab; 7] = [
+const TABS: [Tab; 8] = [
     Tab::Plans,
     Tab::Chats,
     Tab::Scheduled,
     Tab::Projects,
     Tab::Repositories,
     Tab::Search,
+    Tab::Usage,
     Tab::Settings,
 ];
 
@@ -669,6 +670,7 @@ const fn tab_slug(tab: Tab) -> &'static str {
         Tab::Projects => "projects",
         Tab::Repositories => "repositories",
         Tab::Search => "search",
+        Tab::Usage => "usage",
         Tab::Settings => "settings",
     }
 }
@@ -681,6 +683,7 @@ const fn tab_title(tab: Tab) -> &'static str {
         Tab::Projects => "Projects",
         Tab::Repositories => "Repositories",
         Tab::Search => "Search",
+        Tab::Usage => "Usage",
         Tab::Settings => "Settings",
     }
 }
@@ -693,6 +696,7 @@ const fn tab_keywords(tab: Tab) -> &'static [&'static str] {
         Tab::Projects => &["workspaces", "groups"],
         Tab::Repositories => &["repos", "git", "checkouts"],
         Tab::Search => &["find", "notes", "query"],
+        Tab::Usage => &["cost", "tokens", "spend", "stats"],
         Tab::Settings => &["preferences", "options", "devices", "connection"],
     }
 }

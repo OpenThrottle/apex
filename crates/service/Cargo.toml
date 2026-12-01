@@ -22,6 +22,7 @@ ot-jobs.workspace = true
 ot-loop.workspace = true
 ot-schedule.workspace = true
 ot-store.workspace = true
+ot-usage.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 serde.workspace = true

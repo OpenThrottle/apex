@@ -13,7 +13,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use ot_app_core::domain::{ChatAccess, Destination, IntervalUnit, MisfirePolicy, Weekday};
+use ot_app_core::charts::{
+    BarSegment, ChartPoint, PathCommand, ProportionBar, SeriesPath, Tick, TimeSeriesChart, XLabel,
+};
+use ot_app_core::domain::{
+    ChatAccess, Destination, IntervalUnit, MisfirePolicy, UsageRange, Weekday,
+};
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::markdown::{
     Block, ColumnAlignment, Document, Inline, ListItem, TableCell, TableRow,
@@ -36,7 +41,9 @@ use ot_app_core::{
     ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScreenView, SearchGroupView,
     SearchHitView, SearchView, SessionView, SettingsView, SourceKind, SwatchView, Tab,
     TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale,
-    TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageView,
+    TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown,
+    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView,
+    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView,
     WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
     WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
     WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
@@ -180,6 +187,7 @@ pub enum Tab {
     Projects,
     Repositories,
     Search,
+    Usage,
     Settings,
 }
 
@@ -251,6 +259,19 @@ pub enum Intent {
     OpenRepository {
         repository_id: String,
     },
+    SetUsageRange {
+        range: UsageRange,
+    },
+    SetUsageProvider {
+        provider: Option<String>,
+    },
+    SetUsageMetric {
+        metric: UsageMetric,
+    },
+    SetUsageBreakdown {
+        breakdown: UsageBreakdown,
+    },
+    RefreshUsage,
     SetShowArchivedRepositories {
         show: bool,
     },
@@ -1565,6 +1586,189 @@ pub struct SearchView {
     pub stale: bool,
 }
 
+// The usage screen (plan ed3dae8b) and the chart models it carries (`ot-charts`). The charts are
+// unit-viewport geometry: both UIs draw the same `PathCommand`s.
+
+/// The window the usage screen summarises.
+#[uniffi::remote(Enum)]
+pub enum UsageRange {
+    Day,
+    Week,
+    Month,
+    SixtyDays,
+    NinetyDays,
+}
+
+#[uniffi::remote(Enum)]
+pub enum UsageMetric {
+    Cost,
+    Tokens,
+}
+
+#[uniffi::remote(Enum)]
+pub enum UsageBreakdown {
+    Model,
+    Day,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PathCommand {
+    MoveTo {
+        x: f64,
+        y: f64,
+    },
+    LineTo {
+        x: f64,
+        y: f64,
+    },
+    CubicTo {
+        c1x: f64,
+        c1y: f64,
+        c2x: f64,
+        c2y: f64,
+        x: f64,
+        y: f64,
+    },
+    Close,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChartPoint {
+    pub x: f64,
+    pub y: f64,
+    pub value: f64,
+}
+
+#[uniffi::remote(Record)]
+pub struct SeriesPath {
+    pub key: String,
+    pub line: Vec<PathCommand>,
+    pub area: Vec<PathCommand>,
+    pub points: Vec<ChartPoint>,
+}
+
+#[uniffi::remote(Record)]
+pub struct XLabel {
+    pub index: u32,
+    pub x: f64,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct Tick {
+    pub value: f64,
+    pub y: f64,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct TimeSeriesChart {
+    pub y_max: f64,
+    pub y_ticks: Vec<Tick>,
+    pub x_labels: Vec<XLabel>,
+    pub series: Vec<SeriesPath>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BarSegment {
+    pub key: String,
+    pub label: String,
+    pub value: f64,
+    pub share: f64,
+    pub offset: f64,
+    pub width: f64,
+}
+
+#[uniffi::remote(Record)]
+pub struct ProportionBar {
+    pub total: f64,
+    pub segments: Vec<BarSegment>,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageRangeChoiceView {
+    pub range: UsageRange,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageMetricChoiceView {
+    pub metric: UsageMetric,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageBreakdownChoiceView {
+    pub breakdown: UsageBreakdown,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageProviderRowView {
+    pub key: String,
+    pub label: String,
+    pub color_token: String,
+    pub sessions: String,
+    pub value: String,
+    pub share: f64,
+    pub share_label: String,
+    pub tokens: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageTileView {
+    pub key: String,
+    pub label: String,
+    pub value: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageBreakdownRowView {
+    pub id: String,
+    pub label: String,
+    pub input: String,
+    pub output: String,
+    pub cache: String,
+    pub cost: String,
+    pub sessions: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageScreenView {
+    pub range: UsageRange,
+    pub ranges: Vec<UsageRangeChoiceView>,
+    pub provider: Option<String>,
+    pub metric: UsageMetric,
+    pub metrics: Vec<UsageMetricChoiceView>,
+    pub breakdown: UsageBreakdown,
+    pub breakdowns: Vec<UsageBreakdownChoiceView>,
+    pub headline: String,
+    pub headline_note: Option<String>,
+    pub sessions_label: String,
+    pub estimated: bool,
+    pub estimate_note: Option<String>,
+    pub providers: Vec<UsageProviderRowView>,
+    pub chart_title: String,
+    pub chart: TimeSeriesChart,
+    pub chart_note: Option<String>,
+    pub cost_bar: Option<ProportionBar>,
+    pub tiles: Vec<UsageTileView>,
+    pub breakdown_title: String,
+    pub breakdown_rows: Vec<UsageBreakdownRowView>,
+    pub empty_message: Option<String>,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+    pub loading: bool,
+    pub can_refresh: bool,
+    pub refresh_disabled_reason: Option<String>,
+    pub last_scanned_at_ms: Option<i64>,
+    pub stale: bool,
+}
+
 #[uniffi::remote(Record)]
 pub struct DeviceRowView {
     pub id: String,
@@ -1860,6 +2064,9 @@ pub enum ScreenView {
     },
     Search {
         view: SearchView,
+    },
+    Usage {
+        view: UsageScreenView,
     },
     Settings {
         view: SettingsView,

@@ -38,10 +38,10 @@ pub use ot_api::{
     PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, RunTarget, RunTargetSource,
     ScheduleField, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
     SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
-    TaskStatusChanged, TurnSettings, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, check_advertise, codes, domain,
-    fingerprint_of, id_resolve_limit, normalize_fingerprint, parse_bind, plan_page_limit,
-    schedule_runs_limit,
+    TaskStatusChanged, TurnSettings, UsageCostByType, UsageSummary, WorktreeCleanupEntry,
+    WorktreeCleanupEvent, WorktreeSettingsState, chat_page_limit, chat_turns_limit,
+    check_advertise, codes, domain, fingerprint_of, id_resolve_limit, normalize_fingerprint,
+    parse_bind, plan_page_limit, schedule_runs_limit,
 };
 
 /// How long reaching a daemon over TCP (connect, TLS, WebSocket upgrade) may take before giving

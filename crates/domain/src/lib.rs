@@ -1,4 +1,4 @@
-//! Domain types: plans, tasks, runs, sessions, notes, repositories, the ledger. No I/O.
+//! Domain types: plans, tasks, runs, sessions, notes, repositories, the ledger, usage. No I/O.
 //!
 //! Every type here is plain data shared by the daemon and every client, so the wire shape and the
 //! storage shape come from one Rust definition (ADR-09: types are the contract).
@@ -24,6 +24,7 @@ mod session;
 mod status;
 mod task;
 mod time;
+mod usage;
 mod worktree_settings;
 
 pub use activity::{
@@ -78,6 +79,10 @@ pub use session::WorkSession;
 pub use status::{StatusParseError, WorkStatus};
 pub use task::{NewTask, Requirement, Task, TaskDraft, TaskPatch, requirement_text};
 pub use time::UnixMillis;
+pub use usage::{
+    DAY_MILLIS, HOUR_MILLIS, UsageAggregate, UsageBucket, UsageBucketUnit, UsageCursor, UsageEntry,
+    UsageGroup, UsageRange, UsageTotals, UsageWindow,
+};
 pub use worktree_settings::{
     BranchNaming, DEFAULT_BRANCH_PREFIX, DEFAULT_WORKTREE_ROOT, InactiveDays,
     ResolvedWorktreeSettings, SettingSource, SettingsScope, Submodules, WorktreeOverrides,

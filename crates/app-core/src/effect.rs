@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ot_client::domain::{
     ChatId, ChatTurnId, DeviceId, PlanId, ProjectId, RepositoryId, RunId, ScheduleId,
-    ScheduleRunId, ScheduleSpec, SettingsScope, WorktreeSettingsPatch,
+    ScheduleRunId, ScheduleSpec, SettingsScope, UsageRange, WorktreeSettingsPatch,
 };
 use ot_client::{Cursor, PhoneAccessUpdate, TurnSettings};
 
@@ -164,6 +164,21 @@ pub enum Effect {
     Reconnect,
     /// The state worth keeping offline changed: write the cache soon (coalesced).
     Persist,
+
+    // ----- usage (plan ed3dae8b) -----
+    /// `usage.summary` for a range and provider. `generation` is echoed back, so an answer to an
+    /// older ask is dropped.
+    LoadUsage {
+        range: UsageRange,
+        provider: Option<String>,
+        generation: u64,
+    },
+    /// `usage.refresh` (scan the transcripts), then the same as [`Effect::LoadUsage`].
+    RefreshUsage {
+        range: UsageRange,
+        provider: Option<String>,
+        generation: u64,
+    },
 
     // ----- chat (ADR-24) -----
     /// One `chat.list` page: the first, or the page `after` a cursor. `generation` is echoed back
