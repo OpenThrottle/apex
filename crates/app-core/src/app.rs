@@ -836,10 +836,12 @@ impl App {
         settings.set_poll(config.poll_interval);
         settings.restore_worktrees(cache.worktree_settings.clone());
         settings.set_catalog(&catalog);
+        let mut chat_list = ChatListScreen::new(config.clock.clone());
+        chat_list.restore(cache.chats.clone());
         Self {
             search: SearchScreen::new(config.debounce),
             cursor: cache.usable_cursor(now_ms),
-            chat_list: ChatListScreen::new(config.clock.clone()),
+            chat_list,
             conversation: None,
             composer: ComposerScreen::new(config.chat_prefs.clone()),
             agent_setup: None,
@@ -882,23 +884,41 @@ impl App {
         self.cache.plans = self.plans.snapshot();
         self.cache.catalog = self.catalog.snapshot();
         self.cache.worktree_settings = self.settings.worktrees_snapshot();
+        self.cache.chats = self.chat_list.snapshot();
         self.settings.set_cache_saved_at(Some(now_ms));
         self.cache.clone()
     }
 
     fn remember(&mut self) {
-        fn upsert<T>(list: &mut Vec<T>, item: T, same: impl Fn(&T) -> bool) {
+        fn upsert<T>(list: &mut Vec<T>, item: T, max: usize, same: impl Fn(&T) -> bool) {
             list.retain(|existing| !same(existing));
             list.insert(0, item);
-            list.truncate(cache::MAX_PLANS);
+            list.truncate(max);
         }
         if let Some(snapshot) = self.detail.as_ref().and_then(PlanDetailScreen::snapshot) {
             let id = snapshot.plan.id;
-            upsert(&mut self.cache.details, snapshot, |s| s.plan.id == id);
+            upsert(&mut self.cache.details, snapshot, cache::MAX_PLANS, |s| {
+                s.plan.id == id
+            });
         }
         if let Some(snapshot) = self.run.as_ref().and_then(RunScreen::snapshot) {
             let id = snapshot.plan_id;
-            upsert(&mut self.cache.runs, snapshot, |s| s.plan_id == id);
+            upsert(&mut self.cache.runs, snapshot, cache::MAX_PLANS, |s| {
+                s.plan_id == id
+            });
+        }
+        if let Some(snapshot) = self
+            .conversation
+            .as_ref()
+            .and_then(ConversationScreen::snapshot)
+        {
+            let id = snapshot.chat.id;
+            upsert(
+                &mut self.cache.conversations,
+                snapshot,
+                cache::MAX_CHATS,
+                |s| s.chat.id == id,
+            );
         }
     }
 
@@ -1345,16 +1365,24 @@ impl App {
         {
             return Vec::new();
         }
+        self.remember();
         let known = chat_id.and_then(|id| self.chat_list.chat(id)).cloned();
         self.conversation_epoch += 1;
         let mut conversation = ConversationScreen::new(chat_id, known.as_ref())
             .with_epoch(self.conversation_epoch)
             .with_drawer_context(self.config.clock.clone(), self.config.home.clone());
+        if let Some(snapshot) =
+            chat_id.and_then(|id| self.cache.conversations.iter().find(|s| s.chat.id == id))
+        {
+            conversation.restore(snapshot.clone());
+        }
         conversation.set_online(self.online());
-        let mut effects = self.composer.update(composer::Event::Opened {
-            chat_id,
-            chat: known.map(|item| item.chat),
-        });
+        let chat = known
+            .map(|item| item.chat)
+            .or_else(|| conversation.chat().cloned());
+        let mut effects = self
+            .composer
+            .update(composer::Event::Opened { chat_id, chat });
         effects.extend(conversation.update(conversation::Event::Opened));
         self.conversation = Some(conversation);
         effects.extend(self.composer.update(composer::Event::LoadSetup));
@@ -3493,6 +3521,90 @@ mod tests {
             [],
             "the first chat's answer does not touch the second's screen"
         );
+    }
+
+    #[test]
+    fn cached_chats_and_their_conversations_survive_a_restart_offline() -> anyhow::Result<()> {
+        let mut first = app();
+        let effects = intent(&mut first, Intent::OpenTab { tab: Tab::Chats });
+        let Some(Effect::LoadChats { generation, .. }) = effects
+            .iter()
+            .find(|e| matches!(e, Effect::LoadChats { .. }))
+            .cloned()
+        else {
+            panic!("expected the chats to load, got {effects:?}");
+        };
+        let chat = crate::chat_list::tests::chat("Cached", 1, false);
+        first.update(Event::ChatList(chat_list::Event::Loaded {
+            generation,
+            more: false,
+            page: ot_client::Page {
+                items: vec![ot_client::domain::ChatListItem {
+                    chat: chat.clone(),
+                    running: true,
+                }],
+                next: None,
+            },
+        }));
+        let effects = intent(
+            &mut first,
+            Intent::SelectChat {
+                chat_id: Some(chat.id.to_string()),
+            },
+        );
+        let Some(Effect::LoadConversation { generation, .. }) = effects
+            .iter()
+            .find(|e| matches!(e, Effect::LoadConversation { .. }))
+            .cloned()
+        else {
+            panic!("expected a load, got {effects:?}");
+        };
+        let turn =
+            conversation::tests::turn(chat.id, 1, ot_client::domain::TurnStatus::Completed, "hi");
+        first.update(Event::Conversation(conversation::Event::Loaded {
+            generation,
+            before: None,
+            chat: None,
+            page: ot_client::ChatTurnsPage {
+                turns: vec![ot_client::ChatTurnEvents {
+                    turn,
+                    events: Vec::new(),
+                }],
+                earlier: None,
+                last_event_id: 2,
+            },
+        }));
+        // A new chat beside the list: the cached one is remembered as it is replaced.
+        intent(&mut first, Intent::SelectChat { chat_id: None });
+        let saved = first.snapshot(1_000);
+        assert_eq!(saved.chats.rows.len(), 1);
+        assert_eq!(saved.conversations.len(), 1);
+        let saved: CacheData = serde_json::from_slice(&serde_json::to_vec(&saved)?)?;
+
+        // Restarted and never connected.
+        let mut second = App::new(AppConfig::default(), Some(saved), 2_000);
+        intent(&mut second, Intent::OpenTab { tab: Tab::Chats });
+        intent(
+            &mut second,
+            Intent::OpenChat {
+                chat_id: Some(chat.id.to_string()),
+            },
+        );
+        let ScreenView::Chat { view, .. } = second.view().screen else {
+            panic!("expected the chat screen");
+        };
+        assert!(view.stale);
+        assert_eq!(view.title, "Cached");
+        assert_eq!(view.turns.len(), 1);
+        assert_eq!(view.turns[0].prompt, "hi");
+        intent(&mut second, Intent::Back);
+        let ScreenView::ChatList { view, .. } = second.view().screen else {
+            panic!("expected the chat list");
+        };
+        assert!(view.stale);
+        assert_eq!(view.row_count, 1);
+        assert_eq!(view.running_count, 0);
+        Ok(())
     }
 
     #[test]
