@@ -25,10 +25,10 @@ use ot_domain::{
     Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn,
     ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, JobId, LastActivity,
     MessageKind, MessageStatus, NewCheckout, NewNote, NewPlan, NewProject, NewRepository,
-    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, Plan, PlanDraft, PlanId,
-    PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, Repository, RepositoryId,
-    RepositoryPatch, ResolvedCheckout, RunId, RunSkill, RunStatus, ScheduleDraft, ScheduleId,
-    ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId,
+    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft,
+    PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, Repository,
+    RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunSkill, RunStatus, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId,
     SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange,
     WorkArtifact, WorkSession, WorkStatus, WorktreeSettingsPatch,
 };
@@ -711,6 +711,22 @@ pub trait OtApi {
     /// sends again.
     #[method(name = "chat.cancel", param_kind = map)]
     async fn chat_cancel(&self, chat_id: ChatId) -> RpcResult<Option<ChatTurn>>;
+
+    /// Answer a tool-permission prompt of a running turn (the `permissionRequested` event it
+    /// paused on): `decision` is `allow` or `deny`, and `message` is what a deny tells the agent.
+    /// Answered once: a second answer is refused (`PERMISSION_ALREADY_ANSWERED`), as is one for a
+    /// turn that is no longer running (`PERMISSION_TURN_SETTLED`); an unknown `requestId`, or a
+    /// `turnId` that is not the chat's, is not found. The answer reaches subscribers as a
+    /// `permissionResolved` event.
+    #[method(name = "chat.permission.respond", param_kind = map)]
+    async fn chat_permission_respond(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        decision: PermissionChoice,
+        message: Option<String>,
+    ) -> RpcResult<()>;
 
     /// Change a queued follow-up (prompt, model, effort, access, targets), checked as in
     /// `chat.send`. Refused once the turn has started or is about to.

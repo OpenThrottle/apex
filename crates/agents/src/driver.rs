@@ -64,6 +64,10 @@ pub struct RunRequest {
     pub add_dirs: Vec<PathBuf>,
     /// Stream partial text as it is generated (more events, livelier UI).
     pub partial: bool,
+    /// Let the CLI ask the host before it runs a tool the mode does not allow, over its stdin
+    /// (Claude's control protocol), instead of refusing it. The prompt then goes in on stdin too,
+    /// not in the argv. A driver that cannot ask ignores it.
+    pub permission_prompts: bool,
 }
 
 impl RunRequest {
@@ -99,6 +103,7 @@ impl RunRequest {
             cwd: None,
             add_dirs: Vec::new(),
             partial: true,
+            permission_prompts: false,
         }
     }
 }
@@ -263,6 +268,22 @@ pub enum AgentEvent {
         tool: String,
         message: String,
     },
+    /// The CLI asks the host whether it may run a tool, and waits for the answer
+    /// ([`AgentDriver::permission_response`]). Only a run with [`RunRequest::permission_prompts`]
+    /// yields it; a request the CLI never answers ends with the run, as a stdin that closed.
+    PermissionRequested {
+        /// The id the answer must carry.
+        request_id: String,
+        tool: String,
+        /// The tool's input as the CLI would run it; an allow hands it back unchanged.
+        input: Value,
+        /// The tool call this request is for, once the CLI reports it.
+        tool_use_id: Option<String>,
+        /// The CLI's one-line reason to ask, for people.
+        description: Option<String>,
+        /// The path outside the allowed directories that made it ask, when one did.
+        blocked_path: Option<String>,
+    },
     Finished {
         outcome: Outcome,
         /// The final answer text, as a plain non-streaming run would print it.
@@ -282,6 +303,16 @@ pub enum AgentEvent {
         kind: String,
         raw: Value,
     },
+}
+
+/// The host's answer to an [`AgentEvent::PermissionRequested`]. There is no "allow always": the
+/// CLI's own suggestions are not offered.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PermissionDecision {
+    /// Run the tool with `input`, normally the request's own, unchanged.
+    Allow { input: Value },
+    /// Refuse it; the model sees `message` as the tool's error (the driver's default when `None`).
+    Deny { message: Option<String> },
 }
 
 /// One agent CLI.
@@ -315,6 +346,22 @@ pub trait AgentDriver: Send + Sync {
     /// process runs with an allowlisted environment ([`crate::child_env`]), never the daemon's own.
     fn host_env(&self) -> HostEnv {
         HostEnv::NONE
+    }
+
+    /// The lines to write to the CLI's stdin before anything else, without their newlines: the
+    /// prompt of a run that takes it there ([`RunRequest::permission_prompts`]). Empty by default.
+    fn stdin_prelude(&self, _request: &RunRequest) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The stdin line (no newline) that answers the permission request `request_id`; `None` for a
+    /// driver that cannot be asked ([`DriverCapabilities::permission_prompts`] false).
+    fn permission_response(
+        &self,
+        _request_id: &str,
+        _decision: &PermissionDecision,
+    ) -> Option<String> {
+        None
     }
 
     /// A decoder for one run's stdout. Per run because some meanings span lines (Claude reports a

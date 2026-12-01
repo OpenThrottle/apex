@@ -67,7 +67,7 @@ document.addEventListener('keydown', (event) => {
   } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'm') {
     event.preventDefault();
     dioxus.send('dictate');
-  } else if (event.key === 'Escape' && !(event.target.closest && event.target.closest('.rename-input, .cmd-panel'))) {
+  } else if (event.key === 'Escape' && !(event.target.closest && event.target.closest('.rename-input, .cmd-panel, .perm-card'))) {
     dioxus.send('stop');
   }
 });

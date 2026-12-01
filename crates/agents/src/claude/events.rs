@@ -34,7 +34,13 @@ impl Tagged for StreamJson {
         "stream_event",
         "result",
         "rate_limit_event",
+        "control_request",
     ];
+}
+
+impl Tagged for ControlRequestBody {
+    const FIELD: &'static str = "subtype";
+    const TAGS: &'static [&'static str] = &["can_use_tool"];
 }
 
 impl Tagged for System {
@@ -124,6 +130,36 @@ pub enum StreamJson {
     StreamEvent(StreamEventEnvelope),
     Result(ResultEvent),
     RateLimitEvent(RateLimitEvent),
+    /// The CLI asking the host something (the SDK control protocol, over the pipes).
+    ControlRequest(ControlRequest),
+}
+
+/// `type: control_request`: the CLI waits for a `control_response` carrying `request_id`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ControlRequest {
+    pub request_id: String,
+    pub request: Open<ControlRequestBody>,
+}
+
+/// What a control request asks, tagged by `subtype`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "subtype", rename_all = "snake_case")]
+pub enum ControlRequestBody {
+    CanUseTool(CanUseTool),
+}
+
+/// May the CLI run this tool call? Left out: `display_name`, `permission_suggestions` (the host
+/// offers no allow-always).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CanUseTool {
+    pub tool_name: String,
+    pub input: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_path: Option<String>,
 }
 
 /// `type: system`, tagged by `subtype`.
@@ -395,6 +431,11 @@ impl StreamJson {
         match self {
             Self::System(Open::Unknown(raw)) => found.push(raw),
             Self::System(Open::Known(_)) | Self::Result(_) => {}
+            Self::ControlRequest(request) => {
+                if let Open::Unknown(raw) = &request.request {
+                    found.push(raw);
+                }
+            }
             Self::Assistant(event) | Self::User(event) => {
                 found.extend(unknown_blocks(&event.message.content))
             }

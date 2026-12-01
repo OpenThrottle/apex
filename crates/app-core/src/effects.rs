@@ -574,6 +574,29 @@ pub(crate) async fn perform<C: AppClient>(
             Ok(None) => {}
             Err(failure) => out.send(conversation_failed(out, &failure)),
         },
+        Effect::RespondPermission {
+            chat_id,
+            turn_id,
+            request_id,
+            choice,
+            message,
+        } => {
+            // On success the stored `permissionResolved` event arrives on the stream and settles
+            // the prompt; only a failure needs reporting.
+            if let Err(failure) = client
+                .chat_permission_respond(chat_id, turn_id, request_id.clone(), choice, message)
+                .await
+            {
+                out.failed(&failure);
+                out.send(Event::Conversation(
+                    conversation::Event::PermissionAnswerFailed {
+                        turn_id,
+                        request_id,
+                        message: failure.display(),
+                    },
+                ));
+            }
+        }
         Effect::EditQueuedTurn { turn_id, prompt } => {
             let edit = TurnEdit {
                 prompt: Some(prompt),

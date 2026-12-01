@@ -38,7 +38,8 @@ pub use agent::{
 };
 pub use chat::{
     Chat, ChatAccess, ChatAgentEvent, ChatEvent, ChatListItem, ChatParseError, ChatRunOutcome,
-    ChatTurn, DERIVED_TITLE_MAX, DriverCapabilities, ModelOption, NewChat, NewChatTurn, TokenUsage,
+    ChatTurn, DERIVED_TITLE_MAX, DriverCapabilities, ModelOption, NewChat, NewChatTurn,
+    PermissionAnswer, PermissionChoice, PermissionRequest, PermissionResolvedBy, TokenUsage,
     TurnEdit, TurnStatus, derive_title,
 };
 pub use device::Device;

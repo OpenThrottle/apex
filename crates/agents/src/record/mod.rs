@@ -17,14 +17,15 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::time::Instant;
 use uuid::Uuid;
 
 use self::profile::{Profile, profile};
 use self::sanitize::{Sanitizer, find_leaks, host_paths, host_paths_with};
-pub use self::scenario::{Scenario, Turn, scenarios};
+pub use self::scenario::{Answer, Scenario, Turn, scenarios};
+use crate::claude::ClaudeDriver;
 use crate::{AgentDriver, AgentEvent, CommandSpec, RunRequest, Session, SessionIds};
 
 /// How long after the streaming marker an interrupt scenario sends SIGTERM, unless the CLI's
@@ -49,6 +50,10 @@ pub enum RecordError {
 struct Capture {
     argv: Vec<String>,
     stdout: Vec<String>,
+    /// Each line written to the CLI's stdin, with the number of stdout lines read before it.
+    stdin: Vec<(usize, String)>,
+    /// The permission requests answered.
+    answered: usize,
     stderr: String,
     code: Option<i32>,
     signal: Option<&'static str>,
@@ -68,6 +73,12 @@ pub async fn record_scenario(
     out_dir: &Path,
 ) -> Result<Vec<PathBuf>, RecordError> {
     let fail = |msg: String| RecordError::Scenario(scenario.slug.to_owned(), msg);
+    if !scenario.is_for(driver.id()) {
+        return Err(fail(format!(
+            "not a scenario of the {} driver",
+            driver.id()
+        )));
+    }
     let profile =
         profile(driver.id()).ok_or_else(|| RecordError::UnknownDriver(driver.id().to_owned()))?;
     let cwd = tempfile::Builder::new()
@@ -132,6 +143,7 @@ pub async fn record_scenario(
                     Session::Resume(id)
                 }
             },
+            permission_prompts: turn.prompts.is_some(),
             ..RunRequest::new(turn.prompt, session)
         };
         let spec = driver
@@ -144,8 +156,18 @@ pub async fn record_scenario(
             &spec,
             turn.interrupt
                 .then_some((profile.streaming_marker, profile.interrupt_after)),
+            turn.prompts.map(|answer| Prompting {
+                first: ClaudeDriver::user_message(turn.prompt),
+                answer,
+            }),
         )
         .await?;
+
+        if turn.prompts.is_some() && capture.answered == 0 {
+            return Err(fail(format!(
+                "{stem}: the CLI sent no permission request to answer"
+            )));
+        }
 
         if !scenario.expect_failure && capture.code != Some(0) {
             return Err(fail(format!(
@@ -265,6 +287,11 @@ pub fn resanitize_dir(driver_id: &str, dir: &Path) -> Result<Vec<(PathBuf, bool)
             .collect::<Result<_, _>>()?;
         for frame in &mut frames {
             match (frame["type"].as_str(), frame["channel"].as_str()) {
+                (Some("outbound"), Some("stdin")) => {
+                    if let Some(t) = frame["data"].as_str() {
+                        frame["data"] = Value::String(sanitizer.stdout_line(t));
+                    }
+                }
                 (Some("outbound"), _) => {
                     if let Some(argv) = frame["argv"].as_array_mut() {
                         for a in argv {
@@ -343,13 +370,24 @@ fn fixture_text(
         }),
         json!({"argv": argv, "channel": "argv", "type": "outbound"}),
     ];
-    let kept: Vec<&String> = capture
+    let kept: Vec<(usize, &String)> = capture
         .stdout
         .iter()
-        .filter(|l| !(profile.host_only)(l))
+        .enumerate()
+        .filter(|(_, l)| !(profile.host_only)(l))
         .collect();
-    for line in sanitizer.stdout_lines(&kept) {
+    let texts: Vec<&String> = kept.iter().map(|(_, l)| *l).collect();
+    // Stdin lines go where they were written: after the stdout line that asked for them.
+    let mut stdin = capture.stdin.iter().peekable();
+    let stdin_frame = |sanitizer: &mut Sanitizer, line: &String| json!({"channel": "stdin", "data": sanitizer.stdout_line(line), "type": "outbound"});
+    for ((at, _), line) in kept.iter().zip(sanitizer.stdout_lines(&texts)) {
+        while let Some((_, written)) = stdin.next_if(|(after, _)| after <= at) {
+            frames.push(stdin_frame(sanitizer, written));
+        }
         frames.push(json!({"channel": "stdout", "data": line, "type": "inbound"}));
+    }
+    for (_, written) in stdin {
+        frames.push(stdin_frame(sanitizer, written));
     }
     if !capture.stderr.is_empty() {
         frames.push(json!({
@@ -362,16 +400,30 @@ fn fixture_text(
     frames.iter().map(|f| format!("{f}\n")).collect()
 }
 
+/// A turn run over stdin with permission prompts: what to write first and how to answer.
+struct Prompting {
+    /// The user-message line.
+    first: String,
+    answer: Answer,
+}
+
 /// Run `spec` and keep its output. With `interrupt_on`, send SIGTERM a profile-chosen time after the
-/// first stdout line containing it (the `Duration` given). Dropped, the child is killed.
+/// first stdout line containing it (the `Duration` given). With `prompting`, stdin is a pipe: the
+/// first line is written at once, each `can_use_tool` request is answered as it arrives, and stdin
+/// is closed on the `result` line. Dropped, the child is killed.
 async fn capture(
     spec: &CommandSpec,
     interrupt_on: Option<(&str, Duration)>,
+    prompting: Option<Prompting>,
 ) -> Result<Capture, RecordError> {
     let mut command = Command::new(&spec.program);
     command
         .args(&spec.args)
-        .stdin(Stdio::null())
+        .stdin(if prompting.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -383,6 +435,13 @@ async fn capture(
     let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(std::io::Error::other("no stdout or stderr pipe").into());
     };
+    let mut stdin = child.stdin.take();
+    let mut written: Vec<(usize, String)> = Vec::new();
+    let mut answered = 0;
+    if let (Some(pipe), Some(prompting)) = (stdin.as_mut(), &prompting) {
+        write_line(pipe, &prompting.first).await?;
+        written.push((0, prompting.first.clone()));
+    }
     let stderr_task = tokio::spawn(async move {
         let mut text = String::new();
         let _ = stderr.read_to_string(&mut text).await;
@@ -410,6 +469,17 @@ async fn capture(
                         term_at = Some(Instant::now() + after);
                     }
                     kept.push(line);
+                    if let (Some(pipe), Some(prompting)) = (stdin.as_mut(), &prompting)
+                        && let Some(reply) = prompt_reply(&kept[kept.len() - 1], prompting.answer)
+                    {
+                        write_line(pipe, &reply).await?;
+                        written.push((kept.len(), reply));
+                        answered += 1;
+                    }
+                    // The turn is over: closing stdin lets the CLI exit.
+                    if stdin.is_some() && is_result(&kept[kept.len() - 1]) {
+                        stdin = None;
+                    }
                 }
                 None => break,
             },
@@ -437,10 +507,35 @@ async fn capture(
             .map(|a| a.to_string_lossy().into_owned())
             .collect(),
         stdout: kept,
+        stdin: written,
+        answered,
         stderr: stderr_task.await.unwrap_or_default(),
         code: status.code(),
         signal: signal_name(&status),
     })
+}
+
+async fn write_line(pipe: &mut tokio::process::ChildStdin, line: &str) -> std::io::Result<()> {
+    pipe.write_all(line.as_bytes()).await?;
+    pipe.write_all(b"\n").await?;
+    pipe.flush().await
+}
+
+/// The stdin line that answers `line` when it is a `can_use_tool` control request.
+fn prompt_reply(line: &str, answer: Answer) -> Option<String> {
+    let frame: Value = serde_json::from_str(line).ok()?;
+    if frame["type"] != "control_request" || frame["request"]["subtype"] != "can_use_tool" {
+        return None;
+    }
+    let id = frame["request_id"].as_str()?;
+    Some(match answer {
+        Answer::Allow => ClaudeDriver::allow_response(id, &frame["request"]["input"]),
+        Answer::Deny(message) => ClaudeDriver::deny_response(id, Some(message)),
+    })
+}
+
+fn is_result(line: &str) -> bool {
+    serde_json::from_str::<Value>(line).is_ok_and(|v| v["type"] == "result")
 }
 
 /// `kill -TERM`, through the system tool: no `unsafe`, no extra crate.
@@ -567,6 +662,131 @@ echo "warn: sk-ant-api03-abcdefghijkl" >&2
                 .contains(&sanitize::SESSION_PLACEHOLDER.to_owned())
         );
         assert!(recording.stderr.contains("<REDACTED>"));
+        Ok(())
+    }
+
+    /// A stand-in `claude` that asks for permission once and ends when stdin closes.
+    const FAKE_PROMPTING_CLAUDE: &str = r#"#!/bin/sh
+case "$1" in --version) echo "9.9.9 (Claude Code)"; exit 0;; esac
+echo "{\"type\":\"system\",\"subtype\":\"init\",\"cwd\":\"$PWD\",\"session_id\":\"s\"}"
+read first
+echo "{\"type\":\"control_request\",\"request_id\":\"3f2b8a1c-0d4e-4f6a-9b7c-1e2d3c4b5a69\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"cd $PWD && echo hello > out.txt\"},\"blocked_path\":\"$PWD/out.txt\"}}"
+read reply
+echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"DONE\"}"
+cat > /dev/null
+"#;
+
+    #[tokio::test]
+    async fn a_prompting_turn_records_its_stdin_answers_in_order_and_sanitized()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let script = dir.path().join("fake-claude");
+        executable(&script, FAKE_PROMPTING_CLAUDE)?;
+        let driver = ClaudeDriver {
+            program: script.into_os_string(),
+        };
+        let out = dir.path().join("out");
+        let files = record_scenario(&driver, &scenario("permission-prompt-allow")?, &out).await?;
+        let text = std::fs::read_to_string(&files[0])?;
+        let frames: Vec<Value> = text
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        let shape: Vec<String> = frames
+            .iter()
+            .map(|f| {
+                format!(
+                    "{}/{}",
+                    f["type"].as_str().unwrap_or_default(),
+                    f["channel"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                "header/",
+                "outbound/argv",
+                "outbound/stdin",
+                "inbound/stdout",
+                "inbound/stdout",
+                "outbound/stdin",
+                "inbound/stdout",
+                "exit/",
+            ]
+        );
+        assert!(
+            !text.contains("ot-record-cwd") && !text.contains("/private"),
+            "{text}"
+        );
+        let reply: Value = serde_json::from_str(frames[5]["data"].as_str().unwrap_or_default())?;
+        assert_eq!(reply["response"]["response"]["behavior"], "allow");
+        assert_eq!(
+            reply["response"]["response"]["updatedInput"]["command"],
+            "cd <CWD> && echo hello > out.txt"
+        );
+        let request: Value = serde_json::from_str(frames[4]["data"].as_str().unwrap_or_default())?;
+        assert_eq!(request["request_id"], reply["response"]["request_id"]);
+        assert_ne!(
+            request["request_id"],
+            "3f2b8a1c-0d4e-4f6a-9b7c-1e2d3c4b5a69"
+        );
+        let recording = Recording::load(&files[0])?;
+        assert_eq!(recording.stdin.len(), 2);
+        assert!(recording.stdin[0].contains("\"type\":\"user\""));
+        assert!(!recording.argv.contains(&"--".to_owned()));
+        assert_eq!(recording.exit_code, Some(0));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_denied_prompt_is_answered_with_the_scenarios_message() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let script = dir.path().join("fake-claude");
+        executable(&script, FAKE_PROMPTING_CLAUDE)?;
+        let driver = ClaudeDriver {
+            program: script.into_os_string(),
+        };
+        let out = dir.path().join("out");
+        let files = record_scenario(&driver, &scenario("permission-prompt-deny")?, &out).await?;
+        let recording = Recording::load(&files[0])?;
+        let reply: Value = serde_json::from_str(&recording.stdin[1])?;
+        assert_eq!(reply["response"]["response"]["behavior"], "deny");
+        assert!(reply["response"]["response"]["message"].is_string());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_prompt_scenario_is_refused_for_another_driver_and_when_nothing_asks()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let script = dir.path().join("fake-codex");
+        executable(&script, FAKE_CODEX)?;
+        let codex = crate::codex::CodexDriver {
+            program: script.into_os_string(),
+        };
+        let out = dir.path().join("out");
+        assert!(
+            record_scenario(&codex, &scenario("permission-prompt-allow")?, &out)
+                .await
+                .is_err()
+        );
+        // A CLI that never asks: nothing to answer, so nothing is written.
+        let quiet = dir.path().join("quiet-claude");
+        executable(
+            &quiet,
+            "#!/bin/sh\ncase \"$1\" in --version) echo 1; exit 0;; esac\nread x\necho '{\"type\":\"result\"}'\n",
+        )?;
+        let driver = ClaudeDriver {
+            program: quiet.into_os_string(),
+        };
+        let error = record_scenario(&driver, &scenario("permission-prompt-allow")?, &out)
+            .await
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("no permission request"), "{error}");
+        assert!(!out.exists());
         Ok(())
     }
 

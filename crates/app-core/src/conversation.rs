@@ -11,12 +11,12 @@
 //! their stored events, and the drawer's session. A restored conversation shows stale until the
 //! daemon answers its first load, which replaces it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ot_client::domain::{
     AgentAccountRecord, Chat, ChatAgentEvent, ChatEvent, ChatId, ChatListItem, ChatRunOutcome,
-    ChatTurn, ChatTurnId, TurnStatus,
+    ChatTurn, ChatTurnId, PermissionAnswer, PermissionChoice, PermissionResolvedBy, TurnStatus,
 };
 use ot_client::{
     ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, TurnSettings,
@@ -61,6 +61,8 @@ pub struct ConversationSnapshot {
 const TOOL_TEXT_MAX: usize = 4000;
 /// The longest one-line summary of a tool call.
 const SUMMARY_MAX: usize = 200;
+/// The longest compact JSON a permission prompt falls back to for a tool it has no summary for.
+const PERMISSION_JSON_MAX: usize = 120;
 
 /// What the agent is doing now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +166,21 @@ pub enum Event {
         generation: u64,
     },
     StopTapped,
+    /// Allow or deny a pending permission prompt on a running turn. A blank `message` is none, and
+    /// is ignored for an allow.
+    PermissionAnswerTapped {
+        turn_id: ChatTurnId,
+        request_id: String,
+        choice: PermissionChoice,
+        message: Option<String>,
+    },
+    /// `chat.permission.respond` failed: the prompt may be answered again, and the thread is read
+    /// again in case someone else answered it or the turn ended.
+    PermissionAnswerFailed {
+        turn_id: ChatTurnId,
+        request_id: String,
+        message: Option<String>,
+    },
     QueueEditTapped {
         turn_id: ChatTurnId,
         prompt: String,
@@ -242,6 +259,43 @@ pub enum TurnItemView {
         tool: String,
         message: String,
     },
+    /// The agent is waiting for the user to allow or deny `tool`: shown while the turn runs and the
+    /// request has no answer. Answer it with the `AnswerPermission` intent.
+    PermissionPrompt {
+        request_id: String,
+        tool: String,
+        /// What the call does, in words: the command, the file, the URL (see [`permission_summary`]).
+        summary: String,
+        /// The call's input as pretty JSON. Read-only: the user cannot edit it.
+        input: String,
+        /// The agent's own account of why it asks.
+        reason: Option<String>,
+        /// The path outside the chat's folders the call needs, when that is why it asks.
+        blocked_path: Option<String>,
+        /// An answer is on its way: disable the buttons.
+        in_flight: bool,
+        /// The prompt can be answered now: the turn runs and the daemon is reachable.
+        can_respond: bool,
+    },
+    /// A permission request that has an answer, or whose turn ended without one.
+    PermissionResolved {
+        tool: String,
+        summary: String,
+        outcome: PermissionOutcome,
+        /// The deny message the user gave.
+        message: Option<String>,
+    },
+}
+
+/// How a permission request ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionOutcome {
+    Allowed,
+    Denied,
+    /// The turn was stopped while the request was pending.
+    Cancelled,
+    /// The daemon stopped, or the run was lost, while the request was pending.
+    Interrupted,
 }
 
 /// One prompt and its reply.
@@ -337,6 +391,17 @@ enum Item {
         tool: String,
         message: String,
     },
+    Permission {
+        event_id: i64,
+        request_id: String,
+        tool: String,
+        input: Value,
+        description: Option<String>,
+        blocked_path: Option<String>,
+        resolution: Option<Resolution>,
+        /// An answer was sent and its `permissionResolved` has not arrived.
+        in_flight: bool,
+    },
     Finished {
         event_id: i64,
         outcome: ChatRunOutcome,
@@ -352,15 +417,26 @@ impl Item {
             | Self::Thinking { event_id, .. }
             | Self::Tool { event_id, .. }
             | Self::Denied { event_id, .. }
+            | Self::Permission { event_id, .. }
             | Self::Finished { event_id, .. } => *event_id,
         }
     }
+}
+
+/// How a permission request was settled, from its `permissionResolved` event.
+#[derive(Clone, Debug)]
+struct Resolution {
+    answer: PermissionAnswer,
+    by: PermissionResolvedBy,
 }
 
 #[derive(Debug)]
 struct TurnState {
     turn: ChatTurn,
     items: Vec<Item>,
+    /// Resolutions by request id, kept so a request folded after its answer (events can arrive
+    /// out of order across a load and the stream) still shows answered.
+    resolutions: HashMap<String, Resolution>,
     /// The running text so far, from deltas no stored `text` event has superseded.
     partial: Option<String>,
     /// The stored agent events folded into `items`, by id: what the offline cache keeps.
@@ -372,6 +448,7 @@ impl TurnState {
         Self {
             turn,
             items: Vec::new(),
+            resolutions: HashMap::new(),
             partial: None,
             events: Vec::new(),
         }
@@ -454,6 +531,52 @@ impl TurnState {
                     message,
                 },
             ),
+            ChatAgentEvent::PermissionRequested {
+                request_id,
+                tool,
+                input,
+                description,
+                blocked_path,
+            } => {
+                let resolution = self.resolutions.get(&request_id).cloned();
+                self.items.insert(
+                    at,
+                    Item::Permission {
+                        event_id,
+                        request_id,
+                        tool,
+                        input,
+                        description,
+                        blocked_path,
+                        resolution,
+                        in_flight: false,
+                    },
+                );
+            }
+            ChatAgentEvent::PermissionResolved {
+                request_id,
+                decision,
+                by,
+            } => {
+                let resolved = Resolution {
+                    answer: decision,
+                    by,
+                };
+                for item in &mut self.items {
+                    if let Item::Permission {
+                        request_id: id,
+                        resolution,
+                        in_flight,
+                        ..
+                    } = item
+                        && *id == request_id
+                    {
+                        *resolution = Some(resolved.clone());
+                        *in_flight = false;
+                    }
+                }
+                self.resolutions.insert(request_id, resolved);
+            }
             ChatAgentEvent::SessionStarted { .. } => {}
             ChatAgentEvent::Finished {
                 outcome,
@@ -470,6 +593,19 @@ impl TurnState {
                 },
             ),
         }
+    }
+
+    /// The unanswered prompt `request_id` that no answer is on its way for.
+    fn askable(&mut self, request_id: &str) -> Option<&mut bool> {
+        self.items.iter_mut().find_map(|item| match item {
+            Item::Permission {
+                request_id: id,
+                resolution: None,
+                in_flight,
+                ..
+            } if id == request_id && !*in_flight => Some(in_flight),
+            _ => None,
+        })
     }
 
     fn finished(&self) -> Option<(&ChatRunOutcome, Option<f64>, Option<u32>)> {
@@ -886,6 +1022,62 @@ impl ConversationScreen {
                 }
                 _ => Vec::new(),
             },
+            Event::PermissionAnswerTapped {
+                turn_id,
+                request_id,
+                choice,
+                message,
+            } => {
+                let Some(chat_id) = self.chat_id.filter(|_| self.online) else {
+                    return Vec::new();
+                };
+                // Only a running turn's prompt can be answered, and only once.
+                let Some(in_flight) = self
+                    .turns
+                    .iter_mut()
+                    .find(|t| t.turn.id == turn_id && t.turn.status == TurnStatus::Running)
+                    .and_then(|t| t.askable(&request_id))
+                else {
+                    return Vec::new();
+                };
+                *in_flight = true;
+                let message = match choice {
+                    PermissionChoice::Deny => message
+                        .map(|m| m.trim().to_owned())
+                        .filter(|m| !m.is_empty()),
+                    PermissionChoice::Allow => None,
+                };
+                vec![Effect::RespondPermission {
+                    chat_id,
+                    turn_id,
+                    request_id,
+                    choice,
+                    message,
+                }]
+            }
+            Event::PermissionAnswerFailed {
+                turn_id,
+                request_id,
+                message,
+            } => {
+                if let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id) {
+                    for item in &mut turn.items {
+                        if let Item::Permission {
+                            request_id: id,
+                            in_flight,
+                            ..
+                        } = item
+                            && *id == request_id
+                        {
+                            *in_flight = false;
+                        }
+                    }
+                }
+                self.error = message;
+                // A conflict means the prompt was answered elsewhere or its turn ended: read the
+                // thread again so the resolved event or the settled status shows.
+                self.load()
+            }
             Event::QueueEditTapped { turn_id, prompt } => {
                 let prompt = prompt.trim().to_owned();
                 if self.online && self.waiting(turn_id) && !prompt.is_empty() {
@@ -1032,6 +1224,16 @@ impl ConversationScreen {
         Vec::new()
     }
 
+    /// The chat's working directory (its first target), when the session is known.
+    fn working_directory(&self) -> Option<String> {
+        self.session
+            .as_ref()?
+            .targets
+            .iter()
+            .find(|t| t.is_working_directory)
+            .map(|t| t.path.clone())
+    }
+
     fn can_stop(&self) -> bool {
         self.open_turn()
             .is_some_and(|t| t.turn.cancel_requested_at.is_none())
@@ -1068,6 +1270,9 @@ impl ConversationScreen {
             Some(Item::Tool {
                 name, result: None, ..
             }) => (ChatPhase::RunningTool, format!("Running {name}…")),
+            Some(Item::Permission {
+                resolution: None, ..
+            }) => (ChatPhase::Thinking, "Waiting for your answer…".to_owned()),
             _ => (ChatPhase::Thinking, "Thinking…".to_owned()),
         }
     }
@@ -1082,6 +1287,8 @@ impl ConversationScreen {
             TurnStatus::Cancelled => ("Stopped", Tone::Warning),
             TurnStatus::Interrupted => ("Interrupted", Tone::Warning),
         };
+        let base = self.working_directory();
+        let base = base.as_deref();
         let mut items: Vec<TurnItemView> = Vec::new();
         for item in &state.items {
             match item {
@@ -1134,6 +1341,53 @@ impl ConversationScreen {
                     tool: tool.clone(),
                     message: message.clone(),
                 }),
+                Item::Permission {
+                    request_id,
+                    tool,
+                    input,
+                    description,
+                    blocked_path,
+                    resolution,
+                    in_flight,
+                    ..
+                } => {
+                    let summary = permission_summary(tool, input, description.as_deref(), base);
+                    let outcome = match (resolution, turn.status) {
+                        (Some(r), _) => Some((permission_outcome(r), permission_message(r))),
+                        (None, TurnStatus::Cancelled) => Some((PermissionOutcome::Cancelled, None)),
+                        (None, status) if status.is_settled() => {
+                            Some((PermissionOutcome::Interrupted, None))
+                        }
+                        (None, _) => None,
+                    };
+                    items.push(match outcome {
+                        Some((outcome, message)) => TurnItemView::PermissionResolved {
+                            tool: tool.clone(),
+                            summary: clip(summary.lines().next().unwrap_or_default(), SUMMARY_MAX),
+                            outcome,
+                            message,
+                        },
+                        None => TurnItemView::PermissionPrompt {
+                            request_id: request_id.clone(),
+                            tool: tool.clone(),
+                            summary,
+                            input: if input.is_null() {
+                                String::new()
+                            } else {
+                                clip(
+                                    &serde_json::to_string_pretty(input).unwrap_or_default(),
+                                    TOOL_TEXT_MAX,
+                                )
+                            },
+                            reason: description.clone(),
+                            blocked_path: blocked_path.clone(),
+                            in_flight: *in_flight,
+                            can_respond: self.online
+                                && turn.status == TurnStatus::Running
+                                && !*in_flight,
+                        },
+                    });
+                }
                 Item::Finished { .. } => {}
             }
         }
@@ -1275,6 +1529,74 @@ impl ConversationScreen {
             drawer_open: false,
         }
     }
+}
+
+fn permission_outcome(resolution: &Resolution) -> PermissionOutcome {
+    match (resolution.by, &resolution.answer) {
+        (PermissionResolvedBy::Cancel, _) => PermissionOutcome::Cancelled,
+        (PermissionResolvedBy::Interrupted, _) => PermissionOutcome::Interrupted,
+        (PermissionResolvedBy::User, PermissionAnswer::Allow) => PermissionOutcome::Allowed,
+        (PermissionResolvedBy::User, PermissionAnswer::Deny { .. }) => PermissionOutcome::Denied,
+    }
+}
+
+fn permission_message(resolution: &Resolution) -> Option<String> {
+    match (&resolution.answer, resolution.by) {
+        (PermissionAnswer::Deny { message }, PermissionResolvedBy::User) => message.clone(),
+        _ => None,
+    }
+}
+
+/// What a permission prompt says the call does, in words.
+///
+/// `Bash` shows the whole command (the user is approving it, so nothing is cut but length);
+/// `Edit`, `Write`, `MultiEdit` and `NotebookEdit` the file, relative to `base` (the chat's working
+/// directory) when it is inside; `WebFetch` the URL. Any other tool, or one whose input lacks that
+/// field, shows the agent's own `description`, else the input as compact JSON cut to
+/// [`PERMISSION_JSON_MAX`] characters.
+pub(crate) fn permission_summary(
+    tool: &str,
+    input: &Value,
+    description: Option<&str>,
+    base: Option<&str>,
+) -> String {
+    let field = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| input.get(*key).and_then(Value::as_str))
+            .filter(|v| !v.trim().is_empty())
+    };
+    let named = match tool.to_ascii_lowercase().as_str() {
+        "bash" => field(&["command"]).map(|c| clip(c, TOOL_TEXT_MAX)),
+        "edit" | "write" | "multiedit" | "notebookedit" => {
+            field(&["file_path", "notebook_path", "path"]).map(|p| relative_to(p, base))
+        }
+        "webfetch" => field(&["url"]).map(str::to_owned),
+        _ => None,
+    };
+    named
+        .or_else(|| {
+            description
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| {
+            clip(
+                &serde_json::to_string(input).unwrap_or_default(),
+                PERMISSION_JSON_MAX,
+            )
+        })
+}
+
+/// `path` without the leading `base` folder, when it is inside it.
+fn relative_to(path: &str, base: Option<&str>) -> String {
+    base.map(|b| b.trim_end_matches('/'))
+        .filter(|b| !b.is_empty())
+        .and_then(|b| path.strip_prefix(b))
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(path)
+        .to_owned()
 }
 
 fn tool_summary(category: ToolCategory, input: &Value) -> String {
@@ -1787,6 +2109,328 @@ pub(crate) mod tests {
         let v = view(&screen);
         assert!(v.queue_note.is_some());
         assert!(!v.can_stop);
+    }
+
+    fn requested(id: i64, turn: &ChatTurn, request: &str, tool: &str, input: Value) -> ChatEvent {
+        event(
+            id,
+            turn,
+            "permissionRequested",
+            json!({"kind": "permissionRequested", "requestId": request, "tool": tool, "input": input,
+                   "description": "Runs a thing"}),
+        )
+    }
+
+    fn resolved(id: i64, turn: &ChatTurn, request: &str, decision: Value, by: &str) -> ChatEvent {
+        event(
+            id,
+            turn,
+            "permissionResolved",
+            json!({"kind": "permissionResolved", "requestId": request, "decision": decision, "by": by}),
+        )
+    }
+
+    fn prompt_of(item: &TurnItemView) -> (&str, &str, bool, bool) {
+        let TurnItemView::PermissionPrompt {
+            request_id,
+            summary,
+            in_flight,
+            can_respond,
+            ..
+        } = item
+        else {
+            panic!("expected a prompt, got {item:?}");
+        };
+        (request_id, summary, *in_flight, *can_respond)
+    }
+
+    #[test]
+    fn a_requested_permission_is_a_pending_prompt_until_resolved() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        let events = vec![
+            tool_call(1, &t, "a", "Bash", json!({"command": "ls -la"})),
+            requested(2, &t, "r1", "Bash", json!({"command": "ls -la"})),
+        ];
+        // A reload of a running turn shows the pending prompt.
+        open(&mut screen, page(vec![(t.clone(), events)], None, 2));
+        started(&mut screen);
+        let v = view(&screen);
+        assert_eq!(
+            prompt_of(&v.turns[0].items[1]),
+            ("r1", "ls -la", false, true)
+        );
+        assert_eq!(v.phase_label, "Waiting for your answer…");
+        let TurnItemView::PermissionPrompt { input, reason, .. } = &v.turns[0].items[1] else {
+            panic!("prompt");
+        };
+        assert!(input.contains("\"command\": \"ls -la\""));
+        assert_eq!(reason.as_deref(), Some("Runs a thing"));
+
+        stream(
+            &mut screen,
+            ChatStreamEvent::Event {
+                event: resolved(3, &t, "r1", json!({"behavior": "allow"}), "user"),
+            },
+        );
+        let v = view(&screen);
+        assert!(matches!(
+            &v.turns[0].items[1],
+            TurnItemView::PermissionResolved { tool, summary, outcome: PermissionOutcome::Allowed, message: None }
+                if tool == "Bash" && summary == "ls -la"
+        ));
+    }
+
+    #[test]
+    fn a_resolution_folded_before_its_request_still_settles_it() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        let events = vec![
+            resolved(
+                3,
+                &t,
+                "r1",
+                json!({"behavior": "deny", "message": "no"}),
+                "user",
+            ),
+            requested(2, &t, "r1", "Bash", json!({"command": "rm x"})),
+        ];
+        open(&mut screen, page(vec![(t, events)], None, 3));
+        assert!(matches!(
+            &view(&screen).turns[0].items[0],
+            TurnItemView::PermissionResolved { outcome: PermissionOutcome::Denied, message: Some(m), .. } if m == "no"
+        ));
+    }
+
+    #[test]
+    fn resolutions_by_cancel_or_interrupt_and_a_settled_turn_clear_the_prompt() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        let events = vec![
+            requested(1, &t, "r1", "Bash", json!({"command": "a"})),
+            resolved(2, &t, "r1", json!({"behavior": "deny"}), "cancel"),
+            requested(3, &t, "r2", "Bash", json!({"command": "b"})),
+            resolved(4, &t, "r2", json!({"behavior": "deny"}), "interrupted"),
+            requested(5, &t, "r3", "Bash", json!({"command": "c"})),
+        ];
+        open(&mut screen, page(vec![(t.clone(), events)], None, 5));
+        let items = view(&screen).turns.remove(0).items;
+        assert!(matches!(
+            &items[0],
+            TurnItemView::PermissionResolved {
+                outcome: PermissionOutcome::Cancelled,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &items[1],
+            TurnItemView::PermissionResolved {
+                outcome: PermissionOutcome::Interrupted,
+                ..
+            }
+        ));
+        assert_eq!(prompt_of(&items[2]).0, "r3");
+
+        // The turn ends with r3 unanswered: no prompt is left to answer.
+        for (status, want) in [
+            (TurnStatus::Cancelled, PermissionOutcome::Cancelled),
+            (TurnStatus::Interrupted, PermissionOutcome::Interrupted),
+            (TurnStatus::Failed, PermissionOutcome::Interrupted),
+        ] {
+            let mut ended = t.clone();
+            ended.status = status;
+            screen.update(Event::TurnChanged { turn: ended });
+            let items = view(&screen).turns.remove(0).items;
+            assert!(
+                matches!(&items[2], TurnItemView::PermissionResolved { outcome, .. } if *outcome == want),
+                "{status:?}: {:?}",
+                items[2]
+            );
+        }
+    }
+
+    #[test]
+    fn answering_a_prompt_asks_the_daemon_once() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        let events = vec![requested(1, &t, "r1", "Bash", json!({"command": "ls"}))];
+        open(&mut screen, page(vec![(t.clone(), events)], None, 1));
+        let answer = |message: Option<&str>, choice| Event::PermissionAnswerTapped {
+            turn_id: t.id,
+            request_id: "r1".to_owned(),
+            choice,
+            message: message.map(str::to_owned),
+        };
+        // An unknown request is ignored.
+        assert_eq!(
+            screen.update(Event::PermissionAnswerTapped {
+                turn_id: t.id,
+                request_id: "nope".to_owned(),
+                choice: PermissionChoice::Allow,
+                message: None,
+            }),
+            []
+        );
+        assert_eq!(
+            screen.update(answer(Some("  not now  "), PermissionChoice::Deny)),
+            [Effect::RespondPermission {
+                chat_id: chat.id,
+                turn_id: t.id,
+                request_id: "r1".to_owned(),
+                choice: PermissionChoice::Deny,
+                message: Some("not now".to_owned()),
+            }]
+        );
+        let v = view(&screen);
+        assert_eq!(prompt_of(&v.turns[0].items[0]), ("r1", "ls", true, false));
+        // A second answer while one is on its way is refused.
+        assert_eq!(screen.update(answer(None, PermissionChoice::Allow)), []);
+
+        // A conflict frees the prompt, shows the reason and reads the thread again.
+        let effects = screen.update(Event::PermissionAnswerFailed {
+            turn_id: t.id,
+            request_id: "r1".to_owned(),
+            message: Some("That permission request was already answered.".to_owned()),
+        });
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::LoadConversation { .. }]
+        ));
+        let v = view(&screen);
+        assert_eq!(prompt_of(&v.turns[0].items[0]), ("r1", "ls", false, true));
+        assert_eq!(
+            v.banner.as_deref(),
+            Some("That permission request was already answered.")
+        );
+
+        // A blank message and an allow carry no message.
+        let blank = screen.update(answer(Some("  "), PermissionChoice::Deny));
+        assert!(matches!(
+            blank.as_slice(),
+            [Effect::RespondPermission { message: None, .. }]
+        ));
+        // Once resolved, answering again is refused.
+        stream(
+            &mut screen,
+            ChatStreamEvent::Event {
+                event: resolved(2, &t, "r1", json!({"behavior": "deny"}), "user"),
+            },
+        );
+        assert_eq!(screen.update(answer(None, PermissionChoice::Allow)), []);
+    }
+
+    #[test]
+    fn only_a_running_turn_online_can_be_answered() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let mut t = turn(chat.id, 1, TurnStatus::Queued, "go");
+        t.job_id = Some(ot_client::domain::JobId::new_v7());
+        let events = vec![requested(1, &t, "r1", "Bash", json!({"command": "ls"}))];
+        open(&mut screen, page(vec![(t.clone(), events)], None, 1));
+        let tap = Event::PermissionAnswerTapped {
+            turn_id: t.id,
+            request_id: "r1".to_owned(),
+            choice: PermissionChoice::Allow,
+            message: Some("ignored".to_owned()),
+        };
+        // About to run, not running.
+        assert!(!prompt_of(&view(&screen).turns[0].items[0]).3);
+        assert_eq!(screen.update(tap.clone()), []);
+        t.status = TurnStatus::Running;
+        screen.update(Event::TurnChanged { turn: t });
+        assert!(prompt_of(&view(&screen).turns[0].items[0]).3);
+        // An allow never carries a message.
+        assert!(matches!(
+            screen.update(tap.clone()).as_slice(),
+            [Effect::RespondPermission { message: None, .. }]
+        ));
+        screen.update(Event::PermissionAnswerFailed {
+            turn_id: chat_turn_id(&screen),
+            request_id: "r1".to_owned(),
+            message: None,
+        });
+        screen.set_online(false);
+        assert_eq!(screen.update(tap), []);
+        assert!(!prompt_of(&view(&screen).turns[0].items[0]).3);
+    }
+
+    fn chat_turn_id(screen: &ConversationScreen) -> ChatTurnId {
+        screen.turns[0].turn.id
+    }
+
+    #[test]
+    fn permission_summaries_name_what_the_call_does() {
+        let sum = |tool: &str, input: Value, desc: Option<&str>, base: Option<&str>| {
+            permission_summary(tool, &input, desc, base)
+        };
+        assert_eq!(
+            sum(
+                "Bash",
+                json!({"command": "cargo test\n  -p x"}),
+                Some("d"),
+                None
+            ),
+            "cargo test\n  -p x"
+        );
+        let base = Some("/work/apex/");
+        for tool in ["Edit", "Write", "MultiEdit"] {
+            assert_eq!(
+                sum(
+                    tool,
+                    json!({"file_path": "/work/apex/src/lib.rs"}),
+                    None,
+                    base
+                ),
+                "src/lib.rs"
+            );
+        }
+        assert_eq!(
+            sum("Edit", json!({"file_path": "/etc/hosts"}), None, base),
+            "/etc/hosts"
+        );
+        assert_eq!(
+            sum(
+                "Edit",
+                json!({"file_path": "/work/apex/src/lib.rs"}),
+                None,
+                None
+            ),
+            "/work/apex/src/lib.rs"
+        );
+        assert_eq!(
+            sum(
+                "NotebookEdit",
+                json!({"notebook_path": "/work/apex/a.ipynb"}),
+                None,
+                base
+            ),
+            "a.ipynb"
+        );
+        assert_eq!(
+            sum(
+                "WebFetch",
+                json!({"url": "https://example.com/x", "prompt": "p"}),
+                None,
+                base
+            ),
+            "https://example.com/x"
+        );
+        // Any other tool: the agent's description, else compact JSON cut short.
+        assert_eq!(
+            sum("mcp__x__do", json!({"a": 1}), Some("  Does it "), None),
+            "Does it"
+        );
+        assert_eq!(sum("mcp__x__do", json!({"a": 1}), None, None), "{\"a\":1}");
+        let long = sum("Other", json!({"a": "x".repeat(300)}), None, None);
+        assert!(long.starts_with("{\"a\":\"xxx") && long.contains("more characters"));
+        assert!(long.chars().count() < 160);
+        // A known tool without its field falls back too.
+        assert_eq!(sum("Bash", json!({}), Some("Run it"), None), "Run it");
+        assert_eq!(sum("Edit", json!({}), None, None), "{}");
     }
 
     #[test]

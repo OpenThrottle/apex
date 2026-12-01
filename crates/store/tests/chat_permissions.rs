@@ -1,0 +1,229 @@
+//! Permission requests of a chat turn: recorded, answered once, refused after the turn settles.
+
+use ot_api::domain::{
+    ChatAccess, ChatAgentEvent, ChatId, ChatTurnId, NewChat, NewChatTurn, PermissionAnswer,
+    PermissionResolvedBy, TurnStatus,
+};
+use ot_store::{Refusal, Store, StoreError};
+use serde_json::json;
+
+async fn store() -> anyhow::Result<(tempfile::TempDir, Store)> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(&dir.path().join("otd.db")).await?;
+    Ok((dir, store))
+}
+
+/// A chat with one `RUNNING` turn.
+async fn running_turn(store: &Store) -> anyhow::Result<(ChatId, ChatTurnId)> {
+    let chat = store
+        .create_chat(NewChat {
+            id: None,
+            title: "t".to_owned(),
+            title_set_by_user: false,
+            driver: "claude".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+        })
+        .await?;
+    let turn = store
+        .append_turn(NewChatTurn {
+            chat_id: chat.id,
+            prompt: "go".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+            enqueue: false,
+        })
+        .await?;
+    store.start_chat_turn(turn.id).await?;
+    Ok((chat.id, turn.id))
+}
+
+async fn ask(store: &Store, turn: ChatTurnId, id: &str) -> Result<(), StoreError> {
+    store
+        .record_permission_request(
+            turn,
+            id,
+            "Bash",
+            &json!({"command": "ls"}),
+            Some("list files"),
+            None,
+        )
+        .await
+        .map(drop)
+}
+
+fn refusal(err: StoreError) -> Option<Refusal> {
+    match err {
+        StoreError::Refused(refusal) => Some(refusal),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn a_request_round_trips_from_pending_to_answered() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (chat, turn) = running_turn(&store).await?;
+    assert_eq!(store.pending_permission_request(turn).await?, None);
+
+    ask(&store, turn, "r1").await?;
+    let pending = store.pending_permission_request(turn).await?;
+    let pending = pending.ok_or_else(|| anyhow::anyhow!("no pending request"))?;
+    assert_eq!(pending.request_id, "r1");
+    assert_eq!(pending.tool, "Bash");
+    assert_eq!(pending.input, json!({"command": "ls"}));
+    assert_eq!(pending.description.as_deref(), Some("list files"));
+    assert!(pending.answer.is_none() && pending.decided_at.is_none());
+
+    let answered = store
+        .answer_permission_request(
+            turn,
+            "r1",
+            PermissionAnswer::Deny {
+                message: Some("no".to_owned()),
+            },
+            PermissionResolvedBy::User,
+        )
+        .await?;
+    assert_eq!(
+        answered.answer,
+        Some(PermissionAnswer::Deny {
+            message: Some("no".to_owned())
+        })
+    );
+    assert_eq!(answered.decided_by, Some(PermissionResolvedBy::User));
+    assert!(answered.decided_at.is_some());
+    assert_eq!(store.pending_permission_request(turn).await?, None);
+    assert_eq!(
+        store.get_permission_request(turn, "r1").await?,
+        Some(answered)
+    );
+
+    // Both changes are in the chat's history, in order, as the events the apps decode.
+    let kinds: Vec<_> = store
+        .chat_events_after(chat, 0, 100)
+        .await?
+        .into_iter()
+        .filter(|e| e.kind.starts_with("permission"))
+        .map(|e| (e.kind, e.payload))
+        .collect();
+    assert_eq!(kinds.len(), 2);
+    assert_eq!(kinds[0].0, "permissionRequested");
+    assert_eq!(kinds[1].0, "permissionResolved");
+    let resolved: ChatAgentEvent = serde_json::from_value(kinds[1].1.clone())?;
+    assert!(matches!(
+        resolved,
+        ChatAgentEvent::PermissionResolved {
+            by: PermissionResolvedBy::User,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_is_taken_once() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (_chat, turn) = running_turn(&store).await?;
+    ask(&store, turn, "r1").await?;
+    store
+        .answer_permission_request(
+            turn,
+            "r1",
+            PermissionAnswer::Allow,
+            PermissionResolvedBy::User,
+        )
+        .await?;
+    for (answer, by) in [
+        (PermissionAnswer::Allow, PermissionResolvedBy::User),
+        (
+            PermissionAnswer::Deny { message: None },
+            PermissionResolvedBy::User,
+        ),
+        (
+            PermissionAnswer::Deny { message: None },
+            PermissionResolvedBy::Cancel,
+        ),
+    ] {
+        let err = store
+            .answer_permission_request(turn, "r1", answer, by)
+            .await
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("a second answer was accepted"))?;
+        assert!(matches!(
+            refusal(err),
+            Some(Refusal::PermissionAlreadyAnswered { .. })
+        ));
+    }
+    // The first answer stands.
+    let kept = store.get_permission_request(turn, "r1").await?;
+    assert_eq!(kept.and_then(|r| r.answer), Some(PermissionAnswer::Allow));
+    // And a request id is recorded once.
+    assert!(ask(&store, turn, "r1").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unknown_request_is_not_found() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (_chat, turn) = running_turn(&store).await?;
+    let err = store
+        .answer_permission_request(
+            turn,
+            "nope",
+            PermissionAnswer::Allow,
+            PermissionResolvedBy::User,
+        )
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("an unknown request was answered"))?;
+    assert!(matches!(err, StoreError::NotFound("permission request")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_user_cannot_answer_once_the_turn_settled_but_the_runner_can_resolve()
+-> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (_chat, turn) = running_turn(&store).await?;
+    ask(&store, turn, "r1").await?;
+    ask(&store, turn, "r2").await?;
+    store
+        .finish_chat_turn(turn, TurnStatus::Cancelled, Some("cancelled"), None)
+        .await?;
+
+    let err = store
+        .answer_permission_request(
+            turn,
+            "r1",
+            PermissionAnswer::Allow,
+            PermissionResolvedBy::User,
+        )
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("a settled turn took a user's answer"))?;
+    assert!(matches!(
+        refusal(err),
+        Some(Refusal::PermissionTurnSettled { .. })
+    ));
+    assert!(store.pending_permission_request(turn).await?.is_some());
+
+    // The runner's own resolution of what was pending is still allowed, once.
+    for (id, by) in [
+        ("r1", PermissionResolvedBy::Cancel),
+        ("r2", PermissionResolvedBy::Interrupted),
+    ] {
+        let resolved = store
+            .answer_permission_request(turn, id, PermissionAnswer::Deny { message: None }, by)
+            .await?;
+        assert_eq!(resolved.decided_by, Some(by));
+    }
+    assert_eq!(store.pending_permission_request(turn).await?, None);
+
+    // A settled turn also takes no new request.
+    assert!(ask(&store, turn, "r3").await.is_err());
+    Ok(())
+}

@@ -69,16 +69,22 @@ async fn main() -> anyhow::Result<()> {
     anyhow::ensure!(
         !wanted.is_empty(),
         "name scenarios to record, or `all`: {}",
-        all.iter().map(|s| s.slug).collect::<Vec<_>>().join(", ")
+        all.iter()
+            .filter(|s| s.is_for(&driver_id))
+            .map(|s| s.slug)
+            .collect::<Vec<_>>()
+            .join(", ")
     );
+    // `all` is every scenario of this driver; a scenario of another driver is refused by name.
     let chosen: Vec<_> = all
         .iter()
+        .filter(|s| s.is_for(&driver_id))
         .filter(|s| wanted.iter().any(|w| w == "all" || w == s.slug))
         .collect();
     for name in &wanted {
         anyhow::ensure!(
-            name == "all" || all.iter().any(|s| s.slug == name),
-            "no scenario {name:?}"
+            name == "all" || chosen.iter().any(|s| s.slug == name),
+            "no scenario {name:?} for {driver_id}"
         );
     }
 

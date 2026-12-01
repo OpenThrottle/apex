@@ -20,6 +20,9 @@ enum Frame {
         channel: String,
         #[serde(default)]
         argv: Vec<String>,
+        /// One line written to the CLI's stdin (`channel: "stdin"`), newline stripped.
+        #[serde(default)]
+        data: String,
     },
     Inbound {
         channel: String,
@@ -48,6 +51,9 @@ pub struct Header {
 pub struct Recording {
     pub header: Header,
     pub argv: Vec<String>,
+    /// What the host wrote to the CLI's stdin, a line each (the prompt of a prompting turn, then
+    /// its permission answers); empty for every other recording.
+    pub stdin: Vec<String>,
     /// stdout split into lines.
     pub stdout: Vec<String>,
     pub stderr: String,
@@ -68,6 +74,9 @@ impl Recording {
             match serde_json::from_str::<Frame>(line).map_err(|e| ReplayError::Frame(n + 1, e))? {
                 Frame::Header(header) => recording.header = header,
                 Frame::Outbound { channel, argv, .. } if channel == "argv" => recording.argv = argv,
+                Frame::Outbound { channel, data, .. } if channel == "stdin" => {
+                    recording.stdin.push(data);
+                }
                 Frame::Outbound { .. } => {}
                 // The recorder writes one frame per stdout line, newline stripped.
                 Frame::Inbound { channel, data } if channel == "stdout" => {

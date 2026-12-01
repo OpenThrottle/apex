@@ -42,6 +42,7 @@ impl AgentDriver for Sleeper {
             max_targets: 1,
             target_required: false,
             fork: false,
+            permission_prompts: false,
         }
     }
 

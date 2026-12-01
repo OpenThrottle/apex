@@ -26,7 +26,8 @@ pub mod testing;
 pub use account::AccountSource;
 pub use driver::{
     AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Outcome,
-    PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit, prefixed_prompt,
+    PermissionDecision, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    prefixed_prompt,
 };
 pub use drivers::Drivers;
 pub use open::Open;

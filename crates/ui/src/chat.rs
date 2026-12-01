@@ -3,9 +3,10 @@
 //! from the `ChatView`; this file draws it and sends intents.
 
 use dioxus::prelude::*;
+use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
-    ChatPhase, ChatView, Intent, QueuedTurnView, Tone, ToolCallView, ToolCategory, TurnItemView,
-    TurnView,
+    ChatPhase, ChatView, Intent, PermissionOutcome, QueuedTurnView, Tone, ToolCallView,
+    ToolCategory, TurnItemView, TurnView,
 };
 
 use crate::common::{Banner, Dot, Empty, Icon, Pill, send};
@@ -104,7 +105,7 @@ fn Turn(turn: TurnView) -> Element {
                 div { class: "bubble", "{turn.prompt}" }
             }
             for (n, item) in turn.items.iter().enumerate() {
-                Item { key: "{n}", item: item.clone() }
+                Item { key: "{n}", turn_id: id.clone(), item: item.clone() }
             }
             if let Some(doc) = &turn.streaming {
                 Markdown { doc: doc.clone() }
@@ -146,7 +147,7 @@ fn Turn(turn: TurnView) -> Element {
 }
 
 #[component]
-fn Item(item: TurnItemView) -> Element {
+fn Item(turn_id: String, item: TurnItemView) -> Element {
     match item {
         TurnItemView::Text { doc } => rsx! { Markdown { doc } },
         TurnItemView::Thinking { text } => rsx! {
@@ -171,6 +172,178 @@ fn Item(item: TurnItemView) -> Element {
                 span { "{tool}: {message}" }
             }
         },
+        TurnItemView::PermissionPrompt {
+            request_id,
+            tool,
+            summary,
+            input,
+            reason,
+            blocked_path,
+            in_flight,
+            can_respond,
+        } => rsx! {
+            PermissionCard {
+                turn_id,
+                request_id,
+                tool,
+                summary,
+                input,
+                reason,
+                blocked_path,
+                in_flight,
+                can_respond,
+            }
+        },
+        TurnItemView::PermissionResolved {
+            tool,
+            summary,
+            outcome,
+            message,
+        } => {
+            let (verb, icon) = match outcome {
+                PermissionOutcome::Allowed => ("Allowed", ICON_CHECK),
+                PermissionOutcome::Denied => ("Denied", ICON_REMOVE),
+                PermissionOutcome::Cancelled => ("Cancelled", ICON_STOP),
+                PermissionOutcome::Interrupted => ("Interrupted", ICON_CLOCK),
+            };
+            let first_line = summary.lines().next().unwrap_or_default().to_owned();
+            rsx! {
+                div { class: "perm-done", role: "note",
+                    Icon { d: icon }
+                    span { class: "perm-done-text",
+                        "{verb} {tool}: {first_line}"
+                        if let Some(message) = &message {
+                            " \u{2014} {message}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A tool call the agent is waiting on. The card is focusable: Enter allows and Esc denies while
+/// focus is inside it. Esc is also excluded from the shell's global stop key (`KEY_LISTENER`), so
+/// it never stops the turn from here. Enter on a button or the disclosure inside keeps its own
+/// meaning (the keydown stops there). Focus moves to a new card unless the user is typing.
+#[component]
+fn PermissionCard(
+    turn_id: String,
+    request_id: String,
+    tool: String,
+    summary: String,
+    input: String,
+    reason: Option<String>,
+    blocked_path: Option<String>,
+    in_flight: bool,
+    can_respond: bool,
+) -> Element {
+    let mut expanded = use_signal(|| false);
+    let answer = {
+        let (turn_id, request_id) = (turn_id.clone(), request_id.clone());
+        move |choice: PermissionChoice| {
+            send(Intent::AnswerPermission {
+                turn_id: turn_id.clone(),
+                request_id: request_id.clone(),
+                choice,
+                message: None,
+            });
+        }
+    };
+    let (allow, deny, allow_btn, deny_btn) =
+        (answer.clone(), answer.clone(), answer.clone(), answer);
+    let summary_class = if tool == "Bash" {
+        "perm-summary mono"
+    } else {
+        "perm-summary"
+    };
+    rsx! {
+        div {
+            class: "perm-card",
+            role: "group",
+            aria_label: "Permission request for {tool}",
+            tabindex: "0",
+            onmounted: move |_| {
+                // Take focus for the keys, but never from a field the user is typing in.
+                document::eval(
+                    "const el = document.activeElement;
+                     if (!el || !el.closest || !el.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])')) {
+                       const cards = document.querySelectorAll('.perm-card');
+                       if (cards.length) cards[cards.length - 1].focus({ preventScroll: true });
+                     }",
+                );
+            },
+            onkeydown: move |event| {
+                if !can_respond {
+                    return;
+                }
+                match event.key() {
+                    Key::Enter => {
+                        event.prevent_default();
+                        allow(PermissionChoice::Allow);
+                    }
+                    Key::Escape => {
+                        event.prevent_default();
+                        deny(PermissionChoice::Deny);
+                    }
+                    _ => {}
+                }
+            },
+            div { class: "perm-title",
+                Icon { d: ICON_WARN }
+                span { "Allow {tool}?" }
+            }
+            if !summary.is_empty() {
+                pre { class: "{summary_class}", "{summary}" }
+            }
+            if let Some(reason) = &reason {
+                div { class: "caption perm-note", "{reason}" }
+            }
+            if let Some(path) = &blocked_path {
+                div { class: "caption perm-note", "Needs access to {path}" }
+            }
+            button {
+                class: "link perm-toggle",
+                aria_expanded: "{expanded()}",
+                onkeydown: move |event| {
+                    if event.key() == Key::Enter {
+                        event.stop_propagation();
+                    }
+                },
+                onclick: move |_| expanded.set(!expanded()),
+                if expanded() { "Hide full input" } else { "Show full input" }
+            }
+            if expanded() {
+                pre { class: "code", "{input}" }
+            }
+            div { class: "perm-actions",
+                if in_flight {
+                    span { class: "caption perm-sending", "Sending\u{2026}" }
+                }
+                button {
+                    class: "btn",
+                    disabled: !can_respond,
+                    onkeydown: move |event| {
+                        if event.key() == Key::Enter {
+                            event.stop_propagation();
+                        }
+                    },
+                    onclick: move |_| deny_btn(PermissionChoice::Deny),
+                    "Deny"
+                }
+                button {
+                    class: "btn primary",
+                    disabled: !can_respond,
+                    onkeydown: move |event| {
+                        if event.key() == Key::Enter {
+                            event.stop_propagation();
+                        }
+                    },
+                    onclick: move |_| allow_btn(PermissionChoice::Allow),
+                    "Allow"
+                }
+            }
+        }
     }
 }
 

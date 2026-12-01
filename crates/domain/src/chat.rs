@@ -185,6 +185,10 @@ pub struct DriverCapabilities {
     /// Whether the driver can start a new session from a copy of an existing one (`chat.fork`).
     #[serde(default)]
     pub fork: bool,
+    /// Whether the driver can ask the host before a tool call the access mode does not allow, and
+    /// wait for the answer, instead of refusing it. A driver without it keeps refusing.
+    #[serde(default)]
+    pub permission_prompts: bool,
 }
 
 /// A chat.
@@ -382,6 +386,112 @@ pub enum ChatRunOutcome {
     },
 }
 
+/// What the user picks on a permission prompt (`chat.permission.respond`'s `decision`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionChoice {
+    Allow,
+    Deny,
+}
+
+/// How a permission request was answered, as stored and as the resolving event carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "behavior",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PermissionAnswer {
+    /// Run the call with the input the agent asked with.
+    Allow,
+    /// Refuse the call; `message` is what the agent is told (the runner supplies its default when
+    /// absent).
+    Deny {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+}
+
+impl PermissionAnswer {
+    /// The answer for a user's `choice`, a blank `message` counting as none.
+    #[must_use]
+    pub fn from_choice(choice: PermissionChoice, message: Option<String>) -> Self {
+        match choice {
+            PermissionChoice::Allow => Self::Allow,
+            PermissionChoice::Deny => Self::Deny {
+                message: message.filter(|m| !m.trim().is_empty()),
+            },
+        }
+    }
+
+    /// `allow` or `deny`: the stored `decision` column.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny { .. } => "deny",
+        }
+    }
+}
+
+/// Who or what settled a permission request (plan decision 6).
+///
+/// `Interrupted` is the "unanswered" outcome: the daemon restarted or the turn's lease was lost
+/// while the request was pending, so nobody decided. It is recorded as a deny (with no message)
+/// so a resolved request always has an answer, and `by` is what tells it from a user's deny.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionResolvedBy {
+    User,
+    /// The turn was cancelled while the request was pending.
+    Cancel,
+    Interrupted,
+}
+
+impl PermissionResolvedBy {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Cancel => "cancel",
+            Self::Interrupted => "interrupted",
+        }
+    }
+}
+
+impl FromStr for PermissionResolvedBy {
+    type Err = ChatParseError;
+
+    fn from_str(s: &str) -> Result<Self, ChatParseError> {
+        match s {
+            "user" => Ok(Self::User),
+            "cancel" => Ok(Self::Cancel),
+            "interrupted" => Ok(Self::Interrupted),
+            _ => Err(ChatParseError {
+                what: "permission resolver",
+                value: s.to_owned(),
+            }),
+        }
+    }
+}
+
+/// A tool-permission request of a turn, as stored: pending until `answer` is set.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionRequest {
+    pub turn_id: ChatTurnId,
+    pub request_id: String,
+    pub tool: String,
+    pub input: serde_json::Value,
+    pub description: Option<String>,
+    pub blocked_path: Option<String>,
+    pub requested_at: UnixMillis,
+    /// None while pending.
+    pub answer: Option<PermissionAnswer>,
+    pub decided_by: Option<PermissionResolvedBy>,
+    pub decided_at: Option<UnixMillis>,
+}
+
 /// One complete agent event as stored in `chat_events.payload` (ADR-24). The row's `kind` column
 /// holds [`ChatAgentEvent::kind`], and the payload is this value as JSON: an object tagged by
 /// `kind` too, with camelCase fields, so a client can decode a payload without the row.
@@ -393,6 +503,8 @@ pub enum ChatRunOutcome {
 /// | `toolCall` | `id`, `name`, `input` (JSON) |
 /// | `toolResult` | `id`, `output`, `isError` |
 /// | `permissionDenied` | `tool`, `message` |
+/// | `permissionRequested` | `requestId`, `tool`, `input` (JSON), `description?`, `blockedPath?` |
+/// | `permissionResolved` | `requestId`, `decision` (`{behavior: allow}` or `{behavior: deny, message?}`), `by` (`user`, `cancel` or `interrupted`) |
 /// | `sessionStarted` | `sessionId`, `model?` |
 /// | `finished` | `outcome` (`{status: success}`, `{status: error, message}` or `{status: usageLimited, window?, resetsAt?}`), `result?`, `costUsd?`, `turns?`, `usage?`, `lastCallUsage?` (`{input, output, cacheRead, cacheCreation}`), `contextWindow?` |
 ///
@@ -424,6 +536,26 @@ pub enum ChatAgentEvent {
     PermissionDenied {
         tool: String,
         message: String,
+    },
+    /// The agent paused the turn to ask before using `tool`. It stays pending until a
+    /// [`ChatAgentEvent::PermissionResolved`] with the same `request_id` follows.
+    PermissionRequested {
+        request_id: String,
+        tool: String,
+        input: serde_json::Value,
+        /// The agent's own one-line account of what the call does, for the prompt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        /// The path outside the working directories the call needs, when that is why it asks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blocked_path: Option<String>,
+    },
+    /// A pending permission request was settled; see [`PermissionAnswer`] and
+    /// [`PermissionResolvedBy`].
+    PermissionResolved {
+        request_id: String,
+        decision: PermissionAnswer,
+        by: PermissionResolvedBy,
     },
     SessionStarted {
         session_id: String,
@@ -460,6 +592,8 @@ impl ChatAgentEvent {
             Self::ToolCall { .. } => "toolCall",
             Self::ToolResult { .. } => "toolResult",
             Self::PermissionDenied { .. } => "permissionDenied",
+            Self::PermissionRequested { .. } => "permissionRequested",
+            Self::PermissionResolved { .. } => "permissionResolved",
             Self::SessionStarted { .. } => "sessionStarted",
             Self::Finished { .. } => "finished",
         }
@@ -542,6 +676,51 @@ mod tests {
         );
         assert_eq!(serde_json::from_value::<ChatAgentEvent>(json)?, finished);
         Ok(())
+    }
+
+    #[test]
+    fn permission_events_have_a_stable_wire_shape() -> Result<(), serde_json::Error> {
+        let asked = ChatAgentEvent::PermissionRequested {
+            request_id: "r1".to_owned(),
+            tool: "Bash".to_owned(),
+            input: serde_json::json!({"command": "ls"}),
+            description: None,
+            blocked_path: Some("/etc".to_owned()),
+        };
+        let json = serde_json::to_value(&asked)?;
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "permissionRequested", "requestId": "r1", "tool": "Bash",
+                "input": {"command": "ls"}, "blockedPath": "/etc"})
+        );
+        assert_eq!(json["kind"], asked.kind());
+        assert_eq!(serde_json::from_value::<ChatAgentEvent>(json)?, asked);
+        let resolved = ChatAgentEvent::PermissionResolved {
+            request_id: "r1".to_owned(),
+            decision: PermissionAnswer::Deny { message: None },
+            by: PermissionResolvedBy::Interrupted,
+        };
+        let json = serde_json::to_value(&resolved)?;
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "permissionResolved", "requestId": "r1",
+                "decision": {"behavior": "deny"}, "by": "interrupted"})
+        );
+        assert_eq!(json["kind"], resolved.kind());
+        assert_eq!(serde_json::from_value::<ChatAgentEvent>(json)?, resolved);
+        Ok(())
+    }
+
+    #[test]
+    fn a_blank_deny_message_is_no_message() {
+        assert_eq!(
+            PermissionAnswer::from_choice(PermissionChoice::Deny, Some("  ".to_owned())),
+            PermissionAnswer::Deny { message: None }
+        );
+        assert_eq!(
+            PermissionAnswer::from_choice(PermissionChoice::Allow, Some("x".to_owned())),
+            PermissionAnswer::Allow
+        );
     }
 
     #[test]

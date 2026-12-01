@@ -61,6 +61,7 @@ impl AgentDriver for Fake {
             max_targets: 1,
             target_required: false,
             fork: false,
+            permission_prompts: false,
         }
     }
 
