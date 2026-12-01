@@ -102,6 +102,8 @@ extension ScreenView {
         case let .run(view): view.stale
         case let .search(view): view.stale
         case .settings: false
+        case let .chatList(view, _): view.stale
+        case let .chat(_, list): list.stale
         }
     }
 }

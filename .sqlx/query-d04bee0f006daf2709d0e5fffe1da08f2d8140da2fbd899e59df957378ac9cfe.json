@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM chat_turns\n                          WHERE chat_id = ?1\n                            AND (status = 'RUNNING'\n                                 OR (status = 'QUEUED' AND job_id IS NOT NULL))) AS \"running!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "running!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d04bee0f006daf2709d0e5fffe1da08f2d8140da2fbd899e59df957378ac9cfe"
+}

@@ -1,0 +1,1065 @@
+//! The demo daemon's chats (ADR-24): a few seeded conversations, the chat methods of
+//! [`AppClient`](crate::client::AppClient), and a simulated streaming turn (thinking, tool calls,
+//! text deltas, a stored reply, cost) that can be stopped, queues follow-ups and runs the next.
+
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use ot_client::domain::{
+    Chat, ChatAccess, ChatEvent, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
+    CheckoutKind, DriverCapabilities, JobId, ModelOption, RepositoryId, TurnEdit, TurnStatus,
+    UnixMillis, derive_title,
+};
+use ot_client::{
+    ChatSent, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Cursor, Page, TurnSettings,
+    chat_page_limit, chat_turns_limit,
+};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use super::MemoryDaemon;
+use crate::client::{ChatListStream, ChatStream, ClientFailure, FailureKind, Fallible};
+
+/// Filler chats behind the seeds, so the sidebar runs to two pages (`chat.list` serves 50).
+const ARCHIVE_CHATS: usize = 60;
+
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0001_0000 + n)
+}
+
+/// What the demo daemon holds of chats.
+#[derive(Debug, Default)]
+pub(super) struct ChatState {
+    chats: Vec<Chat>,
+    turns: Vec<ChatTurn>,
+    events: Vec<ChatEvent>,
+    next_event: i64,
+    /// The running turns' text so far: deltas no stored `text` event has superseded.
+    live_text: HashMap<ChatTurnId, String>,
+    /// Seeded running turns whose simulation starts when someone follows the chat.
+    pending_live: HashSet<ChatTurnId>,
+    list_watchers: Vec<mpsc::UnboundedSender<ChatListItem>>,
+    chat_watchers: Vec<(ChatId, mpsc::UnboundedSender<ChatStreamEvent>)>,
+    checkouts: Vec<Checkout>,
+}
+
+fn sort_key(chat: &Chat) -> (Reverse<bool>, Reverse<i64>, Reverse<ChatId>) {
+    (
+        Reverse(chat.pinned),
+        Reverse(chat.updated_at.0),
+        Reverse(chat.id),
+    )
+}
+
+impl ChatState {
+    fn is_open(turn: &ChatTurn) -> bool {
+        match turn.status {
+            TurnStatus::Running => true,
+            TurnStatus::Queued => turn.job_id.is_some(),
+            _ => false,
+        }
+    }
+
+    fn running(&self, chat_id: ChatId) -> bool {
+        self.turns
+            .iter()
+            .any(|t| t.chat_id == chat_id && Self::is_open(t))
+    }
+
+    fn item(&self, chat_id: ChatId) -> Option<ChatListItem> {
+        self.chats
+            .iter()
+            .find(|c| c.id == chat_id)
+            .map(|chat| ChatListItem {
+                chat: chat.clone(),
+                running: self.running(chat_id),
+            })
+    }
+
+    fn publish_chat(&mut self, chat_id: ChatId) {
+        if let Some(item) = self.item(chat_id) {
+            self.list_watchers.retain(|w| w.send(item.clone()).is_ok());
+        }
+    }
+
+    fn append(
+        &mut self,
+        chat_id: ChatId,
+        turn_id: Option<ChatTurnId>,
+        kind: &str,
+        payload: Value,
+    ) -> ChatEvent {
+        self.next_event += 1;
+        let event = ChatEvent {
+            id: self.next_event,
+            chat_id,
+            turn_id,
+            kind: kind.to_owned(),
+            payload,
+            at: UnixMillis::now(),
+        };
+        self.events.push(event.clone());
+        let item = ChatStreamEvent::Event {
+            event: event.clone(),
+        };
+        self.chat_watchers
+            .retain(|(id, w)| *id != chat_id || w.send(item.clone()).is_ok());
+        event
+    }
+
+    fn delta(&mut self, chat_id: ChatId, turn_id: ChatTurnId, text: &str) {
+        self.live_text.entry(turn_id).or_default().push_str(text);
+        let item = ChatStreamEvent::Delta {
+            chat_id,
+            turn_id,
+            text: text.to_owned(),
+        };
+        self.chat_watchers
+            .retain(|(id, w)| *id != chat_id || w.send(item.clone()).is_ok());
+    }
+
+    /// Store the turn's new state and tell followers.
+    fn update_turn(&mut self, turn: &ChatTurn) {
+        if let Some(slot) = self.turns.iter_mut().find(|t| t.id == turn.id) {
+            *slot = turn.clone();
+        }
+        self.append(
+            turn.chat_id,
+            Some(turn.id),
+            "turnUpdated",
+            json!({ "turn": turn }),
+        );
+    }
+
+    fn turn_mut(&mut self, turn_id: ChatTurnId) -> Option<&mut ChatTurn> {
+        self.turns.iter_mut().find(|t| t.id == turn_id)
+    }
+
+    fn agent(&mut self, chat_id: ChatId, turn_id: ChatTurnId, kind: &str, mut payload: Value) {
+        if let Value::Object(map) = &mut payload {
+            map.insert("kind".to_owned(), Value::String(kind.to_owned()));
+        }
+        self.append(chat_id, Some(turn_id), kind, payload);
+    }
+}
+
+fn checkout(n: u128, repo: u128, kind: CheckoutKind, name: &str, branch: &str) -> Checkout {
+    Checkout {
+        id: CheckoutId::from(id(100 + n)),
+        repository_id: RepositoryId::from(id(200 + repo)),
+        kind,
+        path: format!("/Users/demo/Development/{name}"),
+        branch: Some(branch.to_owned()),
+        display_name: name.to_owned(),
+        foreign_skill_injection_enabled: false,
+        busy: false,
+        created_at: UnixMillis(0),
+        updated_at: UnixMillis(0),
+    }
+}
+
+fn capabilities() -> DriverCapabilities {
+    DriverCapabilities {
+        id: "claude".to_owned(),
+        name: "Claude Code".to_owned(),
+        models: vec![
+            ModelOption {
+                id: "opus".to_owned(),
+                name: "Opus".to_owned(),
+                is_default: true,
+            },
+            ModelOption {
+                id: "sonnet".to_owned(),
+                name: "Sonnet".to_owned(),
+                is_default: false,
+            },
+            ModelOption {
+                id: "haiku".to_owned(),
+                name: "Haiku".to_owned(),
+                is_default: false,
+            },
+        ],
+        efforts: ["low", "medium", "high", "xhigh", "max"]
+            .map(str::to_owned)
+            .to_vec(),
+        default_effort: "medium".to_owned(),
+        access_modes: ChatAccess::ALL.to_vec(),
+        max_targets: 3,
+        target_required: true,
+    }
+}
+
+const FIX_REPLY: &str = "The flake was a race in the poll chain: `generation` was bumped **after** the \
+effect was returned, so a slow poll could land on the next chain.\n\n\
+I changed two things:\n\n- bump the generation before returning the effect\n- ignore polls whose generation is stale\n\n\
+```rust\nself.generation += 1;\nreturn vec![Effect::PollOutput { generation: self.generation, .. }];\n```\n\n\
+`cargo nextest run -p ot-app-core` passes 50 times in a row now.";
+
+impl MemoryDaemon {
+    pub(super) fn seed_chats(&self) {
+        let now = UnixMillis::now().0;
+        let (min, hour, day) = (60_000, 3_600_000, 86_400_000);
+        let mut state = self.state();
+        let chat = &mut state.chat;
+        chat.checkouts = vec![
+            checkout(1, 1, CheckoutKind::Primary, "apex", "main"),
+            checkout(2, 1, CheckoutKind::Worktree, "apex-chat", "feat/chat"),
+            checkout(3, 2, CheckoutKind::Primary, "openthrottle-web", "main"),
+        ];
+        let apex = chat.checkouts[0].id;
+        let worktree = chat.checkouts[1].id;
+        let mut n = 0_u128;
+        let mut new_chat = |chat: &mut ChatState,
+                            title: &str,
+                            pinned: bool,
+                            age: i64,
+                            targets: Vec<CheckoutId>| {
+            n += 1;
+            let record = Chat {
+                id: ChatId::from(id(1000 + n)),
+                title: title.to_owned(),
+                title_set_by_user: pinned,
+                pinned,
+                driver: "claude".to_owned(),
+                model: Some("opus".to_owned()),
+                effort: Some("medium".to_owned()),
+                access: ChatAccess::Supervised,
+                targets,
+                resume_session_id: None,
+                deleted_at: None,
+                created_at: UnixMillis(now - age),
+                updated_at: UnixMillis(now - age),
+            };
+            chat.chats.push(record.clone());
+            record
+        };
+        let mut turn_n = 0_u128;
+        let mut new_turn = |chat: &mut ChatState,
+                            record: &Chat,
+                            seq: i64,
+                            prompt: &str,
+                            status: TurnStatus,
+                            age: i64,
+                            waiting: bool| {
+            turn_n += 1;
+            let turn = ChatTurn {
+                id: ChatTurnId::from(id(5000 + turn_n)),
+                chat_id: record.id,
+                seq,
+                prompt: prompt.to_owned(),
+                model: record.model.clone(),
+                effort: record.effort.clone(),
+                access: record.access,
+                targets: record.targets.clone(),
+                status,
+                job_id: (!waiting).then(|| JobId::from(id(9000 + turn_n))),
+                outcome: None,
+                cost_usd: None,
+                created_at: UnixMillis(now - age),
+                started_at: (!waiting).then_some(UnixMillis(now - age)),
+                finished_at: status.is_settled().then_some(UnixMillis(now - age + min)),
+                cancel_requested_at: None,
+            };
+            chat.turns.push(turn.clone());
+            turn
+        };
+        let finished = |chat: &mut ChatState, turn: &ChatTurn, cost: f64, steps: u32| {
+            chat.agent(
+                turn.chat_id,
+                turn.id,
+                "finished",
+                json!({"outcome": {"status": "success"}, "costUsd": cost, "turns": steps}),
+            );
+        };
+
+        // Pinned, older.
+        let plan = new_chat(
+            chat,
+            "Plan the offline cache for iOS",
+            true,
+            30 * hour,
+            vec![apex],
+        );
+        let t = new_turn(
+            chat,
+            &plan,
+            1,
+            "Sketch how the phone keeps a read-only cache of chats.",
+            TurnStatus::Completed,
+            30 * hour,
+            false,
+        );
+        chat.agent(plan.id, t.id, "text", json!({"text": "Keep it **read-only**:\n\n1. The chat list's first page\n2. Each opened conversation's newest turns\n\nWrites are disabled offline, as in ADR-16."}));
+        finished(chat, &t, 0.04, 1);
+
+        // Today, with thinking and tool calls.
+        let fix = new_chat(
+            chat,
+            "Fix the flaky run screen test",
+            false,
+            2 * hour,
+            vec![worktree],
+        );
+        let t = new_turn(
+            chat,
+            &fix,
+            1,
+            "The run screen poll test fails about one run in twenty. Find out why and fix it.",
+            TurnStatus::Completed,
+            2 * hour,
+            false,
+        );
+        chat.agent(
+            fix.id,
+            t.id,
+            "sessionStarted",
+            json!({"sessionId": "demo-session", "model": "opus"}),
+        );
+        chat.agent(fix.id, t.id, "thinking", json!({"text": "A one-in-twenty failure smells like a race between the poll chain and a refresh. I should read the run screen first, then look at how the generation is bumped."}));
+        chat.agent(fix.id, t.id, "toolCall", json!({"id": "tc1", "name": "Read", "input": {"file_path": "crates/app-core/src/run_screen.rs"}}));
+        chat.agent(fix.id, t.id, "toolResult", json!({"id": "tc1", "output": "pub struct RunScreen {\n    generation: u64,\n    ...\n}", "isError": false}));
+        chat.agent(fix.id, t.id, "toolCall", json!({"id": "tc2", "name": "Grep", "input": {"pattern": "generation", "path": "crates/app-core/src"}}));
+        chat.agent(fix.id, t.id, "toolResult", json!({"id": "tc2", "output": "run_screen.rs:212: self.generation += 1;\nrun_screen.rs:240: if generation != self.generation {", "isError": false}));
+        chat.agent(fix.id, t.id, "toolCall", json!({"id": "tc3", "name": "Edit", "input": {"file_path": "crates/app-core/src/run_screen.rs", "old_string": "..", "new_string": ".."}}));
+        chat.agent(
+            fix.id,
+            t.id,
+            "toolResult",
+            json!({"id": "tc3", "output": "The file has been updated.", "isError": false}),
+        );
+        chat.agent(fix.id, t.id, "toolCall", json!({"id": "tc4", "name": "Bash", "input": {"command": "cargo nextest run -p ot-app-core", "description": "Run the tests"}}));
+        chat.agent(fix.id, t.id, "permissionDenied", json!({"tool": "Bash", "message": "Running commands needs approval in supervised mode"}));
+        chat.agent(fix.id, t.id, "toolResult", json!({"id": "tc4", "output": "Permission to run this command was denied", "isError": true}));
+        chat.agent(fix.id, t.id, "text", json!({"text": FIX_REPLY}));
+        finished(chat, &t, 0.18, 6);
+
+        // Running now, with a queued follow-up.
+        let running = new_chat(
+            chat,
+            "Why does keyset paging need a tie-break?",
+            false,
+            20 * min,
+            vec![apex],
+        );
+        let t = new_turn(
+            chat,
+            &running,
+            1,
+            "Why does keyset paging need a tie-break on the id?",
+            TurnStatus::Running,
+            20 * min,
+            false,
+        );
+        chat.agent(
+            running.id,
+            t.id,
+            "sessionStarted",
+            json!({"sessionId": "demo-live", "model": "opus"}),
+        );
+        chat.agent(running.id, t.id, "thinking", json!({"text": "Two rows can share an updated_at to the millisecond, so the cursor needs a second key."}));
+        chat.agent(running.id, t.id, "toolCall", json!({"id": "live1", "name": "Read", "input": {"file_path": "crates/api/src/page.rs"}}));
+        chat.live_text
+            .insert(t.id, "Paging by `updated_at` alone ".to_owned());
+        chat.pending_live.insert(t.id);
+        new_turn(
+            chat,
+            &running,
+            2,
+            "And what happens when a chat is pinned mid-scroll?",
+            TurnStatus::Queued,
+            10 * min,
+            true,
+        );
+
+        // Previous 7 days and older.
+        let notes = new_chat(chat, "Draft the release notes", false, 3 * day, vec![apex]);
+        let t = new_turn(
+            chat,
+            &notes,
+            1,
+            "Draft release notes for the chat feature.",
+            TurnStatus::Completed,
+            3 * day,
+            false,
+        );
+        chat.agent(notes.id, t.id, "text", json!({"text": "## Chat\n\n- Talk to an agent from the sidebar\n- Pick model, effort, access and folders per message"}));
+        finished(chat, &t, 0.02, 1);
+        let spike = new_chat(
+            chat,
+            "Spike: sqlite-vec options",
+            false,
+            20 * day,
+            vec![apex],
+        );
+        let t = new_turn(
+            chat,
+            &spike,
+            1,
+            "Compare sqlite-vec with a flat scan for 100k vectors.",
+            TurnStatus::Completed,
+            20 * day,
+            false,
+        );
+        chat.agent(spike.id, t.id, "text", json!({"text": "A flat scan is fine up to ~100k vectors on a laptop; `sqlite-vec` wins beyond that."}));
+        finished(chat, &t, 0.06, 2);
+        let broken = new_chat(chat, "Rename the crates?", false, 45 * day, vec![apex]);
+        let t = new_turn(
+            chat,
+            &broken,
+            1,
+            "Should the crates drop the ot- prefix?",
+            TurnStatus::Failed,
+            45 * day,
+            false,
+        );
+        chat.agent(broken.id, t.id, "finished", json!({"outcome": {"status": "error", "message": "The agent CLI exited with status 1"}}));
+
+        for k in 0..ARCHIVE_CHATS {
+            let age = (50 + k as i64) * day;
+            new_chat(
+                chat,
+                &format!("Scratch chat #{}", ARCHIVE_CHATS - k),
+                false,
+                age,
+                vec![apex],
+            );
+        }
+        let ids: Vec<ChatId> = chat.chats.iter().map(|c| c.id).collect();
+        // Seeds carry their last activity as `updated_at`; keep the sidebar consistent.
+        for chat_id in ids {
+            if let Some(newest) = chat
+                .turns
+                .iter()
+                .filter(|t| t.chat_id == chat_id)
+                .map(|t| t.created_at)
+                .max()
+                && let Some(c) = chat.chats.iter_mut().find(|c| c.id == chat_id)
+            {
+                c.updated_at = newest;
+            }
+        }
+    }
+
+    pub(super) fn chat_capabilities_now(&self) -> Vec<DriverCapabilities> {
+        vec![capabilities()]
+    }
+
+    pub(super) fn checkouts_now(&self) -> Vec<Checkout> {
+        self.state().chat.checkouts.clone()
+    }
+
+    pub(super) fn chat_page(
+        &self,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> Fallible<Page<ChatListItem>> {
+        let after = after
+            .map(|cursor| cursor.decode_chat::<ChatId>())
+            .transpose()
+            .map_err(|err| ClientFailure::new(FailureKind::Other, err.to_string()))?;
+        let limit = chat_page_limit(limit) as usize;
+        let state = self.state();
+        let mut chats: Vec<&Chat> = state
+            .chat
+            .chats
+            .iter()
+            .filter(|c| c.deleted_at.is_none())
+            .filter(|c| {
+                after.is_none_or(|(pinned, at, chat_id)| {
+                    sort_key(c) > (Reverse(pinned), Reverse(at.0), Reverse(chat_id))
+                })
+            })
+            .collect();
+        chats.sort_by_key(|c| sort_key(c));
+        let next = (chats.len() > limit)
+            .then(|| chats[limit - 1])
+            .map(|c| Cursor::for_chat(c.pinned, c.updated_at, c.id));
+        chats.truncate(limit);
+        let items = chats
+            .into_iter()
+            .map(|c| ChatListItem {
+                chat: c.clone(),
+                running: state.chat.running(c.id),
+            })
+            .collect();
+        Ok(Page { items, next })
+    }
+
+    pub(super) fn chat_row(&self, chat_id: ChatId) -> Option<ChatListItem> {
+        self.state().chat.item(chat_id)
+    }
+
+    /// Change a chat and tell the sidebar; `Err` when there is no such chat.
+    fn edit_chat(
+        &self,
+        chat_id: ChatId,
+        change: impl FnOnce(&mut Chat, bool) -> Result<(), ClientFailure>,
+    ) -> Fallible<Chat> {
+        let mut state = self.state();
+        let running = state.chat.running(chat_id);
+        let chat = state
+            .chat
+            .chats
+            .iter_mut()
+            .find(|c| c.id == chat_id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "chat not found"))?;
+        change(chat, running)?;
+        let chat = chat.clone();
+        state.chat.publish_chat(chat_id);
+        Ok(chat)
+    }
+
+    pub(super) fn chat_rename_now(&self, chat_id: ChatId, title: String) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            chat.title = title;
+            chat.title_set_by_user = true;
+            Ok(())
+        })
+    }
+
+    pub(super) fn chat_pin_now(&self, chat_id: ChatId, pinned: bool) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            chat.pinned = pinned;
+            Ok(())
+        })
+    }
+
+    pub(super) fn chat_delete_now(&self, chat_id: ChatId) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, running| {
+            if running {
+                return Err(ClientFailure::new(
+                    FailureKind::Other,
+                    "a turn of this chat is running: stop it first",
+                ));
+            }
+            chat.deleted_at = Some(UnixMillis::now());
+            Ok(())
+        })
+    }
+
+    pub(super) fn chat_restore_now(&self, chat_id: ChatId) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            chat.deleted_at = None;
+            Ok(())
+        })
+    }
+
+    pub(super) fn chat_turns_now(
+        &self,
+        chat_id: ChatId,
+        before: Option<i64>,
+        limit: Option<u32>,
+    ) -> Fallible<ChatTurnsPage> {
+        let limit = chat_turns_limit(limit) as usize;
+        let state = self.state();
+        if !state.chat.chats.iter().any(|c| c.id == chat_id) {
+            return Err(ClientFailure::new(FailureKind::NotFound, "chat not found"));
+        }
+        let mut turns: Vec<&ChatTurn> = state
+            .chat
+            .turns
+            .iter()
+            .filter(|t| t.chat_id == chat_id && before.is_none_or(|b| t.seq < b))
+            .collect();
+        turns.sort_by_key(|t| t.seq);
+        let skipped = turns.len().saturating_sub(limit);
+        let window = &turns[skipped..];
+        let earlier = (skipped > 0).then(|| window[0].seq);
+        let turns = window
+            .iter()
+            .map(|turn| ChatTurnEvents {
+                turn: (*turn).clone(),
+                events: state
+                    .chat
+                    .events
+                    .iter()
+                    .filter(|e| {
+                        e.turn_id == Some(turn.id)
+                            && !matches!(e.kind.as_str(), "turnAdded" | "turnUpdated")
+                    })
+                    .cloned()
+                    .collect(),
+            })
+            .collect();
+        Ok(ChatTurnsPage {
+            turns,
+            earlier,
+            last_event_id: state.chat.next_event,
+        })
+    }
+
+    pub(super) fn chat_send_now(
+        &self,
+        chat_id: Option<ChatId>,
+        prompt: &str,
+        settings: Option<TurnSettings>,
+    ) -> Fallible<ChatSent> {
+        let settings = settings.unwrap_or_default();
+        let caps = capabilities();
+        let (sent, start) = {
+            let mut state = self.state();
+            let chat_state = &mut state.chat;
+            let targets = settings.targets.clone();
+            if let Some(targets) = &targets {
+                if targets.len() > caps.max_targets as usize {
+                    return Err(ClientFailure::new(FailureKind::Other, "too many targets"));
+                }
+                if targets
+                    .iter()
+                    .any(|t| chat_state.checkouts.iter().all(|c| c.id != *t))
+                {
+                    return Err(ClientFailure::new(FailureKind::Other, "unknown checkout"));
+                }
+            }
+            let now = UnixMillis::now();
+            let record = match chat_id {
+                Some(chat_id) => chat_state
+                    .chats
+                    .iter_mut()
+                    .find(|c| c.id == chat_id && c.deleted_at.is_none())
+                    .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "chat not found"))?,
+                None => {
+                    let targets = targets
+                        .clone()
+                        .or_else(|| chat_state.checkouts.first().map(|c| vec![c.id]))
+                        .unwrap_or_default();
+                    chat_state.chats.push(Chat {
+                        id: ChatId::new_v7(),
+                        title: derive_title(prompt),
+                        title_set_by_user: false,
+                        pinned: false,
+                        driver: caps.id.clone(),
+                        model: None,
+                        effort: None,
+                        access: ChatAccess::Supervised,
+                        targets,
+                        resume_session_id: None,
+                        deleted_at: None,
+                        created_at: now,
+                        updated_at: now,
+                    });
+                    chat_state
+                        .chats
+                        .last_mut()
+                        .ok_or_else(|| ClientFailure::new(FailureKind::Other, "chat not created"))?
+                }
+            };
+            if let Some(model) = settings.model {
+                record.model = Some(model);
+            }
+            if let Some(effort) = settings.effort {
+                record.effort = Some(effort);
+            }
+            if let Some(access) = settings.access {
+                record.access = access;
+            }
+            if let Some(targets) = targets {
+                record.targets = targets;
+            }
+            record.updated_at = now;
+            let record = record.clone();
+            let queued = chat_state.running(record.id);
+            let seq = chat_state
+                .turns
+                .iter()
+                .filter(|t| t.chat_id == record.id)
+                .map(|t| t.seq)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let turn = ChatTurn {
+                id: ChatTurnId::new_v7(),
+                chat_id: record.id,
+                seq,
+                prompt: prompt.to_owned(),
+                model: record.model.clone(),
+                effort: record.effort.clone(),
+                access: record.access,
+                targets: record.targets.clone(),
+                status: if queued {
+                    TurnStatus::Queued
+                } else {
+                    TurnStatus::Running
+                },
+                job_id: (!queued).then(JobId::new_v7),
+                outcome: None,
+                cost_usd: None,
+                created_at: now,
+                started_at: (!queued).then_some(now),
+                finished_at: None,
+                cancel_requested_at: None,
+            };
+            chat_state.turns.push(turn.clone());
+            chat_state.append(
+                record.id,
+                Some(turn.id),
+                "turnAdded",
+                json!({ "turn": turn }),
+            );
+            chat_state.publish_chat(record.id);
+            (
+                ChatSent {
+                    chat: record,
+                    turn: turn.clone(),
+                    queued,
+                },
+                (!queued).then_some(turn),
+            )
+        };
+        if let Some(turn) = start {
+            let daemon = self.clone();
+            tokio::spawn(async move {
+                daemon
+                    .simulate_chat_turn(turn.chat_id, turn.id, false)
+                    .await
+            });
+        }
+        Ok(sent)
+    }
+
+    pub(super) fn chat_cancel_now(&self, chat_id: ChatId) -> Fallible<Option<ChatTurn>> {
+        let mut state = self.state();
+        let Some(turn) = state
+            .chat
+            .turns
+            .iter_mut()
+            .find(|t| t.chat_id == chat_id && ChatState::is_open(t))
+        else {
+            return Ok(None);
+        };
+        if turn.status == TurnStatus::Queued {
+            turn.status = TurnStatus::Cancelled;
+        } else if turn.cancel_requested_at.is_none() {
+            turn.cancel_requested_at = Some(UnixMillis::now());
+        }
+        let turn = turn.clone();
+        state.chat.update_turn(&turn);
+        state.chat.publish_chat(chat_id);
+        Ok(Some(turn))
+    }
+
+    fn waiting_turn(chat: &mut ChatState, turn_id: ChatTurnId) -> Fallible<&mut ChatTurn> {
+        chat.turn_mut(turn_id)
+            .filter(|t| t.status == TurnStatus::Queued && t.job_id.is_none())
+            .ok_or_else(|| {
+                ClientFailure::new(FailureKind::Other, "the turn has started or is about to")
+            })
+    }
+
+    pub(super) fn chat_queue_edit_now(
+        &self,
+        turn_id: ChatTurnId,
+        edit: TurnEdit,
+    ) -> Fallible<ChatTurn> {
+        let mut state = self.state();
+        let turn = Self::waiting_turn(&mut state.chat, turn_id)?;
+        if let Some(prompt) = edit.prompt {
+            turn.prompt = prompt;
+        }
+        let turn = turn.clone();
+        state.chat.update_turn(&turn);
+        Ok(turn)
+    }
+
+    pub(super) fn chat_queue_remove_now(&self, turn_id: ChatTurnId) -> Fallible<()> {
+        let mut state = self.state();
+        let chat_id = Self::waiting_turn(&mut state.chat, turn_id)?.chat_id;
+        state.chat.turns.retain(|t| t.id != turn_id);
+        state
+            .chat
+            .append(chat_id, None, "turnRemoved", json!({ "turnId": turn_id }));
+        Ok(())
+    }
+
+    pub(super) fn chat_queue_send_now_now(&self, turn_id: ChatTurnId) -> Fallible<ChatTurn> {
+        let (turn, chat_id, idle) = {
+            let mut state = self.state();
+            let turn = Self::waiting_turn(&mut state.chat, turn_id)?;
+            turn.job_id = Some(JobId::new_v7());
+            let turn = turn.clone();
+            let chat_id = turn.chat_id;
+            // Ask the turn in flight to stop; the next one then runs.
+            let mut idle = true;
+            if let Some(open) = state
+                .chat
+                .turns
+                .iter_mut()
+                .find(|t| t.chat_id == chat_id && t.id != turn_id && ChatState::is_open(t))
+            {
+                idle = false;
+                if open.cancel_requested_at.is_none() {
+                    open.cancel_requested_at = Some(UnixMillis::now());
+                }
+                let open = open.clone();
+                state.chat.update_turn(&open);
+            }
+            state.chat.update_turn(&turn);
+            state.chat.publish_chat(chat_id);
+            (turn, chat_id, idle)
+        };
+        if idle {
+            self.start_next(chat_id);
+        }
+        Ok(turn)
+    }
+
+    pub(super) fn subscribe_chat_now(
+        &self,
+        chat_id: ChatId,
+        since: Option<i64>,
+    ) -> Fallible<ChatStream> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let live = {
+            let mut state = self.state();
+            let chat = &mut state.chat;
+            if !chat.chats.iter().any(|c| c.id == chat_id) {
+                return Err(ClientFailure::new(FailureKind::NotFound, "chat not found"));
+            }
+            if let Some(since) = since {
+                for event in chat
+                    .events
+                    .iter()
+                    .filter(|e| e.chat_id == chat_id && e.id > since)
+                {
+                    let _ = tx.send(ChatStreamEvent::Event {
+                        event: event.clone(),
+                    });
+                }
+            }
+            if let Some((turn_id, text)) = chat
+                .turns
+                .iter()
+                .filter(|t| t.chat_id == chat_id && t.status == TurnStatus::Running)
+                .find_map(|t| chat.live_text.get(&t.id).map(|text| (t.id, text.clone())))
+            {
+                let _ = tx.send(ChatStreamEvent::Snapshot {
+                    chat_id,
+                    turn_id,
+                    text,
+                });
+            }
+            chat.chat_watchers.push((chat_id, tx));
+            chat.turns
+                .iter()
+                .find(|t| t.chat_id == chat_id && chat.pending_live.contains(&t.id))
+                .map(|t| t.id)
+        };
+        if let Some(turn_id) = live {
+            self.state().chat.pending_live.remove(&turn_id);
+            let daemon = self.clone();
+            tokio::spawn(async move { daemon.simulate_chat_turn(chat_id, turn_id, true).await });
+        }
+        Ok(rx)
+    }
+
+    pub(super) fn subscribe_chat_list_now(&self) -> ChatListStream {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.state().chat.list_watchers.push(tx);
+        rx
+    }
+
+    /// End the live streams (the daemon went unreachable).
+    pub(super) fn drop_chat_watchers(&self) {
+        let mut state = self.state();
+        state.chat.list_watchers.clear();
+        state.chat.chat_watchers.clear();
+    }
+
+    /// Run the chat's next turn: one sent with Send now, else the oldest waiting one if the last
+    /// turn completed (a failed or stopped one pauses the queue).
+    fn start_next(&self, chat_id: ChatId) {
+        let next = {
+            let mut state = self.state();
+            let chat = &mut state.chat;
+            if chat.running(chat_id) {
+                return;
+            }
+            let mut turns: Vec<&ChatTurn> =
+                chat.turns.iter().filter(|t| t.chat_id == chat_id).collect();
+            turns.sort_by_key(|t| t.seq);
+            let forced = turns
+                .iter()
+                .find(|t| t.status == TurnStatus::Queued && t.job_id.is_some())
+                .map(|t| t.id);
+            let after_ok = turns
+                .iter()
+                .rev()
+                .find(|t| t.status != TurnStatus::Queued)
+                .is_none_or(|t| t.status == TurnStatus::Completed);
+            let waiting = turns
+                .iter()
+                .find(|t| t.status == TurnStatus::Queued && t.job_id.is_none())
+                .map(|t| t.id);
+            forced
+                .or_else(|| waiting.filter(|_| after_ok))
+                .inspect(|turn_id| {
+                    let turn_id = *turn_id;
+                    if let Some(turn) = chat.turn_mut(turn_id) {
+                        turn.job_id.get_or_insert_with(JobId::new_v7);
+                        turn.status = TurnStatus::Running;
+                        turn.started_at = Some(UnixMillis::now());
+                        let turn = turn.clone();
+                        chat.update_turn(&turn);
+                    }
+                    chat.publish_chat(chat_id);
+                })
+        };
+        if let Some(turn_id) = next {
+            let daemon = self.clone();
+            tokio::spawn(async move { daemon.simulate_chat_turn(chat_id, turn_id, false).await });
+        }
+    }
+
+    /// Whether the turn was asked to stop; if so, settle it `CANCELLED`.
+    fn stop_if_asked(&self, chat_id: ChatId, turn_id: ChatTurnId) -> bool {
+        let mut state = self.state();
+        let chat = &mut state.chat;
+        let Some(turn) = chat.turn_mut(turn_id) else {
+            return true;
+        };
+        if turn.cancel_requested_at.is_none() {
+            return false;
+        }
+        turn.status = TurnStatus::Cancelled;
+        turn.finished_at = Some(UnixMillis::now());
+        let turn = turn.clone();
+        chat.live_text.remove(&turn_id);
+        chat.update_turn(&turn);
+        if let Some(c) = chat.chats.iter_mut().find(|c| c.id == chat_id) {
+            c.updated_at = UnixMillis::now();
+        }
+        chat.publish_chat(chat_id);
+        drop(state);
+        self.start_next(chat_id);
+        true
+    }
+
+    /// A simulated turn: thinking, tool calls, streamed text, the stored reply and a cost. With
+    /// `continuing`, a seeded turn that was already mid-way picks up at its open tool call.
+    async fn simulate_chat_turn(self, chat_id: ChatId, turn_id: ChatTurnId, continuing: bool) {
+        let step = Duration::from_millis(self.inner.chat_step_ms.load(Ordering::SeqCst));
+        let prompt = {
+            let mut state = self.state();
+            let chat = &mut state.chat;
+            let Some(turn) = chat.turn_mut(turn_id) else {
+                return;
+            };
+            turn.status = TurnStatus::Running;
+            turn.started_at.get_or_insert_with(UnixMillis::now);
+            let turn = turn.clone();
+            if !continuing {
+                chat.update_turn(&turn);
+                chat.agent(
+                    chat_id,
+                    turn_id,
+                    "sessionStarted",
+                    json!({"sessionId": format!("demo-{turn_id}"), "model": "opus"}),
+                );
+            }
+            chat.publish_chat(chat_id);
+            turn.prompt
+        };
+        let reply = format!(
+            "Here is a short take on **{}**.\n\n- It is a demo reply, streamed in pieces\n- Stop me any time with the Stop button\n\n```rust\nlet answer = 42;\n```",
+            prompt.trim_end_matches('?')
+        );
+        if continuing {
+            tokio::time::sleep(step * 4).await;
+            if self.stop_if_asked(chat_id, turn_id) {
+                return;
+            }
+            self.state().chat.agent(
+                chat_id,
+                turn_id,
+                "toolResult",
+                json!({"id": "live1", "output": "pub struct Cursor(String);", "isError": false}),
+            );
+        } else {
+            let calls: [(&str, &str, Value); 2] = [
+                (
+                    "Read",
+                    "t1",
+                    json!({"file_path": "crates/app-core/src/lib.rs"}),
+                ),
+                ("Grep", "t2", json!({"pattern": "TODO", "path": "crates"})),
+            ];
+            self.state().chat.agent(
+                chat_id,
+                turn_id,
+                "thinking",
+                json!({"text": "Let me look at the code before answering."}),
+            );
+            for (name, call, input) in calls {
+                tokio::time::sleep(step * 2).await;
+                if self.stop_if_asked(chat_id, turn_id) {
+                    return;
+                }
+                self.state().chat.agent(
+                    chat_id,
+                    turn_id,
+                    "toolCall",
+                    json!({"id": call, "name": name, "input": input}),
+                );
+                tokio::time::sleep(step * 2).await;
+                if self.stop_if_asked(chat_id, turn_id) {
+                    return;
+                }
+                self.state().chat.agent(
+                    chat_id,
+                    turn_id,
+                    "toolResult",
+                    json!({"id": call, "output": "ok", "isError": false}),
+                );
+            }
+        }
+        let already = self
+            .state()
+            .chat
+            .live_text
+            .get(&turn_id)
+            .map_or(0, |text| text.chars().count());
+        let chars: Vec<char> = reply.chars().collect();
+        let mut at = already.min(chars.len());
+        while at < chars.len() {
+            tokio::time::sleep(step).await;
+            if self.stop_if_asked(chat_id, turn_id) {
+                return;
+            }
+            let end = (at + 14).min(chars.len());
+            let piece: String = chars[at..end].iter().collect();
+            self.state().chat.delta(chat_id, turn_id, &piece);
+            at = end;
+        }
+        tokio::time::sleep(step).await;
+        if self.stop_if_asked(chat_id, turn_id) {
+            return;
+        }
+        {
+            let mut state = self.state();
+            let chat = &mut state.chat;
+            chat.live_text.remove(&turn_id);
+            chat.agent(chat_id, turn_id, "text", json!({"text": reply}));
+            chat.agent(
+                chat_id,
+                turn_id,
+                "finished",
+                json!({"outcome": {"status": "success"}, "costUsd": 0.07, "turns": 3}),
+            );
+            if let Some(turn) = chat.turn_mut(turn_id) {
+                turn.status = TurnStatus::Completed;
+                turn.cost_usd = Some(0.07);
+                turn.finished_at = Some(UnixMillis::now());
+                let turn = turn.clone();
+                chat.update_turn(&turn);
+            }
+            if let Some(c) = chat.chats.iter_mut().find(|c| c.id == chat_id) {
+                c.updated_at = UnixMillis::now();
+            }
+            chat.publish_chat(chat_id);
+        }
+        self.start_next(chat_id);
+    }
+}

@@ -103,6 +103,55 @@ pub fn Empty(text: String) -> Element {
     rsx! { div { class: "empty", "{text}" } }
 }
 
+/// A stroked 24x24 icon from an SVG path.
+#[component]
+pub fn Icon(d: &'static str, class: Option<&'static str>, filled: Option<bool>) -> Element {
+    let fill = if filled.unwrap_or(false) {
+        "currentColor"
+    } else {
+        "none"
+    };
+    rsx! {
+        svg {
+            class: "icon {class.unwrap_or_default()}",
+            view_box: "0 0 24 24",
+            fill,
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            path { d: "{d}" }
+        }
+    }
+}
+
+/// Whether the window is wide enough for the sidebar layout (the `700px` breakpoint in
+/// `app.css`); the shell keeps it current and the chat screens pick `SelectChat` or `OpenChat` by it.
+#[derive(Clone, Copy)]
+pub(crate) struct Wide(pub Signal<bool>);
+
+/// The current time, ms since the epoch.
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// "now", "5 min ago", "2 hr ago", "yesterday", "3 days ago", then a date. A time at or after
+/// `now_ms` (clock skew, a turn that just started) is "now", never "in N sec".
+pub(crate) fn relative_time(ms: i64, now_ms: i64) -> String {
+    let secs = (now_ms - ms).max(0) / 1000;
+    match secs {
+        0..=59 => "now".to_owned(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86_399 => format!("{} hr ago", secs / 3600),
+        86_400..=172_799 => "yesterday".to_owned(),
+        172_800..=604_799 => format!("{} days ago", secs / 86_400),
+        _ => date_time(ms).chars().take(10).collect(),
+    }
+}
+
 /// `ms` since the epoch as `YYYY-MM-DD HH:MM` (UTC).
 pub(crate) fn date_time(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
@@ -127,7 +176,19 @@ pub(crate) fn date_time(ms: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::date_time;
+    use super::{date_time, relative_time};
+
+    #[test]
+    fn relative_time_never_points_forward() {
+        let now = 1_700_000_000_000;
+        assert_eq!(relative_time(now + 5_000, now), "now");
+        assert_eq!(relative_time(now - 30_000, now), "now");
+        assert_eq!(relative_time(now - 5 * 60_000, now), "5 min ago");
+        assert_eq!(relative_time(now - 3 * 3_600_000, now), "3 hr ago");
+        assert_eq!(relative_time(now - 30 * 3_600_000, now), "yesterday");
+        assert_eq!(relative_time(now - 3 * 86_400_000, now), "3 days ago");
+        assert_eq!(relative_time(now - 20 * 86_400_000, now), "2023-10-25");
+    }
 
     #[test]
     fn formats_utc() {

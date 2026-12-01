@@ -1,0 +1,129 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.id, c.repository_id, c.kind, c.path, c.branch, c.display_name,\n                      c.foreign_skill_injection_enabled AS \"foreign_skill_injection_enabled!: bool\",\n                      EXISTS (SELECT 1 FROM plan_runs r\n                              WHERE r.settled_at IS NULL\n                                AND (r.checkout_id = c.id OR r.checkout = c.path)) AS \"busy!: bool\",\n                      c.created_at, c.updated_at\n               FROM repository_checkouts c\n               WHERE c.id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "repository_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "path",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "branch",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "branch"
+          }
+        }
+      },
+      {
+        "name": "display_name",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "name": "foreign_skill_injection_enabled!: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "foreign_skill_injection_enabled"
+          }
+        }
+      },
+      {
+        "name": "busy!: bool",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "created_at",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "59724158f1039837b8a5ead2d29f399e5a3c0fae86dbc94a70e59f696ad20d4f"
+}

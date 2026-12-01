@@ -3,9 +3,10 @@
 
 use std::time::Duration;
 
-use ot_client::domain::{DeviceId, PlanId, RunId};
-use ot_client::{Cursor, PhoneAccessUpdate};
+use ot_client::domain::{ChatId, ChatTurnId, DeviceId, PlanId, RunId};
+use ot_client::{Cursor, PhoneAccessUpdate, TurnSettings};
 
+use crate::chat_prefs::ChatPrefs;
 use crate::plans::PlanFilter;
 
 /// Every effect any screen can ask for.
@@ -81,4 +82,80 @@ pub enum Effect {
     Reconnect,
     /// The state worth keeping offline changed: write the cache soon (coalesced).
     Persist,
+
+    // ----- chat (ADR-24) -----
+    /// One `chat.list` page: the first, or the page `after` a cursor. `generation` is echoed back
+    /// so a page asked for before a refresh is dropped.
+    LoadChats {
+        after: Option<Cursor>,
+        generation: u64,
+    },
+    /// After `delay`, follow the sidebar (`chat.subscribeList`), replacing any earlier follow.
+    SubscribeChatList {
+        generation: u64,
+        delay: Duration,
+    },
+    RenameChat {
+        chat_id: ChatId,
+        title: String,
+    },
+    PinChat {
+        chat_id: ChatId,
+        pinned: bool,
+    },
+    DeleteChat {
+        chat_id: ChatId,
+    },
+    RestoreChat {
+        chat_id: ChatId,
+    },
+    /// After `delay`, report that the undo window `token` is over.
+    ExpireUndo {
+        token: u64,
+        delay: Duration,
+    },
+    /// A window of a chat's turns: the newest (`before` none, which also reads the chat's row) or
+    /// the turns before `before`. `generation` is echoed back.
+    LoadConversation {
+        chat_id: ChatId,
+        before: Option<i64>,
+        generation: u64,
+    },
+    /// After `delay`, follow one chat from `since` (`chat.subscribe`), replacing any earlier
+    /// follow.
+    SubscribeChat {
+        chat_id: ChatId,
+        since: Option<i64>,
+        generation: u64,
+        delay: Duration,
+    },
+    /// Stop following a chat.
+    UnsubscribeChat,
+    CancelChat {
+        chat_id: ChatId,
+    },
+    EditQueuedTurn {
+        turn_id: ChatTurnId,
+        prompt: String,
+    },
+    RemoveQueuedTurn {
+        turn_id: ChatTurnId,
+    },
+    SendQueuedTurnNow {
+        turn_id: ChatTurnId,
+    },
+    /// Read the drivers' capabilities and the registered checkouts, for the composer.
+    LoadChatSetup,
+    /// `chat.send`. `token` is echoed back to tell which send finished.
+    SendChat {
+        token: u64,
+        chat_id: Option<ChatId>,
+        prompt: String,
+        driver: Option<String>,
+        settings: TurnSettings,
+    },
+    /// Write the composer's remembered choices (the driver's own: a file next to the cache).
+    SaveChatPrefs {
+        prefs: ChatPrefs,
+    },
 }

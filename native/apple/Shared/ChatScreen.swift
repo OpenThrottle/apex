@@ -1,0 +1,385 @@
+// One conversation (ADR-24): the thread of turns, the run-phase strip with Stop, the queue strip and
+// the composer. Views are thin over the app-core `ChatView` (ADR-22): they draw what it carries and
+// send intents; which buttons are enabled, what the send button says and why something is disabled
+// all come from the model.
+
+import SwiftUI
+
+struct ChatScreen: View {
+    let view: ChatView
+    let send: (Intent) -> Void
+    /// Whether the daemon is reachable. A phone offline shows cached chats read-only (ADR-16).
+    var online = true
+
+    private var readOnly: Bool {
+        #if os(iOS)
+        !online
+        #else
+        false
+        #endif
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ChatThread(view: view, send: send)
+            if readOnly {
+                Divider()
+                Label("You are offline. Cached chats are read-only.", systemImage: "icloud.slash")
+                    .otFont(.caption)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                    .frame(maxWidth: .infinity)
+                    .padding(Tokens.Space.md)
+            } else {
+                if view.phase != .idle || view.canStop {
+                    PhaseStrip(view: view, send: send)
+                }
+                if !view.queued.isEmpty {
+                    QueueStrip(view: view, send: send)
+                }
+                Divider()
+                ChatComposer(composer: view.composer, send: send)
+                    .id(view.chatId ?? "new")
+            }
+        }
+        .background(Tokens.Colors.surface)
+    }
+}
+
+// MARK: - Thread
+
+private struct ChatThread: View {
+    let view: ChatView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Tokens.Space.xl) {
+                    if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
+                    if view.canLoadEarlier || view.loadingEarlier {
+                        if view.loadingEarlier {
+                            ProgressView().frame(maxWidth: .infinity)
+                        } else {
+                            Button("Load earlier") { send(.loadEarlierTurns) }
+                                .buttonStyle(.borderless)
+                                .otFont(.body)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    if view.turns.isEmpty {
+                        if view.loading {
+                            ProgressView().frame(maxWidth: .infinity).padding(Tokens.Space.xl)
+                        } else {
+                            EmptyState(
+                                icon: "bubble.left.and.bubble.right",
+                                text: view.emptyMessage ?? "Ask the agent anything. It runs in the targets you pick below."
+                            )
+                        }
+                    }
+                    ForEach(view.turns, id: \.id) { turn in
+                        TurnBlock(turn: turn, send: send).id(turn.id)
+                    }
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .padding(Tokens.Space.lg)
+                .frame(maxWidth: 820)
+                .frame(maxWidth: .infinity)
+            }
+            .defaultScrollAnchor(.bottom)
+            .onChange(of: view.turns) { _, _ in
+                if view.phase != .idle { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            .onChange(of: view.turns.count) { _, _ in
+                withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+        }
+    }
+}
+
+private struct TurnBlock: View {
+    let turn: TurnView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.md) {
+            HStack {
+                Spacer(minLength: Tokens.Space.xl * 2)
+                Text(turn.prompt)
+                    .otFont(.body)
+                    .foregroundStyle(Tokens.Colors.text)
+                    .textSelection(.enabled)
+                    .padding(.vertical, Tokens.Space.sm + 2)
+                    .padding(.horizontal, Tokens.Space.md)
+                    .background(
+                        Tokens.Colors.toneActive.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: Tokens.Radius.md)
+                    )
+            }
+            ForEach(Array(turn.items.enumerated()), id: \.offset) { _, item in
+                ItemView(item: item)
+            }
+            if let streaming = turn.streaming {
+                MarkdownView(doc: streaming)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let failure = turn.failure {
+                VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                    Banner(text: failure, tone: .danger)
+                    if turn.canRetry || turn.retryDisabledReason != nil {
+                        HStack(spacing: Tokens.Space.sm) {
+                            Button { send(.retryTurn(turnId: turn.id)) } label: {
+                                Label("Retry", systemImage: "arrow.clockwise")
+                            }
+                            .disabled(!turn.canRetry)
+                            if !turn.canRetry, let reason = turn.retryDisabledReason {
+                                Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                            }
+                        }
+                    }
+                }
+            }
+            footer
+        }
+    }
+
+    @ViewBuilder
+    private var footer: some View {
+        let showStatus = turn.isRunning || turn.tone == .danger || turn.tone == .warning
+        if showStatus || turn.usage != nil {
+            HStack(spacing: Tokens.Space.sm) {
+                if showStatus { SoftPill(text: turn.statusLabel, tone: turn.tone) }
+                if let usage = turn.usage {
+                    Text(usage.label).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+            }
+        }
+    }
+}
+
+private struct ItemView: View {
+    let item: TurnItemView
+
+    var body: some View {
+        switch item {
+        case let .text(doc):
+            MarkdownView(doc: doc).frame(maxWidth: .infinity, alignment: .leading)
+        case let .thinking(text):
+            DisclosureGroup {
+                Text(text)
+                    .otFont(.body)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, Tokens.Space.xs)
+            } label: {
+                Label("Thinking", systemImage: "brain")
+                    .otFont(.body)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+            }
+        case let .tools(_, label, calls):
+            VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+                if calls.count > 1 {
+                    Text(label).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+                ForEach(calls, id: \.id) { ToolCallRow(call: $0) }
+            }
+        case let .permissionDenied(tool, message):
+            Label {
+                Text("\(tool): \(message)").otFont(.body)
+            } icon: {
+                Image(systemName: "hand.raised.fill")
+            }
+            .foregroundStyle(Tokens.Colors.toneWarning)
+            .padding(.vertical, Tokens.Space.sm)
+            .padding(.horizontal, Tokens.Space.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Tokens.Colors.toneWarning.opacity(0.12),
+                in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
+            )
+        }
+    }
+}
+
+extension ToolCategory {
+    var icon: String {
+        switch self {
+        case .command: "terminal"
+        case .edit: "pencil"
+        case .read: "doc.text"
+        case .search: "magnifyingglass"
+        case .web: "globe"
+        case .other: "wrench.and.screwdriver"
+        }
+    }
+}
+
+private struct ToolCallRow: View {
+    let call: ToolCallView
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                CodeBlock(title: "Input", text: call.input, tone: nil)
+                if let output = call.output {
+                    CodeBlock(title: "Output", text: output, tone: call.isError ? .danger : nil)
+                }
+            }
+            .padding(.top, Tokens.Space.xs)
+        } label: {
+            HStack(spacing: Tokens.Space.sm) {
+                Image(systemName: call.category.icon)
+                    .frame(width: 18)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                Text(call.name).otFont(.body, weight: .medium).foregroundStyle(Tokens.Colors.text)
+                Text(call.summary)
+                    .otFont(.body)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: Tokens.Space.sm)
+                status
+            }
+        }
+        .padding(.vertical, Tokens.Space.xs + 2)
+        .padding(.horizontal, Tokens.Space.md)
+        .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        if call.pending {
+            ProgressView().controlSize(.small)
+        } else if call.isError {
+            SoftPill(text: "Failed", tone: .danger)
+        } else {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(Tokens.Colors.toneSuccess)
+                .accessibilityLabel("Done")
+        }
+    }
+}
+
+private struct CodeBlock: View {
+    let title: String
+    let text: String
+    let tone: Tone?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).otFont(.caption, weight: .semibold).foregroundStyle(Tokens.Colors.textMuted)
+            ScrollView {
+                Text(text)
+                    .otFont(.mono)
+                    .foregroundStyle(tone?.color ?? Tokens.Colors.text)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Tokens.Space.sm)
+            }
+            .frame(maxHeight: 200)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(Tokens.Colors.codeBackground, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
+        }
+    }
+}
+
+// MARK: - Run phase and queue
+
+private struct PhaseStrip: View {
+    let view: ChatView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        HStack(spacing: Tokens.Space.sm) {
+            if view.phase != .idle {
+                ProgressView().controlSize(.small)
+                Text(view.phaseLabel).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            Spacer()
+            Button { send(.stopChat) } label: { Label("Stop", systemImage: "stop.fill") }
+                .disabled(!view.canStop)
+                .help(view.stopDisabledReason ?? "Stop the running turn (Esc)")
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(.vertical, Tokens.Space.sm)
+        .padding(.horizontal, Tokens.Space.lg)
+        .frame(maxWidth: 820)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct QueueStrip: View {
+    let view: ChatView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.xs + 2) {
+            Text("Queued").otFont(.caption, weight: .semibold).foregroundStyle(Tokens.Colors.textMuted)
+            ForEach(view.queued, id: \.id) { QueuedRow(turn: $0, send: send) }
+            if let note = view.queueNote {
+                Text(note).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+        }
+        .padding(.horizontal, Tokens.Space.lg)
+        .padding(.bottom, Tokens.Space.sm)
+        .frame(maxWidth: 820, alignment: .leading)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct QueuedRow: View {
+    let turn: QueuedTurnView
+    let send: (Intent) -> Void
+
+    @State private var editing = false
+    @State private var draft = ""
+
+    var body: some View {
+        HStack(spacing: Tokens.Space.sm) {
+            Image(systemName: "clock").foregroundStyle(Tokens.Colors.textMuted)
+            if editing {
+                TextField("Message", text: $draft, axis: .vertical)
+                    .otFont(.body)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(save)
+                Button("Save", action: save).buttonStyle(.borderless)
+                Button("Cancel") { editing = false }.buttonStyle(.borderless)
+            } else {
+                Text(turn.prompt)
+                    .otFont(.body)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button { draft = turn.prompt; editing = true } label: {
+                    Image(systemName: "pencil")
+                }
+                .disabled(!turn.canEdit)
+                .help("Edit")
+                .accessibilityLabel("Edit queued message")
+                Button { send(.sendQueuedTurnNow(turnId: turn.id)) } label: {
+                    Image(systemName: "arrow.up.circle")
+                }
+                .disabled(!turn.canSendNow)
+                .help(turn.disabledReason ?? "Send now")
+                .accessibilityLabel("Send now")
+                Button { send(.removeQueuedTurn(turnId: turn.id)) } label: {
+                    Image(systemName: "xmark.circle")
+                }
+                .disabled(!turn.canRemove)
+                .help("Remove")
+                .accessibilityLabel("Remove from queue")
+            }
+        }
+        .buttonStyle(.borderless)
+        .padding(.vertical, Tokens.Space.xs + 2)
+        .padding(.horizontal, Tokens.Space.md)
+        .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
+    }
+
+    private func save() {
+        let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        editing = false
+        if !prompt.isEmpty, prompt != turn.prompt {
+            send(.editQueuedTurn(turnId: turn.id, prompt: prompt))
+        }
+    }
+}

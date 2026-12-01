@@ -18,7 +18,10 @@ pub use crate::memory::Demo;
 
 use crate::app::{App, AppConfig, AppView, ConnectionEvent, Event, Intent};
 use crate::cache;
+use crate::chat_list;
+use crate::chat_prefs;
 use crate::client::{AppClient, Connector, RemoteConnector, UnixConnector};
+use crate::conversation;
 use crate::effect::Effect;
 use crate::effects::{self, Out};
 use crate::memory::MemoryDaemon;
@@ -206,6 +209,9 @@ struct Shared<K: Connector> {
     out: Out,
     client: Mutex<Option<Arc<K::Client>>>,
     subscription: Mutex<Option<AbortHandle>>,
+    /// The sidebar's stream and the open conversation's.
+    chat_list_stream: Mutex<Option<AbortHandle>>,
+    chat_stream: Mutex<Option<AbortHandle>>,
     reconnecting: AtomicBool,
 }
 
@@ -219,8 +225,14 @@ impl<K: Connector> Shared<K> {
     }
 
     fn stop_subscription(&self) {
-        if let Some(handle) = lock(&self.subscription).take() {
-            handle.abort();
+        for slot in [
+            &self.subscription,
+            &self.chat_list_stream,
+            &self.chat_stream,
+        ] {
+            if let Some(handle) = lock(slot).take() {
+                handle.abort();
+            }
         }
     }
 
@@ -281,7 +293,9 @@ impl<K: Connector> Shared<K> {
             }
             Effect::Subscribe { since } => {
                 let Some(client) = self.client() else { return };
-                self.stop_subscription();
+                if let Some(old) = lock(&self.subscription).take() {
+                    old.abort();
+                }
                 let out = self.out.clone();
                 let handle = tokio::spawn(async move {
                     match client.subscribe_status(since).await {
@@ -295,7 +309,103 @@ impl<K: Connector> Shared<K> {
                         }
                     }
                 });
-                *lock(&self.subscription) = Some(handle.abort_handle());
+                if let Some(old) = lock(&self.subscription).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Effect::SubscribeChatList { generation, delay } => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    match client.subscribe_chat_list().await {
+                        Err(failure) => {
+                            if failure.is_unreachable() {
+                                out.send(Event::Connection(ConnectionEvent::Lost {
+                                    reason: failure.message.clone(),
+                                }));
+                            }
+                            out.send(Event::ChatList(chat_list::Event::SubscribeFailed {
+                                generation,
+                                failure,
+                            }));
+                        }
+                        Ok(mut items) => {
+                            out.send(Event::ChatList(chat_list::Event::Subscribed { generation }));
+                            while let Some(item) = items.recv().await {
+                                out.send(Event::ChatList(chat_list::Event::Changed {
+                                    generation,
+                                    item,
+                                }));
+                            }
+                            out.send(Event::ChatList(chat_list::Event::StreamEnded {
+                                generation,
+                            }));
+                        }
+                    }
+                });
+                if let Some(old) = lock(&self.chat_list_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Effect::SubscribeChat {
+                chat_id,
+                since,
+                generation,
+                delay,
+            } => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    match client.subscribe_chat(chat_id, since).await {
+                        Err(failure) => {
+                            if failure.is_unreachable() {
+                                out.send(Event::Connection(ConnectionEvent::Lost {
+                                    reason: failure.message.clone(),
+                                }));
+                            }
+                            out.send(Event::Conversation(conversation::Event::StreamFailed {
+                                generation,
+                                failure,
+                            }));
+                        }
+                        Ok(mut items) => {
+                            out.send(Event::Conversation(conversation::Event::StreamStarted {
+                                generation,
+                            }));
+                            while let Some(item) = items.recv().await {
+                                out.send(Event::Conversation(conversation::Event::Streamed {
+                                    generation,
+                                    item,
+                                }));
+                            }
+                            out.send(Event::Conversation(conversation::Event::StreamEnded {
+                                generation,
+                            }));
+                        }
+                    }
+                });
+                if let Some(old) = lock(&self.chat_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Effect::UnsubscribeChat => {
+                if let Some(handle) = lock(&self.chat_stream).take() {
+                    handle.abort();
+                }
+            }
+            Effect::SaveChatPrefs { prefs } => {
+                if let Some(dir) = self.options.cache_dir.clone() {
+                    tokio::task::spawn_blocking(move || {
+                        // Preferences that cannot be written only cost the next launch's defaults.
+                        let _ = chat_prefs::save(&dir, &prefs);
+                    });
+                }
             }
             other => {
                 let Some(client) = self.client() else { return };
@@ -317,9 +427,14 @@ async fn run<K: Connector>(
     stop: Arc<Notify>,
     open_run: Option<PlanId>,
 ) {
+    let mut config = config;
     let cache_dir = options.cache_dir.clone();
     let persist_interval = options.persist_interval;
     let cached = cache_dir.as_deref().and_then(cache::load);
+    if let Some(dir) = cache_dir.as_deref() {
+        // Elevated chat access does not outlive the app session unless remembered.
+        config.chat_prefs = chat_prefs::load(dir).for_new_session();
+    }
     let mut app = App::new(config, cached, now_ms());
     let shared = Arc::new(Shared {
         connector,
@@ -327,6 +442,8 @@ async fn run<K: Connector>(
         out: Out(tx),
         client: Mutex::new(None),
         subscription: Mutex::new(None),
+        chat_list_stream: Mutex::new(None),
+        chat_stream: Mutex::new(None),
         reconnecting: AtomicBool::new(false),
     });
     if let Some(plan_id) = open_run {

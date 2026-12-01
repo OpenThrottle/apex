@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_turns SET cancel_requested_at = COALESCE(cancel_requested_at, ?2)\n                 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "61e6312949cc3d007820df9ec78f546e1c92fbdf3568300e1c4c60fa6576642d"
+}

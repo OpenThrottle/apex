@@ -13,16 +13,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use ot_app_core::domain::ChatAccess;
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::markdown::{
     Block, ColumnAlignment, Document, Inline, ListItem, TableCell, TableRow,
 };
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
-    AppView, ConnectionStatus, ConnectionView, Credentials, DeviceRowView, FilterChipView, Intent,
-    PairView, PairingView, PhoneAccessView, PlanDetailView, PlanFilter, PlanRowView, PlansView,
-    RunRowView, RunView, ScreenView, SearchGroupView, SearchHitView, SearchView, SettingsView,
-    SourceKind, Tab, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale, Tone,
+    AccessChoiceView, AppView, ChatListView, ChatPhase, ChatRowView, ChatSectionKind,
+    ChatSectionView, ChatView, ChoiceView, ComposerView, ConnectionStatus, ConnectionView,
+    Credentials, DeviceRowView, FilterChipView, Intent, PairView, PairingView, PhoneAccessView,
+    PlanDetailView, PlanFilter, PlanRowView, PlansView, QueuedTurnView, RunRowView, RunView,
+    ScreenView, SearchGroupView, SearchHitView, SearchView, SettingsView, SourceKind, Tab,
+    TargetChoiceView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale, Tone,
+    ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageView,
 };
 
 uniffi::setup_scaffolding!();
@@ -157,6 +161,15 @@ pub enum Tab {
     Plans,
     Search,
     Settings,
+    Chats,
+}
+
+/// How much a chat's agent may do without asking (ADR-24).
+#[uniffi::remote(Enum)]
+pub enum ChatAccess {
+    Supervised,
+    AutoAcceptEdits,
+    FullAccess,
 }
 
 #[uniffi::remote(Enum)]
@@ -223,6 +236,280 @@ pub enum Intent {
         bind: String,
         advertise: String,
     },
+    OpenChat {
+        chat_id: Option<String>,
+    },
+    SelectChat {
+        chat_id: Option<String>,
+    },
+    RenameChat {
+        chat_id: String,
+        title: String,
+    },
+    PinChat {
+        chat_id: String,
+        pinned: bool,
+    },
+    DeleteChat {
+        chat_id: String,
+    },
+    UndoDeleteChat,
+    LoadMoreChats,
+    StopChat,
+    LoadEarlierTurns,
+    EditQueuedTurn {
+        turn_id: String,
+        prompt: String,
+    },
+    RemoveQueuedTurn {
+        turn_id: String,
+    },
+    SendQueuedTurnNow {
+        turn_id: String,
+    },
+    RetryTurn {
+        turn_id: String,
+    },
+    SetChatDraft {
+        text: String,
+    },
+    SetChatModel {
+        model: String,
+    },
+    SetChatEffort {
+        effort: String,
+    },
+    SetChatAccess {
+        access: ChatAccess,
+    },
+    ToggleChatTarget {
+        checkout_id: String,
+    },
+    SetChatPrimaryTarget {
+        checkout_id: String,
+    },
+    SetChatRemember {
+        remember: bool,
+    },
+    SendChat,
+    SetUtcOffset {
+        seconds: i32,
+    },
+}
+
+#[uniffi::remote(Enum)]
+pub enum ChatSectionKind {
+    Pinned,
+    Today,
+    Previous7Days,
+    Older,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChatRowView {
+    pub id: String,
+    pub title: String,
+    pub pinned: bool,
+    pub running: bool,
+    pub updated_at_ms: i64,
+    pub selected: bool,
+    pub can_rename: bool,
+    pub can_pin: bool,
+    pub can_delete: bool,
+    pub delete_disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChatSectionView {
+    pub kind: ChatSectionKind,
+    pub title: String,
+    pub rows: Vec<ChatRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct UndoView {
+    pub chat_id: String,
+    pub message: String,
+    pub seconds: u32,
+    pub restoring: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChatListView {
+    pub sections: Vec<ChatSectionView>,
+    pub row_count: u32,
+    pub running_count: u32,
+    pub loading: bool,
+    pub has_more: bool,
+    pub can_load_more: bool,
+    pub loading_more: bool,
+    pub can_write: bool,
+    pub write_disabled_reason: Option<String>,
+    pub undo: Option<UndoView>,
+    pub selected_id: Option<String>,
+    pub stale: bool,
+    pub empty_message: Option<String>,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ChatPhase {
+    Connecting,
+    Thinking,
+    RunningTool,
+    Writing,
+    Idle,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ToolCategory {
+    Command,
+    Edit,
+    Read,
+    Search,
+    Web,
+    Other,
+}
+
+#[uniffi::remote(Record)]
+pub struct ToolCallView {
+    pub id: String,
+    pub name: String,
+    pub category: ToolCategory,
+    pub summary: String,
+    pub input: String,
+    pub output: Option<String>,
+    pub is_error: bool,
+    pub pending: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct UsageView {
+    pub cost_label: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub agent_turns: Option<u32>,
+    pub label: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum TurnItemView {
+    Text {
+        doc: Document,
+    },
+    Thinking {
+        text: String,
+    },
+    Tools {
+        category: ToolCategory,
+        label: String,
+        calls: Vec<ToolCallView>,
+    },
+    PermissionDenied {
+        tool: String,
+        message: String,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct TurnView {
+    pub id: String,
+    pub seq: i64,
+    pub prompt: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub is_running: bool,
+    pub items: Vec<TurnItemView>,
+    pub streaming: Option<Document>,
+    pub usage: Option<UsageView>,
+    pub failure: Option<String>,
+    pub can_retry: bool,
+    pub retry_disabled_reason: Option<String>,
+    pub created_at_ms: i64,
+}
+
+#[uniffi::remote(Record)]
+pub struct QueuedTurnView {
+    pub id: String,
+    pub prompt: String,
+    pub can_edit: bool,
+    pub can_remove: bool,
+    pub can_send_now: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChoiceView {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct AccessChoiceView {
+    pub access: ChatAccess,
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+    pub elevated: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct TargetChoiceView {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+    pub is_primary_checkout: bool,
+    pub selected: bool,
+    pub position: Option<u32>,
+    pub can_toggle: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ComposerView {
+    pub driver_name: String,
+    pub draft: String,
+    pub models: Vec<ChoiceView>,
+    pub efforts: Vec<ChoiceView>,
+    pub access_modes: Vec<AccessChoiceView>,
+    pub targets: Vec<TargetChoiceView>,
+    pub max_targets: u32,
+    pub target_required: bool,
+    pub remember_access: bool,
+    pub can_remember_access: bool,
+    pub warning: Option<String>,
+    pub ready: bool,
+    pub setup_error: Option<String>,
+    pub can_edit: bool,
+    pub can_send: bool,
+    pub send_disabled_reason: Option<String>,
+    pub send_label: String,
+    pub will_queue: bool,
+    pub sending: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChatView {
+    pub chat_id: Option<String>,
+    pub title: String,
+    pub is_new: bool,
+    pub turns: Vec<TurnView>,
+    pub queued: Vec<QueuedTurnView>,
+    pub queue_note: Option<String>,
+    pub phase: ChatPhase,
+    pub phase_label: String,
+    pub loading: bool,
+    pub can_load_earlier: bool,
+    pub loading_earlier: bool,
+    pub can_stop: bool,
+    pub stop_disabled_reason: Option<String>,
+    pub stale: bool,
+    pub empty_message: Option<String>,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+    pub composer: ComposerView,
 }
 
 #[uniffi::remote(Record)]
@@ -505,12 +792,32 @@ pub struct Credentials {
 
 #[uniffi::remote(Enum)]
 pub enum ScreenView {
-    Plans { view: PlansView },
-    PlanDetail { view: PlanDetailView },
-    TaskDetail { view: TaskDetailView },
-    Run { view: RunView },
-    Search { view: SearchView },
-    Settings { view: SettingsView },
+    Plans {
+        view: PlansView,
+    },
+    PlanDetail {
+        view: PlanDetailView,
+    },
+    TaskDetail {
+        view: TaskDetailView,
+    },
+    Run {
+        view: RunView,
+    },
+    Search {
+        view: SearchView,
+    },
+    Settings {
+        view: SettingsView,
+    },
+    ChatList {
+        view: ChatListView,
+        selected: Option<ChatView>,
+    },
+    Chat {
+        view: ChatView,
+        list: ChatListView,
+    },
 }
 
 #[uniffi::remote(Record)]

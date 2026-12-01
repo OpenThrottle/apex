@@ -16,6 +16,7 @@ http.workspace = true
 hyper.workspace = true
 jsonrpsee = { workspace = true, features = ["server"] }
 ot-api.workspace = true
+ot-chat.workspace = true
 ot-jobs.workspace = true
 ot-loop.workspace = true
 ot-store.workspace = true

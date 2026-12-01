@@ -4,6 +4,7 @@ pub mod events;
 
 use std::ffi::OsString;
 
+use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption};
 use serde_json::Value;
 
 use self::events::{
@@ -63,6 +64,9 @@ impl ClaudeDriver {
         if let Some(effort) = &request.effort {
             args.extend(["--effort".to_owned(), effort.clone()]);
         }
+        for dir in &request.add_dirs {
+            args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
+        }
         if let Some(prompt) = &request.append_system_prompt {
             args.extend(["--append-system-prompt".to_owned(), prompt.clone()]);
         }
@@ -73,10 +77,36 @@ impl ClaudeDriver {
 }
 
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+const DEFAULT_EFFORT: &str = "medium";
+const DEFAULT_MODEL: &str = "opus";
+/// The working directory plus three `--add-dir`s.
+const MAX_TARGETS: u32 = 4;
 
 impl AgentDriver for ClaudeDriver {
     fn id(&self) -> &'static str {
         "claude"
+    }
+
+    fn capabilities(&self) -> DriverCapabilities {
+        let model = |id: &str, name: &str| ModelOption {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            is_default: id == DEFAULT_MODEL,
+        };
+        DriverCapabilities {
+            id: self.id().to_owned(),
+            name: "Claude Code".to_owned(),
+            models: vec![
+                model("opus", "Opus"),
+                model("sonnet", "Sonnet"),
+                model("fable", "Fable"),
+            ],
+            efforts: EFFORTS.iter().map(|e| (*e).to_owned()).collect(),
+            default_effort: DEFAULT_EFFORT.to_owned(),
+            access_modes: ChatAccess::ALL.to_vec(),
+            max_targets: MAX_TARGETS,
+            target_required: true,
+        }
     }
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
@@ -289,5 +319,119 @@ impl Decoder for ClaudeDecoder {
                 Open::Known(event) => self.event(event),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn args(request: &RunRequest) -> Vec<String> {
+        ClaudeDriver::args(request)
+    }
+
+    fn pairs(args: &[String], flag: &str) -> Vec<String> {
+        args.windows(2)
+            .filter(|w| w[0] == flag)
+            .map(|w| w[1].clone())
+            .collect()
+    }
+
+    #[test]
+    fn no_add_dirs_no_flag() {
+        assert!(!args(&RunRequest::new("hi", Uuid::nil())).contains(&"--add-dir".to_owned()));
+    }
+
+    #[test]
+    fn each_add_dir_is_its_own_flag_before_the_prompt() {
+        let request = RunRequest {
+            add_dirs: vec![PathBuf::from("/a b"), PathBuf::from("/c")],
+            ..RunRequest::new("--add-dir /x", Uuid::nil())
+        };
+        let args = args(&request);
+        assert_eq!(pairs(&args, "--add-dir"), ["/a b", "/c"]);
+        let sep = args.iter().position(|a| a == "--").expect("separator");
+        assert!(args[..sep].iter().filter(|a| *a == "--add-dir").count() == 2);
+        assert_eq!(args[sep + 1..], ["--add-dir /x"]);
+    }
+
+    #[test]
+    fn every_access_mode_has_its_permission_flag() {
+        let flag = |access: ChatAccess| {
+            pairs(
+                &args(&RunRequest {
+                    permission: access.into(),
+                    ..RunRequest::new("hi", Uuid::nil())
+                }),
+                "--permission-mode",
+            )
+        };
+        assert!(flag(ChatAccess::Supervised).is_empty());
+        assert_eq!(flag(ChatAccess::AutoAcceptEdits), ["acceptEdits"]);
+        assert_eq!(flag(ChatAccess::FullAccess), ["bypassPermissions"]);
+    }
+
+    #[test]
+    fn access_maps_onto_permission_modes() {
+        assert_eq!(
+            PermissionMode::from(ChatAccess::Supervised),
+            PermissionMode::Default
+        );
+        assert_eq!(
+            PermissionMode::from(ChatAccess::AutoAcceptEdits),
+            PermissionMode::AcceptEdits
+        );
+        assert_eq!(
+            PermissionMode::from(ChatAccess::FullAccess),
+            PermissionMode::Bypass
+        );
+    }
+
+    #[test]
+    fn every_effort_is_accepted_and_emitted() {
+        for effort in EFFORTS {
+            let request = RunRequest {
+                effort: Some((*effort).to_owned()),
+                ..RunRequest::new("hi", Uuid::nil())
+            };
+            let spec = ClaudeDriver::default().command(&request).expect("accepted");
+            let args: Vec<String> = spec
+                .args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(pairs(&args, "--effort"), [*effort]);
+        }
+    }
+
+    #[test]
+    fn capabilities_are_claudes_and_self_consistent() {
+        let caps = ClaudeDriver::default().capabilities();
+        assert_eq!(caps.id, "claude");
+        assert_eq!(caps.efforts, EFFORTS);
+        assert!(caps.efforts.contains(&caps.default_effort));
+        assert_eq!(caps.default_effort, "medium");
+        let defaults: Vec<_> = caps.models.iter().filter(|m| m.is_default).collect();
+        assert_eq!(defaults.len(), 1);
+        assert_eq!(defaults[0].id, "opus");
+        let ids: Vec<_> = caps.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["opus", "sonnet", "fable"]);
+        assert_eq!(caps.access_modes, ChatAccess::ALL);
+        assert_eq!(caps.max_targets, 4);
+        assert!(caps.target_required);
+    }
+
+    #[test]
+    fn capabilities_serialize_in_camel_case() {
+        let json = serde_json::to_value(ClaudeDriver::default().capabilities()).expect("json");
+        assert_eq!(json["maxTargets"], 4);
+        assert_eq!(json["targetRequired"], true);
+        assert_eq!(json["defaultEffort"], "medium");
+        assert_eq!(json["accessModes"][2], "fullAccess");
+        assert_eq!(json["models"][0]["isDefault"], true);
     }
 }

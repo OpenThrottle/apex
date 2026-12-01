@@ -28,9 +28,26 @@ final class AppModel: ObservableObject {
                 cacheDir: cacheDir
             )
         }
+        // Chat day sections follow the local clock: tell app-core the offset now and when it moves.
+        sendUtcOffset()
+        timeZoneObserver = NotificationCenter.default.addObserver(
+            forName: NSNotification.Name.NSSystemTimeZoneDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.sendUtcOffset() }
+        }
         if let startTab {
             send(.openTab(tab: startTab))
         }
+    }
+
+    private var timeZoneObserver: NSObjectProtocol?
+
+    deinit {
+        if let timeZoneObserver { NotificationCenter.default.removeObserver(timeZoneObserver) }
+    }
+
+    private func sendUtcOffset() {
+        send(.setUtcOffset(seconds: Int32(TimeZone.autoupdatingCurrent.secondsFromGMT())))
     }
 
     func send(_ intent: Intent) {
@@ -48,7 +65,7 @@ final class AppModel: ObservableObject {
     }
 
     // Screenshot driver: `OT_APP_SCRIPT=plan,run` opens the first plan, then its first run;
-    // `OT_APP_SCRIPT=query:rust` searches. Each step fires once, when its screen is showing.
+    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…"; `send:hello` types and sends a message. Each step fires once, when its screen is showing.
     private var script: [String] = (ProcessInfo.processInfo.environment["OT_APP_SCRIPT"] ?? "")
         .split(separator: ",").map(String.init)
 
@@ -62,6 +79,18 @@ final class AppModel: ObservableObject {
                 script.removeFirst()
                 send(.openRun(planId: detail.planId, runId: run.id))
             }
+        case (_, .chatList(let list, _)) where step.hasPrefix("chat:"):
+            let prefix = String(step.dropFirst(5))
+            let rows = list.sections.flatMap(\.rows)
+            if let row = rows.first(where: { $0.title.hasPrefix(prefix) }) {
+                script.removeFirst()
+                send(.selectChat(chatId: row.id))
+            }
+        case (_, .chatList(_, .some)) where step.hasPrefix("send:"),
+             (_, .chat) where step.hasPrefix("send:"):
+            script.removeFirst()
+            send(.setChatDraft(text: String(step.dropFirst(5))))
+            send(.sendChat)
         case (_, .search) where step.hasPrefix("query:"):
             script.removeFirst()
             send(.setQuery(query: String(step.dropFirst(6))))
@@ -97,12 +126,13 @@ final class AppModel: ObservableObject {
             )
         }
 
-        /// `OT_APP_START_TAB=plans|search|settings`, for screenshots.
+        /// `OT_APP_START_TAB=plans|chats|search|settings`, for screenshots.
         static func startTabFromEnvironment() -> Tab? {
             switch ProcessInfo.processInfo.environment["OT_APP_START_TAB"] {
             case "plans": .plans
             case "search": .search
             case "settings": .settings
+            case "chats": .chats
             default: nil
             }
         }

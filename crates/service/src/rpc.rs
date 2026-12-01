@@ -5,19 +5,22 @@ use std::path::Path;
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
-    Activity, ArtifactKind, Checkout, Device, DeviceId, JobId, LastActivity, MessageKind,
-    MessageStatus, NewArtifact, NewCheckout, NewNote, NewPlan, NewRepository, NewTask, Note,
-    NoteId, NotePatch, OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun,
-    PlanTag, Repository, RepositoryId, ResolvedCheckout, RunId, RunSkill, RunStatus, SearchResults,
-    SearchSource, SessionId, Task, TaskDraft, TaskId, TaskPatch, UnixMillis, WorkArtifact,
-    WorkSession, WorkStatus, activity_window,
+    Activity, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
+    CheckoutId, Device, DeviceId, DriverCapabilities, JobId, LastActivity, MessageKind,
+    MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewNote, NewPlan, NewRepository,
+    NewTask, Note, NoteId, NotePatch, OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch,
+    PlanRun, PlanTag, Repository, RepositoryId, ResolvedCheckout, RunId, RunSkill, RunStatus,
+    SearchResults, SearchSource, SessionId, Task, TaskDraft, TaskId, TaskPatch, TurnEdit,
+    TurnStatus, UnixMillis, WorkArtifact, WorkSession, WorkStatus, activity_window, derive_title,
 };
 use ot_api::{
-    ApiError, Cursor, DaemonInfo, ModelCacheInfo, OtApiServer, Page, PairedDevice, PairedDevices,
-    PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, RpcResult, plan_page_limit,
+    ApiError, ChatSent, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Cursor, DaemonInfo,
+    ModelCacheInfo, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PhoneAccess,
+    PhoneAccessUpdate, PlanPage, RpcResult, TurnSettings, chat_page_limit, chat_turns_limit,
+    plan_page_limit,
 };
 use ot_loop::{LoopError, SearchError, StartOptions};
-use ot_store::StoreError;
+use ot_store::{ChatStreamItem, StoreError};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::pairing::{Refusal, new_token};
@@ -74,6 +77,145 @@ fn loop_error(err: LoopError) -> jsonrpsee::types::ErrorObjectOwned {
 fn search_error(err: SearchError) -> jsonrpsee::types::ErrorObjectOwned {
     tracing::error!(%err, "search failed");
     ApiError::Internal(err.to_string()).into()
+}
+
+/// The driver a new chat uses when none is named.
+const DEFAULT_CHAT_DRIVER: &str = "claude";
+
+/// The longest chat title a user may set, in characters.
+const CHAT_TITLE_MAX: usize = 200;
+
+/// The title of a chat created before its first prompt.
+const NEW_CHAT_TITLE: &str = "New chat";
+
+/// The composer settings of one turn, as checked against a driver's capabilities.
+struct ChatSettings {
+    model: Option<String>,
+    effort: Option<String>,
+    access: ChatAccess,
+    targets: Vec<CheckoutId>,
+}
+
+fn default_model(caps: &DriverCapabilities) -> Option<String> {
+    caps.models
+        .iter()
+        .find(|model| model.is_default)
+        .or_else(|| caps.models.first())
+        .map(|model| model.id.clone())
+}
+
+impl Service {
+    fn driver_caps(&self, driver: &str) -> RpcResult<DriverCapabilities> {
+        self.drivers
+            .capabilities()
+            .into_iter()
+            .find(|caps| caps.id == driver)
+            .ok_or_else(|| ApiError::Invalid(format!("unknown driver {driver:?}")).into())
+    }
+
+    /// Check settings against what the driver lists, and that every target is a registered
+    /// checkout. A `None` model or effort is left to the driver's default.
+    async fn check_chat_settings(
+        &self,
+        caps: &DriverCapabilities,
+        settings: &ChatSettings,
+    ) -> RpcResult<()> {
+        if let Some(model) = &settings.model
+            && !caps.models.iter().any(|option| &option.id == model)
+        {
+            return invalid(&format!("{} has no model {model:?}", caps.name));
+        }
+        if let Some(effort) = &settings.effort
+            && !caps.efforts.contains(effort)
+        {
+            return invalid(&format!("{} has no effort {effort:?}", caps.name));
+        }
+        if !caps.access_modes.contains(&settings.access) {
+            return invalid(&format!(
+                "{} does not offer access {:?}",
+                caps.name,
+                settings.access.as_str()
+            ));
+        }
+        if settings.targets.len() > caps.max_targets as usize {
+            return invalid(&format!(
+                "{} takes at most {} targets",
+                caps.name, caps.max_targets
+            ));
+        }
+        if caps.target_required && settings.targets.is_empty() {
+            return invalid(&format!("{} needs at least one target", caps.name));
+        }
+        for (index, target) in settings.targets.iter().enumerate() {
+            if settings.targets[..index].contains(target) {
+                return invalid(&format!("target {target} is listed twice"));
+            }
+            if self
+                .store
+                .get_checkout(*target)
+                .await
+                .map_err(store_error)?
+                .is_none()
+            {
+                return invalid(&format!("unknown checkout {target}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Settings for a new chat or turn: what the caller gave, else `fallback`, else the driver's
+    /// defaults; then checked.
+    async fn resolve_chat_settings(
+        &self,
+        caps: &DriverCapabilities,
+        given: TurnSettings,
+        fallback: Option<&Chat>,
+    ) -> RpcResult<ChatSettings> {
+        let settings = ChatSettings {
+            model: given
+                .model
+                .or_else(|| fallback.and_then(|chat| chat.model.clone()))
+                .or_else(|| default_model(caps)),
+            effort: given
+                .effort
+                .or_else(|| fallback.and_then(|chat| chat.effort.clone()))
+                .or_else(|| Some(caps.default_effort.clone())),
+            access: given
+                .access
+                .or_else(|| fallback.map(|chat| chat.access))
+                .unwrap_or_default(),
+            targets: given
+                .targets
+                .or_else(|| fallback.map(|chat| chat.targets.clone()))
+                .unwrap_or_default(),
+        };
+        self.check_chat_settings(caps, &settings).await?;
+        Ok(settings)
+    }
+
+    async fn require_chat(&self, id: ChatId) -> RpcResult<Chat> {
+        self.store
+            .get_chat(id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound("chat".to_owned()).into())
+    }
+
+    /// A queued turn that a user may still change: not started, and not already given its job.
+    async fn editable_turn(&self, id: ChatTurnId, what: &str) -> RpcResult<ChatTurn> {
+        let turn = self
+            .store
+            .get_chat_turn(id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound("turn".to_owned()))?;
+        if turn.status != TurnStatus::Queued || turn.job_id.is_some() {
+            return invalid(&format!(
+                "only a queued turn that has not started can be {what}"
+            ));
+        }
+        Ok(turn)
+    }
 }
 
 /// The longest device name `pairing.complete` accepts.
@@ -741,6 +883,399 @@ impl OtApiServer for Service {
             .query(query.trim(), limit, &sources.unwrap_or_default())
             .await
             .map_err(search_error)
+    }
+
+    async fn chat_capabilities(&self) -> RpcResult<Vec<DriverCapabilities>> {
+        Ok(self.drivers.capabilities())
+    }
+
+    async fn chat_list(
+        &self,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> RpcResult<Page<ChatListItem>> {
+        let after = after
+            .map(|cursor| cursor.decode_chat::<ChatId>())
+            .transpose()?;
+        let rows = self
+            .store
+            .page_chats(after, chat_page_limit(limit))
+            .await
+            .map_err(store_error)?;
+        let ids: Vec<ChatId> = rows.items.iter().map(|chat| chat.id).collect();
+        let running = self.store.running_chats(&ids).await.map_err(store_error)?;
+        Ok(Page {
+            items: rows
+                .items
+                .into_iter()
+                .map(|chat| ChatListItem {
+                    running: running.contains(&chat.id),
+                    chat,
+                })
+                .collect(),
+            next: rows
+                .next
+                .map(|(pinned, at, id)| Cursor::for_chat(pinned, at, id)),
+        })
+    }
+
+    async fn chat_get(&self, id: ChatId) -> RpcResult<Option<ChatListItem>> {
+        self.store.get_chat_item(id).await.map_err(store_error)
+    }
+
+    async fn chat_create(
+        &self,
+        title: Option<String>,
+        driver: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        access: Option<ChatAccess>,
+        targets: Option<Vec<CheckoutId>>,
+    ) -> RpcResult<Chat> {
+        let driver = driver.unwrap_or_else(|| DEFAULT_CHAT_DRIVER.to_owned());
+        let caps = self.driver_caps(&driver)?;
+        let given = TurnSettings {
+            model,
+            effort,
+            access,
+            targets,
+        };
+        let settings = self.resolve_chat_settings(&caps, given, None).await?;
+        let title = title.map(|title| title.trim().to_owned());
+        if title
+            .as_deref()
+            .is_some_and(|t| t.is_empty() || t.chars().count() > CHAT_TITLE_MAX)
+        {
+            return invalid("a chat title is 1 to 200 characters");
+        }
+        self.store
+            .create_chat(NewChat {
+                id: None,
+                title_set_by_user: title.is_some(),
+                title: title.unwrap_or_else(|| NEW_CHAT_TITLE.to_owned()),
+                driver,
+                model: settings.model,
+                effort: settings.effort,
+                access: settings.access,
+                targets: settings.targets,
+            })
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_rename(&self, id: ChatId, title: String) -> RpcResult<Chat> {
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > CHAT_TITLE_MAX {
+            return invalid("a chat title is 1 to 200 characters");
+        }
+        self.store.rename_chat(id, title).await.map_err(store_error)
+    }
+
+    async fn chat_pin(&self, id: ChatId, pinned: bool) -> RpcResult<Chat> {
+        self.store.pin_chat(id, pinned).await.map_err(store_error)
+    }
+
+    async fn chat_delete(&self, id: ChatId) -> RpcResult<Chat> {
+        if self.store.chat_is_running(id).await.map_err(store_error)? {
+            return invalid("a chat with a turn in flight cannot be deleted; cancel it first");
+        }
+        self.store.delete_chat(id).await.map_err(store_error)
+    }
+
+    async fn chat_restore(&self, id: ChatId) -> RpcResult<Chat> {
+        self.store.restore_chat(id).await.map_err(store_error)
+    }
+
+    async fn chat_turns(
+        &self,
+        chat_id: ChatId,
+        before: Option<i64>,
+        limit: Option<u32>,
+    ) -> RpcResult<ChatTurnsPage> {
+        self.require_chat(chat_id).await?;
+        // Read before the turns: a client that subscribes from here repeats at worst.
+        let last_event_id = self
+            .store
+            .latest_chat_event_id(chat_id)
+            .await
+            .map_err(store_error)?;
+        let rows = self
+            .store
+            .page_chat_turns(chat_id, before, chat_turns_limit(limit))
+            .await
+            .map_err(store_error)?;
+        Ok(ChatTurnsPage {
+            turns: rows
+                .turns
+                .into_iter()
+                .map(|(turn, events)| ChatTurnEvents { turn, events })
+                .collect(),
+            earlier: rows.earlier,
+            last_event_id,
+        })
+    }
+
+    async fn chat_send(
+        &self,
+        chat_id: Option<ChatId>,
+        prompt: String,
+        driver: Option<String>,
+        settings: Option<TurnSettings>,
+    ) -> RpcResult<ChatSent> {
+        let title = derive_title(&prompt);
+        if title.is_empty() {
+            return invalid("a prompt needs words");
+        }
+        let given = settings.unwrap_or_default();
+        let existing = match chat_id {
+            Some(id) => {
+                let chat = self.require_chat(id).await?;
+                if chat.deleted_at.is_some() {
+                    return invalid("the chat is deleted; restore it first");
+                }
+                if driver.as_deref().is_some_and(|named| named != chat.driver) {
+                    return invalid("a chat keeps its driver");
+                }
+                Some(chat)
+            }
+            None => None,
+        };
+        let driver = existing.as_ref().map_or_else(
+            || driver.unwrap_or_else(|| DEFAULT_CHAT_DRIVER.to_owned()),
+            |chat| chat.driver.clone(),
+        );
+        let caps = self.driver_caps(&driver)?;
+        let settings = self
+            .resolve_chat_settings(&caps, given, existing.as_ref())
+            .await?;
+
+        // Validated: now write. A chat made for this send is dropped again if the send fails.
+        let created = existing.is_none();
+        let chat = match existing {
+            Some(chat) => self
+                .store
+                .update_chat_settings(
+                    chat.id,
+                    settings.model.as_deref(),
+                    settings.effort.as_deref(),
+                    settings.access,
+                    &settings.targets,
+                )
+                .await
+                .map_err(store_error)?,
+            None => self
+                .store
+                .create_chat(NewChat {
+                    id: None,
+                    title: title.clone(),
+                    title_set_by_user: false,
+                    driver,
+                    model: settings.model.clone(),
+                    effort: settings.effort.clone(),
+                    access: settings.access,
+                    targets: settings.targets.clone(),
+                })
+                .await
+                .map_err(store_error)?,
+        };
+        let sent = self
+            .store
+            .send_chat_turn(NewChatTurn {
+                chat_id: chat.id,
+                prompt,
+                model: settings.model,
+                effort: settings.effort,
+                access: settings.access,
+                targets: settings.targets,
+                enqueue: false,
+            })
+            .await;
+        let turn = match sent {
+            Ok(turn) => turn,
+            Err(err) => {
+                if created && let Err(err) = self.store.delete_chat(chat.id).await {
+                    tracing::warn!(%err, "could not drop the chat of a failed send");
+                }
+                return Err(store_error(err));
+            }
+        };
+        // The first prompt names a chat that is still called by its default title.
+        let chat = if turn.seq == 1 {
+            self.store
+                .set_derived_title(chat.id, &title)
+                .await
+                .map_err(store_error)?
+        } else {
+            chat
+        };
+        Ok(ChatSent {
+            queued: turn.job_id.is_none(),
+            chat,
+            turn,
+        })
+    }
+
+    async fn chat_cancel(&self, chat_id: ChatId) -> RpcResult<Option<ChatTurn>> {
+        self.require_chat(chat_id).await?;
+        let Some(turn) = self
+            .store
+            .request_chat_cancel(chat_id)
+            .await
+            .map_err(store_error)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(turn))
+    }
+
+    async fn chat_queue_edit(&self, turn_id: ChatTurnId, edit: TurnEdit) -> RpcResult<ChatTurn> {
+        let turn = self.editable_turn(turn_id, "edited").await?;
+        if edit.prompt.as_deref().is_some_and(blank) {
+            return invalid("a prompt needs words");
+        }
+        let chat = self.require_chat(turn.chat_id).await?;
+        let caps = self.driver_caps(&chat.driver)?;
+        // Check the turn as it will be, so a partial edit cannot leave it invalid.
+        let merged = ChatSettings {
+            model: edit.model.clone().unwrap_or_else(|| turn.model.clone()),
+            effort: edit.effort.clone().unwrap_or_else(|| turn.effort.clone()),
+            access: edit.access.unwrap_or(turn.access),
+            targets: edit.targets.clone().unwrap_or_else(|| turn.targets.clone()),
+        };
+        self.check_chat_settings(&caps, &merged).await?;
+        let edited = self
+            .store
+            .edit_queued_turn(turn_id, edit)
+            .await
+            .map_err(store_error)?;
+        Ok(edited)
+    }
+
+    async fn chat_queue_remove(&self, turn_id: ChatTurnId) -> RpcResult<()> {
+        self.editable_turn(turn_id, "removed").await?;
+        self.store
+            .remove_queued_turn(turn_id)
+            .await
+            .map_err(store_error)?;
+        Ok(())
+    }
+
+    async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> RpcResult<ChatTurn> {
+        let turn = self.editable_turn(turn_id, "sent now").await?;
+        // Stop what is in flight, then give this turn its job: it is the chat's next turn. The
+        // runner runs one turn per chat at a time, so it waits for the stopped one to settle.
+        self.store
+            .request_chat_cancel(turn.chat_id)
+            .await
+            .map_err(store_error)?;
+        let queued = self
+            .store
+            .enqueue_turn_job(turn_id)
+            .await
+            .map_err(store_error)?;
+        Ok(queued)
+    }
+
+    async fn chat_subscribe(
+        &self,
+        pending: PendingSubscriptionSink,
+        chat_id: ChatId,
+        since: Option<i64>,
+    ) -> SubscriptionResult {
+        // Refuse with the typed error before accepting: `?` here would reach the client as an
+        // anonymous internal error.
+        if let Err(err) = self.require_chat(chat_id).await {
+            pending.reject(err).await;
+            return Ok(());
+        }
+        // Join before reading the table, so an event committed in between arrives on `rx`.
+        let mut join = self.store.join_chat(chat_id).await;
+        let sink = pending.accept().await?;
+        let mut cursor = since.unwrap_or(join.published_up_to);
+        loop {
+            // Replay what the table holds up to the published mark (the buffered text is
+            // consistent with exactly those events), then the text so far. Events committed
+            // after the mark reach `rx` once published; ids at or below the cursor are dropped.
+            'replay: loop {
+                let page = self
+                    .store
+                    .chat_events_after(chat_id, cursor, REPLAY_PAGE)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                let full = page.len() as i64 >= REPLAY_PAGE;
+                for event in page {
+                    if event.id > join.published_up_to {
+                        break 'replay;
+                    }
+                    cursor = event.id;
+                    sink.send(serde_json::value::to_raw_value(&ChatStreamEvent::Event {
+                        event,
+                    })?)
+                    .await?;
+                }
+                if !full {
+                    break;
+                }
+            }
+            if let Some(buffered) = join.buffered.take() {
+                let snapshot = ChatStreamEvent::Snapshot {
+                    chat_id,
+                    turn_id: buffered.turn_id,
+                    text: buffered.text,
+                };
+                sink.send(serde_json::value::to_raw_value(&snapshot)?)
+                    .await?;
+            }
+            loop {
+                tokio::select! {
+                    item = join.rx.recv() => match item {
+                        Ok(ChatStreamItem::Event(event)) if event.chat_id == chat_id => {
+                            if event.id > cursor {
+                                cursor = event.id;
+                                sink.send(serde_json::value::to_raw_value(
+                                    &ChatStreamEvent::Event { event },
+                                )?)
+                                .await?;
+                            }
+                        }
+                        Ok(ChatStreamItem::TextDelta { chat_id: id, turn_id, text })
+                            if id == chat_id =>
+                        {
+                            let delta = ChatStreamEvent::Delta { chat_id, turn_id, text };
+                            sink.send(serde_json::value::to_raw_value(&delta)?).await?;
+                        }
+                        Ok(_) => {}
+                        Err(RecvError::Lagged(missed)) => {
+                            // Recover from the table and the buffer rather than end the stream.
+                            tracing::debug!(missed, "chat subscriber lagged; re-reading events");
+                            join = self.store.join_chat(chat_id).await;
+                            break;
+                        }
+                        Err(RecvError::Closed) => return Ok(()),
+                    },
+                    () = sink.closed() => return Ok(()),
+                }
+            }
+        }
+    }
+
+    async fn chat_subscribe_list(&self, pending: PendingSubscriptionSink) -> SubscriptionResult {
+        let mut rx = self.store.subscribe_chat_list();
+        let sink = pending.accept().await?;
+        loop {
+            tokio::select! {
+                item = rx.recv() => match item {
+                    Ok(ChatStreamItem::ListChanged(item)) => {
+                        sink.send(serde_json::value::to_raw_value(&item)?).await?;
+                    }
+                    Ok(_) => {}
+                    // A missed change cannot be recovered from a table, so end the stream: the
+                    // client lists again and resubscribes.
+                    Err(RecvError::Lagged(_) | RecvError::Closed) => return Ok(()),
+                },
+                () = sink.closed() => return Ok(()),
+            }
+        }
     }
 
     async fn task_subscribe_status(

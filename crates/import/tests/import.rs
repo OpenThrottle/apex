@@ -265,6 +265,8 @@ fn snapshot() -> Snapshot {
             created_at: 7,
             updated_at: 8,
         }],
+        conversations: vec![],
+        conversation_messages: vec![],
         plan_embeddings: vec![v1::Embedding {
             entity_id: id(1),
             content: "Ship the widget".to_owned(),
@@ -292,6 +294,209 @@ fn snapshot() -> Snapshot {
             },
         ],
     }
+}
+
+fn conversation(n: u32, title: Option<&str>, status: &str, pinned: bool) -> v1::Conversation {
+    v1::Conversation {
+        id: id(n),
+        title: title.map(str::to_owned),
+        status: status.to_owned(),
+        pinned,
+        model_provider: Some("openai".to_owned()),
+        model_name: Some("opus".to_owned()),
+        metadata: Some(r#"{"claudeSessionId":"sess-1"}"#.to_owned()),
+        created_at: 100,
+        updated_at: 900,
+        deleted_at: (status == "deleted").then_some(950),
+    }
+}
+
+fn message(n: u32, chat: u32, role: &str, order: i64, content: &str) -> v1::ConversationMessage {
+    v1::ConversationMessage {
+        id: id(n),
+        conversation_id: id(chat),
+        role: role.to_owned(),
+        content: content.to_owned(),
+        sort_order: order,
+        tool_metadata: None,
+        created_at: 100 + order * 10,
+    }
+}
+
+fn chat_snapshot() -> Snapshot {
+    let mut with_tools = message(1_102, 1_000, "assistant", 2, "Read it.\n\nAll done.");
+    with_tools.tool_metadata = Some(
+        serde_json::json!({"events": [
+            {"delta": "", "kind": "text", "metadata": {"bodyOffset": 0}},
+            {"delta": "hmm", "kind": "thinking", "metadata": null},
+            {"delta": "", "kind": "tool_call", "metadata": {"callId": "c1", "name": "Read"}},
+            {"delta": "", "kind": "tool_call", "metadata": {"callId": "c1", "name": "Read", "toolCall": {"path": "a.rs"}}},
+            {"delta": "", "kind": "tool_result", "metadata": {"callId": "c1", "isError": false, "toolCall": "fn main() {}"}},
+            {"delta": "", "kind": "text", "metadata": {"bodyOffset": 9}},
+            {"delta": "", "kind": "usage", "metadata": {"totalCostUsd": 0.5}},
+        ]})
+        .to_string(),
+    );
+    let mut failed = message(1_104, 1_000, "assistant", 4, "");
+    failed.tool_metadata = Some(
+        serde_json::json!({"events": [
+            {"delta": "", "kind": "usage", "metadata": {"error": "rate limited", "deniedActions": ["Bash"]}},
+        ]})
+        .to_string(),
+    );
+    Snapshot {
+        conversations: vec![
+            conversation(1_000, Some("Two turns"), "active", false),
+            conversation(1_001, Some("Pinned one"), "active", true),
+            conversation(1_002, None, "deleted", false),
+            conversation(1_003, Some("Archived"), "archived", false),
+        ],
+        conversation_messages: vec![
+            message(1_101, 1_000, "user", 1, "read a.rs"),
+            with_tools,
+            message(1_103, 1_000, "user", 3, "now break it"),
+            failed,
+            message(1_110, 1_001, "user", 1, "hi"),
+            message(1_111, 1_001, "assistant", 2, "hello"),
+            message(1_120, 1_002, "user", 1, "forget this chat"),
+            message(1_121, 1_002, "assistant", 2, "ok"),
+            message(1_122, 1_002, "system", 3, "noise"),
+            message(1_130, 9_999, "user", 1, "orphan"),
+        ],
+        ..Snapshot::default()
+    }
+}
+
+async fn chat_counts(store: &Store) -> anyhow::Result<(i64, i64, i64)> {
+    let one = |sql: &'static str| async move {
+        sqlx::query_scalar::<_, i64>(sql)
+            .fetch_one(store.pool())
+            .await
+    };
+    Ok((
+        one("SELECT count(*) FROM chats").await?,
+        one("SELECT count(*) FROM chat_turns").await?,
+        one("SELECT count(*) FROM chat_events").await?,
+    ))
+}
+
+#[tokio::test]
+async fn v1_conversations_become_chats_with_turns_and_events_and_re_import_is_idempotent() -> Result
+{
+    let (_dir, store) = open().await?;
+    let summary = import(&store, &chat_snapshot()).await?;
+    assert_accounted(&summary);
+    let counts = chat_counts(&store).await?;
+    // 4 chats; 2 + 1 + 1 turns; events: (turnAdded + 5 mapped + turnUpdated) for the tool turn
+    // (text, thinking, toolCall, toolResult, text), (added + permissionDenied + updated) for the
+    // failed one, 3 each for the two plain ones.
+    assert_eq!(counts, (4, 4, 7 + 3 + 3 + 3));
+    let conversations = summary.table("agent_conversations").expect("a row");
+    assert_eq!((conversations.v1, conversations.imported), (4, 4));
+    let messages = summary.table("agent_conversation_messages").expect("a row");
+    assert_eq!(
+        (messages.v1, messages.imported, messages.skipped_total()),
+        (10, 8, 2)
+    );
+
+    // Pinned, deleted and archived chats.
+    let row = sqlx::query("SELECT pinned, title_set_by_user, driver, model, access, targets, resume_session_id, deleted_at, created_at, updated_at FROM chats WHERE id = ?1")
+        .bind(id(1_001))
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(row.try_get::<i64, _>("pinned")?, 1);
+    assert_eq!(row.try_get::<i64, _>("title_set_by_user")?, 1);
+    assert_eq!(row.try_get::<String, _>("driver")?, "claude");
+    assert_eq!(
+        row.try_get::<Option<String>, _>("model")?.as_deref(),
+        Some("opus")
+    );
+    assert_eq!(row.try_get::<String, _>("access")?, "supervised");
+    assert_eq!(row.try_get::<String, _>("targets")?, "[]");
+    assert_eq!(
+        row.try_get::<Option<String>, _>("resume_session_id")?
+            .as_deref(),
+        Some("sess-1")
+    );
+    assert_eq!(row.try_get::<Option<i64>, _>("deleted_at")?, None);
+    assert_eq!(row.try_get::<i64, _>("updated_at")?, 900);
+    let deleted = sqlx::query("SELECT title, deleted_at FROM chats WHERE id = ?1")
+        .bind(id(1_002))
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(deleted.try_get::<Option<i64>, _>("deleted_at")?, Some(950));
+    assert_eq!(
+        deleted.try_get::<String, _>("title")?,
+        "forget this chat",
+        "a missing title comes from the first prompt"
+    );
+    let archived: Option<i64> = sqlx::query_scalar("SELECT deleted_at FROM chats WHERE id = ?1")
+        .bind(id(1_003))
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(archived, None, "archived is imported as active");
+
+    // The two-turn chat: ids, order, statuses.
+    let turns = sqlx::query("SELECT id, seq, prompt, status, outcome, cost_usd, finished_at FROM chat_turns WHERE chat_id = ?1 ORDER BY seq")
+        .bind(id(1_000))
+        .fetch_all(store.pool())
+        .await?;
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].try_get::<String, _>("id")?, id(1_101));
+    assert_eq!(turns[0].try_get::<String, _>("status")?, "COMPLETED");
+    assert_eq!(turns[0].try_get::<Option<f64>, _>("cost_usd")?, Some(0.5));
+    assert_eq!(turns[1].try_get::<String, _>("id")?, id(1_103));
+    assert_eq!(turns[1].try_get::<String, _>("status")?, "FAILED");
+    assert_eq!(
+        turns[1].try_get::<Option<String>, _>("outcome")?.as_deref(),
+        Some("rate limited")
+    );
+
+    let kinds: Vec<String> =
+        sqlx::query_scalar("SELECT kind FROM chat_events WHERE chat_id = ?1 ORDER BY id")
+            .bind(id(1_000))
+            .fetch_all(store.pool())
+            .await?;
+    assert_eq!(
+        kinds,
+        [
+            "turnAdded",
+            "text",
+            "thinking",
+            "toolCall",
+            "toolResult",
+            "text",
+            "turnUpdated",
+            "turnAdded",
+            "permissionDenied",
+            "turnUpdated"
+        ]
+    );
+    let call: String = sqlx::query_scalar(
+        "SELECT payload FROM chat_events WHERE chat_id = ?1 AND kind = 'toolCall'",
+    )
+    .bind(id(1_000))
+    .fetch_one(store.pool())
+    .await?;
+    let call: serde_json::Value = serde_json::from_str(&call)?;
+    assert_eq!(call["name"], "Read");
+    assert_eq!(call["input"]["path"], "a.rs");
+    // The turn payloads decode as the daemon's own type.
+    let updated: String = sqlx::query_scalar(
+        "SELECT payload FROM chat_events WHERE turn_id = ?1 AND kind = 'turnUpdated'",
+    )
+    .bind(id(1_103))
+    .fetch_one(store.pool())
+    .await?;
+    let updated: serde_json::Value = serde_json::from_str(&updated)?;
+    let turn: ot_store::domain::ChatTurn = serde_json::from_value(updated["turn"].clone())?;
+    assert_eq!(turn.status, ot_store::domain::TurnStatus::Failed);
+
+    // Re-running changes nothing.
+    let again = import(&store, &chat_snapshot()).await?;
+    assert_accounted(&again);
+    assert_eq!(chat_counts(&store).await?, counts);
+    Ok(())
 }
 
 async fn open() -> anyhow::Result<(tempfile::TempDir, Store)> {

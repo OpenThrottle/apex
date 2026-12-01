@@ -3,8 +3,92 @@
 use dioxus::prelude::*;
 use ot_app_core::{AppView, ConnectionView, Intent, ScreenView, Tab};
 
-use crate::common::{Banner, Pill, send};
+use crate::chat::ChatScreen;
+use crate::chat_list::{ChatListScreen, open_chat};
+use crate::common::{Banner, Pill, Wide, send};
 use crate::{detail, plans, run, search, settings, task};
+use ot_app_core::{ChatListView, ChatView};
+
+/// Tells the page's width class (the `700px` breakpoint of `app.css`) to Rust.
+const WIDE_LISTENER: &str = r"
+const query = window.matchMedia('(min-width: 701px)');
+dioxus.send(query.matches);
+query.addEventListener('change', (event) => dioxus.send(event.matches));
+await new Promise(() => {});
+";
+
+/// Cmd/Ctrl+N and Esc, which the page reports and `Hotkeys` acts on.
+const KEY_LISTENER: &str = r"
+document.addEventListener('keydown', (event) => {
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
+    event.preventDefault();
+    dioxus.send('new');
+  } else if (event.key === 'Escape' && !(event.target.closest && event.target.closest('.rename-input'))) {
+    dioxus.send('stop');
+  }
+});
+await new Promise(() => {});
+";
+
+#[derive(Clone, Copy, Default)]
+struct HotkeyFlags {
+    /// Cmd/Ctrl+N starts a chat.
+    can_new: bool,
+    /// Esc stops the running turn.
+    can_stop: bool,
+}
+
+/// Keyboard shortcuts for the Chats tab. Draws nothing; the view says whether each applies.
+#[component]
+fn Hotkeys(can_new: bool, can_stop: bool) -> Element {
+    let wide: Wide = use_context();
+    let flags = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(HotkeyFlags::default())));
+    flags.set(HotkeyFlags { can_new, can_stop });
+    use_future(move || {
+        let flags = flags.clone();
+        async move {
+            let mut listener = document::eval(KEY_LISTENER);
+            while let Ok(key) = listener.recv::<String>().await {
+                let flags = flags.get();
+                match key.as_str() {
+                    "new" if flags.can_new => open_chat(*wide.0.peek(), None),
+                    "stop" if flags.can_stop => send(Intent::StopChat),
+                    _ => {}
+                }
+            }
+        }
+    });
+    rsx! {}
+}
+
+/// The Chats tab: the list as a column of its own beside the conversation on a wide window; the
+/// list, then the conversation over it, on a narrow one.
+#[component]
+fn ChatsLayout(list: ChatListView, chat: Option<ChatView>, open: bool, online: bool) -> Element {
+    let wide: Wide = use_context();
+    if wide.0() {
+        rsx! {
+            div { class: "chats wide",
+                ChatListScreen { view: list, wide: true }
+                div { class: "chat-pane",
+                    match chat {
+                        Some(view) => rsx! { ChatScreen { view, online } },
+                        None => rsx! { div { class: "empty", "Select a chat, or start a new one." } },
+                    }
+                }
+            }
+        }
+    } else {
+        rsx! {
+            div { class: "chats",
+                match chat {
+                    Some(view) if open => rsx! { ChatScreen { view, online } },
+                    _ => rsx! { ChatListScreen { view: list, wide: false } },
+                }
+            }
+        }
+    }
+}
 
 #[component]
 pub fn Shell(view: AppView) -> Element {
@@ -15,9 +99,36 @@ pub fn Shell(view: AppView) -> Element {
         ScreenView::Run { view } => view.stale,
         ScreenView::Search { view } => view.stale,
         ScreenView::Settings { .. } => false,
+        ScreenView::ChatList { view, .. } => view.stale,
+        ScreenView::Chat { list, .. } => list.stale,
     };
+    let mut wide = use_signal(|| true);
+    use_context_provider(|| Wide(wide));
+    use_future(move || async move {
+        let mut listener = document::eval(WIDE_LISTENER);
+        while let Ok(now) = listener.recv::<bool>().await {
+            wide.set(now);
+        }
+    });
+    let (can_new, can_stop) = match &view.screen {
+        ScreenView::ChatList { view, selected } => (
+            view.can_write,
+            selected.as_ref().is_some_and(|chat| chat.can_stop),
+        ),
+        ScreenView::Chat { view, list } => (list.can_write, view.can_stop),
+        _ => (false, false),
+    };
+    let on_chats = matches!(
+        view.screen,
+        ScreenView::ChatList { .. } | ScreenView::Chat { .. }
+    );
+    let content_class = if on_chats { "content fill" } else { "content" };
+    let online = view.connection.online;
     rsx! {
         div { class: "app",
+            if on_chats {
+                Hotkeys { can_new, can_stop }
+            }
             TabBar { selected: view.tab }
             div { class: "main",
                 Header { title: view.title.clone(), can_go_back: view.can_go_back, connection: view.connection.clone() }
@@ -30,7 +141,7 @@ pub fn Shell(view: AppView) -> Element {
                         }
                     }
                 }
-                div { class: "content",
+                div { class: "{content_class}",
                     match view.screen {
                         ScreenView::Plans { view } => rsx! { plans::PlansScreen { view } },
                         ScreenView::PlanDetail { view } => rsx! { detail::DetailScreen { view } },
@@ -38,6 +149,12 @@ pub fn Shell(view: AppView) -> Element {
                         ScreenView::Run { view } => rsx! { run::RunScreen { view } },
                         ScreenView::Search { view } => rsx! { search::SearchScreen { view } },
                         ScreenView::Settings { view } => rsx! { settings::SettingsScreen { view } },
+                        ScreenView::ChatList { view, selected } => rsx! {
+                            ChatsLayout { list: view, chat: selected, open: false, online }
+                        },
+                        ScreenView::Chat { view, list } => rsx! {
+                            ChatsLayout { list, chat: Some(view), open: true, online }
+                        },
                     }
                 }
             }
@@ -73,6 +190,7 @@ fn TabBar(selected: Tab) -> Element {
         nav { class: "tabs",
             div { class: "brand", "OpenThrottle" }
             TabButton { tab: Tab::Plans, selected, label: "Plans", icon: "M4 6h16M4 12h16M4 18h10" }
+            TabButton { tab: Tab::Chats, selected, label: "Chats", icon: "M4 5h16v11H9l-5 4zM8 9h8M8 12h5" }
             TabButton { tab: Tab::Search, selected, label: "Search", icon: "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4" }
             TabButton {
                 tab: Tab::Settings,

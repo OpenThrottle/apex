@@ -6,12 +6,18 @@
 
 use std::time::Duration;
 
-use ot_client::TaskStatusChanged;
-use ot_client::domain::{PlanId, PlanRun, RunId, TaskId};
+use ot_client::domain::{
+    ChatAccess, ChatId, ChatTurnId, CheckoutId, PlanId, PlanRun, RunId, TaskId,
+};
+use ot_client::{ChatSent, TaskStatusChanged};
 
 use crate::cache::{self, CacheData};
+use crate::chat_list::{self, ChatListScreen, ChatListView};
+use crate::chat_prefs::ChatPrefs;
 use crate::client::{ClientFailure, FailureKind};
-use crate::common::Tone;
+use crate::common::{Clock, Tone};
+use crate::composer::{self, ComposerScreen};
+use crate::conversation::{self, ChatView, ConversationScreen, RETRY_TOKEN};
 use crate::detail::{self, PlanDetailScreen, PlanDetailView};
 use crate::effect::Effect;
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
@@ -27,6 +33,7 @@ pub enum Tab {
     Plans,
     Search,
     Settings,
+    Chats,
 }
 
 /// What the user can do. Ids are the strings the views carry; one that does not parse is ignored.
@@ -90,6 +97,80 @@ pub enum Intent {
         bind: String,
         advertise: String,
     },
+
+    // ----- chat (ADR-24) -----
+    /// Show a conversation by pushing it over the chat list (the compact layout). `None` is a new
+    /// chat. From a conversation it replaces that one instead of stacking another.
+    OpenChat {
+        chat_id: Option<String>,
+    },
+    /// Show a conversation beside the list (the wide layout): the route stays where it is. `None`
+    /// is a new chat.
+    SelectChat {
+        chat_id: Option<String>,
+    },
+    RenameChat {
+        chat_id: String,
+        title: String,
+    },
+    PinChat {
+        chat_id: String,
+        pinned: bool,
+    },
+    /// Delete a chat now; the list view's `undo` offers to bring it back for five seconds.
+    DeleteChat {
+        chat_id: String,
+    },
+    UndoDeleteChat,
+    LoadMoreChats,
+    /// Stop the running turn of the conversation on screen.
+    StopChat,
+    LoadEarlierTurns,
+    EditQueuedTurn {
+        turn_id: String,
+        prompt: String,
+    },
+    RemoveQueuedTurn {
+        turn_id: String,
+    },
+    SendQueuedTurnNow {
+        turn_id: String,
+    },
+    /// Send a failed turn's prompt again, with its settings.
+    RetryTurn {
+        turn_id: String,
+    },
+    SetChatDraft {
+        text: String,
+    },
+    SetChatModel {
+        model: String,
+    },
+    SetChatEffort {
+        effort: String,
+    },
+    SetChatAccess {
+        access: ChatAccess,
+    },
+    /// Add or remove a checkout from the composer's targets.
+    ToggleChatTarget {
+        checkout_id: String,
+    },
+    /// Make a selected target the working directory (first).
+    SetChatPrimaryTarget {
+        checkout_id: String,
+    },
+    /// Keep elevated access in the next app session.
+    SetChatRemember {
+        remember: bool,
+    },
+    /// Send the draft (the return key): it queues while a turn runs.
+    SendChat,
+    /// The local time zone as seconds east of UTC, so the sidebar's "Today" starts at local
+    /// midnight. Send it at launch and when the zone changes.
+    SetUtcOffset {
+        seconds: i32,
+    },
 }
 
 /// What the connection to the daemon is doing; the driver reports it.
@@ -108,6 +189,14 @@ pub enum Event {
     Run(run_screen::Event),
     Search(search::Event),
     Settings(settings::Event),
+    ChatList(chat_list::Event),
+    Conversation(conversation::Event),
+    Composer(composer::Event),
+    /// A `chat.send` finished: the composer's (`token` from 1) or a Retry's ([`RETRY_TOKEN`]).
+    ChatSendFinished {
+        token: u64,
+        result: Result<ChatSent, ClientFailure>,
+    },
     /// A run was started (by either screen's intent).
     RunStarted {
         plan_id: PlanId,
@@ -147,6 +236,10 @@ pub struct AppConfig {
     /// Why this app cannot pair phones, when it cannot (a phone is a client of the daemon, not a
     /// place to start pairing). `None` on the desktop.
     pub pairing_unavailable: Option<String>,
+    /// Where "now" comes from, for the chat sidebar's age sections.
+    pub clock: Clock,
+    /// The composer's remembered choices, read by the driver at startup.
+    pub chat_prefs: ChatPrefs,
 }
 
 impl Default for AppConfig {
@@ -157,6 +250,8 @@ impl Default for AppConfig {
             poll_interval: POLL_INTERVAL,
             debounce: DEBOUNCE,
             pairing_unavailable: None,
+            clock: Clock::system(),
+            chat_prefs: ChatPrefs::default(),
         }
     }
 }
@@ -175,6 +270,10 @@ enum Route {
     },
     Search,
     Settings,
+    /// The chat list; on a wide layout it also shows the selected conversation.
+    Chats,
+    /// One conversation (the chat on the app's conversation screen, or a new one) over the list.
+    Chat,
 }
 
 impl Route {
@@ -191,6 +290,7 @@ impl Route {
             Self::Plans | Self::Detail(_) | Self::Task { .. } | Self::Run { .. } => Tab::Plans,
             Self::Search => Tab::Search,
             Self::Settings => Tab::Settings,
+            Self::Chats | Self::Chat => Tab::Chats,
         }
     }
 }
@@ -224,12 +324,35 @@ pub enum ConnectionStatus {
 /// The current screen's view.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScreenView {
-    Plans { view: PlansView },
-    PlanDetail { view: PlanDetailView },
-    TaskDetail { view: TaskDetailView },
-    Run { view: RunView },
-    Search { view: SearchView },
-    Settings { view: SettingsView },
+    Plans {
+        view: PlansView,
+    },
+    PlanDetail {
+        view: PlanDetailView,
+    },
+    TaskDetail {
+        view: TaskDetailView,
+    },
+    Run {
+        view: RunView,
+    },
+    Search {
+        view: SearchView,
+    },
+    Settings {
+        view: SettingsView,
+    },
+    /// The chat list, with the selected conversation beside it on a wide layout (a compact one
+    /// draws only the list).
+    ChatList {
+        view: ChatListView,
+        selected: Option<ChatView>,
+    },
+    /// One conversation; `list` is the sidebar for a wide layout to keep beside it.
+    Chat {
+        view: ChatView,
+        list: ChatListView,
+    },
 }
 
 /// The whole app, ready to draw: render [`AppView::screen`] under a navigation bar showing
@@ -258,6 +381,11 @@ pub struct App {
     run: Option<RunScreen>,
     search: SearchScreen,
     settings: SettingsScreen,
+    chat_list: ChatListScreen,
+    conversation: Option<ConversationScreen>,
+    composer: ComposerScreen,
+    /// Counts the conversations opened, so a late answer for an earlier one is never applied.
+    conversation_epoch: u64,
     /// The newest status event seen: where the stream resumes.
     cursor: Option<i64>,
     cache: CacheData,
@@ -282,6 +410,10 @@ impl App {
         Self {
             search: SearchScreen::new(config.debounce),
             cursor: cache.usable_cursor(now_ms),
+            chat_list: ChatListScreen::new(config.clock.clone()),
+            conversation: None,
+            composer: ComposerScreen::new(config.chat_prefs.clone()),
+            conversation_epoch: 0,
             config,
             link: Link::Connecting,
             stack: vec![Route::Plans],
@@ -334,6 +466,11 @@ impl App {
         }
         self.search.set_online(online);
         self.settings.set_online(online);
+        self.chat_list.set_online(online);
+        self.composer.set_online(online);
+        if let Some(conversation) = &mut self.conversation {
+            conversation.set_online(online);
+        }
     }
 
     /// Apply an event and return the effects it calls for.
@@ -352,6 +489,10 @@ impl App {
                 effects
             }
             Event::Settings(event) => self.settings.update(event),
+            Event::ChatList(event) => self.chat_list.update(event),
+            Event::Conversation(event) => self.conversation_event(event),
+            Event::Composer(event) => self.composer.update(event),
+            Event::ChatSendFinished { token, result } => self.chat_send_finished(token, result),
             Event::RunStarted { plan_id, run } => self.run_started(plan_id, run),
             Event::StartFailed { plan_id, failure } => self.for_plan(
                 plan_id,
@@ -481,6 +622,124 @@ impl App {
         if self.stack.last() == Some(&Route::Settings) {
             effects.extend(self.settings.update(settings::Event::Refresh));
         }
+        if self.chat_list.is_open() {
+            effects.extend(self.chat_list.update(chat_list::Event::Refresh));
+            effects.extend(self.composer.update(composer::Event::LoadSetup));
+            if let Some(conversation) = &mut self.conversation {
+                effects.extend(conversation.update(conversation::Event::Refresh));
+            }
+        }
+        effects
+    }
+
+    fn conversation_event(&mut self, event: conversation::Event) -> Vec<Effect> {
+        let loaded_chat = match &event {
+            conversation::Event::Loaded {
+                chat: Some(item), ..
+            } => Some(item.chat.clone()),
+            _ => None,
+        };
+        let mut effects = self
+            .conversation
+            .as_mut()
+            .map_or_else(Vec::new, |c| c.update(event));
+        if let Some(chat) = loaded_chat
+            && self
+                .conversation
+                .as_ref()
+                .and_then(ConversationScreen::chat_id)
+                == Some(chat.id)
+        {
+            effects.extend(self.composer.update(composer::Event::ChatLoaded(chat)));
+        }
+        effects
+    }
+
+    fn chat_send_finished(
+        &mut self,
+        token: u64,
+        result: Result<ChatSent, ClientFailure>,
+    ) -> Vec<Effect> {
+        let mine = self.composer.owns(token);
+        let mut effects = Vec::new();
+        match result {
+            Ok(sent) => {
+                let running = !sent.queued;
+                self.chat_list.upsert_chat(sent.chat.clone(), running);
+                let applies = self.conversation.as_ref().is_some_and(|c| {
+                    c.chat_id() == Some(sent.chat.id) || (c.chat_id().is_none() && mine)
+                });
+                if mine {
+                    effects.extend(self.composer.update(composer::Event::Sent {
+                        token,
+                        chat: sent.chat.clone(),
+                    }));
+                }
+                if applies && let Some(conversation) = &mut self.conversation {
+                    effects.extend(conversation.update(conversation::Event::Sent { sent }));
+                }
+            }
+            Err(failure) => {
+                if mine {
+                    effects.extend(
+                        self.composer
+                            .update(composer::Event::SendFailed { token, failure }),
+                    );
+                } else if token == RETRY_TOKEN
+                    && let Some(conversation) = &mut self.conversation
+                {
+                    effects.extend(conversation.update(conversation::Event::ActionFailed {
+                        message: Some(failure.message),
+                    }));
+                }
+            }
+        }
+        effects
+    }
+
+    /// Show the conversation for `chat_id` (`None`: a new chat), unless it is the one showing.
+    fn show_conversation(&mut self, chat_id: Option<ChatId>) -> Vec<Effect> {
+        if self
+            .conversation
+            .as_ref()
+            .is_some_and(|c| c.chat_id() == chat_id)
+        {
+            return Vec::new();
+        }
+        let known = chat_id.and_then(|id| self.chat_list.chat(id)).cloned();
+        self.conversation_epoch += 1;
+        let mut conversation =
+            ConversationScreen::new(chat_id, known.as_ref()).with_epoch(self.conversation_epoch);
+        conversation.set_online(self.online());
+        let mut effects = self.composer.update(composer::Event::Opened {
+            chat_id,
+            chat: known.map(|item| item.chat),
+        });
+        effects.extend(conversation.update(conversation::Event::Opened));
+        self.conversation = Some(conversation);
+        effects.extend(self.composer.update(composer::Event::LoadSetup));
+        effects
+    }
+
+    fn open_chat(&mut self, chat_id: Option<String>, push: bool) -> Vec<Effect> {
+        let chat_id = match chat_id.map(|id| id.parse::<ChatId>()).transpose() {
+            Ok(chat_id) => chat_id,
+            Err(_) => return Vec::new(),
+        };
+        let mut effects = self.show_conversation(chat_id);
+        match self.stack.last() {
+            Some(Route::Chat) => {}
+            Some(Route::Chats) if push => self.stack.push(Route::Chat),
+            Some(Route::Chats) => {}
+            _ => {
+                self.stack = if push {
+                    vec![Route::Chats, Route::Chat]
+                } else {
+                    vec![Route::Chats]
+                };
+                effects.extend(self.chat_list.update(chat_list::Event::Opened));
+            }
+        }
         effects
     }
 
@@ -539,6 +798,7 @@ impl App {
                     Tab::Plans => Route::Plans,
                     Tab::Search => Route::Search,
                     Tab::Settings => Route::Settings,
+                    Tab::Chats => Route::Chats,
                 }];
                 self.enter()
             }
@@ -596,6 +856,11 @@ impl App {
                     .map_or_else(Vec::new, |r| r.update(run_screen::Event::Refresh)),
                 Some(Route::Search) => self.search.update(search::Event::Refresh),
                 Some(Route::Settings) => self.settings.update(settings::Event::Refresh),
+                Some(Route::Chats) => self.chat_list.update(chat_list::Event::Refresh),
+                Some(Route::Chat) => self
+                    .conversation
+                    .as_mut()
+                    .map_or_else(Vec::new, |c| c.update(conversation::Event::Refresh)),
                 None => Vec::new(),
             },
             Intent::SetPlanFilter { filter } => self.plans.update(plans::Event::SetFilter(filter)),
@@ -640,7 +905,89 @@ impl App {
                     .update(settings::Event::RevokeTapped { device_id }),
                 Err(_) => Vec::new(),
             },
+            Intent::OpenChat { chat_id } => self.open_chat(chat_id, true),
+            Intent::SelectChat { chat_id } => self.open_chat(chat_id, false),
+            Intent::RenameChat { chat_id, title } => match chat_id.parse() {
+                Ok(chat_id) => self
+                    .chat_list
+                    .update(chat_list::Event::RenameTapped { chat_id, title }),
+                Err(_) => Vec::new(),
+            },
+            Intent::PinChat { chat_id, pinned } => match chat_id.parse() {
+                Ok(chat_id) => self
+                    .chat_list
+                    .update(chat_list::Event::PinTapped { chat_id, pinned }),
+                Err(_) => Vec::new(),
+            },
+            Intent::DeleteChat { chat_id } => match chat_id.parse() {
+                Ok(chat_id) => self
+                    .chat_list
+                    .update(chat_list::Event::DeleteTapped { chat_id }),
+                Err(_) => Vec::new(),
+            },
+            Intent::UndoDeleteChat => self.chat_list.update(chat_list::Event::UndoTapped),
+            Intent::LoadMoreChats => self.chat_list.update(chat_list::Event::LoadMore),
+            Intent::SetUtcOffset { seconds } => self
+                .chat_list
+                .update(chat_list::Event::SetUtcOffset(seconds)),
+            Intent::StopChat => self.conversation_intent(conversation::Event::StopTapped),
+            Intent::LoadEarlierTurns => self.conversation_intent(conversation::Event::LoadEarlier),
+            Intent::EditQueuedTurn { turn_id, prompt } => match turn_id.parse::<ChatTurnId>() {
+                Ok(turn_id) => self
+                    .conversation_intent(conversation::Event::QueueEditTapped { turn_id, prompt }),
+                Err(_) => Vec::new(),
+            },
+            Intent::RemoveQueuedTurn { turn_id } => match turn_id.parse::<ChatTurnId>() {
+                Ok(turn_id) => {
+                    self.conversation_intent(conversation::Event::QueueRemoveTapped { turn_id })
+                }
+                Err(_) => Vec::new(),
+            },
+            Intent::SendQueuedTurnNow { turn_id } => match turn_id.parse::<ChatTurnId>() {
+                Ok(turn_id) => {
+                    self.conversation_intent(conversation::Event::QueueSendNowTapped { turn_id })
+                }
+                Err(_) => Vec::new(),
+            },
+            Intent::RetryTurn { turn_id } => match turn_id.parse::<ChatTurnId>() {
+                Ok(turn_id) => {
+                    self.conversation_intent(conversation::Event::RetryTapped { turn_id })
+                }
+                Err(_) => Vec::new(),
+            },
+            Intent::SetChatDraft { text } => {
+                self.composer.update(composer::Event::DraftChanged(text))
+            }
+            Intent::SetChatModel { model } => {
+                self.composer.update(composer::Event::ModelSelected(model))
+            }
+            Intent::SetChatEffort { effort } => self
+                .composer
+                .update(composer::Event::EffortSelected(effort)),
+            Intent::SetChatAccess { access } => self
+                .composer
+                .update(composer::Event::AccessSelected(access)),
+            Intent::ToggleChatTarget { checkout_id } => match checkout_id.parse::<CheckoutId>() {
+                Ok(id) => self.composer.update(composer::Event::TargetToggled(id)),
+                Err(_) => Vec::new(),
+            },
+            Intent::SetChatPrimaryTarget { checkout_id } => {
+                match checkout_id.parse::<CheckoutId>() {
+                    Ok(id) => self.composer.update(composer::Event::TargetMadeFirst(id)),
+                    Err(_) => Vec::new(),
+                }
+            }
+            Intent::SetChatRemember { remember } => self
+                .composer
+                .update(composer::Event::RememberChanged(remember)),
+            Intent::SendChat => self.composer.update(composer::Event::SendTapped),
         }
+    }
+
+    fn conversation_intent(&mut self, event: conversation::Event) -> Vec<Effect> {
+        self.conversation
+            .as_mut()
+            .map_or_else(Vec::new, |c| c.update(event))
     }
 
     /// The screen on top of the stack came into view: build it if needed and let it refresh.
@@ -685,6 +1032,18 @@ impl App {
             }
             Some(Route::Search) => Vec::new(),
             Some(Route::Settings) => self.settings.update(settings::Event::Opened),
+            Some(Route::Chats) => {
+                let mut effects = self.chat_list.update(chat_list::Event::Opened);
+                effects.extend(self.composer.update(composer::Event::LoadSetup));
+                effects
+            }
+            Some(Route::Chat) => {
+                if self.conversation.is_none() {
+                    self.show_conversation(None)
+                } else {
+                    Vec::new()
+                }
+            }
             None => Vec::new(),
         }
     }
@@ -713,6 +1072,21 @@ impl App {
                 detail: Some(reason.clone()),
             },
         }
+    }
+
+    fn selected_chat(&self) -> Option<ChatId> {
+        self.conversation
+            .as_ref()
+            .and_then(ConversationScreen::chat_id)
+    }
+
+    fn conversation_view(&self) -> Option<ChatView> {
+        let conversation = self.conversation.as_ref()?;
+        let title = conversation
+            .chat_id()
+            .and_then(|id| self.chat_list.chat(id))
+            .map(|item| item.chat.title.as_str());
+        Some(conversation.view(title, self.composer.view(conversation.has_open_turn())))
     }
 
     /// The app as a UI should draw it.
@@ -767,6 +1141,26 @@ impl App {
                 },
                 "Settings".to_owned(),
             ),
+            Route::Chats => (
+                ScreenView::ChatList {
+                    view: self.chat_list.view(self.selected_chat()),
+                    selected: self.conversation_view(),
+                },
+                "Chats".to_owned(),
+            ),
+            Route::Chat => {
+                let view = self.conversation_view().unwrap_or_else(|| {
+                    ConversationScreen::new(None, None).view(None, self.composer.view(false))
+                });
+                let title = view.title.clone();
+                (
+                    ScreenView::Chat {
+                        view,
+                        list: self.chat_list.view(self.selected_chat()),
+                    },
+                    title,
+                )
+            }
         };
         AppView {
             screen,
@@ -803,6 +1197,8 @@ mod tests {
             ScreenView::Run { .. } => "run",
             ScreenView::Search { .. } => "search",
             ScreenView::Settings { .. } => "settings",
+            ScreenView::ChatList { .. } => "chats",
+            ScreenView::Chat { .. } => "chat",
         }
     }
 
@@ -1203,5 +1599,147 @@ mod tests {
             old.update(Event::Connection(ConnectionEvent::Connected)),
             [Effect::Subscribe { since: None }]
         );
+    }
+
+    #[test]
+    fn chats_open_beside_the_list_or_pushed_over_it() {
+        let mut app = app();
+        let effects = intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadChats { .. }))
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::SubscribeChatList { .. }))
+        );
+        assert!(effects.contains(&Effect::LoadChatSetup));
+        assert_eq!(screen_name(&app), "chats");
+        assert_eq!(app.view().tab, Tab::Chats);
+        assert!(matches!(
+            &app.view().screen,
+            ScreenView::ChatList { selected: None, .. }
+        ));
+
+        // A new chat beside the list: the route stays, the view carries the conversation.
+        let effects = intent(&mut app, Intent::SelectChat { chat_id: None });
+        assert!(effects.contains(&Effect::UnsubscribeChat));
+        assert_eq!(screen_name(&app), "chats");
+        assert!(matches!(
+            &app.view().screen,
+            ScreenView::ChatList { selected: Some(chat), .. } if chat.is_new
+        ));
+
+        // The same chat pushed over the list (compact): Back returns to the list, keeping it.
+        intent(&mut app, Intent::OpenChat { chat_id: None });
+        assert_eq!(screen_name(&app), "chat");
+        assert!(app.view().can_go_back);
+        assert_eq!(app.view().title, "New chat");
+        assert_eq!(app.view().tab, Tab::Chats);
+        intent(&mut app, Intent::Back);
+        assert_eq!(screen_name(&app), "chats");
+
+        // An id that is not a chat's does nothing.
+        assert_eq!(
+            intent(
+                &mut app,
+                Intent::OpenChat {
+                    chat_id: Some("nope".to_owned())
+                }
+            ),
+            []
+        );
+        assert_eq!(screen_name(&app), "chats");
+
+        // Another tab drops the stack; coming back finds the conversation still there.
+        intent(&mut app, Intent::OpenTab { tab: Tab::Search });
+        intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        assert!(matches!(
+            &app.view().screen,
+            ScreenView::ChatList {
+                selected: Some(_),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn opening_a_chat_loads_its_turns_and_a_late_answer_for_another_chat_is_ignored() {
+        let mut app = app();
+        intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        let first = ot_client::domain::ChatId::new_v7();
+        let second = ot_client::domain::ChatId::new_v7();
+        let effects = intent(
+            &mut app,
+            Intent::SelectChat {
+                chat_id: Some(first.to_string()),
+            },
+        );
+        let Some(Effect::LoadConversation {
+            generation: stale, ..
+        }) = effects
+            .iter()
+            .find(|e| matches!(e, Effect::LoadConversation { .. }))
+            .cloned()
+        else {
+            panic!("expected a load, got {effects:?}");
+        };
+        intent(
+            &mut app,
+            Intent::SelectChat {
+                chat_id: Some(second.to_string()),
+            },
+        );
+        let page = ot_client::ChatTurnsPage {
+            turns: Vec::new(),
+            earlier: None,
+            last_event_id: 3,
+        };
+        let effects = app.update(Event::Conversation(conversation::Event::Loaded {
+            generation: stale,
+            before: None,
+            chat: None,
+            page,
+        }));
+        assert_eq!(
+            effects,
+            [],
+            "the first chat's answer does not touch the second's screen"
+        );
+    }
+
+    #[test]
+    fn a_reconnect_reloads_an_open_chat_screen_and_its_stream() {
+        let mut app = app();
+        intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        intent(
+            &mut app,
+            Intent::SelectChat {
+                chat_id: Some(ot_client::domain::ChatId::new_v7().to_string()),
+            },
+        );
+        app.update(Event::Connection(ConnectionEvent::Lost {
+            reason: "gone".to_owned(),
+        }));
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        let effects = app.update(Event::StatusSubscribed);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadChats { after: None, .. }))
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::SubscribeChatList { .. }))
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadConversation { before: None, .. }))
+        );
+        assert!(effects.contains(&Effect::LoadChatSetup));
     }
 }

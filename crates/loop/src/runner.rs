@@ -23,16 +23,15 @@
 //! Safe to re-run after a crash or a lost lease: completed tasks are skipped, a task whose commit
 //! landed is completed without redoing it, and an interrupted task restarts from a clean tree.
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ot_agents::claude::ClaudeDriver;
-use ot_agents::{AgentDriver, AgentEvent, HostEnv, Outcome, RunRequest, Session, child_env};
+use ot_agents::{
+    AgentDriver, AgentEvent, Drivers, HostEnv, Outcome, RunRequest, Session, child_env,
+};
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     CheckoutKind, NewCheckout, Patch, Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId,
@@ -91,37 +90,6 @@ impl RunnerConfig {
             validation_timeout: Duration::from_secs(30 * 60),
             cancel_poll: Duration::from_secs(1),
         }
-    }
-}
-
-/// The agent drivers a run can name, by id.
-#[derive(Clone, Default)]
-pub struct Drivers {
-    drivers: BTreeMap<String, Arc<dyn AgentDriver>>,
-}
-
-impl fmt::Debug for Drivers {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.drivers.keys()).finish()
-    }
-}
-
-impl Drivers {
-    /// The real drivers: `claude` (the `claude` on PATH, or `OT_CLAUDE_BIN`).
-    #[must_use]
-    pub fn standard() -> Self {
-        Self::default().with("claude", Arc::new(ClaudeDriver::default()))
-    }
-
-    /// Add (or replace) the driver a run names as `id`.
-    #[must_use]
-    pub fn with(mut self, id: &str, driver: Arc<dyn AgentDriver>) -> Self {
-        self.drivers.insert(id.to_owned(), driver);
-        self
-    }
-
-    fn get(&self, id: &str) -> Option<Arc<dyn AgentDriver>> {
-        self.drivers.get(id).cloned()
     }
 }
 
@@ -924,6 +892,7 @@ impl Inner {
             effort: ctx.config.effort.clone(),
             append_system_prompt: None,
             cwd: Some(ctx.ws.path.clone()),
+            add_dirs: Vec::new(),
             partial: true,
         };
         let mut spec = match ctx.driver.command(&request) {

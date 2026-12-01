@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET model = ?2, effort = ?3, access = ?4, targets = ?5 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "66c8852bacf8fec865868333e4a8ec638cf23b6cc07608e60dffa0b00cf5cc8b"
+}

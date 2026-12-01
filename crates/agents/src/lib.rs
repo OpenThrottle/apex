@@ -12,6 +12,7 @@
 pub mod child_env;
 pub mod claude;
 mod driver;
+mod drivers;
 mod open;
 pub mod process;
 pub mod record;
@@ -21,7 +22,9 @@ pub use driver::{
     AgentDriver, AgentEvent, CommandSpec, Decoder, HostEnv, Outcome, PermissionMode, RunRequest,
     Session, UsageLimit,
 };
+pub use drivers::Drivers;
 pub use open::Open;
+pub use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption};
 
 // Placeholder edge: the api crate's run types arrive with the real loop.
 use ot_api as _;

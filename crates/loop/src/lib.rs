@@ -31,9 +31,10 @@ pub use forge::{
 };
 pub use harvest::{HarvestError, HarvestReport, HarvestRunner, LEDGER_HARVEST, LedgerHarvests};
 pub use hooks::{HOOK_EVENTS, HookConfig, RUN_ID_ENV, SOCKET_ENV, hook_event};
+pub use ot_agents::Drivers;
 pub use ot_search::default_model_dir;
 pub use prompt::{PromptInput, build_prompt};
-pub use runner::{Drivers, PlanRunner, RunnerConfig};
+pub use runner::{PlanRunner, RunnerConfig};
 pub use search::{SEARCH_INDEX, Search, SearchError, SearchQueue};
 pub use stub::StubPlanRunner;
 

@@ -96,6 +96,14 @@ id_type!(
     ArtifactId
 );
 id_type!(
+    /// A chat's id.
+    ChatId
+);
+id_type!(
+    /// A chat turn's id.
+    ChatTurnId
+);
+id_type!(
     /// A paired phone's id (ADR-10).
     DeviceId
 );
