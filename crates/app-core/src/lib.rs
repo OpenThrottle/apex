@@ -75,6 +75,7 @@ pub mod common;
 pub mod composer;
 pub mod conversation;
 pub mod detail;
+pub mod drawer;
 pub mod driver;
 pub mod effect;
 mod effects;
@@ -101,7 +102,7 @@ pub use app::{
 pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
 pub use chat_list::{ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, UndoView};
-pub use chat_prefs::ChatPrefs;
+pub use chat_prefs::{ChatPrefs, WidthClass};
 pub use commander::{
     CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderScreen, CommanderView,
     HighlightRange,
@@ -115,6 +116,10 @@ pub use conversation::{
 };
 pub use detail::{
     PlanDetailView, PlanProjectEditView, ProjectChoiceView, RunRowView, TaskDetailRowView,
+};
+pub use drawer::{
+    ActivityView, ContextView, CostView, DrawerView, EnvironmentRow, InFlightView, SessionView,
+    TokenRow,
 };
 pub use effect::Effect;
 pub use ot_client::domain;

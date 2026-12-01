@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use ot_agents::TokenUsage;
 use ot_agents::claude::ClaudeDriver;
 use ot_agents::claude::events::{Line, parse_line};
 use ot_agents::replay::Recording;
@@ -470,5 +471,68 @@ async fn a_process_run_ends_with_exactly_one_finished() -> anyhow::Result<()> {
     assert!(
         matches!(finished(&killed), Some((Outcome::Error { message }, None)) if message.contains("143"))
     );
+    Ok(())
+}
+
+fn finished_numbers(
+    events: &[AgentEvent],
+) -> Option<(Option<TokenUsage>, Option<TokenUsage>, Option<u64>)> {
+    events.iter().find_map(|e| match e {
+        AgentEvent::Finished {
+            usage,
+            last_call_usage,
+            context_window,
+            ..
+        } => Some((*usage, *last_call_usage, *context_window)),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_finished_turn_carries_usage_the_last_call_and_the_window() -> anyhow::Result<()> {
+    let simple = finished_numbers(&decode(&recording("simple-turn")?)).expect("finished");
+    let one_call = TokenUsage {
+        input: 2,
+        output: 1,
+        cache_read: 24_747,
+        cache_creation: 14_983,
+    };
+    assert_eq!(
+        simple,
+        (
+            Some(TokenUsage {
+                output: 4,
+                ..one_call
+            }),
+            Some(one_call),
+            Some(1_000_000)
+        )
+    );
+
+    // Three calls: the summed usage counts the context three times, the last call's does not.
+    let (summed, last, window) =
+        finished_numbers(&decode(&recording("multi-tool")?)).expect("finished");
+    let summed = summed.expect("summed usage");
+    let last = last.expect("last call");
+    assert_eq!(
+        last,
+        TokenUsage {
+            input: 2,
+            output: 3,
+            cache_read: 39_922,
+            cache_creation: 147
+        }
+    );
+    assert_eq!(last.prompt_tokens(), 40_071);
+    assert_eq!(summed.cache_read, 104_415);
+    assert!(summed.prompt_tokens() > last.prompt_tokens());
+    assert_eq!(window, Some(1_000_000));
+    Ok(())
+}
+
+#[test]
+fn a_run_with_no_result_has_no_numbers() -> anyhow::Result<()> {
+    let events = decode(&recording("simple-turn")?);
+    assert!(finished_numbers(&events[..events.len() - 1]).is_none());
     Ok(())
 }

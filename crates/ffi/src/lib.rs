@@ -20,18 +20,19 @@ use ot_app_core::markdown::{
 };
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
-    AccessChoiceView, AppView, AvatarImage, AvatarRef, AvatarState, ChatListView, ChatPhase,
-    ChatRowView, ChatSectionKind, ChatSectionView, ChatView, CheckoutRowView, ChoiceView,
-    CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, ComposerView,
-    ConnectionStatus, ConnectionView, Credentials, DeviceRowView, FilterChipView, HighlightRange,
+    AccessChoiceView, ActivityView, AppView, AvatarImage, AvatarRef, AvatarState, ChatListView,
+    ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView, CheckoutRowView,
+    ChoiceView, CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView,
+    ComposerView, ConnectionStatus, ConnectionView, ContextView, CostView, Credentials,
+    DeviceRowView, DrawerView, EnvironmentRow, FilterChipView, HighlightRange, InFlightView,
     Intent, PairView, PairingView, PhoneAccessView, PlanDetailView, PlanFilter,
     PlanProjectEditView, PlanRowView, PlansView, ProjectBadge, ProjectChoiceView,
     ProjectDetailView, ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
     ProjectsView, QueuedTurnView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
     RepositoryRowView, RunRowView, RunView, ScreenView, SearchGroupView, SearchHitView, SearchView,
-    SettingsView, SourceKind, SwatchView, Tab, TargetChoiceView, TaskDetailRowView, TaskDetailView,
-    TaskRowView, TextScale, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView,
-    UsageView,
+    SessionView, SettingsView, SourceKind, SwatchView, Tab, TargetChoiceView, TaskDetailRowView,
+    TaskDetailView, TaskRowView, TextScale, TokenRow, Tone, ToolCallView, ToolCategory,
+    TurnItemView, TurnView, UndoView, UsageView, WidthClass,
 };
 
 uniffi::setup_scaffolding!();
@@ -358,6 +359,10 @@ pub enum Intent {
         remember: bool,
     },
     SendChat,
+    ToggleChatDrawer,
+    SetWidthClass {
+        width: WidthClass,
+    },
     SetUtcOffset {
         seconds: i32,
     },
@@ -589,6 +594,75 @@ pub struct ChatView {
     pub banner: Option<String>,
     pub banner_tone: Tone,
     pub composer: ComposerView,
+    pub drawer: Option<DrawerView>,
+    pub drawer_open: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum WidthClass {
+    Wide,
+    Narrow,
+}
+
+#[uniffi::remote(Record)]
+pub struct DrawerView {
+    pub environment: Option<Vec<EnvironmentRow>>,
+    pub session: Option<SessionView>,
+    pub context: Option<ContextView>,
+    pub cost: Option<CostView>,
+    pub activity: Option<ActivityView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct EnvironmentRow {
+    pub name: String,
+    pub kind_label: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub is_working_directory: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SessionView {
+    pub driver: String,
+    pub model: String,
+    pub effort: Option<String>,
+    pub access: String,
+    pub warning: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct TokenRow {
+    pub label: String,
+    pub value: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ContextView {
+    pub percent_label: Option<String>,
+    pub amount_label: Option<String>,
+    pub fraction: Option<f64>,
+    pub rows: Vec<TokenRow>,
+}
+
+#[uniffi::remote(Record)]
+pub struct CostView {
+    pub last_turn: Option<String>,
+    pub total: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct InFlightView {
+    pub name: String,
+    pub elapsed_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ActivityView {
+    pub running: bool,
+    pub in_flight: Vec<InFlightView>,
+    pub finished_label: Option<String>,
+    pub queued_label: Option<String>,
 }
 
 #[uniffi::remote(Record)]

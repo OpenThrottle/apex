@@ -11,9 +11,9 @@ use ot_client::domain::{
     TurnEdit, WorkStatus,
 };
 use ot_client::{
-    Base64Bytes, ChatSent, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor, EntityChanged,
-    IdMatch, OtApiClient, Page, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    ProjectAvatar, ProjectSummary, TaskStatusChanged, TurnSettings, codes,
+    Base64Bytes, ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor,
+    EntityChanged, IdMatch, OtApiClient, Page, PairingInvite, PhoneAccess, PhoneAccessUpdate,
+    PlanPage, ProjectAvatar, ProjectSummary, TaskStatusChanged, TurnSettings, codes,
 };
 use tokio::sync::mpsc;
 
@@ -253,6 +253,8 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         turn_id: ChatTurnId,
     ) -> impl Future<Output = Fallible<ChatTurn>> + Send;
+    /// What the session drawer shows for a chat (`chat.session`, OT plan 180bae08).
+    fn chat_session(&self, chat_id: ChatId) -> impl Future<Output = Fallible<ChatSession>> + Send;
     /// Follow one chat, replaying stored events after `since` first.
     fn subscribe_chat(
         &self,
@@ -599,6 +601,12 @@ impl AppClient for ot_client::Client {
 
     async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> Fallible<ChatTurn> {
         OtApiClient::chat_queue_send_now(self, turn_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_session(&self, chat_id: ChatId) -> Fallible<ChatSession> {
+        OtApiClient::chat_session(self, chat_id)
             .await
             .map_err(failure)
     }

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT cost_usd FROM chat_turns\n               WHERE chat_id = ?1 AND finished_at IS NOT NULL\n               ORDER BY seq DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "cost_usd",
+        "ordinal": 0,
+        "type_info": "Float",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "cost_usd"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "14cafde88f004ba2c3664c95c49ad0a5ca36201df4d16bf2151fbe0d3ab8f262"
+}

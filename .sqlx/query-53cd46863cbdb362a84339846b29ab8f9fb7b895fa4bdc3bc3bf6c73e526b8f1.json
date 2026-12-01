@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT SUM(cost_usd) AS \"total: f64\",\n                      COALESCE(SUM(status = 'QUEUED'), 0) AS \"queued!: i64\"\n               FROM chat_turns WHERE chat_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "total: f64",
+        "ordinal": 0,
+        "type_info": "Float",
+        "origin": "Expression"
+      },
+      {
+        "name": "queued!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "53cd46863cbdb362a84339846b29ab8f9fb7b895fa4bdc3bc3bf6c73e526b8f1"
+}

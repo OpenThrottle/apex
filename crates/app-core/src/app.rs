@@ -18,7 +18,7 @@ use crate::avatars::{self, AvatarKey};
 use crate::cache::{self, CacheData};
 use crate::catalog::{self, Catalog};
 use crate::chat_list::{self, ChatListScreen, ChatListView};
-use crate::chat_prefs::ChatPrefs;
+use crate::chat_prefs::{ChatPrefs, WidthClass};
 use crate::client::{ClientFailure, FailureKind};
 use crate::commander::{self, Activated, CommanderScreen, CommanderView};
 use crate::commander_prefs::{CommanderPrefs, RecentEntity, RecentEntityKind};
@@ -258,6 +258,15 @@ pub enum Intent {
     },
     /// Send the draft (the return key): it queues while a turn runs.
     SendChat,
+    /// Open or close the session drawer (OT plan 180bae08), and remember it for the current width
+    /// class.
+    ToggleChatDrawer,
+    /// The window's width class. The UI sends it at startup and again whenever the window crosses
+    /// its wide/narrow breakpoint (macOS is always wide, iOS narrow); until then the app assumes
+    /// wide. It picks which remembered drawer state, or default, a chat opens with.
+    SetWidthClass {
+        width: WidthClass,
+    },
     /// The local time zone as seconds east of UTC, so the sidebar's "Today" starts at local
     /// midnight. Send it at launch and when the zone changes.
     SetUtcOffset {
@@ -379,6 +388,8 @@ pub struct AppConfig {
     pub commander_debounce: Duration,
     /// The palette's recents, read by the driver at startup.
     pub commander_prefs: CommanderPrefs,
+    /// This machine's home folder, which the session drawer shows as `~`. From `$HOME`.
+    pub home: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -393,6 +404,7 @@ impl Default for AppConfig {
             chat_prefs: ChatPrefs::default(),
             commander_debounce: commander::DEBOUNCE,
             commander_prefs: CommanderPrefs::default(),
+            home: std::env::var("HOME").ok().filter(|h| !h.is_empty()),
         }
     }
 }
@@ -563,6 +575,8 @@ pub struct App {
     commander: CommanderScreen,
     /// Counts the conversations opened, so a late answer for an earlier one is never applied.
     conversation_epoch: u64,
+    /// What the UI last said about its width, for the session drawer's remembered state.
+    width: WidthClass,
     /// The newest event id seen, status or entity (one log): where the streams resume.
     cursor: Option<i64>,
     cache: CacheData,
@@ -597,6 +611,7 @@ impl App {
                 config.commander_prefs.clone(),
             ),
             conversation_epoch: 0,
+            width: WidthClass::default(),
             config,
             link: Link::Connecting,
             stack: vec![Route::Plans],
@@ -978,8 +993,9 @@ impl App {
         }
         let known = chat_id.and_then(|id| self.chat_list.chat(id)).cloned();
         self.conversation_epoch += 1;
-        let mut conversation =
-            ConversationScreen::new(chat_id, known.as_ref()).with_epoch(self.conversation_epoch);
+        let mut conversation = ConversationScreen::new(chat_id, known.as_ref())
+            .with_epoch(self.conversation_epoch)
+            .with_drawer_context(self.config.clock.clone(), self.config.home.clone());
         conversation.set_online(self.online());
         let mut effects = self.composer.update(composer::Event::Opened {
             chat_id,
@@ -1626,6 +1642,14 @@ impl App {
                 let activated = self.commander.activate_selection(&commands);
                 self.commander_activated(activated, &screen)
             }
+            Intent::ToggleChatDrawer => {
+                let open = self.composer.drawer_open(self.width);
+                self.composer.set_drawer_open(self.width, !open)
+            }
+            Intent::SetWidthClass { width } => {
+                self.width = width;
+                Vec::new()
+            }
         }
     }
 
@@ -2003,7 +2027,20 @@ impl App {
             .chat_id()
             .and_then(|id| self.chat_list.chat(id))
             .map(|item| item.chat.title.as_str());
-        Some(conversation.view(title, self.composer.view(conversation.has_open_turn())))
+        Some(self.chat_view(
+            conversation.view(title, self.composer.view(conversation.has_open_turn())),
+            conversation.home(),
+        ))
+    }
+
+    /// A conversation's view with the drawer's open state, and for a chat not started yet the
+    /// drawer built from the composer's pickers.
+    fn chat_view(&self, mut view: ChatView, home: Option<&str>) -> ChatView {
+        if view.is_new {
+            view.drawer = self.composer.drawer(home);
+        }
+        view.drawer_open = self.composer.drawer_open(self.width);
+        view
     }
 
     /// The app as a UI should draw it.
@@ -2126,7 +2163,10 @@ impl App {
             ),
             Route::Chat => {
                 let view = self.conversation_view().unwrap_or_else(|| {
-                    ConversationScreen::new(None, None).view(None, self.composer.view(false))
+                    self.chat_view(
+                        ConversationScreen::new(None, None).view(None, self.composer.view(false)),
+                        self.config.home.as_deref(),
+                    )
                 });
                 let title = view.title.clone();
                 (
@@ -2812,6 +2852,141 @@ mod tests {
                 .any(|e| matches!(e, Effect::LoadConversation { before: None, .. }))
         );
         assert!(effects.contains(&Effect::LoadChatSetup));
+    }
+
+    #[test]
+    fn the_drawer_opens_by_width_class_and_the_toggle_is_remembered_per_class() {
+        let mut app = app();
+        intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        let open = |app: &App| match app.view().screen {
+            ScreenView::ChatList {
+                selected: Some(chat),
+                ..
+            } => chat.drawer_open,
+            other => panic!("no conversation beside the list: {other:?}"),
+        };
+        intent(&mut app, Intent::SelectChat { chat_id: None });
+        // Never toggled: open on wide (what it assumes until told), closed on narrow.
+        assert!(open(&app));
+        intent(
+            &mut app,
+            Intent::SetWidthClass {
+                width: WidthClass::Narrow,
+            },
+        );
+        assert!(!open(&app));
+        // Toggling narrow saves, and leaves wide as it was.
+        let effects = intent(&mut app, Intent::ToggleChatDrawer);
+        let [Effect::SaveChatPrefs { prefs }] = effects.as_slice() else {
+            panic!("expected a save, got {effects:?}");
+        };
+        assert_eq!((prefs.drawer_narrow, prefs.drawer_wide), (Some(true), None));
+        assert!(open(&app));
+        intent(
+            &mut app,
+            Intent::SetWidthClass {
+                width: WidthClass::Wide,
+            },
+        );
+        assert!(open(&app));
+        let effects = intent(&mut app, Intent::ToggleChatDrawer);
+        let [Effect::SaveChatPrefs { prefs }] = effects.as_slice() else {
+            panic!("expected a save, got {effects:?}");
+        };
+        assert_eq!(
+            (prefs.drawer_narrow, prefs.drawer_wide),
+            (Some(true), Some(false))
+        );
+        assert!(!open(&app));
+        // A new app session with those prefs starts the same way.
+        let mut next = App::new(
+            AppConfig {
+                chat_prefs: prefs.clone().for_new_session(),
+                ..AppConfig::default()
+            },
+            None,
+            0,
+        );
+        next.update(Event::Connection(ConnectionEvent::Connected));
+        intent(&mut next, Intent::OpenTab { tab: Tab::Chats });
+        intent(&mut next, Intent::SelectChat { chat_id: None });
+        assert!(!open(&next));
+    }
+
+    #[test]
+    fn a_new_chat_drawer_shows_the_composers_environment_and_session_only() {
+        let mut app = App::new(
+            AppConfig {
+                home: Some("/Users/demo".to_owned()),
+                ..AppConfig::default()
+            },
+            None,
+            0,
+        );
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        let drawer = |app: &App| match app.view().screen {
+            ScreenView::ChatList {
+                selected: Some(chat),
+                ..
+            } => chat.drawer,
+            other => panic!("no conversation beside the list: {other:?}"),
+        };
+        intent(&mut app, Intent::SelectChat { chat_id: None });
+        assert_eq!(drawer(&app), None, "the capabilities have not loaded");
+        let checkouts = ot_app_core_checkouts();
+        let first = checkouts[0].clone();
+        app.update(Event::Composer(composer::Event::SetupLoaded {
+            capabilities: vec![ot_client::domain::DriverCapabilities {
+                id: "claude".to_owned(),
+                name: "Claude Code".to_owned(),
+                models: vec![ot_client::domain::ModelOption {
+                    id: "opus".to_owned(),
+                    name: "Opus".to_owned(),
+                    is_default: true,
+                    context_window: None,
+                }],
+                efforts: vec!["high".to_owned()],
+                default_effort: "high".to_owned(),
+                access_modes: ot_client::domain::ChatAccess::ALL.to_vec(),
+                max_targets: 3,
+                target_required: true,
+            }],
+            checkouts,
+        }));
+        intent(
+            &mut app,
+            Intent::ToggleChatTarget {
+                checkout_id: first.id.to_string(),
+            },
+        );
+        let drawer = drawer(&app).expect("drawer");
+        let rows = drawer.environment.expect("environment");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, first.display_name);
+        assert_eq!(rows[0].path, "~/Development/apex");
+        assert!(rows[0].is_working_directory);
+        let session = drawer.session.expect("session");
+        assert_eq!(session.driver, "Claude Code");
+        assert_eq!(session.model, "Opus");
+        assert_eq!(session.access, "Supervised");
+        assert!(drawer.context.is_none() && drawer.cost.is_none() && drawer.activity.is_none());
+    }
+
+    fn ot_app_core_checkouts() -> Vec<ot_client::domain::Checkout> {
+        use ot_client::domain::{Checkout, CheckoutId, CheckoutKind, RepositoryId, UnixMillis};
+        vec![Checkout {
+            id: CheckoutId::new_v7(),
+            repository_id: RepositoryId::new_v7(),
+            kind: CheckoutKind::Primary,
+            path: "/Users/demo/Development/apex".to_owned(),
+            branch: Some("main".to_owned()),
+            display_name: "apex".to_owned(),
+            foreign_skill_injection_enabled: false,
+            busy: false,
+            created_at: UnixMillis(0),
+            updated_at: UnixMillis(0),
+        }]
     }
 
     fn summary_with_avatar(version: Option<u32>) -> ProjectSummary {

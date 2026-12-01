@@ -404,6 +404,22 @@ async fn two_turns_resume_the_first_ones_session() -> anyhow::Result<()> {
         .find(|e| e.kind == "finished")
         .context("finished")?;
     assert_eq!(finished.payload["outcome"]["status"], "success");
+    // The numbers the session drawer reads ride in the same payload (OT plan 180bae08).
+    assert!(finished.payload["usage"]["input"].is_u64());
+    assert!(finished.payload["lastCallUsage"]["cacheRead"].is_u64());
+    assert_eq!(finished.payload["contextWindow"], 1_000_000);
+    assert!(
+        serde_json::from_value::<ot_store::domain::ChatAgentEvent>(finished.payload.clone())
+            .is_ok_and(|event| matches!(
+                event,
+                ot_store::domain::ChatAgentEvent::Finished {
+                    usage: Some(_),
+                    last_call_usage: Some(_),
+                    context_window: Some(1_000_000),
+                    ..
+                }
+            ))
+    );
     assert_eq!(after_one.title, "t");
     assert!(
         h.store

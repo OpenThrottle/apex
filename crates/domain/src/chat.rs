@@ -135,6 +135,31 @@ pub struct ModelOption {
     pub name: String,
     /// Whether the composer preselects it.
     pub is_default: bool,
+    /// The model's context window in tokens, when the driver knows it. The fallback until a turn
+    /// reports the real one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+}
+
+/// Token counts for one model call, or the sum over a turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_creation: u64,
+}
+
+impl TokenUsage {
+    /// The prompt size of one call: input plus cache read plus cache creation. Meaningful for a
+    /// single call's usage, not for a turn's sum.
+    #[must_use]
+    pub const fn prompt_tokens(&self) -> u64 {
+        self.input
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_creation)
+    }
 }
 
 /// What one agent driver supports, in terms no CLI owns (ADR-24). The composer offers only what
@@ -348,7 +373,7 @@ pub enum ChatRunOutcome {
 /// | `toolResult` | `id`, `output`, `isError` |
 /// | `permissionDenied` | `tool`, `message` |
 /// | `sessionStarted` | `sessionId`, `model?` |
-/// | `finished` | `outcome` (`{status: success}`, `{status: error, message}` or `{status: usageLimited, window?, resetsAt?}`), `result?`, `costUsd?`, `turns?` |
+/// | `finished` | `outcome` (`{status: success}`, `{status: error, message}` or `{status: usageLimited, window?, resetsAt?}`), `result?`, `costUsd?`, `turns?`, `usage?`, `lastCallUsage?` (`{input, output, cacheRead, cacheCreation}`), `contextWindow?` |
 ///
 /// Text deltas are never stored; `turnAdded`, `turnUpdated` and `turnRemoved` are the API's and
 /// the runner's turn changes, not agent events.
@@ -392,6 +417,15 @@ pub enum ChatAgentEvent {
         cost_usd: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turns: Option<u32>,
+        /// Tokens summed over every call in the turn.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<TokenUsage>,
+        /// The usage of the turn's last model call; its prompt size is the context used.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_call_usage: Option<TokenUsage>,
+        /// The context window the CLI reported for the turn's model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_window: Option<u64>,
     },
 }
 
@@ -476,6 +510,9 @@ mod tests {
             result: None,
             cost_usd: Some(0.5),
             turns: None,
+            usage: None,
+            last_call_usage: None,
+            context_window: None,
         };
         let json = serde_json::to_value(&finished)?;
         assert_eq!(

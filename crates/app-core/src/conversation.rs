@@ -14,17 +14,21 @@ use ot_client::domain::{
     Chat, ChatAgentEvent, ChatEvent, ChatId, ChatListItem, ChatRunOutcome, ChatTurn, ChatTurnId,
     TurnStatus,
 };
-use ot_client::{ChatSent, ChatStreamEvent, ChatTurnsPage, TurnSettings};
+use ot_client::{ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, TurnSettings};
 use ot_markdown::Document;
 use serde_json::Value;
 
 use crate::client::ClientFailure;
-use crate::common::{OFFLINE_REASON, Tone, clip};
+use crate::common::{Clock, OFFLINE_REASON, Tone, clip};
 use crate::composer::ComposerView;
+use crate::drawer::{self, DrawerView};
 use crate::effect::Effect;
 
 /// How long before a stream that ended on its own is followed again.
 pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
+
+/// How often the session drawer's running times are refreshed while a tool call is in flight.
+pub const DRAWER_TICK: Duration = Duration::from_secs(1);
 
 /// The token of a `chat.send` the conversation makes itself (Retry): the composer's start at 1.
 pub const RETRY_TOKEN: u64 = 0;
@@ -125,6 +129,15 @@ pub enum Event {
     Streamed {
         generation: u64,
         item: ChatStreamEvent,
+    },
+    /// `chat.session` answered. `generation` echoes [`Effect::LoadChatSession`].
+    SessionLoaded {
+        generation: u64,
+        session: ChatSession,
+    },
+    /// The drawer's refresh timer ([`Effect::TickChat`]) ran out: running times have moved.
+    Ticked {
+        generation: u64,
     },
     StopTapped,
     QueueEditTapped {
@@ -262,6 +275,11 @@ pub struct ChatView {
     pub banner: Option<String>,
     pub banner_tone: Tone,
     pub composer: ComposerView,
+    /// The session drawer's sections (OT plan 180bae08). None until the daemon has sent the chat's
+    /// session (and for a chat not started yet, until the composer's capabilities have loaded).
+    pub drawer: Option<DrawerView>,
+    /// The drawer is open: the user's last choice for this width class, else the class's default.
+    pub drawer_open: bool,
 }
 
 #[derive(Debug)]
@@ -458,6 +476,16 @@ pub struct ConversationScreen {
     online: bool,
     retrying: bool,
     error: Option<String>,
+    /// The drawer's data as last read or streamed. Kept while offline, so a phone still shows it.
+    session: Option<ChatSession>,
+    /// A `sessionChanged` arrived on the current stream, so an older `chat.session` answer must
+    /// not replace it.
+    session_streamed: bool,
+    clock: Clock,
+    /// This machine's home folder, which paths in the drawer abbreviate to `~`.
+    home: Option<String>,
+    /// A [`Effect::TickChat`] is out.
+    ticking: bool,
 }
 
 fn upsert_by_seq(turns: &mut Vec<TurnState>, turn: ChatTurn) {
@@ -493,7 +521,32 @@ impl ConversationScreen {
             online: false,
             retrying: false,
             error: None,
+            session: None,
+            session_streamed: false,
+            clock: Clock::system(),
+            home: None,
+            ticking: false,
         }
+    }
+
+    /// Where the drawer reads "now" (running times) and the home folder (paths) from.
+    #[must_use]
+    pub fn with_drawer_context(mut self, clock: Clock, home: Option<String>) -> Self {
+        self.clock = clock;
+        self.home = home;
+        self
+    }
+
+    /// The chat's session as last read, as the drawer shows it.
+    #[must_use]
+    pub const fn session(&self) -> Option<&ChatSession> {
+        self.session.as_ref()
+    }
+
+    /// The home folder drawers abbreviate to `~`.
+    #[must_use]
+    pub fn home(&self) -> Option<&str> {
+        self.home.as_deref()
     }
 
     /// Number this conversation's loads and streams from `epoch << 24`, so an answer for an
@@ -565,6 +618,7 @@ impl ConversationScreen {
         };
         self.stream_generation += 1;
         self.stream_up = false;
+        self.session_streamed = false;
         vec![Effect::SubscribeChat {
             chat_id,
             since: Some(self.cursor),
@@ -676,8 +730,39 @@ impl ConversationScreen {
                 Vec::new()
             }
             Event::StreamStarted { generation } => {
-                if generation == self.stream_generation {
-                    self.stream_up = true;
+                if generation != self.stream_generation {
+                    return Vec::new();
+                }
+                self.stream_up = true;
+                // The daemon sends no first `sessionChanged`: read it now that the stream is
+                // accepted, so a change between the two is streamed, not missed.
+                self.chat_id
+                    .map(|chat_id| Effect::LoadChatSession {
+                        chat_id,
+                        generation,
+                    })
+                    .into_iter()
+                    .collect()
+            }
+            Event::SessionLoaded {
+                generation,
+                session,
+            } => {
+                if generation == self.stream_generation
+                    && !self.session_streamed
+                    && Some(session.chat_id) == self.chat_id
+                {
+                    self.session = Some(session);
+                    return self.arm_tick();
+                }
+                Vec::new()
+            }
+            Event::Ticked { generation } => {
+                // Any tick of this conversation (its epoch is the generation's high bits) frees
+                // the timer, even one that outlived a resubscribe.
+                if generation >> 24 == self.stream_generation >> 24 {
+                    self.ticking = false;
+                    return self.arm_tick();
                 }
                 Vec::new()
             }
@@ -700,7 +785,7 @@ impl ConversationScreen {
             }
             Event::Streamed { generation, item } => {
                 if generation == self.stream_generation {
-                    self.stream_item(item);
+                    return self.stream_item(item);
                 }
                 Vec::new()
             }
@@ -800,7 +885,24 @@ impl ConversationScreen {
         }
     }
 
-    fn stream_item(&mut self, item: ChatStreamEvent) {
+    /// Ask for a refresh in a second while a tool call runs, so its elapsed time moves.
+    fn arm_tick(&mut self) -> Vec<Effect> {
+        let running = self
+            .session
+            .as_ref()
+            .is_some_and(|s| !s.activity.in_flight.is_empty());
+        if running && self.online && !self.ticking {
+            self.ticking = true;
+            vec![Effect::TickChat {
+                generation: self.stream_generation,
+                delay: DRAWER_TICK,
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn stream_item(&mut self, item: ChatStreamEvent) -> Vec<Effect> {
         match item {
             ChatStreamEvent::Event { event } => {
                 self.cursor = self.cursor.max(event.id);
@@ -828,7 +930,15 @@ impl ConversationScreen {
                     turn.partial = (!text.is_empty()).then_some(text);
                 }
             }
+            ChatStreamEvent::SessionChanged { session } => {
+                if Some(session.chat_id) == self.chat_id {
+                    self.session = Some(session);
+                    self.session_streamed = true;
+                    return self.arm_tick();
+                }
+            }
         }
+        Vec::new()
     }
 
     fn can_stop(&self) -> bool {
@@ -940,13 +1050,7 @@ impl ConversationScreen {
         let cost = finished.and_then(|(_, cost, _)| cost).or(turn.cost_usd);
         let agent_turns = finished.and_then(|(_, _, turns)| turns);
         let usage = (cost.is_some() || agent_turns.is_some()).then(|| {
-            let cost_label = cost.map(|c| {
-                if c >= 0.01 {
-                    format!("${c:.2}")
-                } else {
-                    format!("${c:.4}")
-                }
-            });
+            let cost_label = cost.map(drawer::cost);
             let steps = agent_turns.map(|n| format!("{n} step{}", if n == 1 { "" } else { "s" }));
             UsageView {
                 label: [cost_label.clone(), steps]
@@ -1072,6 +1176,11 @@ impl ConversationScreen {
             banner: self.error.clone(),
             banner_tone: Tone::Danger,
             composer,
+            drawer: self
+                .session
+                .as_ref()
+                .map(|s| drawer::build(s, self.clock.now_ms(), self.home.as_deref())),
+            drawer_open: false,
         }
     }
 }
@@ -1099,6 +1208,9 @@ fn tool_summary(category: ToolCategory, input: &Value) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
     use ot_client::domain::{ChatAccess, JobId, UnixMillis};
     use serde_json::json;
 
@@ -1710,5 +1822,175 @@ pub(crate) mod tests {
         assert_eq!(screen.update(Event::Refresh), []);
         screen.set_online(true);
         assert_eq!(screen.update(Event::Refresh).len(), 1);
+    }
+
+    fn session_of(chat: &Chat) -> ChatSession {
+        ChatSession {
+            chat_id: chat.id,
+            ..crate::drawer::tests::session()
+        }
+    }
+
+    fn with_clock(screen: ConversationScreen, now_ms: i64) -> ConversationScreen {
+        screen.with_drawer_context(Clock::fixed(now_ms), Some("/Users/matt".to_owned()))
+    }
+
+    #[test]
+    fn the_session_is_read_once_the_stream_is_accepted_and_every_resubscribe() {
+        let chat = chat("c", 1, false);
+        let mut screen = with_clock(online(&chat), 131_000);
+        open(&mut screen, page(Vec::new(), None, 4));
+        assert!(view(&screen).drawer.is_none(), "nothing before the stream");
+        let generation = screen.stream_generation;
+        assert_eq!(
+            screen.update(Event::StreamStarted { generation }),
+            [Effect::LoadChatSession {
+                chat_id: chat.id,
+                generation
+            }]
+        );
+        // A stale stream's start asks for nothing.
+        assert_eq!(screen.update(Event::StreamStarted { generation: 0 }), []);
+        screen.update(Event::SessionLoaded {
+            generation,
+            session: session_of(&chat),
+        });
+        let drawer = view(&screen).drawer.expect("drawer");
+        assert_eq!(drawer.session.map(|s| s.model).as_deref(), Some("Opus"));
+        assert_eq!(
+            drawer
+                .environment
+                .map(|rows| rows[0].path.clone())
+                .as_deref(),
+            Some("~/Development/apex")
+        );
+        // A resubscribe (the stream ended) reads it again.
+        screen.update(Event::StreamEnded { generation });
+        let generation = screen.stream_generation;
+        assert_eq!(
+            screen.update(Event::StreamStarted { generation }),
+            [Effect::LoadChatSession {
+                chat_id: chat.id,
+                generation
+            }]
+        );
+    }
+
+    #[test]
+    fn session_changed_replaces_the_drawer_and_beats_an_older_answer() {
+        let chat = chat("c", 1, false);
+        let mut screen = with_clock(online(&chat), 131_000);
+        open(&mut screen, page(Vec::new(), None, 4));
+        started(&mut screen);
+        let mut changed = session_of(&chat);
+        changed.cost.total_usd = Some(1.5);
+        changed.activity.in_flight.clear();
+        stream(
+            &mut screen,
+            ChatStreamEvent::SessionChanged {
+                session: changed.clone(),
+            },
+        );
+        let total = |screen: &ConversationScreen| {
+            view(screen)
+                .drawer
+                .and_then(|d| d.cost)
+                .and_then(|c| c.total)
+        };
+        assert_eq!(total(&screen).as_deref(), Some("$1.50"));
+        // The `chat.session` answer was read before that change: it must not win.
+        let generation = screen.stream_generation;
+        screen.update(Event::SessionLoaded {
+            generation,
+            session: session_of(&chat),
+        });
+        assert_eq!(total(&screen).as_deref(), Some("$1.50"));
+        // A later change replaces it again; one for another chat is ignored.
+        changed.cost.total_usd = Some(2.0);
+        stream(
+            &mut screen,
+            ChatStreamEvent::SessionChanged {
+                session: changed.clone(),
+            },
+        );
+        assert_eq!(total(&screen).as_deref(), Some("$2.00"));
+        changed.chat_id = ChatId::new_v7();
+        changed.cost.total_usd = Some(9.0);
+        stream(
+            &mut screen,
+            ChatStreamEvent::SessionChanged { session: changed },
+        );
+        assert_eq!(total(&screen).as_deref(), Some("$2.00"));
+    }
+
+    #[test]
+    fn running_times_tick_while_a_tool_call_is_in_flight_and_follow_the_clock() {
+        let chat = chat("c", 1, false);
+        let now = Arc::new(AtomicI64::new(131_000));
+        let clock = Clock::from_fn({
+            let now = Arc::clone(&now);
+            move || now.load(Ordering::SeqCst)
+        });
+        let mut screen = online(&chat).with_drawer_context(clock, None);
+        open(&mut screen, page(Vec::new(), None, 4));
+        let generation = screen.stream_generation;
+        screen.update(Event::StreamStarted { generation });
+        let effects = screen.update(Event::SessionLoaded {
+            generation,
+            session: session_of(&chat),
+        });
+        assert_eq!(
+            effects,
+            [Effect::TickChat {
+                generation,
+                delay: DRAWER_TICK
+            }]
+        );
+        let elapsed = |screen: &ConversationScreen| {
+            view(screen)
+                .drawer
+                .and_then(|d| d.activity)
+                .map(|a| a.in_flight[0].elapsed_label.clone())
+        };
+        assert_eq!(elapsed(&screen).as_deref(), Some("2m 10s"));
+        now.store(132_000, Ordering::SeqCst);
+        // The timer ran out: the next one is asked for, and the label moved.
+        assert_eq!(
+            screen.update(Event::Ticked { generation }),
+            [Effect::TickChat {
+                generation,
+                delay: DRAWER_TICK
+            }]
+        );
+        assert_eq!(elapsed(&screen).as_deref(), Some("2m 11s"));
+        // Nothing in flight: the timer stops.
+        let mut idle = session_of(&chat);
+        idle.activity.in_flight.clear();
+        stream(
+            &mut screen,
+            ChatStreamEvent::SessionChanged { session: idle },
+        );
+        assert_eq!(screen.update(Event::Ticked { generation }), []);
+    }
+
+    #[test]
+    fn offline_the_conversation_keeps_its_drawer() {
+        let chat = chat("c", 1, false);
+        let mut screen = with_clock(online(&chat), 131_000);
+        open(&mut screen, page(Vec::new(), None, 4));
+        started(&mut screen);
+        let generation = screen.stream_generation;
+        screen.update(Event::SessionLoaded {
+            generation,
+            session: session_of(&chat),
+        });
+        let before = view(&screen).drawer;
+        assert!(before.is_some());
+        screen.set_online(false);
+        let v = view(&screen);
+        assert!(v.stale);
+        assert_eq!(v.drawer, before);
+        // No timer runs offline.
+        assert_eq!(screen.update(Event::Ticked { generation }), []);
     }
 }

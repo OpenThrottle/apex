@@ -6,13 +6,20 @@ import SwiftUI
 
 struct AppShell: View {
     @ObservedObject var model: AppModel
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
 
     var body: some View {
         CommanderHost(commander: model.view?.commander, send: model.send) {
             #if os(macOS)
             MacShell(model: model)
+                .onAppear { model.send(.setWidthClass(width: .wide)) }
             #else
             PhoneShell(model: model)
+                .onChange(of: sizeClass, initial: true) { _, size in
+                    model.send(.setWidthClass(width: size == .regular ? .wide : .narrow))
+                }
                 // ⌘K from a hardware keyboard; the toolbar magnifier covers touch.
                 .background {
                     Button("Open Commander") { model.send(.toggleCommander) }
@@ -109,6 +116,12 @@ private struct ChatDetail: View {
     let list: ChatListView
     let chat: ChatView?
 
+    /// Open only when a chat with a drawer is shown; the setter toggles only on a real change.
+    private var drawerOpen: Binding<Bool> {
+        guard let chat, chat.drawer != nil else { return .constant(false) }
+        return chat.drawerBinding(send: model.send)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if list.stale, let connection = model.view?.connection {
@@ -128,7 +141,18 @@ private struct ChatDetail: View {
             }
         }
         .navigationTitle(chat?.title ?? "Chats")
+        .inspector(isPresented: drawerOpen) {
+            if let drawer = chat?.drawer {
+                ChatDrawer(view: drawer)
+                    .inspectorColumnWidth(min: 260, ideal: 300, max: 420)
+            }
+        }
         .toolbar {
+            if let chat, chat.drawer != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    ChatDrawerToggle(open: chat.drawerOpen) { model.send(.toggleChatDrawer) }
+                }
+            }
             ToolbarItem(placement: .primaryAction) {
                 if let connection = model.view?.connection { ConnectionPill(connection: connection) }
             }

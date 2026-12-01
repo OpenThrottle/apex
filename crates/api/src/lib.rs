@@ -28,8 +28,9 @@ use ot_domain::{
 };
 
 pub use chat::{
-    CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, ChatSent,
-    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, TurnSettings, chat_page_limit,
+    CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, ChatSent, ChatSession,
+    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, SessionActivity, SessionContext, SessionCost,
+    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
     chat_turns_limit,
 };
 pub use error::{ApiError, Conflict, codes};
@@ -649,6 +650,13 @@ pub trait OtApi {
         driver: Option<String>,
         settings: Option<TurnSettings>,
     ) -> RpcResult<ChatSent>;
+
+    /// What the session drawer shows for a chat (OT plan 180bae08): its targets with their
+    /// branches, the settings the next turn runs with, context used against the window, cost, and
+    /// activity.
+    /// `chat.subscribe` carries each change as `sessionChanged`.
+    #[method(name = "chat.session", param_kind = map)]
+    async fn chat_session(&self, chat_id: ChatId) -> RpcResult<ChatSession>;
 
     /// Stop the chat's turn in flight: a running turn is flagged (`cancelRequestedAt`) and the
     /// runner kills the agent and settles it `CANCELLED`; a turn about to run is cancelled at

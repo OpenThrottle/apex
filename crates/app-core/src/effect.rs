@@ -172,6 +172,17 @@ pub enum Effect {
     },
     /// Stop following a chat.
     UnsubscribeChat,
+    /// Read the chat's session for the drawer (`chat.session`, OT plan 180bae08), after its stream
+    /// is accepted. `generation` is the stream's, echoed back.
+    LoadChatSession {
+        chat_id: ChatId,
+        generation: u64,
+    },
+    /// After `delay`, report that the drawer's refresh timer ran out, so running times move.
+    TickChat {
+        generation: u64,
+        delay: Duration,
+    },
     CancelChat {
         chat_id: ChatId,
     },
