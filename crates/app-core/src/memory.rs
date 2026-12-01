@@ -9,28 +9,30 @@ use std::time::Duration;
 use ot_client::domain::{
     AgentAccountId, AgentAccountRecord, AgentStatus, AvatarMime, Chat, ChatId, ChatListItem,
     ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities,
-    IdQuery, MAX_AVATAR_BYTES, NewProject, Note, NoteId, OutputChunk, Patch, Plan, PlanId,
-    PlanListItem, PlanPatch, PlanRun, Project, ProjectId, ProjectPatch, Repository, RepositoryId,
-    RepositoryPatch, RunId, RunStatus, SearchHit, SearchMode, SearchResults, SearchSource,
-    SettingsScope, Task, TaskId, TurnEdit, UnixMillis, WorkStatus, WorktreeOverrides,
-    WorktreeSettings, WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
+    IdQuery, MAX_AVATAR_BYTES, NewProject, NewSchedule, Note, NoteId, OutputChunk, Patch, Plan,
+    PlanId, PlanListItem, PlanPatch, PlanRun, Project, ProjectId, ProjectPatch, Repository,
+    RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId,
+    TurnEdit, UnixMillis, WorkStatus, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
+    project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
     Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict, Cursor, EntityChanged,
     IdMatch, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    TaskStatusChanged, TurnSettings, WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit,
-    plan_page_limit,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings,
+    WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::client::{
     AppClient, ChatListStream, ChatStream, ClientFailure, Connector, EntityStream, FailureKind,
-    Fallible, StatusStream,
+    Fallible, ScheduleListStream, StatusStream,
 };
 use crate::common::conflict_message;
 
 mod chat;
+mod scheduling;
 
 /// The simulated run of the demo's benchmark plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +106,7 @@ struct State {
     /// How many `settings.worktrees.set` and `reset` calls were answered.
     worktree_writes: usize,
     chat: chat::ChatState,
+    schedule: scheduling::ScheduleState,
 }
 
 #[derive(Debug)]
@@ -335,6 +338,7 @@ impl MemoryDaemon {
                     cleanup_preview: Vec::new(),
                     worktree_writes: 0,
                     chat: chat::ChatState::default(),
+                    schedule: scheduling::ScheduleState::default(),
                 }),
                 reachable: AtomicBool::new(true),
                 plan_pages: AtomicUsize::new(0),
@@ -354,6 +358,7 @@ impl MemoryDaemon {
         }
         daemon.seed(&demo);
         daemon.seed_chats();
+        daemon.seed_schedules();
         if demo.autostart {
             daemon.start_simulated_run(daemon.bench_plan_id(), None, None);
         }
@@ -549,6 +554,7 @@ impl MemoryDaemon {
                 state.entity_watchers.clear();
             }
             self.drop_chat_watchers();
+            self.drop_schedule_watchers();
         }
     }
 
@@ -1880,6 +1886,78 @@ impl AppClient for MemoryDaemon {
     async fn subscribe_chat_list(&self, _archived: bool) -> Fallible<ChatListStream> {
         self.reach()?;
         Ok(self.subscribe_chat_list_now())
+    }
+
+    async fn scheduling_list(&self) -> Fallible<Vec<ScheduleListItem>> {
+        self.reach()?;
+        Ok(self.schedules_now())
+    }
+
+    async fn scheduling_get(&self, id: ScheduleId) -> Fallible<Option<ScheduleListItem>> {
+        self.reach()?;
+        Ok(self.schedule_get_now(id))
+    }
+
+    async fn scheduling_create(&self, schedule: NewSchedule) -> Fallible<ScheduleListItem> {
+        self.reach()?;
+        self.schedule_create_now(schedule)
+    }
+
+    async fn scheduling_update(
+        &self,
+        id: ScheduleId,
+        schedule: ScheduleDraft,
+    ) -> Fallible<ScheduleListItem> {
+        self.reach()?;
+        self.schedule_update_now(id, schedule)
+    }
+
+    async fn scheduling_duplicate(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {
+        self.reach()?;
+        self.schedule_duplicate_now(id)
+    }
+
+    async fn scheduling_set_enabled(
+        &self,
+        id: ScheduleId,
+        enabled: bool,
+    ) -> Fallible<ScheduleListItem> {
+        self.reach()?;
+        self.schedule_set_enabled_now(id, enabled)
+    }
+
+    async fn scheduling_delete(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {
+        self.reach()?;
+        self.schedule_delete_now(id)
+    }
+
+    async fn scheduling_run_now(&self, id: ScheduleId) -> Fallible<ScheduleRunStarted> {
+        self.reach()?;
+        self.schedule_run_now_now(id)
+    }
+
+    async fn scheduling_runs(
+        &self,
+        schedule_id: ScheduleId,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> Fallible<Page<ScheduleRun>> {
+        self.reach()?;
+        self.schedule_runs_page(schedule_id, after, limit)
+    }
+
+    async fn scheduling_preview(
+        &self,
+        spec: ScheduleSpec,
+        timezone: String,
+    ) -> Fallible<SchedulePreview> {
+        self.reach()?;
+        self.schedule_preview_now(&spec, &timezone)
+    }
+
+    async fn subscribe_schedule_list(&self) -> Fallible<ScheduleListStream> {
+        self.reach()?;
+        Ok(self.subscribe_schedule_list_now())
     }
 }
 

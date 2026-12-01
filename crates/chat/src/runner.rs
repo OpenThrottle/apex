@@ -1,5 +1,6 @@
 //! The `chat_turn` job handler.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -7,12 +8,15 @@ use ot_agents::process::{self, RunError};
 use ot_agents::{
     AccountResolver, AgentEvent, Drivers, Outcome, PermissionMode, RunRequest, Session,
 };
+use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     AgentAccount, Chat, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId, TurnStatus,
     UnattributedReason,
 };
 use ot_store::{CHAT_TURN_JOB, Store, StoreError};
+
+use crate::worktrees::{WorktreeError, create_turn_worktree};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -25,13 +29,17 @@ pub struct ChatTurnPayload {
     pub turn_id: ChatTurnId,
 }
 
-/// Runner timing.
-#[derive(Clone, Copy, Debug)]
+/// Runner timing, and where a scheduled turn's new worktrees go.
+#[derive(Clone, Debug)]
 pub struct ChatConfig {
     /// How often a running turn checks whether a cancel was requested.
     pub cancel_poll: Duration,
     /// How often a turn waiting behind a running turn of its chat looks again.
     pub busy_poll: Duration,
+    /// New worktrees for scheduled turns are created here (the plan runs' root).
+    pub worktrees_root: PathBuf,
+    /// The git program.
+    pub git: OsString,
 }
 
 impl Default for ChatConfig {
@@ -39,6 +47,8 @@ impl Default for ChatConfig {
         Self {
             cancel_poll: Duration::from_millis(250),
             busy_poll: Duration::from_millis(250),
+            worktrees_root: std::env::temp_dir().join("ot-worktrees"),
+            git: "git".into(),
         }
     }
 }
@@ -48,6 +58,7 @@ impl Default for ChatConfig {
 pub struct ChatRunner {
     store: Store,
     drivers: Drivers,
+    git: Git,
     config: ChatConfig,
     /// Which account a turn bills, resolved as it starts.
     accounts: AccountResolver,
@@ -73,6 +84,7 @@ impl ChatRunner {
         Self {
             store,
             drivers,
+            git: Git::new(config.git.clone()),
             config,
             accounts,
         }
@@ -144,6 +156,24 @@ impl ChatRunner {
             self.settle(&started, TurnStatus::Failed, Some("the chat is gone"), None)
                 .await;
             return Ok(());
+        };
+        let started = match self.ensure_worktree(&started, cancel).await {
+            Ok(turn) => turn,
+            Err(WorktreeError::Cancelled) => {
+                self.settle(
+                    &started,
+                    TurnStatus::Interrupted,
+                    Some("the job's lease was lost while this turn was starting"),
+                    None,
+                )
+                .await;
+                return Ok(());
+            }
+            Err(WorktreeError::Failed(message)) => {
+                self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                    .await;
+                return Ok(());
+            }
         };
         let fork_from = match self.store.chat_fork_session(chat.id).await {
             Ok(fork_from) => fork_from,
@@ -247,6 +277,33 @@ impl ChatRunner {
             }
         }
         Ok(())
+    }
+
+    /// A turn that asks for a new worktree gets it now, before the agent runs; the turn comes
+    /// back with the new checkout as its target.
+    async fn ensure_worktree(
+        &self,
+        turn: &ChatTurn,
+        cancel: &CancellationToken,
+    ) -> Result<ChatTurn, WorktreeError> {
+        let request = match self.store.chat_turn_worktree(turn.id).await? {
+            Some(request) if turn.targets.is_empty() => request,
+            _ => return Ok(turn.clone()),
+        };
+        let checkout = create_turn_worktree(
+            &self.store,
+            &self.git,
+            &self.config.worktrees_root,
+            turn.id,
+            &request,
+            cancel,
+        )
+        .await?;
+        tracing::info!(turn = %turn.id, path = %checkout.path, "created a worktree for a turn");
+        self.store
+            .get_chat_turn(turn.id)
+            .await?
+            .ok_or_else(|| WorktreeError::Failed("the turn is gone".to_owned()))
     }
 
     /// The run to start: the first target is the working directory and the rest extra

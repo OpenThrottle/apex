@@ -236,6 +236,17 @@ private struct ChatRow: View {
                         }
                         // Clamp to now: a row stamped a moment ahead (clock skew, a turn that just
                         // started) would otherwise read "in 0 sec.".
+                        if row.scheduled {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 9))
+                                .foregroundStyle(Tokens.Colors.textMuted)
+                                .accessibilityHidden(true)
+                            Text(row.scheduleName.map { "Scheduled · \($0)" } ?? "Scheduled")
+                                .otFont(.caption)
+                                .foregroundStyle(Tokens.Colors.textMuted)
+                                .lineLimit(1)
+                            Text("·").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                        }
                         Text(
                             min(Date(timeIntervalSince1970: TimeInterval(row.updatedAtMs) / 1000), .now),
                             format: .relative(presentation: .named, unitsStyle: .abbreviated)

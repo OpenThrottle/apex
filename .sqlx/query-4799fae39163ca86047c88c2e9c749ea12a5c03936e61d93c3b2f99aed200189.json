@@ -1,0 +1,314 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", name AS \"name!\", prompt AS \"prompt!\", driver AS \"driver!\", model,\n                  effort, access AS \"access!\", destination AS \"destination!\", chat_id,\n                  repository_id AS \"repository_id!\", checkout_id,\n                  new_worktree AS \"new_worktree!: bool\", base_branch, spec AS \"spec!\",\n                  timezone AS \"timezone!\", anchor_at AS \"anchor_at!\", misfire AS \"misfire!\",\n                  timeout_minutes AS \"timeout_minutes!\", enabled AS \"enabled!: bool\",\n                  next_fire_at, last_fired_at, imported_cron, deleted_at,\n                  created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n           FROM schedules\n           WHERE ((?1 IS NULL AND deleted_at IS NULL) OR id = ?1)\n             AND (?2 IS NULL OR (enabled = 1 AND next_fire_at <= ?2))\n           ORDER BY created_at DESC, id DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "prompt!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "prompt"
+          }
+        }
+      },
+      {
+        "name": "driver!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "driver"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "effort",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "effort"
+          }
+        }
+      },
+      {
+        "name": "access!",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "access"
+          }
+        }
+      },
+      {
+        "name": "destination!",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "destination"
+          }
+        }
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "checkout_id",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "checkout_id"
+          }
+        }
+      },
+      {
+        "name": "new_worktree!: bool",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "new_worktree"
+          }
+        }
+      },
+      {
+        "name": "base_branch",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "base_branch"
+          }
+        }
+      },
+      {
+        "name": "spec!",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "spec"
+          }
+        }
+      },
+      {
+        "name": "timezone!",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "timezone"
+          }
+        }
+      },
+      {
+        "name": "anchor_at!",
+        "ordinal": 15,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "anchor_at"
+          }
+        }
+      },
+      {
+        "name": "misfire!",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "misfire"
+          }
+        }
+      },
+      {
+        "name": "timeout_minutes!",
+        "ordinal": 17,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "timeout_minutes"
+          }
+        }
+      },
+      {
+        "name": "enabled!: bool",
+        "ordinal": 18,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "name": "next_fire_at",
+        "ordinal": 19,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "next_fire_at"
+          }
+        }
+      },
+      {
+        "name": "last_fired_at",
+        "ordinal": 20,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "last_fired_at"
+          }
+        }
+      },
+      {
+        "name": "imported_cron",
+        "ordinal": 21,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "imported_cron"
+          }
+        }
+      },
+      {
+        "name": "deleted_at",
+        "ordinal": 22,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "deleted_at"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 23,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 24,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "4799fae39163ca86047c88c2e9c749ea12a5c03936e61d93c3b2f99aed200189"
+}

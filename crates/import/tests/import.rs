@@ -272,6 +272,8 @@ fn snapshot() -> Snapshot {
         conversation_messages: vec![],
         agent_accounts: vec![],
         account_links: vec![],
+        scheduled_jobs: vec![],
+        scheduled_job_runs: vec![],
         plan_embeddings: vec![v1::Embedding {
             entity_id: id(1),
             content: "Ship the widget".to_owned(),
@@ -1422,6 +1424,312 @@ async fn v1_wins_for_imported_projects_but_apex_owns_colour_and_abbreviation() -
         plan_project(&store, 1).await?,
         None,
         "v1 moved the plan out"
+    );
+    Ok(())
+}
+
+fn job(n: u32, name: &str, cron: &str, checkout: Option<u32>) -> v1::ScheduledJob {
+    v1::ScheduledJob {
+        id: id(n),
+        name: name.to_owned(),
+        prompt: format!("Prompt of {name}"),
+        driver_id: "claude".to_owned(),
+        model: Some("sonnet".to_owned()),
+        schedule_kind: "cron".to_owned(),
+        cron_pattern: Some(cron.to_owned()),
+        interval_ms: None,
+        run_at: None,
+        timezone: Some("Europe/London".to_owned()),
+        timeout_ms: None,
+        enabled: true,
+        misfire_policy: "skip".to_owned(),
+        repository_checkout_id: checkout.map(id),
+        cwd: None,
+        has_webhook: false,
+        last_run_at: Some(5_000),
+        created_at: 1_000,
+        updated_at: 2_000,
+        deleted: false,
+    }
+}
+
+fn job_run(n: u32, job: u32, status: &str, trigger: &str) -> v1::ScheduledJobRun {
+    v1::ScheduledJobRun {
+        id: id(n),
+        job_id: id(job),
+        status: status.to_owned(),
+        trigger: trigger.to_owned(),
+        exit_code: None,
+        error_message: None,
+        repository_checkout_id: Some(id(910)),
+        resolved_cwd: Some("/work/widgets".to_owned()),
+        usage_limit_type: None,
+        usage_limit_resets_at: None,
+        scheduled_for: Some(3_000),
+        started_at: Some(3_100),
+        finished_at: Some(3_900),
+        created_at: 3_050,
+    }
+}
+
+/// The repository and checkout of [`snapshot`] plus one job per cron mapping and the ways a job is
+/// left out.
+fn schedule_snapshot() -> Snapshot {
+    let mut daily = job(2_000, "Daily digest", "30 9 * * *", Some(910));
+    daily.has_webhook = true;
+    let weekdays = job(2_001, "Weekday close", "0 17 * * 1-5", Some(910));
+    let mut every_15 = job(2_002, "Poll", "*/15 * * * *", Some(910));
+    every_15.misfire_policy = "catch_up_once".to_owned();
+    every_15.timeout_ms = Some(600_000);
+    let hourly = job(2_003, "Six hourly", "0 */6 * * *", Some(910));
+    let mut monthly = job(2_004, "Monthly", "0 3 1 * *", Some(910));
+    monthly.timezone = Some("Not/AZone".to_owned());
+    monthly.enabled = false;
+    let mut cwd_only = job(2_005, "Legacy cwd", "0 1 * * *", None);
+    cwd_only.cwd = Some("/somewhere".to_owned());
+    let mut deleted = job(2_006, "Gone", "0 1 * * *", Some(910));
+    deleted.deleted = true;
+    let unknown_checkout = job(2_007, "Unknown checkout", "0 1 * * *", Some(999));
+
+    let mut failed = job_run(3_001, 2_000, "failed", "manual");
+    failed.exit_code = Some(1);
+    let mut limited = job_run(3_002, 2_000, "usage_limited", "resume");
+    limited.usage_limit_type = Some("five_hour".to_owned());
+    limited.usage_limit_resets_at = Some(7_000_000);
+    let mut errored = job_run(3_003, 2_001, "failed", "schedule");
+    errored.error_message = Some("timed out".to_owned());
+    errored.repository_checkout_id = None;
+    errored.resolved_cwd = None;
+    Snapshot {
+        scheduled_jobs: vec![
+            daily,
+            weekdays,
+            every_15,
+            hourly,
+            monthly,
+            cwd_only,
+            deleted,
+            unknown_checkout,
+        ],
+        scheduled_job_runs: vec![
+            job_run(3_000, 2_000, "succeeded", "schedule"),
+            failed,
+            limited,
+            errored,
+            job_run(3_004, 2_001, "running", "schedule"),
+            job_run(3_005, 2_002, "missed", "schedule"),
+            job_run(3_006, 2_002, "no_op", "webhook"),
+            job_run(3_007, 2_005, "succeeded", "schedule"),
+        ],
+        ..snapshot()
+    }
+}
+
+async fn schedule_row(store: &Store, n: u32) -> anyhow::Result<sqlx::sqlite::SqliteRow> {
+    Ok(sqlx::query("SELECT * FROM schedules WHERE id = ?1")
+        .bind(id(n))
+        .fetch_one(store.pool())
+        .await?)
+}
+
+#[tokio::test]
+async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_history() -> Result {
+    let (_dir, store) = open().await?;
+    let summary = import(&store, &schedule_snapshot()).await?;
+    assert_accounted(&summary);
+
+    let jobs = summary
+        .table("scheduled_agent_jobs")
+        .ok_or(anyhow::anyhow!("no jobs table"))?;
+    assert_eq!((jobs.v1, jobs.imported, jobs.skipped_total()), (8, 5, 3));
+    assert!(jobs.skipped.keys().any(|r| r.contains("working directory")));
+    assert!(jobs.skipped.contains_key("deleted in v1"));
+    assert!(jobs.skipped.contains_key("its checkout was not imported"));
+    let detail = jobs.detail.as_deref().unwrap_or_default();
+    assert!(detail.contains("all disabled"), "{detail}");
+    assert!(jobs.warnings.iter().any(|w| w.contains("webhook")));
+    assert!(jobs.warnings.iter().any(|w| w.contains("placeholder")));
+    assert!(summary.to_string().contains("all disabled"));
+
+    // The v1 id, the repository of the checkout, and disabled with nothing to fire.
+    let daily = schedule_row(&store, 2_000).await?;
+    assert_eq!(daily.get::<String, _>("repository_id"), id(900));
+    assert_eq!(daily.get::<Option<String>, _>("checkout_id"), Some(id(910)));
+    assert_eq!(daily.get::<i64, _>("new_worktree"), 0);
+    assert_eq!(daily.get::<i64, _>("enabled"), 0);
+    assert_eq!(daily.get::<Option<i64>, _>("next_fire_at"), None);
+    assert_eq!(daily.get::<i64, _>("anchor_at"), 1_000);
+    assert_eq!(daily.get::<String, _>("destination"), "newChat");
+    assert_eq!(daily.get::<String, _>("access"), "supervised");
+    assert_eq!(daily.get::<String, _>("driver"), "claude");
+    assert_eq!(
+        daily.get::<Option<String>, _>("model").as_deref(),
+        Some("sonnet")
+    );
+    assert_eq!(daily.get::<String, _>("timezone"), "Europe/London");
+    assert_eq!(daily.get::<i64, _>("timeout_minutes"), 15);
+    assert_eq!(daily.get::<String, _>("misfire"), "skip");
+    assert_eq!(daily.get::<Option<i64>, _>("last_fired_at"), Some(5_000));
+    assert_eq!(daily.get::<Option<String>, _>("imported_cron"), None);
+
+    let spec = |row: &sqlx::sqlite::SqliteRow| -> serde_json::Value {
+        serde_json::from_str(&row.get::<String, _>("spec")).unwrap_or_default()
+    };
+    assert_eq!(
+        spec(&daily),
+        serde_json::json!({"kind": "atTime", "time": "09:30",
+            "weekdays": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]})
+    );
+    assert_eq!(
+        spec(&schedule_row(&store, 2_001).await?),
+        serde_json::json!({"kind": "atTime", "time": "17:00",
+            "weekdays": ["mon", "tue", "wed", "thu", "fri"]})
+    );
+    let poll = schedule_row(&store, 2_002).await?;
+    assert_eq!(
+        spec(&poll),
+        serde_json::json!({"kind": "interval", "every": 15, "unit": "minutes"})
+    );
+    assert_eq!(poll.get::<String, _>("misfire"), "runOnce");
+    assert_eq!(poll.get::<i64, _>("timeout_minutes"), 10);
+    assert_eq!(
+        spec(&schedule_row(&store, 2_003).await?),
+        serde_json::json!({"kind": "interval", "every": 6, "unit": "hours"})
+    );
+    // The fallback: a placeholder spec, the original cron, and UTC for a zone apex cannot read.
+    let monthly = schedule_row(&store, 2_004).await?;
+    assert_eq!(
+        monthly.get::<Option<String>, _>("imported_cron").as_deref(),
+        Some("0 3 1 * *")
+    );
+    assert_eq!(
+        spec(&monthly),
+        serde_json::json!({"kind": "interval", "every": 1, "unit": "days"})
+    );
+    assert_eq!(monthly.get::<String, _>("timezone"), "UTC");
+    for left_out in [2_005, 2_006, 2_007] {
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM schedules WHERE id = ?1")
+            .bind(id(left_out))
+            .fetch_one(store.pool())
+            .await?;
+        assert_eq!(n, 0);
+    }
+
+    // Runs are history: no chat or turn, v1's statuses as D11's, the open one interrupted.
+    let runs = summary
+        .table("scheduled_agent_job_runs")
+        .ok_or(anyhow::anyhow!("no runs table"))?;
+    assert_eq!((runs.v1, runs.imported, runs.skipped_total()), (8, 7, 1));
+    assert!(runs.warnings.iter().any(|w| w.contains("INTERRUPTED")));
+    let history: Vec<(String, String, String, Option<String>)> =
+        sqlx::query("SELECT id, status, trigger, outcome FROM schedule_runs ORDER BY id")
+            .fetch_all(store.pool())
+            .await?
+            .iter()
+            .map(|r| {
+                (
+                    r.get("id"),
+                    r.get("status"),
+                    r.get("trigger"),
+                    r.get("outcome"),
+                )
+            })
+            .collect();
+    let status = |n: u32| {
+        history
+            .iter()
+            .find(|row| row.0 == id(n))
+            .map(|row| (row.1.as_str(), row.2.as_str(), row.3.as_deref()))
+    };
+    assert_eq!(status(3_000), Some(("COMPLETED", "schedule", None)));
+    assert_eq!(
+        status(3_001),
+        Some(("FAILED", "runNow", Some("the agent exited with code 1")))
+    );
+    assert_eq!(
+        status(3_002).map(|r| (r.0, r.1)),
+        Some(("USAGE_LIMITED", "schedule"))
+    );
+    assert_eq!(
+        status(3_003),
+        Some(("FAILED", "schedule", Some("timed out")))
+    );
+    assert_eq!(status(3_004).map(|r| r.0), Some("INTERRUPTED"));
+    assert_eq!(status(3_005).map(|r| r.0), Some("SKIPPED"));
+    assert_eq!(status(3_006), Some(("COMPLETED", "schedule", None)));
+    assert_eq!(status(3_007), None);
+    let limited = sqlx::query("SELECT * FROM schedule_runs WHERE id = ?1")
+        .bind(id(3_002))
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(
+        limited
+            .get::<Option<String>, _>("usage_limit_window")
+            .as_deref(),
+        Some("five_hour")
+    );
+    assert_eq!(
+        limited.get::<Option<i64>, _>("usage_limit_resets_at"),
+        Some(7_000)
+    );
+    assert_eq!(limited.get::<Option<String>, _>("chat_id"), None);
+    assert_eq!(limited.get::<Option<String>, _>("turn_id"), None);
+    assert_eq!(
+        limited.get::<Option<String>, _>("checkout_id"),
+        Some(id(910))
+    );
+    assert_eq!(
+        limited.get::<Option<String>, _>("checkout_path").as_deref(),
+        Some("/work/widgets")
+    );
+    assert_eq!(limited.get::<i64, _>("scheduled_for"), 3_000);
+    Ok(())
+}
+
+#[tokio::test]
+async fn importing_scheduled_jobs_twice_is_stable_and_v1_rearms_nothing() -> Result {
+    let (_dir, store) = open().await?;
+    let first = import(&store, &schedule_snapshot()).await?;
+    let counts = |store: &Store| {
+        let pool = store.pool().clone();
+        async move {
+            let schedules: i64 = sqlx::query_scalar("SELECT count(*) FROM schedules")
+                .fetch_one(&pool)
+                .await?;
+            let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM schedule_runs")
+                .fetch_one(&pool)
+                .await?;
+            anyhow::Ok((schedules, runs))
+        }
+    };
+    assert_eq!(counts(&store).await?, (5, 7));
+
+    // Someone enabled an imported schedule in apex; the next run puts v1's state back.
+    sqlx::query("UPDATE schedules SET enabled = 1, next_fire_at = 9_999 WHERE id = ?1")
+        .bind(id(2_000))
+        .execute(store.pool())
+        .await?;
+    let second = import(&store, &schedule_snapshot()).await?;
+    assert_eq!(counts(&store).await?, (5, 7));
+    assert_accounted(&second);
+    let row = schedule_row(&store, 2_000).await?;
+    assert_eq!(row.get::<i64, _>("enabled"), 0);
+    assert_eq!(row.get::<Option<i64>, _>("next_fire_at"), None);
+    let detail = |summary: &Summary| {
+        summary
+            .table("scheduled_agent_jobs")
+            .and_then(|t| t.detail.clone())
+            .unwrap_or_default()
+    };
+    assert!(
+        detail(&first).contains("5 new, 0 updated"),
+        "{}",
+        detail(&first)
+    );
+    assert!(
+        detail(&second).contains("0 new, 5 updated"),
+        "{}",
+        detail(&second)
     );
     Ok(())
 }

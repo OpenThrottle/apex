@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::LoopError;
-use crate::git::{Git, GitError};
+use ot_git::{Git, GitError};
 
 /// The job kind of a footer harvest.
 pub const LEDGER_HARVEST: &str = "ledger_harvest";

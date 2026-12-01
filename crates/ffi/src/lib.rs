@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use ot_app_core::domain::ChatAccess;
+use ot_app_core::domain::{ChatAccess, Destination, IntervalUnit, MisfirePolicy, Weekday};
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::markdown::{
     Block, ColumnAlignment, Document, Inline, ListItem, TableCell, TableRow,
@@ -25,18 +25,22 @@ use ot_app_core::{
     CheckoutRowView, ChoiceView, CommanderGroupView, CommanderRowKind, CommanderRowView,
     CommanderView, ComposerView, ConnectionStatus, ConnectionView, ContextView, CostView,
     Credentials, DeviceRowView, DrawerView, DriverChoiceView, EnvironmentRow, FilterChipView,
-    HighlightRange, InFlightView, Intent, PairView, PairingView, PhoneAccessView, PlanDetailView,
-    PlanFilter, PlanProjectEditView, PlanRowView, PlansView, ProjectBadge, ProjectChoiceView,
-    ProjectDetailView, ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
-    ProjectsView, QueuedTurnView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
-    RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView, RunView, ScreenView,
-    SearchGroupView, SearchHitView, SearchView, SessionView, SettingsView, SourceKind, SwatchView,
-    Tab, TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView,
-    TextScale, TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView,
-    UsageView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView,
-    WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput,
-    WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView,
-    WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    HighlightRange, InFlightView, Intent, IntervalUnitChoiceView, LastRunView, MisfireChoiceView,
+    PairView, PairingView, PhoneAccessView, PlanDetailView, PlanFilter, PlanProjectEditView,
+    PlanRowView, PlansView, PreviewFireView, ProjectBadge, ProjectChoiceView, ProjectDetailView,
+    ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectsView,
+    QueuedTurnView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
+    RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView, RunView,
+    ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
+    ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView,
+    ScheduleWorkspaceChoiceView, ScheduledView, ScreenView, SearchGroupView, SearchHitView,
+    SearchView, SessionView, SettingsView, SourceKind, SwatchView, Tab, TargetChoiceView,
+    TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale, TokenRow, Tone,
+    ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageView, WeekdayChipView,
+    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
+    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
+    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 
 uniffi::setup_scaffolding!();
@@ -170,6 +174,7 @@ pub fn markdown_is_safe_link(url: String) -> bool {
 pub enum Tab {
     Plans,
     Chats,
+    Scheduled,
     Projects,
     Repositories,
     Search,
@@ -414,6 +419,354 @@ pub enum Intent {
         row_id: String,
     },
     ActivateCommanderSelection,
+    OpenSchedule {
+        schedule_id: String,
+    },
+    OpenScheduleEditor {
+        schedule_id: Option<String>,
+    },
+    SetScheduleEnabled {
+        schedule_id: String,
+        enabled: bool,
+    },
+    RunScheduleNow,
+    DuplicateSchedule,
+    DeleteSchedule,
+    ConfirmDeleteSchedule,
+    CancelDeleteSchedule,
+    LoadMoreScheduleRuns,
+    SetDeviceTimezone {
+        timezone: String,
+    },
+    SetScheduleName {
+        name: String,
+    },
+    SetSchedulePrompt {
+        prompt: String,
+    },
+    SetScheduleDestination {
+        destination: Destination,
+    },
+    SetScheduleProject {
+        project_id: Option<String>,
+    },
+    SetScheduleRepository {
+        repository_id: String,
+    },
+    SetScheduleWorkspace {
+        checkout_id: Option<String>,
+    },
+    SetScheduleBaseBranch {
+        branch: String,
+    },
+    SetScheduleDriver {
+        driver: String,
+    },
+    SetScheduleModel {
+        model: String,
+    },
+    SetScheduleEffort {
+        effort: String,
+    },
+    SetScheduleAccess {
+        access: ChatAccess,
+    },
+    SetScheduleKind {
+        kind: ScheduleKind,
+    },
+    SetScheduleTime {
+        time: String,
+    },
+    ToggleScheduleWeekday {
+        weekday: Weekday,
+    },
+    SetScheduleOnceDate {
+        date: String,
+    },
+    SetScheduleOnceTime {
+        time: String,
+    },
+    SetScheduleInterval {
+        every: String,
+    },
+    SetScheduleIntervalUnit {
+        unit: IntervalUnit,
+    },
+    SetScheduleTimezone {
+        timezone: String,
+    },
+    SetScheduleMisfire {
+        policy: MisfirePolicy,
+    },
+    SetScheduleTimeout {
+        minutes: String,
+    },
+    SetScheduleDraftEnabled {
+        enabled: bool,
+    },
+    SaveSchedule,
+}
+
+/// When a scheduled run fires with nobody watching (plan 9be2c046): see `Weekday`, `IntervalUnit`,
+/// `Destination` and `MisfirePolicy` below.
+#[uniffi::remote(Enum)]
+pub enum Weekday {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+#[uniffi::remote(Enum)]
+pub enum IntervalUnit {
+    Minutes,
+    Hours,
+    Days,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Destination {
+    NewChat,
+    Chat,
+}
+
+#[uniffi::remote(Enum)]
+pub enum MisfirePolicy {
+    RunOnce,
+    Skip,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ScheduleKind {
+    AtTime,
+    Once,
+    Interval,
+}
+
+#[uniffi::remote(Record)]
+pub struct LastRunView {
+    pub status_label: String,
+    pub tone: Tone,
+    pub when_label: String,
+    pub reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleRowView {
+    pub id: String,
+    pub name: String,
+    pub schedule_label: String,
+    pub next_run_label: String,
+    pub next_run_ms: Option<i64>,
+    pub last_run: Option<LastRunView>,
+    pub enabled: bool,
+    pub can_toggle: bool,
+    pub toggle_disabled_reason: Option<String>,
+    pub toggling: bool,
+    pub imported_cron: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduledView {
+    pub rows: Vec<ScheduleRowView>,
+    pub enabled_count: u32,
+    pub loading: bool,
+    pub can_create: bool,
+    pub create_disabled_reason: Option<String>,
+    pub empty_message: Option<String>,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleRunRowView {
+    pub id: String,
+    pub status_label: String,
+    pub tone: Tone,
+    pub open: bool,
+    pub trigger_label: String,
+    pub when_label: String,
+    pub when_ms: i64,
+    pub duration_label: Option<String>,
+    pub cost_label: Option<String>,
+    pub reason: Option<String>,
+    pub checkout_path: Option<String>,
+    pub chat_id: Option<String>,
+    pub can_open_chat: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleDetailView {
+    pub schedule_id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub description: String,
+    pub timezone: String,
+    pub next_run_label: String,
+    pub next_run_ms: Option<i64>,
+    pub last_run_label: Option<String>,
+    pub prompt: String,
+    pub destination_label: String,
+    pub chat_id: Option<String>,
+    pub repository_name: String,
+    pub workspace_label: String,
+    pub workspace_detail: Option<String>,
+    pub driver_name: String,
+    pub model_label: String,
+    pub effort_label: String,
+    pub access_label: String,
+    pub misfire_label: String,
+    pub timeout_label: String,
+    pub runs_on: String,
+    pub imported_cron: Option<String>,
+    pub imported_note: Option<String>,
+    pub runs: Vec<ScheduleRunRowView>,
+    pub runs_loading: bool,
+    pub has_more_runs: bool,
+    pub can_load_more_runs: bool,
+    pub runs_empty_message: Option<String>,
+    pub can_run_now: bool,
+    pub run_now_disabled_reason: Option<String>,
+    pub can_edit: bool,
+    pub edit_disabled_reason: Option<String>,
+    pub can_toggle: bool,
+    pub toggle_disabled_reason: Option<String>,
+    pub can_duplicate: bool,
+    pub duplicate_disabled_reason: Option<String>,
+    pub can_delete: bool,
+    pub delete_disabled_reason: Option<String>,
+    pub confirming_delete: bool,
+    pub delete_confirm_message: String,
+    pub working: bool,
+    pub loading: bool,
+    pub not_found: bool,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleDestinationChoiceView {
+    pub destination: Destination,
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleKindChoiceView {
+    pub kind: ScheduleKind,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct WeekdayChipView {
+    pub weekday: Weekday,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct IntervalUnitChoiceView {
+    pub unit: IntervalUnit,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct MisfireChoiceView {
+    pub policy: MisfirePolicy,
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleWorkspaceChoiceView {
+    pub checkout_id: Option<String>,
+    pub label: String,
+    pub detail: String,
+    pub selected: bool,
+    pub can_select: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleAccessChoiceView {
+    pub access: ChatAccess,
+    pub label: String,
+    pub description: String,
+    pub selected: bool,
+    pub can_select: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PreviewFireView {
+    pub at_ms: i64,
+    pub relative_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduleEditorView {
+    pub schedule_id: Option<String>,
+    pub is_new: bool,
+    pub name: String,
+    pub name_error: Option<String>,
+    pub prompt: String,
+    pub prompt_error: Option<String>,
+    pub destination_choices: Vec<ScheduleDestinationChoiceView>,
+    pub destination_error: Option<String>,
+    pub projects: Vec<ProjectChoiceView>,
+    pub no_project_selected: bool,
+    pub repositories: Vec<RepositoryChoiceView>,
+    pub selected_repository_id: Option<String>,
+    pub workspaces: Vec<ScheduleWorkspaceChoiceView>,
+    pub workspace_error: Option<String>,
+    pub show_base_branch: bool,
+    pub base_branch: String,
+    pub base_branch_placeholder: String,
+    pub base_branch_error: Option<String>,
+    pub drivers: Vec<ChoiceView>,
+    pub driver_error: Option<String>,
+    pub models: Vec<ChoiceView>,
+    pub model_error: Option<String>,
+    pub efforts: Vec<ChoiceView>,
+    pub effort_error: Option<String>,
+    pub access_modes: Vec<ScheduleAccessChoiceView>,
+    pub access_error: Option<String>,
+    pub access_warning: Option<String>,
+    pub kinds: Vec<ScheduleKindChoiceView>,
+    pub kind: ScheduleKind,
+    pub time: String,
+    pub weekdays: Vec<WeekdayChipView>,
+    pub once_date: String,
+    pub once_time: String,
+    pub every: String,
+    pub unit_choices: Vec<IntervalUnitChoiceView>,
+    pub spec_error: Option<String>,
+    pub timezone: String,
+    pub timezone_error: Option<String>,
+    pub preview: Vec<PreviewFireView>,
+    pub preview_description: Option<String>,
+    pub preview_loading: bool,
+    pub misfire_choices: Vec<MisfireChoiceView>,
+    pub timeout: String,
+    pub timeout_error: Option<String>,
+    pub enabled: bool,
+    pub runs_on: String,
+    pub ready: bool,
+    pub can_save: bool,
+    pub save_disabled_reason: Option<String>,
+    pub saving: bool,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
 }
 
 #[uniffi::remote(Enum)]
@@ -454,6 +807,9 @@ pub struct ChatRowView {
     pub running: bool,
     pub updated_at_ms: i64,
     pub unread: bool,
+    pub scheduled: bool,
+    pub schedule_id: Option<String>,
+    pub schedule_name: Option<String>,
     pub selected: bool,
     pub actions: Vec<RowActionView>,
     pub can_rename: bool,
@@ -1505,6 +1861,15 @@ pub enum ScreenView {
     Chat {
         view: ChatView,
         list: ChatListView,
+    },
+    Scheduled {
+        view: ScheduledView,
+    },
+    ScheduleDetail {
+        view: ScheduleDetailView,
+    },
+    ScheduleEditor {
+        view: ScheduleEditorView,
     },
 }
 

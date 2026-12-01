@@ -2997,10 +2997,12 @@ checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -3022,6 +3024,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
 ]
 
 [[package]]
@@ -4263,10 +4280,12 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "ot-agents",
+ "ot-git",
  "ot-jobs",
  "ot-store",
  "serde",
  "serde_json",
+ "sqlx",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -4328,10 +4347,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ot-git"
+version = "0.0.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "ot-import"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "ot-schedule",
  "ot-search",
  "ot-store",
  "serde_json",
@@ -4364,6 +4394,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "ot-agents",
+ "ot-git",
  "ot-jobs",
  "ot-search",
  "ot-store",
@@ -4403,6 +4434,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ot-schedule"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "ot-domain",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ot-search"
 version = "0.0.0"
 dependencies = [
@@ -4433,8 +4473,10 @@ dependencies = [
  "ot-agents",
  "ot-api",
  "ot-chat",
+ "ot-git",
  "ot-jobs",
  "ot-loop",
+ "ot-schedule",
  "ot-store",
  "rcgen",
  "rustls",
@@ -4458,6 +4500,7 @@ dependencies = [
  "anyhow",
  "libsqlite3-sys",
  "ot-api",
+ "ot-schedule",
  "serde_json",
  "sqlite-vec",
  "sqlx",

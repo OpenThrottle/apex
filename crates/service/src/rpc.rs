@@ -8,20 +8,23 @@ use ot_api::domain::{
     Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn,
     ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities, IdQuery,
     JobId, LastActivity, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn,
-    NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewTask, Note, NoteId, NotePatch,
-    OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId,
-    ProjectPatch, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunSkill,
-    RunStatus, SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId,
+    NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewSchedule, NewTask, Note, NoteId,
+    NotePatch, OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag,
+    ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId,
+    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
+    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId,
     TaskPatch, TurnEdit, TurnStatus, UnixMillis, WorkArtifact, WorkSession, WorkStatus,
-    WorktreeSettingsPatch, activity_window, derive_title,
+    WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
-    ApiError, Base64Bytes, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
-    Conflict, Cursor, DaemonInfo, IdMatch, ModelCacheInfo, OtApiServer, Page, PairedDevice,
-    PairedDevices, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
-    ProjectSummary, RpcResult, RunTarget, SessionActivity, SessionContext, SessionCost,
+    ApiError, Base64Bytes, Change, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
+    ChatTurnsPage, Conflict, Cursor, DaemonInfo, IdMatch, ModelCacheInfo, OtApiServer, Page,
+    PairedDevice, PairedDevices, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage,
+    ProjectAvatar, ProjectSummary, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, SessionActivity, SessionContext, SessionCost,
     SessionSettings, SessionTarget, SessionToolCall, TurnSettings, WorktreeCleanupEntry,
     WorktreeSettingsState, chat_page_limit, chat_turns_limit, id_resolve_limit, plan_page_limit,
+    schedule_runs_limit,
 };
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
 use ot_store::{ChatStreamItem, Refusal as StoreRefusal, StoreError};
@@ -57,7 +60,7 @@ fn check_wave(wave: Option<i64>) -> RpcResult<()> {
     }
 }
 
-fn store_error(err: StoreError) -> jsonrpsee::types::ErrorObjectOwned {
+pub(crate) fn store_error(err: StoreError) -> jsonrpsee::types::ErrorObjectOwned {
     match err {
         StoreError::NotFound(what) => ApiError::NotFound(what.to_owned()),
         StoreError::Invalid(why) => ApiError::Invalid(why),
@@ -120,6 +123,7 @@ fn refusal_error(refusal: StoreRefusal) -> ApiError {
             plan_id,
             project_id,
         }),
+        StoreRefusal::Schedule(err) => crate::scheduling::schedule_error(err),
     }
 }
 
@@ -1888,4 +1892,269 @@ impl OtApiServer for Service {
             }
         }
     }
+
+    async fn scheduling_list(&self) -> RpcResult<Vec<ScheduleListItem>> {
+        let schedules = self.store.list_schedules().await.map_err(store_error)?;
+        let mut items = Vec::with_capacity(schedules.len());
+        for schedule in schedules {
+            items.push(self.schedule_item(schedule).await?);
+        }
+        Ok(items)
+    }
+
+    async fn scheduling_get(&self, id: ScheduleId) -> RpcResult<Option<ScheduleListItem>> {
+        match self.store.get_schedule(id).await.map_err(store_error)? {
+            Some(schedule) => Ok(Some(self.schedule_item(schedule).await?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn scheduling_create(&self, schedule: NewSchedule) -> RpcResult<ScheduleListItem> {
+        let now = self.now();
+        self.validate_schedule(&schedule.draft, now).await?;
+        let created = self
+            .store
+            .create_schedule(schedule, now)
+            .await
+            .map_err(store_error)?;
+        self.schedule_changed.notify_one();
+        self.schedule_item(created).await
+    }
+
+    async fn scheduling_update(
+        &self,
+        id: ScheduleId,
+        schedule: ScheduleDraft,
+    ) -> RpcResult<ScheduleListItem> {
+        require_schedule(&self.store, id).await?;
+        let now = self.now();
+        self.validate_schedule(&schedule, now).await?;
+        let updated = self
+            .store
+            .update_schedule(id, schedule, now)
+            .await
+            .map_err(store_error)?;
+        self.schedule_changed.notify_one();
+        self.schedule_item(updated).await
+    }
+
+    async fn scheduling_duplicate(&self, id: ScheduleId) -> RpcResult<ScheduleListItem> {
+        let copy = self
+            .store
+            .duplicate_schedule(id, self.now())
+            .await
+            .map_err(store_error)?;
+        self.schedule_changed.notify_one();
+        self.schedule_item(copy).await
+    }
+
+    async fn scheduling_set_enabled(
+        &self,
+        id: ScheduleId,
+        enabled: bool,
+    ) -> RpcResult<ScheduleListItem> {
+        let now = self.now();
+        if enabled {
+            // A checkout, branch or driver may have changed since it was saved.
+            let current = require_schedule(&self.store, id).await?;
+            self.validate_schedule(&current.draft, now).await?;
+        }
+        let updated = self
+            .store
+            .set_schedule_enabled(id, enabled, now)
+            .await
+            .map_err(store_error)?;
+        self.schedule_changed.notify_one();
+        self.schedule_item(updated).await
+    }
+
+    async fn scheduling_delete(&self, id: ScheduleId) -> RpcResult<ScheduleListItem> {
+        let deleted = self
+            .store
+            .delete_schedule(id, self.now())
+            .await
+            .map_err(store_error)?;
+        self.schedule_changed.notify_one();
+        self.schedule_item(deleted).await
+    }
+
+    async fn scheduling_run_now(&self, id: ScheduleId) -> RpcResult<ScheduleRunStarted> {
+        let now = self.now();
+        let fired = self
+            .store
+            .fire_schedule(id, ScheduleRunTrigger::RunNow, now, now)
+            .await
+            .map_err(store_error)?;
+        self.schedule_changed.notify_one();
+        Ok(ScheduleRunStarted {
+            queued: fired.turn.job_id.is_none(),
+            run: fired.run,
+            chat: fired.chat,
+            turn: fired.turn,
+        })
+    }
+
+    async fn scheduling_cancel_run(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun> {
+        let run = self
+            .store
+            .get_schedule_run(run_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound("schedule run".to_owned()))?;
+        if run.status.is_open()
+            && let (Some(turn_id), Some(chat_id)) = (run.turn_id, run.chat_id)
+            && let Some(turn) = self
+                .store
+                .get_chat_turn(turn_id)
+                .await
+                .map_err(store_error)?
+        {
+            if turn.status == TurnStatus::Queued && turn.job_id.is_none() {
+                // Waiting behind another turn with no job yet: take it off the queue, which
+                // settles the run in the same transaction.
+                self.store
+                    .remove_queued_turn(turn_id)
+                    .await
+                    .map_err(store_error)?;
+            } else {
+                self.store
+                    .request_chat_cancel(chat_id)
+                    .await
+                    .map_err(store_error)?;
+            }
+            self.schedule_changed.notify_one();
+        }
+        self.store
+            .get_schedule_run(run_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound("schedule run".to_owned()).into())
+    }
+
+    async fn scheduling_runs(
+        &self,
+        schedule_id: ScheduleId,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> RpcResult<Page<ScheduleRun>> {
+        require_schedule(&self.store, schedule_id).await?;
+        let after = after
+            .map(|cursor| cursor.decode::<ScheduleRunId>())
+            .transpose()?;
+        let page = self
+            .store
+            .page_schedule_runs(schedule_id, after, schedule_runs_limit(limit))
+            .await
+            .map_err(store_error)?;
+        Ok(Page {
+            items: page.items,
+            next: page.next.map(|(at, id)| Cursor::new(at, id)),
+        })
+    }
+
+    async fn scheduling_preview(
+        &self,
+        spec: ScheduleSpec,
+        timezone: String,
+    ) -> RpcResult<SchedulePreview> {
+        const PREVIEW_FIRES: usize = 5;
+        let now = self.now();
+        ot_schedule::validate(&spec, &timezone, now).map_err(crate::scheduling::rejected)?;
+        let mut next_fires = Vec::with_capacity(PREVIEW_FIRES);
+        let mut after = now;
+        while next_fires.len() < PREVIEW_FIRES {
+            // An interval counts from now, as a schedule saved this moment would.
+            let Some(at) = ot_schedule::next_fire(&spec, &timezone, now, after)
+                .map_err(crate::scheduling::rejected)?
+            else {
+                break;
+            };
+            next_fires.push(at);
+            after = at;
+        }
+        Ok(SchedulePreview {
+            next_fires,
+            description: describe_in_zone(&spec, &timezone),
+        })
+    }
+
+    async fn scheduling_subscribe_list(
+        &self,
+        pending: PendingSubscriptionSink,
+        since: Option<i64>,
+    ) -> SubscriptionResult {
+        // As `entity_subscribe_changes`: subscribe first, replay from the durable table, and treat
+        // every wake as "read the rows above the cursor". Each batch sends a schedule once, as it
+        // is after the whole batch.
+        let mut wake = self.store.subscribe_changes();
+        let mut cursor = match since {
+            Some(since) => since,
+            None => self.store.latest_event_id().await.map_err(store_error)?,
+        };
+        let sink = pending.accept().await?;
+        loop {
+            loop {
+                let page = self
+                    .store
+                    .changes_after(cursor, REPLAY_PAGE)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                let full = page.len() as i64 >= REPLAY_PAGE;
+                let mut touched: Vec<(ScheduleId, i64)> = Vec::new();
+                for event in page {
+                    cursor = event.event_id;
+                    if let Change::ScheduleChanged(id)
+                    | Change::ScheduleDeleted(id)
+                    | Change::ScheduleRunChanged(id) = event.change
+                    {
+                        touched.retain(|(seen, _)| *seen != id);
+                        touched.push((id, event.event_id));
+                    }
+                }
+                for (id, event_id) in touched {
+                    let Some(schedule) = self
+                        .store
+                        .get_schedule(id)
+                        .await
+                        .map_err(|err| err.to_string())?
+                    else {
+                        continue;
+                    };
+                    let item = self
+                        .schedule_item(schedule)
+                        .await
+                        .map_err(|err| err.message().to_owned())?;
+                    let changed = ScheduleListChanged { event_id, item };
+                    sink.send(serde_json::value::to_raw_value(&changed)?)
+                        .await?;
+                }
+                if !full {
+                    break;
+                }
+            }
+            tokio::select! {
+                wakeup = wake.recv() => match wakeup {
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(missed)) => {
+                        tracing::debug!(missed, "schedule list subscriber lagged; re-reading events");
+                    }
+                    Err(RecvError::Closed) => return Ok(()),
+                },
+                () = sink.closed() => return Ok(()),
+            }
+        }
+    }
+}
+
+/// A schedule that is not soft-deleted, or `NOT_FOUND`.
+async fn require_schedule(
+    store: &ot_store::Store,
+    id: ScheduleId,
+) -> RpcResult<ot_api::domain::Schedule> {
+    store
+        .get_schedule(id)
+        .await
+        .map_err(store_error)?
+        .filter(|schedule| schedule.deleted_at.is_none())
+        .ok_or_else(|| ApiError::NotFound("schedule".to_owned()).into())
 }

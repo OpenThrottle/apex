@@ -28,6 +28,7 @@ use crate::conversation;
 use crate::effect::Effect;
 use crate::effects::{self, Out};
 use crate::memory::MemoryDaemon;
+use crate::scheduled;
 use crate::search;
 
 /// The longest a new state waits before the UI sees it.
@@ -230,6 +231,8 @@ struct Shared<K: Connector> {
     /// The sidebar's stream and the open conversation's.
     chat_list_stream: Mutex<Option<AbortHandle>>,
     chat_stream: Mutex<Option<AbortHandle>>,
+    /// The schedules list's stream.
+    schedule_list_stream: Mutex<Option<AbortHandle>>,
     reconnecting: AtomicBool,
     /// The newest palette recents not yet written, and the lock that keeps writes in order.
     commander_prefs: Mutex<Option<commander_prefs::CommanderPrefs>>,
@@ -250,6 +253,7 @@ impl<K: Connector> Shared<K> {
             &self.subscription,
             &self.chat_list_stream,
             &self.chat_stream,
+            &self.schedule_list_stream,
         ] {
             if let Some(handle) = lock(slot).take() {
                 handle.abort();
@@ -425,6 +429,45 @@ impl<K: Connector> Shared<K> {
                     old.abort();
                 }
             }
+            Effect::SubscribeScheduleList { generation, delay } => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    match client.subscribe_schedule_list().await {
+                        Err(failure) => {
+                            if failure.is_unreachable() {
+                                out.send(Event::Connection(ConnectionEvent::Lost {
+                                    reason: failure.message.clone(),
+                                }));
+                            }
+                            out.send(Event::Scheduled(scheduled::Event::SubscribeFailed {
+                                generation,
+                                failure,
+                            }));
+                        }
+                        Ok(mut changes) => {
+                            out.send(Event::Scheduled(scheduled::Event::Subscribed {
+                                generation,
+                            }));
+                            while let Some(change) = changes.recv().await {
+                                out.send(Event::Scheduled(scheduled::Event::Changed {
+                                    generation,
+                                    change,
+                                }));
+                            }
+                            out.send(Event::Scheduled(scheduled::Event::StreamEnded {
+                                generation,
+                            }));
+                        }
+                    }
+                });
+                if let Some(old) = lock(&self.schedule_list_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
             Effect::SubscribeChat {
                 chat_id,
                 since,
@@ -527,6 +570,7 @@ async fn run<K: Connector>(
         subscription: Mutex::new(None),
         chat_list_stream: Mutex::new(None),
         chat_stream: Mutex::new(None),
+        schedule_list_stream: Mutex::new(None),
         reconnecting: AtomicBool::new(false),
         commander_prefs: Mutex::new(None),
         commander_prefs_write: Mutex::new(()),

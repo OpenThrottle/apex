@@ -27,9 +27,9 @@ use ot_store::{
 use tokio_util::sync::CancellationToken;
 
 use crate::forge::{Forge, ForgeError, PullRequestState};
-use crate::git::{Git, GitError};
 use crate::hooks::MANAGED_EXCLUDE;
 use crate::worktree;
+use ot_git::{Git, GitError};
 
 /// The job kind of a cleanup pass.
 pub const WORKTREE_REAP: &str = "worktree_reap";

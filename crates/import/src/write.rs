@@ -13,13 +13,15 @@ use anyhow::Context;
 use ot_search::{Chunk, DIMS, Entity, Index};
 use ot_store::Store;
 use ot_store::domain::{
-    AgentAccountId, AgentAccountRecord, ChatAccess, ChatId, ChatTurn, ChatTurnId, SearchSource,
-    TagDimension, TagSource, TurnStatus, UnixMillis, check_tag, project_color_for,
+    AgentAccountId, AgentAccountRecord, ChatAccess, ChatId, ChatTurn, ChatTurnId,
+    ScheduleRunStatus, SearchSource, TagDimension, TagSource, TurnStatus, UnixMillis, check_tag,
+    project_color_for,
 };
 use sqlx::SqliteConnection;
 
 use crate::chat;
 use crate::rows::{self, Shipped};
+use crate::schedule;
 use crate::summary::{Summary, TableSummary};
 use crate::v1::{self, Snapshot};
 
@@ -102,6 +104,9 @@ pub async fn import(store: &Store, snapshot: &Snapshot) -> anyhow::Result<Summar
     let (conversations, conversation_messages) = chats(&mut tx, snapshot, &known).await?;
     summary.tables.push(conversations);
     summary.tables.push(conversation_messages);
+    let (jobs, job_runs) = scheduled_jobs(&mut tx, snapshot, &known).await?;
+    summary.tables.push(jobs);
+    summary.tables.push(job_runs);
     tx.commit().await.context("committing the import")?;
 
     let (plan_vectors, task_vectors) = embeddings(store, snapshot, &known).await?;
@@ -1287,6 +1292,270 @@ async fn chats(
     }
     chats.detail = Some(format!("{turn_count} turns, {event_count} events written"));
     Ok((chats, messages))
+}
+
+/// v1 scheduled agent jobs and their runs onto `schedules` and `schedule_runs` (plan 9be2c046, D14).
+///
+/// - A job keeps its v1 id. Name, prompt, driver, model, timestamps and the timezone (UTC when v1
+///   has none or v2 cannot read it) are copied; `misfire_policy` `skip` stays `skip` and
+///   `catch_up_once` becomes `runOnce`; `timeout_ms` becomes minutes, rounded up into 1 to 240
+///   (15 when unset). The cron pattern is mapped by [`schedule`]; what does not fit gets a
+///   placeholder spec and the original pattern in `imported_cron`.
+/// - **Every schedule imports disabled** (`enabled = 0`, `next_fire_at` NULL) so v1's server and
+///   `otd` never both fire a job, and the anchor is the job's v1 creation time. The destination is
+///   `newChat` and access is `supervised` (v1 has no access setting), which D4 allows anywhere.
+/// - The workspace is v1's `repository_checkout_id`, as the v2 checkout it became and that
+///   checkout's repository. A job with no checkout (only the deprecated `cwd`, or nothing), or
+///   whose checkout was not imported, is skipped and says why: a schedule needs a repository.
+/// - Jobs soft-deleted in v1 are skipped. Webhook triggers are not imported (D1); the summary
+///   counts the jobs that had one.
+/// - Runs are history only: no chat or turn is invented (`chat_id` and `turn_id` are NULL). The
+///   status maps as in [`schedule::run_status`]; a run still `queued` or `running` in v1 becomes
+///   `INTERRUPTED`. `resume` and `webhook` triggers become `schedule`.
+/// - A re-run upserts every v1-owned column, `enabled = 0` included, so it never leaves a v1
+///   schedule armed; `deleted_at` is left alone, so a copy deleted in apex stays deleted.
+async fn scheduled_jobs(
+    conn: &mut SqliteConnection,
+    snapshot: &Snapshot,
+    known: &Known,
+) -> anyhow::Result<(TableSummary, TableSummary)> {
+    let mut jobs = TableSummary::new("scheduled_agent_jobs", snapshot.scheduled_jobs.len());
+    let mut runs = TableSummary::new(
+        "scheduled_agent_job_runs",
+        snapshot.scheduled_job_runs.len(),
+    );
+    let mut imported: HashSet<&str> = HashSet::new();
+    let (mut created, mut updated, mut unmapped, mut webhooks) = (0usize, 0usize, 0usize, 0usize);
+    let mut bad_zones = 0usize;
+    let mut was_enabled = 0usize;
+
+    for job in &snapshot.scheduled_jobs {
+        if job.deleted {
+            jobs.skip("deleted in v1");
+            continue;
+        }
+        if job.id.parse::<ot_store::domain::ScheduleId>().is_err() {
+            jobs.skip("id is not a UUID");
+            continue;
+        }
+        if job.has_webhook {
+            webhooks += 1;
+        }
+        let Some(v1_checkout) = job.repository_checkout_id.as_deref() else {
+            jobs.skip(if job.cwd.as_deref().is_some_and(|cwd| !cwd.is_empty()) {
+                "targets only a working directory, no repository checkout (apex needs a repository)"
+            } else {
+                "targets no repository checkout (apex needs a repository)"
+            });
+            continue;
+        };
+        let Some(checkout) = known.checkouts.get(v1_checkout) else {
+            jobs.skip("its checkout was not imported");
+            continue;
+        };
+        let repository: Option<String> =
+            sqlx::query_scalar("SELECT repository_id FROM repository_checkouts WHERE id = ?1")
+                .bind(checkout)
+                .fetch_optional(&mut *conn)
+                .await?;
+        let Some(repository) = repository else {
+            jobs.skip("its checkout was not imported");
+            continue;
+        };
+
+        let mapped = schedule::map_job(job);
+        if mapped.imported.is_some() {
+            unmapped += 1;
+        }
+        let mut timezone = job
+            .timezone
+            .as_deref()
+            .map(str::trim)
+            .filter(|zone| !zone.is_empty())
+            .unwrap_or("UTC")
+            .to_owned();
+        if ot_schedule::next_fire(&mapped.spec, &timezone, UnixMillis(0), UnixMillis(1)).is_err() {
+            bad_zones += 1;
+            "UTC".clone_into(&mut timezone);
+        }
+        let timeout = job
+            .timeout_ms
+            .map_or(15, |ms| ((ms.max(1) + 59_999) / 60_000).clamp(1, 240));
+        let misfire = if job.misfire_policy == "catch_up_once" {
+            "runOnce"
+        } else {
+            "skip"
+        };
+        let spec = serde_json::to_string(&mapped.spec).context("serialising a schedule spec")?;
+        if job.enabled {
+            was_enabled += 1;
+        }
+
+        let existed: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM schedules WHERE id = ?1)")
+                .bind(&job.id)
+                .fetch_one(&mut *conn)
+                .await?;
+        sqlx::query(
+            "INSERT INTO schedules (id, name, prompt, driver, model, effort, access, destination,
+                 chat_id, repository_id, checkout_id, new_worktree, base_branch, spec, timezone,
+                 anchor_at, misfire, timeout_minutes, enabled, next_fire_at, last_fired_at,
+                 imported_cron, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'supervised', 'newChat', NULL, ?6, ?7, 0, NULL, ?8,
+                 ?9, ?10, ?11, ?12, 0, NULL, ?13, ?14, ?10, ?15)
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, prompt = excluded.prompt,
+                 driver = excluded.driver, model = excluded.model, effort = excluded.effort,
+                 access = excluded.access, destination = excluded.destination,
+                 chat_id = excluded.chat_id, repository_id = excluded.repository_id,
+                 checkout_id = excluded.checkout_id, new_worktree = excluded.new_worktree,
+                 base_branch = excluded.base_branch, spec = excluded.spec,
+                 timezone = excluded.timezone, anchor_at = excluded.anchor_at,
+                 misfire = excluded.misfire, timeout_minutes = excluded.timeout_minutes,
+                 enabled = 0, next_fire_at = NULL, last_fired_at = excluded.last_fired_at,
+                 imported_cron = excluded.imported_cron, created_at = excluded.created_at,
+                 updated_at = excluded.updated_at",
+        )
+        .bind(&job.id)
+        .bind(&job.name)
+        .bind(&job.prompt)
+        .bind(job.driver_id.trim().to_lowercase())
+        .bind(
+            job.model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty()),
+        )
+        .bind(&repository)
+        .bind(checkout)
+        .bind(&spec)
+        .bind(&timezone)
+        .bind(job.created_at)
+        .bind(misfire)
+        .bind(timeout)
+        .bind(job.last_run_at)
+        .bind(&mapped.imported)
+        .bind(job.updated_at)
+        .execute(&mut *conn)
+        .await
+        .with_context(|| format!("schedule {}", job.id))?;
+        jobs.imported += 1;
+        if existed {
+            updated += 1;
+        } else {
+            created += 1;
+        }
+        imported.insert(&job.id);
+    }
+
+    let (mut interrupted, mut folded) = (0usize, 0usize);
+    for run in &snapshot.scheduled_job_runs {
+        if !imported.contains(run.job_id.as_str()) {
+            runs.skip("its schedule was not imported");
+            continue;
+        }
+        if run.id.parse::<ot_store::domain::ScheduleRunId>().is_err() {
+            runs.skip("id is not a UUID");
+            continue;
+        }
+        let status = schedule::run_status(&run.status);
+        if matches!(run.status.as_str(), "queued" | "running" | "stalled") {
+            interrupted += 1;
+        }
+        if matches!(run.trigger.as_str(), "resume" | "webhook") {
+            folded += 1;
+        }
+        let trigger = schedule::run_trigger(&run.trigger);
+        let outcome = run
+            .error_message
+            .as_deref()
+            .map(str::trim)
+            .filter(|message| !message.is_empty())
+            .map(str::to_owned)
+            .or_else(|| match (status, run.exit_code) {
+                (ScheduleRunStatus::Failed, Some(code)) => {
+                    Some(format!("the agent exited with code {code}"))
+                }
+                (ScheduleRunStatus::Interrupted, _) => {
+                    Some(format!("still {} in v1 when it was imported", run.status))
+                }
+                (ScheduleRunStatus::Skipped, _) => {
+                    Some("missed while v1 was not running".to_owned())
+                }
+                _ => None,
+            });
+        let checkout = run
+            .repository_checkout_id
+            .as_deref()
+            .and_then(|id| known.checkouts.get(id));
+        sqlx::query(
+            "INSERT INTO schedule_runs (id, schedule_id, trigger, status, chat_id, turn_id,
+                 checkout_id, checkout_path, scheduled_for, outcome, usage_limit_window,
+                 usage_limit_resets_at, created_at, started_at, finished_at)
+             VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT (id) DO UPDATE SET schedule_id = excluded.schedule_id,
+                 trigger = excluded.trigger, status = excluded.status, chat_id = NULL,
+                 turn_id = NULL, checkout_id = excluded.checkout_id,
+                 checkout_path = excluded.checkout_path, scheduled_for = excluded.scheduled_for,
+                 outcome = excluded.outcome, usage_limit_window = excluded.usage_limit_window,
+                 usage_limit_resets_at = excluded.usage_limit_resets_at,
+                 created_at = excluded.created_at, started_at = excluded.started_at,
+                 finished_at = excluded.finished_at",
+        )
+        .bind(&run.id)
+        .bind(&run.job_id)
+        .bind(trigger.as_str())
+        .bind(status.as_str())
+        .bind(checkout)
+        .bind(&run.resolved_cwd)
+        .bind(run.scheduled_for.unwrap_or(run.created_at))
+        .bind(outcome)
+        .bind(&run.usage_limit_type)
+        .bind(run.usage_limit_resets_at.map(|ms| ms.div_euclid(1000)))
+        .bind(run.created_at)
+        .bind(run.started_at)
+        .bind(run.finished_at)
+        .execute(&mut *conn)
+        .await
+        .with_context(|| format!("schedule run {}", run.id))?;
+        runs.imported += 1;
+    }
+
+    jobs.detail = Some(format!(
+        "imported {} schedules ({created} new, {updated} updated), all disabled; \
+         enable them in apex once v1's copies are off",
+        jobs.imported
+    ));
+    if was_enabled > 0 {
+        jobs.warnings.push(format!(
+            "{was_enabled} of them were enabled in v1; turn those off there before enabling them in apex, or both will fire"
+        ));
+    }
+    if unmapped > 0 {
+        jobs.warnings.push(format!(
+            "{unmapped} schedules have a cron pattern apex has no kind for; they imported with a placeholder spec and the original pattern as imported_cron"
+        ));
+    }
+    if webhooks > 0 {
+        jobs.warnings.push(format!(
+            "{webhooks} jobs have a webhook trigger in v1; webhooks are not imported (the schedule is, without the trigger)"
+        ));
+    }
+    if bad_zones > 0 {
+        jobs.warnings.push(format!(
+            "{bad_zones} schedules had a time zone apex cannot read; they use UTC"
+        ));
+    }
+    if interrupted > 0 {
+        runs.warnings.push(format!(
+            "{interrupted} runs were still queued or running in v1; they imported as INTERRUPTED"
+        ));
+    }
+    if folded > 0 {
+        runs.warnings.push(format!(
+            "{folded} runs were triggered by a usage-limit resume or a webhook; they imported with trigger schedule"
+        ));
+    }
+    Ok((jobs, runs))
 }
 
 async fn insert_event(

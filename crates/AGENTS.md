@@ -53,6 +53,13 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
 - `markdown`: Markdown parsed into an owned, framework-free tree (`parse`, `to_plain_text`,
   `is_safe_link`) that both UIs render natively (ADR-23). pulldown-cmark stays private to it.
 
+- `git`: running git (`Git`, a typed argv, never a shell) and creating a worktree (`slug`, `valid_branch`,
+  `base_ref`, `prepare`). Shared by `loop` and `chat` (`git ← {loop, chat}`); loop-only git steps (commit footers,
+  squash, stash, harvest) stay in `loop`.
+- `schedule`: scheduled runs' rules (plan 9be2c046): `next_fire` (a schedule spec's next instant in its IANA time
+  zone, with `jiff`), `validate` and `validate_draft` (the save-time checks), and the run title and worktree
+  branch names. Pure and synchronous; depends on `domain` only, and `store` uses it to advance `next_fire_at`.
+
 A new crate needs a row in `LAYERS` (`xtask/src/boundaries.rs`), a `[workspace.dependencies]` entry,
 `[lints] workspace = true`, and the `ot-` package prefix.
 

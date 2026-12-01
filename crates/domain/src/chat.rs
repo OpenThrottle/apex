@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentAccountRecord, ChatId, ChatTurnId, CheckoutId, JobId, UnixMillis};
+use crate::{AgentAccountRecord, ChatId, ChatTurnId, CheckoutId, JobId, ScheduleId, UnixMillis};
 
 /// A stored chat value that is not one of the known names.
 #[derive(Debug, thiserror::Error)]
@@ -205,6 +205,9 @@ pub struct Chat {
     pub targets: Vec<CheckoutId>,
     /// The driver's session id, for resuming the next turn.
     pub resume_session_id: Option<String>,
+    /// The schedule that made this chat, when one did (the sidebar marks it "Scheduled").
+    #[serde(default)]
+    pub schedule_id: Option<ScheduleId>,
     /// Set while the chat is soft-deleted.
     pub deleted_at: Option<UnixMillis>,
     /// Set while the chat is archived: out of the default list, in the archived one. Archiving

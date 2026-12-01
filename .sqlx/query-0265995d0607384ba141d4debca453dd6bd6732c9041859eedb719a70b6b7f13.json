@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE schedules SET deleted_at = ?2, enabled = 0, next_fire_at = NULL, updated_at = ?2\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0265995d0607384ba141d4debca453dd6bd6732c9041859eedb719a70b6b7f13"
+}

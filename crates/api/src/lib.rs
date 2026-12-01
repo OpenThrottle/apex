@@ -12,6 +12,7 @@ mod page;
 mod pairing;
 mod phone;
 mod project;
+mod scheduling;
 mod settings;
 mod system;
 
@@ -22,12 +23,13 @@ pub use ot_domain as domain;
 use ot_domain::{
     Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn,
     ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, JobId, LastActivity,
-    MessageKind, MessageStatus, NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewTask,
-    Note, NoteId, NotePatch, OutputChunk, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun,
-    PlanTag, ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
-    RunId, RunSkill, RunStatus, SearchResults, SearchSource, SessionId, SettingsScope, Task,
-    TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, WorkArtifact, WorkSession, WorkStatus,
-    WorktreeSettingsPatch,
+    MessageKind, MessageStatus, NewCheckout, NewNote, NewPlan, NewProject, NewRepository,
+    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, Plan, PlanDraft, PlanId,
+    PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, Repository, RepositoryId,
+    RepositoryPatch, ResolvedCheckout, RunId, RunSkill, RunStatus, ScheduleDraft, ScheduleId,
+    ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId,
+    SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, WorkArtifact,
+    WorkSession, WorkStatus, WorktreeSettingsPatch,
 };
 
 pub use chat::{
@@ -37,7 +39,7 @@ pub use chat::{
     chat_turns_limit,
 };
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
-pub use error::{ApiError, Conflict, codes};
+pub use error::{ApiError, Conflict, FieldError, ScheduleField, codes};
 pub use event::{Change, EntityChanged, TaskStatusChanged};
 pub use id::{ID_RESOLVE_DEFAULT, ID_RESOLVE_MAX, IdMatch, id_resolve_limit};
 pub use page::{Cursor, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PlanPage, plan_page_limit};
@@ -47,6 +49,10 @@ pub use pairing::{
 };
 pub use phone::{DEFAULT_PHONE_BIND, PhoneAccess, PhoneAccessUpdate, check_advertise, parse_bind};
 pub use project::{Base64Bytes, ProjectAvatar, ProjectSummary, RunTarget, RunTargetSource};
+pub use scheduling::{
+    SCHEDULE_RUNS_DEFAULT, SCHEDULE_RUNS_MAX, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, schedule_runs_limit,
+};
 pub use settings::WorktreeSettingsState;
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
 
@@ -811,4 +817,86 @@ pub trait OtApi {
         param_kind = map
     )]
     async fn entity_subscribe_changes(&self, since: Option<i64>) -> SubscriptionResult;
+
+    /// Every schedule that is not deleted, newest first, each with its timing in words and its
+    /// newest run.
+    #[method(name = "scheduling.list")]
+    async fn scheduling_list(&self) -> RpcResult<Vec<ScheduleListItem>>;
+
+    /// A schedule, soft-deleted or not; null when there is none.
+    #[method(name = "scheduling.get", param_kind = map)]
+    async fn scheduling_get(&self, id: ScheduleId) -> RpcResult<Option<ScheduleListItem>>;
+
+    /// Create a schedule (enabled unless `enabled` is false). Checked whole before it is saved
+    /// (plan 9be2c046, D13); a wrong field is an [`ApiError::Field`] naming it.
+    #[method(name = "scheduling.create", param_kind = map)]
+    async fn scheduling_create(&self, schedule: NewSchedule) -> RpcResult<ScheduleListItem>;
+
+    /// Replace a schedule's editable fields, checked as on create. Its next fire is recomputed
+    /// from now.
+    #[method(name = "scheduling.update", param_kind = map)]
+    async fn scheduling_update(
+        &self,
+        id: ScheduleId,
+        schedule: ScheduleDraft,
+    ) -> RpcResult<ScheduleListItem>;
+
+    /// Copy a schedule as a new, disabled one named `<name> (copy)`.
+    #[method(name = "scheduling.duplicate", param_kind = map)]
+    async fn scheduling_duplicate(&self, id: ScheduleId) -> RpcResult<ScheduleListItem>;
+
+    /// Enable or disable a schedule. Enabling checks it again (a checkout or branch may be gone).
+    #[method(name = "scheduling.setEnabled", param_kind = map)]
+    async fn scheduling_set_enabled(
+        &self,
+        id: ScheduleId,
+        enabled: bool,
+    ) -> RpcResult<ScheduleListItem>;
+
+    /// Soft-delete a schedule: it stops firing and leaves the list; its runs and chats stay.
+    #[method(name = "scheduling.delete", param_kind = map)]
+    async fn scheduling_delete(&self, id: ScheduleId) -> RpcResult<ScheduleListItem>;
+
+    /// Fire a schedule now (trigger `runNow`), ignoring the overlap rule. A `chat` schedule whose
+    /// chat is running a turn queues behind it. The schedule's clock is left alone.
+    #[method(name = "scheduling.runNow", param_kind = map)]
+    async fn scheduling_run_now(&self, id: ScheduleId) -> RpcResult<ScheduleRunStarted>;
+
+    /// Stop a run: a running turn is flagged and the runner kills the agent; a queued one is
+    /// removed. A run that has settled is returned as it is.
+    #[method(name = "scheduling.cancelRun", param_kind = map)]
+    async fn scheduling_cancel_run(&self, run_id: ScheduleRunId) -> RpcResult<ScheduleRun>;
+
+    /// One page of a schedule's run history, newest first, each with its chat and turn ids. Keyset
+    /// paging as `chat.list`: pass a page's `next` as `after`. `limit` defaults to
+    /// [`SCHEDULE_RUNS_DEFAULT`] and is clamped to `1..=`[`SCHEDULE_RUNS_MAX`].
+    #[method(name = "scheduling.runs", param_kind = map)]
+    async fn scheduling_runs(
+        &self,
+        schedule_id: ScheduleId,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> RpcResult<Page<ScheduleRun>>;
+
+    /// The next five fire times of a timing and the timing in words, so the editor can show them
+    /// before saving. An interval counts from now. A wrong `spec` or `timezone` is an
+    /// [`ApiError::Field`].
+    #[method(name = "scheduling.preview", param_kind = map)]
+    async fn scheduling_preview(
+        &self,
+        spec: ScheduleSpec,
+        timezone: String,
+    ) -> RpcResult<SchedulePreview>;
+
+    /// Follow the schedules list: a [`ScheduleListChanged`] each time a schedule is created,
+    /// edited, enabled, disabled, deleted, fires (its next fire moves), or one of its runs starts
+    /// or settles. With `since` (the `eventId` of the last one seen) every later change is
+    /// replayed first; without it the stream starts from now: list first, then subscribe.
+    #[subscription(
+        name = "scheduling.subscribeList" => "scheduling.listChanged",
+        unsubscribe = "scheduling.unsubscribeList",
+        item = ScheduleListChanged,
+        param_kind = map
+    )]
+    async fn scheduling_subscribe_list(&self, since: Option<i64>) -> SubscriptionResult;
 }

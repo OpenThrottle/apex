@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE schedules\n             SET enabled = ?2, next_fire_at = ?3, anchor_at = CASE WHEN ?2 THEN ?4 ELSE anchor_at END,\n                 updated_at = ?4\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "80a9388b850b8820bf55c515bf2ce8dbd96526d151c0b9e34de6fae1d141790f"
+}

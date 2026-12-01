@@ -14,6 +14,7 @@ publish = false
 ot-domain = { path = "crates/domain" }
 ot-api = { path = "crates/api" }
 ot-store = { path = "crates/store" }
+ot-git = { path = "crates/git" }
 ot-jobs = { path = "crates/jobs" }
 ot-search = { path = "crates/search" }
 ot-import = { path = "crates/import" }
@@ -27,6 +28,7 @@ ot-ui = { path = "crates/ui" }
 ot-design-tokens = { path = "crates/design-tokens" }
 ot-markdown = { path = "crates/markdown" }
 ot-commander = { path = "crates/commander" }
+ot-schedule = { path = "crates/schedule" }
 
 # Third-party crates. Members take them with `<name>.workspace = true`; never pin a version in a member.
 anyhow = "1.0.105"
@@ -40,6 +42,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 getrandom = "0.3.4"
 http = "1.5.0"
 hyper = "1.13.0"
+jiff = "1.0.3"
 jsonrpsee = "0.26.2"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }

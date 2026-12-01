@@ -38,6 +38,7 @@ extension Tab {
         switch self {
         case .plans: "Plans"
         case .chats: "Chats"
+        case .scheduled: "Scheduled"
         case .projects: "Projects"
         case .repositories: "Repositories"
         case .search: "Search"
@@ -49,6 +50,7 @@ extension Tab {
         switch self {
         case .plans: "list.bullet.rectangle"
         case .chats: "bubble.left.and.bubble.right"
+        case .scheduled: "clock.arrow.circlepath"
         case .projects: "folder"
         case .repositories: "externaldrive.connected.to.line.below"
         case .search: "magnifyingglass"
@@ -56,7 +58,7 @@ extension Tab {
         }
     }
 
-    static let all: [Tab] = [.plans, .chats, .projects, .repositories, .search, .settings]
+    static let all: [Tab] = [.plans, .chats, .scheduled, .projects, .repositories, .search, .settings]
 }
 
 #if os(macOS)
@@ -89,8 +91,46 @@ private struct MacShell: View {
         .navigationSplitViewColumnWidth(min: 160, ideal: 190, max: 260)
     }
 
+    private var editor: ScheduleEditorView? {
+        if case let .scheduleEditor(view) = model.view?.screen { view } else { nil }
+    }
+
     var body: some View {
-        if let chats {
+        if model.view?.tab == .scheduled, let list = model.scheduleList {
+            // Scheduled: tabs, then the schedule list, then the open schedule. The editor is a sheet.
+            NavigationSplitView {
+                tabs
+            } content: {
+                ScheduledScreen(view: list, send: model.send, selectedId: model.scheduleDetail?.scheduleId, wide: true)
+                    .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 480)
+                    .navigationTitle("Scheduled")
+            } detail: {
+                Group {
+                    if let detail = model.scheduleDetail {
+                        ScheduleDetailScreen(view: detail, send: model.send, wide: true)
+                    } else {
+                        EmptyState(icon: "clock.arrow.circlepath", text: "Select a schedule, or create one.")
+                            .frame(maxHeight: .infinity)
+                    }
+                }
+                .navigationTitle(model.scheduleDetail?.name ?? "Scheduled")
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        if let connection = model.view?.connection { ConnectionPill(connection: connection) }
+                    }
+                }
+                .background(Tokens.Colors.surface)
+            }
+            .sheet(isPresented: Binding(
+                get: { editor != nil },
+                set: { if !$0 && editor != nil { model.send(.back) } }
+            )) {
+                if let editor {
+                    ScheduleEditorSheet(view: editor, send: model.send, online: model.view?.connection.online ?? true)
+                        .frame(width: 560, height: 680)
+                }
+            }
+        } else if let chats {
             // Chats get a column of their own: tabs, then the chat list, then the conversation.
             NavigationSplitView {
                 tabs
@@ -279,6 +319,11 @@ struct ScreenContent: View {
         // by side in `MacShell`, so these cases serve iOS.
         case let .chatList(view, _): ChatListScreen(view: view, send: send)
         case let .chat(view, _): ChatScreen(view: view, send: send, online: online)
+        // The compact layout: the list, a detail pushed over it, and the editor full screen. The Mac
+        // draws these side by side, with the editor as a sheet, in `MacShell`.
+        case let .scheduled(view): ScheduledScreen(view: view, send: send)
+        case let .scheduleDetail(view): ScheduleDetailScreen(view: view, send: send)
+        case let .scheduleEditor(view): ScheduleEditorSheet(view: view, send: send, online: online)
         }
     }
 }

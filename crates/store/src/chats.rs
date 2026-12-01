@@ -14,7 +14,7 @@ use sqlx::SqliteConnection;
 
 use crate::agent_accounts::{AccountCache, upsert_agent_account_in};
 use crate::chat_hub::{ChatJoin, KIND_TURN_ADDED, KIND_TURN_REMOVED, KIND_TURN_UPDATED};
-use crate::{ChatStreamItem, Store, StoreError};
+use crate::{ChatStreamItem, EntityChanged, Store, StoreError};
 
 /// The `jobs.kind` of the job that runs one chat turn. Its payload is
 /// `{"chatId": …, "turnId": …}`.
@@ -52,6 +52,7 @@ struct ChatRow {
     access: String,
     targets: String,
     resume_session_id: Option<String>,
+    schedule_id: Option<String>,
     deleted_at: Option<i64>,
     archived_at: Option<i64>,
     unread: bool,
@@ -83,6 +84,11 @@ impl TryFrom<ChatRow> for Chat {
             access: row.access.parse().map_err(StoreError::corrupt)?,
             targets: parse_targets(&row.targets)?,
             resume_session_id: row.resume_session_id,
+            schedule_id: row
+                .schedule_id
+                .map(|id| id.parse())
+                .transpose()
+                .map_err(StoreError::corrupt)?,
             deleted_at: row.deleted_at.map(UnixMillis),
             archived_at: row.archived_at.map(UnixMillis),
             unread: row.unread,
@@ -177,7 +183,7 @@ impl TryFrom<EventRow> for ChatEvent {
 }
 
 /// Insert one `chat_events` row on `conn`; the caller publishes it once its transaction commits.
-async fn insert_chat_event_in(
+pub(crate) async fn insert_chat_event_in(
     conn: &mut SqliteConnection,
     chat_id: &str,
     turn_id: Option<&str>,
@@ -204,7 +210,7 @@ async fn insert_chat_event_in(
 }
 
 /// Write the turn-change event for `turn` as it stands, in the caller's transaction.
-async fn turn_event_in(
+pub(crate) async fn turn_event_in(
     conn: &mut SqliteConnection,
     kind: &str,
     turn: &ChatTurn,
@@ -224,13 +230,16 @@ async fn turn_event_in(
     .await
 }
 
-async fn get_chat_in(conn: &mut SqliteConnection, id: &str) -> Result<Option<Chat>, StoreError> {
+pub(crate) async fn get_chat_in(
+    conn: &mut SqliteConnection,
+    id: &str,
+) -> Result<Option<Chat>, StoreError> {
     sqlx::query_as!(
         ChatRow,
         r#"SELECT id AS "id!", title AS "title!", title_set_by_user AS "title_set_by_user!: bool",
                   pinned AS "pinned!: bool", driver AS "driver!", model, effort,
-                  access AS "access!", targets AS "targets!", resume_session_id, deleted_at,
-                  archived_at, unread AS "unread!: bool", forked_from_chat_id,
+                  access AS "access!", targets AS "targets!", resume_session_id, schedule_id,
+                  deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
@@ -241,7 +250,7 @@ async fn get_chat_in(conn: &mut SqliteConnection, id: &str) -> Result<Option<Cha
     .transpose()
 }
 
-async fn get_turn_in(
+pub(crate) async fn get_turn_in(
     conn: &mut SqliteConnection,
     id: &str,
 ) -> Result<Option<ChatTurn>, StoreError> {
@@ -300,10 +309,13 @@ async fn insert_turn_job(
     Ok(job_id)
 }
 
-async fn append_turn_in(
+/// Insert a turn at the end of its chat, with a `chat_turn` job when `enqueue`. `worktree` is a
+/// scheduled turn's new-worktree request, as JSON.
+pub(crate) async fn append_turn_in(
     conn: &mut SqliteConnection,
     new: &NewChatTurn,
     enqueue: bool,
+    worktree: Option<&str>,
 ) -> Result<ChatTurn, StoreError> {
     let id = ChatTurnId::new_v7().to_string();
     let chat_id = new.chat_id.to_string();
@@ -317,10 +329,10 @@ async fn append_turn_in(
     };
     sqlx::query!(
         "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,
-                                 job_id, created_at)
+                                 job_id, created_at, worktree)
          VALUES (?1, ?2,
                  (SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_turns WHERE chat_id = ?2),
-                 ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         id,
         chat_id,
         new.prompt,
@@ -330,6 +342,7 @@ async fn append_turn_in(
         targets,
         job_id,
         now,
+        worktree,
     )
     .execute(&mut *conn)
     .await
@@ -340,7 +353,10 @@ async fn append_turn_in(
 }
 
 /// Whether a turn of the chat is in flight: `RUNNING`, or `QUEUED` with its job written.
-async fn chat_running_in(conn: &mut SqliteConnection, chat_id: &str) -> Result<bool, StoreError> {
+pub(crate) async fn chat_running_in(
+    conn: &mut SqliteConnection,
+    chat_id: &str,
+) -> Result<bool, StoreError> {
     Ok(sqlx::query_scalar!(
         r#"SELECT EXISTS (SELECT 1 FROM chat_turns
                           WHERE chat_id = ?1
@@ -352,23 +368,25 @@ async fn chat_running_in(conn: &mut SqliteConnection, chat_id: &str) -> Result<b
     .await?)
 }
 
-/// Settle an open turn on `conn`, and move the chat's `updated_at`.
+/// Settle an open turn on `conn`, and move the chat's `updated_at`. When a scheduled run wraps the
+/// turn, it settles in the same transaction, and its change is returned for the caller to publish
+/// once the transaction commits.
 async fn settle_turn_in(
     conn: &mut SqliteConnection,
     turn: &ChatTurn,
     status: TurnStatus,
     outcome: Option<&str>,
     cost_usd: Option<f64>,
-) -> Result<ChatTurn, StoreError> {
+) -> Result<(ChatTurn, Option<EntityChanged>), StoreError> {
     let id = turn.id.to_string();
     let chat_id = turn.chat_id.to_string();
-    let status = status.as_str();
+    let status_text = status.as_str();
     let now = UnixMillis::now().0;
     sqlx::query!(
         "UPDATE chat_turns SET status = ?2, outcome = ?3, cost_usd = ?4, finished_at = ?5
          WHERE id = ?1",
         id,
-        status,
+        status_text,
         outcome,
         cost_usd,
         now,
@@ -382,38 +400,50 @@ async fn settle_turn_in(
     )
     .execute(&mut *conn)
     .await?;
-    get_turn_in(conn, &id)
+    let run_change = crate::schedule_runs::settle_run_in(conn, turn, status, outcome).await?;
+    let turn = get_turn_in(conn, &id)
         .await?
-        .ok_or(StoreError::NotFound("turn"))
+        .ok_or(StoreError::NotFound("turn"))?;
+    Ok((turn, run_change))
+}
+
+/// Insert a chat on `conn`, active (`updated_at` = now). `schedule_id` marks a chat a schedule made.
+pub(crate) async fn insert_chat_in(
+    conn: &mut SqliteConnection,
+    new: &NewChat,
+    schedule_id: Option<&str>,
+) -> Result<Chat, StoreError> {
+    let id = new.id.unwrap_or_else(ChatId::new_v7).to_string();
+    let access = new.access.as_str();
+    let targets = targets_json(&new.targets)?;
+    let now = UnixMillis::now().0;
+    sqlx::query!(
+        "INSERT INTO chats (id, title, title_set_by_user, driver, model, effort, access,
+                            targets, schedule_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+        id,
+        new.title,
+        new.title_set_by_user,
+        new.driver,
+        new.model,
+        new.effort,
+        access,
+        targets,
+        schedule_id,
+        now,
+    )
+    .execute(&mut *conn)
+    .await?;
+    get_chat_in(conn, &id)
+        .await?
+        .ok_or(StoreError::NotFound("chat"))
 }
 
 impl Store {
     /// Create a chat. A chat is created active: not pinned, not deleted, `updated_at` = now.
     pub async fn create_chat(&self, new: NewChat) -> Result<Chat, StoreError> {
-        let id = new.id.unwrap_or_else(ChatId::new_v7).to_string();
-        let access = new.access.as_str();
-        let targets = targets_json(&new.targets)?;
-        let now = UnixMillis::now().0;
         let mut conn = self.pool.acquire().await?;
-        sqlx::query!(
-            "INSERT INTO chats (id, title, title_set_by_user, driver, model, effort, access,
-                                targets, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-            id,
-            new.title,
-            new.title_set_by_user,
-            new.driver,
-            new.model,
-            new.effort,
-            access,
-            targets,
-            now,
-        )
-        .execute(&mut *conn)
-        .await?;
-        let chat = get_chat_in(&mut conn, &id)
-            .await?
-            .ok_or(StoreError::NotFound("chat"))?;
+        let chat = insert_chat_in(&mut conn, &new, None).await?;
         drop(conn);
         self.publish_chat_changed(chat.id).await;
         Ok(chat)
@@ -451,8 +481,8 @@ impl Store {
                 r#"SELECT id AS "id!", title AS "title!",
                           title_set_by_user AS "title_set_by_user!: bool",
                           pinned AS "pinned!: bool", driver AS "driver!", model, effort,
-                          access AS "access!", targets AS "targets!", resume_session_id, deleted_at,
-                          archived_at, unread AS "unread!: bool", forked_from_chat_id,
+                          access AS "access!", targets AS "targets!", resume_session_id, schedule_id,
+                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                    WHERE deleted_at IS NULL AND archived_at IS NOT NULL
@@ -471,8 +501,8 @@ impl Store {
                 r#"SELECT id AS "id!", title AS "title!",
                           title_set_by_user AS "title_set_by_user!: bool",
                           pinned AS "pinned!: bool", driver AS "driver!", model, effort,
-                          access AS "access!", targets AS "targets!", resume_session_id, deleted_at,
-                          archived_at, unread AS "unread!: bool", forked_from_chat_id,
+                          access AS "access!", targets AS "targets!", resume_session_id, schedule_id,
+                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                    WHERE deleted_at IS NULL AND archived_at IS NULL
@@ -815,7 +845,7 @@ impl Store {
     /// starts.
     pub async fn append_turn(&self, new: NewChatTurn) -> Result<ChatTurn, StoreError> {
         let mut tx = self.begin().await?;
-        let turn = append_turn_in(&mut tx, &new, new.enqueue).await?;
+        let turn = append_turn_in(&mut tx, &new, new.enqueue, None).await?;
         let event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
         tx.commit().await?;
         self.chat_hub.publish_event(event);
@@ -831,7 +861,7 @@ impl Store {
         let chat_id = new.chat_id.to_string();
         let mut tx = self.begin().await?;
         let busy = chat_running_in(&mut tx, &chat_id).await?;
-        let turn = append_turn_in(&mut tx, &new, !busy).await?;
+        let turn = append_turn_in(&mut tx, &new, !busy, None).await?;
         // A new user turn brings an archived chat back and counts as looking at it.
         sqlx::query!(
             "UPDATE chats SET archived_at = NULL, unread = 0 WHERE id = ?1",
@@ -1006,7 +1036,9 @@ impl Store {
             .await?
             .ok_or(StoreError::NotFound("turn"))?;
         let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        let run_change = crate::schedule_runs::start_run_in(&mut tx, &id).await?;
         tx.commit().await?;
+        self.publish_changes(run_change);
         self.chat_hub.publish_event(event);
         self.publish_chat_changed(turn.chat_id).await;
         Ok(turn)
@@ -1038,7 +1070,7 @@ impl Store {
                 turn.status
             )));
         }
-        let turn = settle_turn_in(&mut tx, &turn, status, outcome, cost_usd).await?;
+        let (turn, run_change) = settle_turn_in(&mut tx, &turn, status, outcome, cost_usd).await?;
         // Whatever the way it ended, there is something new to look at.
         let chat_key = turn.chat_id.to_string();
         sqlx::query!("UPDATE chats SET unread = 1 WHERE id = ?1", chat_key)
@@ -1046,6 +1078,7 @@ impl Store {
             .await?;
         let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
+        self.publish_changes(run_change);
         self.chat_hub.clear_turn(turn.chat_id, turn.id);
         self.chat_hub.publish_event(event);
         self.publish_chat_changed(turn.chat_id).await;
@@ -1107,11 +1140,20 @@ impl Store {
                 "only a queued turn can be removed".to_owned(),
             ));
         }
+        // A scheduled run waiting on this turn will never run: settle it before the turn goes.
+        let run_change = crate::schedule_runs::settle_run_in(
+            &mut tx,
+            &turn,
+            TurnStatus::Cancelled,
+            Some("removed from the queue"),
+        )
+        .await?;
         sqlx::query!("DELETE FROM chat_turns WHERE id = ?1", id)
             .execute(&mut *tx)
             .await?;
         let event = turn_event_in(&mut tx, KIND_TURN_REMOVED, &turn).await?;
         tx.commit().await?;
+        self.publish_changes(run_change);
         self.chat_hub.publish_event(event);
         Ok(turn)
     }
@@ -1193,6 +1235,7 @@ impl Store {
         let turn = get_turn_in(&mut tx, &id)
             .await?
             .ok_or(StoreError::NotFound("turn"))?;
+        let mut run_change = None;
         let turn = if turn.status == TurnStatus::Running {
             sqlx::query!(
                 "UPDATE chat_turns SET cancel_requested_at = COALESCE(cancel_requested_at, ?2)
@@ -1206,17 +1249,20 @@ impl Store {
                 .await?
                 .ok_or(StoreError::NotFound("turn"))?
         } else {
-            settle_turn_in(
+            let (turn, change) = settle_turn_in(
                 &mut tx,
                 &turn,
                 TurnStatus::Cancelled,
                 Some("cancelled before it started"),
                 None,
             )
-            .await?
+            .await?;
+            run_change = change;
+            turn
         };
         let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
         tx.commit().await?;
+        self.publish_changes(run_change);
         if turn.status.is_settled() {
             self.chat_hub.clear_turn(turn.chat_id, turn.id);
         }
@@ -1254,6 +1300,42 @@ impl Store {
         drop(conn);
         self.publish_chat_changed(chat.id).await;
         Ok(chat)
+    }
+
+    /// Replace a turn's targets once they are known: a scheduled turn that runs in a new worktree
+    /// only learns its checkout when it starts. A chat with no targets of its own (the one a
+    /// schedule made for this run) takes them too, so a follow-up opens in the same folder.
+    pub async fn set_turn_targets(
+        &self,
+        id: ChatTurnId,
+        targets: &[CheckoutId],
+    ) -> Result<ChatTurn, StoreError> {
+        let id = id.to_string();
+        let json = targets_json(targets)?;
+        let mut tx = self.begin().await?;
+        let changed = sqlx::query!("UPDATE chat_turns SET targets = ?2 WHERE id = ?1", id, json)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if changed == 0 {
+            return Err(StoreError::NotFound("turn"));
+        }
+        let turn = get_turn_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("turn"))?;
+        let chat_id = turn.chat_id.to_string();
+        sqlx::query!(
+            "UPDATE chats SET targets = ?2 WHERE id = ?1 AND targets = '[]'",
+            chat_id,
+            json,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        tx.commit().await?;
+        self.chat_hub.publish_event(event);
+        self.publish_chat_changed(turn.chat_id).await;
+        Ok(turn)
     }
 
     /// Whether a turn of the chat is in flight (`RUNNING`, or `QUEUED` with its job written).
@@ -1405,7 +1487,7 @@ impl Store {
 
     /// Tell sidebar subscribers the chat's row changed. Best effort: the write it follows has
     /// committed, so a failure here is logged, not returned.
-    async fn publish_chat_changed(&self, id: ChatId) {
+    pub(crate) async fn publish_chat_changed(&self, id: ChatId) {
         match self.get_chat_item(id).await {
             Ok(Some(item)) => self.chat_hub.publish_list(item),
             Ok(None) => {}

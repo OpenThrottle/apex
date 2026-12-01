@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT outcome FROM schedule_runs\n               WHERE turn_id = ?1 AND status = 'RUNNING' AND outcome LIKE 'timed out after %'",
+  "describe": {
+    "columns": [
+      {
+        "name": "outcome",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "outcome"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "4c6f9f4219f2681241471448997843538d634ef477284178c0bf5660f88e1994"
+}

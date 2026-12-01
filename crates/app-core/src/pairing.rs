@@ -275,6 +275,7 @@ fn refusal(err: &ot_client::ClientError) -> String {
         ClientFailure {
             kind: FailureKind::Unreachable,
             message,
+            ..
         } => format!("The connection broke while pairing ({message})."),
         ClientFailure { message, .. } => message,
     }

@@ -1,13 +1,14 @@
-//! The run's git worktree: creating or reusing it, and the git steps a run takes in it (status,
-//! stash, commit, squash). Every command is a typed argv through [`Git`].
+//! The run's git worktree: where it goes, creating or reusing it, and the git steps a run takes in
+//! it (status, stash, commit, squash). The shared git rules (slugs, branch names, the base ref) are
+//! `ot-git`'s. Every command is a typed argv through [`Git`].
 
 use std::path::{Path, PathBuf};
 
 use ot_store::domain::{Submodules, TaskId, parse_commit_footers};
 use tokio_util::sync::CancellationToken;
 
-use crate::git::{Git, GitError};
 use crate::hooks::{MANAGED_EXCLUDE, SETTINGS_FILE};
+use ot_git::{Git, GitError, branch_of, resolves, slug};
 
 /// Separates a commit's fields in `git log` output, and its records.
 const FIELD: char = '\u{1f}';
@@ -57,152 +58,6 @@ pub(crate) enum Committed {
     Nothing,
     /// Git or a hook refused; what it printed.
     Refused(String),
-}
-
-/// A folder-name-safe slug of `text`: lower-case ASCII letters, digits and single dashes.
-pub(crate) fn slug(text: &str, max: usize) -> String {
-    let mut slug = String::new();
-    for c in text.chars() {
-        if c.is_ascii_alphanumeric() {
-            slug.push(c.to_ascii_lowercase());
-        } else if !slug.ends_with('-') && !slug.is_empty() {
-            slug.push('-');
-        }
-        if slug.len() >= max {
-            break;
-        }
-    }
-    slug.trim_matches('-').to_owned()
-}
-
-/// Whether `name` is a branch name git accepts (and cannot be read as an option).
-pub(crate) async fn valid_branch(
-    git: &Git,
-    dir: &Path,
-    name: &str,
-    cancel: &CancellationToken,
-) -> Result<bool, GitError> {
-    if name.is_empty() || name.starts_with('-') {
-        return Ok(false);
-    }
-    Ok(git
-        .output(dir, &["check-ref-format", "--branch", name], cancel)
-        .await?
-        .success)
-}
-
-async fn resolves(git: &Git, dir: &Path, rev: &str, cancel: &CancellationToken) -> bool {
-    let object = format!("{rev}^{{commit}}");
-    git.output(dir, &["rev-parse", "--verify", "--quiet", &object], cancel)
-        .await
-        .is_ok_and(|out| out.success)
-}
-
-/// The ref a run branches from: the repository's default branch, or, with no default branch
-/// recorded, whatever the primary checkout is on.
-///
-/// With `start_from_remote`, the branch is fetched from `remote` first (a failed fetch is a
-/// warning, never an error) and the start is the branch's configured upstream, else
-/// `<remote>/<branch>`, else the local branch. Without it, the local branch wins and the remote
-/// copy is only the fallback when no local branch exists.
-pub(crate) async fn base_ref(
-    git: &Git,
-    primary: &Path,
-    default_branch: Option<&str>,
-    remote: &str,
-    start_from_remote: bool,
-    cancel: &CancellationToken,
-) -> Result<String, GitError> {
-    let branch = match default_branch.map(str::trim).filter(|b| !b.is_empty()) {
-        Some(branch) => branch.to_owned(),
-        None => git
-            .run(primary, &["symbolic-ref", "--short", "HEAD"], cancel)
-            .await?
-            .trim()
-            .to_owned(),
-    };
-    if branch.starts_with('-') {
-        return Err(GitError::Failed(format!("{branch:?} is not a branch name")));
-    }
-    let mut candidates = Vec::new();
-    if start_from_remote {
-        fetch_base(git, primary, remote, &branch, cancel).await?;
-        if let Some(upstream) = upstream_of(git, primary, &branch, cancel).await {
-            candidates.push(upstream);
-        }
-        candidates.push(format!("{remote}/{branch}"));
-        candidates.push(branch.clone());
-    } else {
-        candidates.push(branch.clone());
-        candidates.push(format!("{remote}/{branch}"));
-    }
-    for candidate in candidates {
-        if resolves(git, primary, &candidate, cancel).await {
-            return Ok(candidate);
-        }
-    }
-    Err(GitError::Failed(format!(
-        "the base branch {branch:?} does not exist in {}",
-        primary.display()
-    )))
-}
-
-/// `git fetch <remote> <branch>`. A repository without that remote is skipped quietly; any other
-/// failure is a warning. Only a lost lease is an error.
-async fn fetch_base(
-    git: &Git,
-    primary: &Path,
-    remote: &str,
-    branch: &str,
-    cancel: &CancellationToken,
-) -> Result<(), GitError> {
-    if remote.starts_with('-') {
-        return Ok(());
-    }
-    let configured = git
-        .output(primary, &["remote", "get-url", remote], cancel)
-        .await?;
-    if !configured.success {
-        tracing::debug!(remote, "no such remote; starting from the local branch");
-        return Ok(());
-    }
-    match git.run(primary, &["fetch", remote, branch], cancel).await {
-        Ok(_) => Ok(()),
-        Err(GitError::Cancelled) => Err(GitError::Cancelled),
-        Err(err) => {
-            tracing::warn!(remote, branch, %err, "could not fetch the base branch; using what is local");
-            Ok(())
-        }
-    }
-}
-
-/// The upstream the local `branch` tracks (`origin/main`), if it has one.
-async fn upstream_of(
-    git: &Git,
-    primary: &Path,
-    branch: &str,
-    cancel: &CancellationToken,
-) -> Option<String> {
-    let spec = format!("{branch}@{{upstream}}");
-    let out = git
-        .output(
-            primary,
-            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &spec],
-            cancel,
-        )
-        .await
-        .ok()?;
-    let name = out.stdout.trim();
-    (out.success && !name.is_empty()).then(|| name.to_owned())
-}
-
-/// The branch a worktree is on, if it is a git worktree at all.
-async fn branch_of(git: &Git, dir: &Path, cancel: &CancellationToken) -> Option<String> {
-    let out = git
-        .output(dir, &["symbolic-ref", "--short", "HEAD"], cancel)
-        .await
-        .ok()?;
-    out.success.then(|| out.stdout.trim().to_owned())
 }
 
 /// `~` and `~/…` expanded against `home`; anything else as it is.
@@ -576,17 +431,9 @@ impl Workspace {
 mod tests {
     use super::*;
 
-    #[test]
-    fn slugs_are_folder_safe() {
-        assert_eq!(
-            slug("Add the OT Loop: runner!", 60),
-            "add-the-ot-loop-runner"
-        );
-        assert_eq!(slug("--x--", 60), "x");
-        assert_eq!(slug("abcdefghij", 4), "abcd");
-    }
-
     use std::process::Command;
+
+    use ot_git::base_ref;
 
     use anyhow::{Context, ensure};
 

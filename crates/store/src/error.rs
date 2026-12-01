@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use ot_api::domain::{PlanId, ProjectId, Repository, RepositoryId};
+use ot_schedule::ScheduleError;
 
 /// A rule that refused a request that was otherwise well formed (ADR-25). Each is its own variant
 /// so a caller (the API layer) maps it by type, never by reading the message.
@@ -57,6 +58,15 @@ pub enum Refusal {
         plan_id: PlanId,
         project_id: Option<ProjectId>,
     },
+    /// A schedule that cannot work was refused when it was saved or fired (plan 9be2c046, D13).
+    #[error("{0}")]
+    Schedule(ScheduleError),
+}
+
+impl From<ScheduleError> for StoreError {
+    fn from(err: ScheduleError) -> Self {
+        Self::Refused(Refusal::Schedule(err))
+    }
 }
 
 /// What a store call can fail with.

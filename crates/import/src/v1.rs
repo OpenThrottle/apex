@@ -339,6 +339,59 @@ pub struct AccountLink {
     pub agent_account_id: String,
 }
 
+/// A v1 scheduled agent job (`scheduled_agent_jobs`). `settings` (endpoint, worktree), the owner,
+/// the approval state and `allowed_commands` are not read: apex has no use for them.
+#[derive(Clone, Debug)]
+pub struct ScheduledJob {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub driver_id: String,
+    pub model: Option<String>,
+    /// `cron`, `interval` or `once`.
+    pub schedule_kind: String,
+    pub cron_pattern: Option<String>,
+    pub interval_ms: Option<i64>,
+    /// A `once` job's fire time, Unix milliseconds.
+    pub run_at: Option<i64>,
+    pub timezone: Option<String>,
+    pub timeout_ms: Option<i64>,
+    pub enabled: bool,
+    /// `skip` or `catch_up_once`.
+    pub misfire_policy: String,
+    pub repository_checkout_id: Option<String>,
+    /// The deprecated free-text working directory.
+    pub cwd: Option<String>,
+    /// Whether the job has a webhook trigger (not imported).
+    pub has_webhook: bool,
+    pub last_run_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted: bool,
+}
+
+/// One run of a scheduled job (`scheduled_agent_job_runs`).
+#[derive(Clone, Debug)]
+pub struct ScheduledJobRun {
+    pub id: String,
+    pub job_id: String,
+    /// `queued`, `running`, `succeeded`, `failed`, `cancelled`, `no_op`, `usage_limited` or `missed`.
+    pub status: String,
+    /// `schedule`, `manual`, `resume` or `webhook`.
+    pub trigger: String,
+    pub exit_code: Option<i64>,
+    pub error_message: Option<String>,
+    pub repository_checkout_id: Option<String>,
+    pub resolved_cwd: Option<String>,
+    pub usage_limit_type: Option<String>,
+    /// Unix milliseconds.
+    pub usage_limit_resets_at: Option<i64>,
+    pub scheduled_for: Option<i64>,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub created_at: i64,
+}
+
 /// One stored embedding: the chunk text and its vector, of a plan or a task.
 #[derive(Clone, Debug)]
 pub struct Embedding {
@@ -372,6 +425,8 @@ pub struct Snapshot {
     pub agent_accounts: Vec<AgentAccount>,
     /// Oldest first, so the newest link for a message is the last.
     pub account_links: Vec<AccountLink>,
+    pub scheduled_jobs: Vec<ScheduledJob>,
+    pub scheduled_job_runs: Vec<ScheduledJobRun>,
     pub plan_embeddings: Vec<Embedding>,
     pub task_embeddings: Vec<Embedding>,
 }
@@ -816,6 +871,94 @@ pub async fn read(pool: &PgPool) -> anyhow::Result<Snapshot> {
         snapshot.account_links.push(AccountLink {
             message_id: row.try_get("message_id")?,
             agent_account_id: row.try_get("agent_account_id")?,
+        });
+    }
+
+    let webhook_jobs: std::collections::HashSet<String> = query_scalar(
+        "SELECT DISTINCT scheduled_agent_job_id::text FROM scheduled_agent_job_webhook_triggers",
+    )
+    .fetch_all(pool)
+    .await
+    .context("reading scheduled_agent_job_webhook_triggers")?
+    .into_iter()
+    .collect();
+    for row in sqlx::query(concat!(
+        "SELECT id::text AS id, name, prompt, driver_id, model, schedule_kind, cron_pattern, ",
+        "interval_ms, timezone, timeout_ms, enabled, misfire_policy, ",
+        "repository_checkout_id::text AS repository_checkout_id, cwd, ",
+        ms!("run_at"),
+        " AS run_at, ",
+        ms!("last_run_at"),
+        " AS last_run_at, ",
+        ms!("created_at"),
+        " AS created_at, ",
+        ms!("updated_at"),
+        " AS updated_at, deleted_at IS NOT NULL AS deleted ",
+        "FROM scheduled_agent_jobs ORDER BY created_at, id"
+    ))
+    .fetch_all(pool)
+    .await
+    .context("reading scheduled_agent_jobs")?
+    {
+        let id: String = row.try_get("id")?;
+        snapshot.scheduled_jobs.push(ScheduledJob {
+            has_webhook: webhook_jobs.contains(&id),
+            id,
+            name: row.try_get("name")?,
+            prompt: row.try_get("prompt")?,
+            driver_id: row.try_get("driver_id")?,
+            model: row.try_get("model")?,
+            schedule_kind: row.try_get("schedule_kind")?,
+            cron_pattern: row.try_get("cron_pattern")?,
+            interval_ms: row.try_get::<Option<i32>, _>("interval_ms")?.map(i64::from),
+            run_at: row.try_get("run_at")?,
+            timezone: row.try_get("timezone")?,
+            timeout_ms: row.try_get::<Option<i32>, _>("timeout_ms")?.map(i64::from),
+            enabled: row.try_get("enabled")?,
+            misfire_policy: row.try_get("misfire_policy")?,
+            repository_checkout_id: row.try_get("repository_checkout_id")?,
+            cwd: row.try_get("cwd")?,
+            last_run_at: row.try_get("last_run_at")?,
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+            deleted: row.try_get("deleted")?,
+        });
+    }
+
+    for row in sqlx::query(concat!(
+        "SELECT id::text AS id, scheduled_agent_job_id::text AS job_id, status, trigger, ",
+        "exit_code, error_message, repository_checkout_id::text AS repository_checkout_id, ",
+        "resolved_cwd, usage_limit_type, ",
+        ms!("usage_limit_resets_at"),
+        " AS usage_limit_resets_at, ",
+        ms!("scheduled_for"),
+        " AS scheduled_for, ",
+        ms!("started_at"),
+        " AS started_at, ",
+        ms!("finished_at"),
+        " AS finished_at, ",
+        ms!("created_at"),
+        " AS created_at FROM scheduled_agent_job_runs ORDER BY created_at, id"
+    ))
+    .fetch_all(pool)
+    .await
+    .context("reading scheduled_agent_job_runs")?
+    {
+        snapshot.scheduled_job_runs.push(ScheduledJobRun {
+            id: row.try_get("id")?,
+            job_id: row.try_get("job_id")?,
+            status: row.try_get("status")?,
+            trigger: row.try_get("trigger")?,
+            exit_code: row.try_get::<Option<i32>, _>("exit_code")?.map(i64::from),
+            error_message: row.try_get("error_message")?,
+            repository_checkout_id: row.try_get("repository_checkout_id")?,
+            resolved_cwd: row.try_get("resolved_cwd")?,
+            usage_limit_type: row.try_get("usage_limit_type")?,
+            usage_limit_resets_at: row.try_get("usage_limit_resets_at")?,
+            scheduled_for: row.try_get("scheduled_for")?,
+            started_at: row.try_get("started_at")?,
+            finished_at: row.try_get("finished_at")?,
+            created_at: row.try_get("created_at")?,
         });
     }
 

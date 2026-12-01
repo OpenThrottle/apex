@@ -8,10 +8,13 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentStatus, ChatAccess, ChatId, ChatTurnId, CheckoutId, DriverCapabilities, PlanId, PlanRun,
-    ProjectId, Repository, RepositoryId, RunId, TaskId,
+    AgentStatus, ChatAccess, ChatId, ChatTurnId, Checkout, CheckoutId, Destination,
+    DriverCapabilities, IntervalUnit, MisfirePolicy, PlanId, PlanRun, ProjectId, Repository,
+    RepositoryId, RunId, ScheduleId, TaskId, Weekday,
 };
-use ot_client::{Change, ChatSent, EntityChanged, ProjectSummary, TaskStatusChanged};
+use ot_client::{
+    Change, ChatSent, EntityChanged, ProjectSummary, ScheduleListItem, TaskStatusChanged,
+};
 use ot_commander::{Command, EntityKind, RowTarget};
 
 use crate::agents;
@@ -36,10 +39,15 @@ use crate::repositories::{
     RepositoryDetailView,
 };
 use crate::run_screen::{self, POLL_INTERVAL, RunScreen, RunView};
+use crate::schedule_detail::{self, ScheduleDetailScreen, ScheduleDetailView};
+use crate::schedule_editor::{self, ScheduleEditorScreen, ScheduleEditorView, ScheduleKind};
+use crate::scheduled::{self, ScheduleSetup, ScheduleWritten, ScheduledScreen, ScheduledView};
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::settings::{self, SettingsScreen, SettingsView};
 use crate::task::{self, TaskDetailView};
 use crate::worktree_settings::{self, WorktreeInput};
+
+mod schedules;
 
 /// The top-level destinations. The tab stays highlighted while a plan or run opened from it is
 /// on screen.
@@ -47,6 +55,8 @@ use crate::worktree_settings::{self, WorktreeInput};
 pub enum Tab {
     Plans,
     Chats,
+    /// Scheduled runs (plan 9be2c046): the schedules list.
+    Scheduled,
     Projects,
     Repositories,
     Search,
@@ -344,6 +354,112 @@ pub enum Intent {
     },
     /// Activate the selected row (the return key).
     ActivateCommanderSelection,
+
+    // ----- scheduled runs (plan 9be2c046) -----
+    /// Push a schedule's detail.
+    OpenSchedule {
+        schedule_id: String,
+    },
+    /// Push the schedule editor (a sheet): `schedule_id` edits that schedule, `None` creates one.
+    OpenScheduleEditor {
+        schedule_id: Option<String>,
+    },
+    /// On the list or a detail: switch a schedule on or off.
+    SetScheduleEnabled {
+        schedule_id: String,
+        enabled: bool,
+    },
+    /// On a schedule's detail: fire it now (trigger `runNow`).
+    RunScheduleNow,
+    /// On a schedule's detail: make a disabled copy, named `<name> (copy)`, and open it.
+    DuplicateSchedule,
+    /// On a schedule's detail: ask to delete it (the view shows `confirming_delete`).
+    DeleteSchedule,
+    ConfirmDeleteSchedule,
+    CancelDeleteSchedule,
+    /// On a schedule's detail: load the next page of its runs.
+    LoadMoreScheduleRuns,
+    /// The device's IANA time zone (`Europe/London`), for new schedules' default. The app reads
+    /// `TZ` and `/etc/localtime` itself; a shell that knows better sends this at launch.
+    SetDeviceTimezone {
+        timezone: String,
+    },
+    /// In the schedule editor: every field and choice, and the save.
+    SetScheduleName {
+        name: String,
+    },
+    SetSchedulePrompt {
+        prompt: String,
+    },
+    SetScheduleDestination {
+        destination: Destination,
+    },
+    /// `None`: no project, so every repository is offered.
+    SetScheduleProject {
+        project_id: Option<String>,
+    },
+    SetScheduleRepository {
+        repository_id: String,
+    },
+    /// An existing checkout, or `None` for a new worktree each run.
+    SetScheduleWorkspace {
+        checkout_id: Option<String>,
+    },
+    /// The branch a new worktree starts from; empty is `origin/<default branch>` (latest).
+    SetScheduleBaseBranch {
+        branch: String,
+    },
+    SetScheduleDriver {
+        driver: String,
+    },
+    SetScheduleModel {
+        model: String,
+    },
+    SetScheduleEffort {
+        effort: String,
+    },
+    SetScheduleAccess {
+        access: ChatAccess,
+    },
+    SetScheduleKind {
+        kind: ScheduleKind,
+    },
+    /// At a time: `HH:MM`.
+    SetScheduleTime {
+        time: String,
+    },
+    ToggleScheduleWeekday {
+        weekday: Weekday,
+    },
+    /// Once: `YYYY-MM-DD` and `HH:MM`.
+    SetScheduleOnceDate {
+        date: String,
+    },
+    SetScheduleOnceTime {
+        time: String,
+    },
+    /// Every: the number as typed, and the unit.
+    SetScheduleInterval {
+        every: String,
+    },
+    SetScheduleIntervalUnit {
+        unit: IntervalUnit,
+    },
+    SetScheduleTimezone {
+        timezone: String,
+    },
+    SetScheduleMisfire {
+        policy: MisfirePolicy,
+    },
+    /// Minutes, as typed.
+    SetScheduleTimeout {
+        minutes: String,
+    },
+    /// The editor's enabled switch (saved with the rest).
+    SetScheduleDraftEnabled {
+        enabled: bool,
+    },
+    SaveSchedule,
 }
 
 /// What the connection to the daemon is doing; the driver reports it.
@@ -375,6 +491,26 @@ pub enum Event {
         result: Result<ChatSent, ClientFailure>,
     },
     Catalog(catalog::Event),
+    Scheduled(scheduled::Event),
+    ScheduleDetail(schedule_detail::Event),
+    ScheduleEditor(schedule_editor::Event),
+    /// `scheduling.get` answered for a detail or an editor.
+    ScheduleLoaded {
+        schedule_id: ScheduleId,
+        outcome: Result<Option<ScheduleListItem>, ClientFailure>,
+    },
+    /// The drivers' capabilities and the registered checkouts, for the schedule screens.
+    ScheduleSetupLoaded {
+        capabilities: Vec<DriverCapabilities>,
+        checkouts: Vec<Checkout>,
+    },
+    ScheduleSetupFailed {
+        failure: ClientFailure,
+    },
+    ScheduleWritten {
+        schedule_id: ScheduleId,
+        outcome: Result<ScheduleWritten, ClientFailure>,
+    },
     /// A repository's checkouts loaded.
     Repository(repositories::Event),
     RepositoryWritten {
@@ -441,6 +577,9 @@ pub struct AppConfig {
     pub commander_prefs: CommanderPrefs,
     /// This machine's home folder, which the session drawer shows as `~`. From `$HOME`.
     pub home: Option<String>,
+    /// The device's IANA time zone, the default of a new schedule (`TZ`, else `/etc/localtime`,
+    /// else UTC). `Intent::SetDeviceTimezone` replaces it.
+    pub timezone: String,
 }
 
 impl Default for AppConfig {
@@ -456,6 +595,7 @@ impl Default for AppConfig {
             commander_debounce: commander::DEBOUNCE,
             commander_prefs: CommanderPrefs::default(),
             home: std::env::var("HOME").ok().filter(|h| !h.is_empty()),
+            timezone: schedule_editor::device_timezone(),
         }
     }
 }
@@ -483,6 +623,9 @@ enum Route {
     Chats,
     /// One conversation (the chat on the app's conversation screen, or a new one) over the list.
     Chat,
+    Scheduled,
+    Schedule(ScheduleId),
+    ScheduleEditor,
 }
 
 impl Route {
@@ -502,6 +645,7 @@ impl Route {
             Self::Search => Tab::Search,
             Self::Settings => Tab::Settings,
             Self::Chats | Self::Chat => Tab::Chats,
+            Self::Scheduled | Self::Schedule(_) | Self::ScheduleEditor => Tab::Scheduled,
         }
     }
 }
@@ -582,6 +726,15 @@ pub enum ScreenView {
         view: ChatView,
         list: ChatListView,
     },
+    Scheduled {
+        view: ScheduledView,
+    },
+    ScheduleDetail {
+        view: ScheduleDetailView,
+    },
+    ScheduleEditor {
+        view: ScheduleEditorView,
+    },
 }
 
 /// The whole app, ready to draw: render [`AppView::screen`] under a navigation bar showing
@@ -629,6 +782,14 @@ pub struct App {
     agent_setup: Option<(Vec<AgentStatus>, Vec<DriverCapabilities>)>,
     /// The ⌘K palette, over whatever screen is on top.
     commander: CommanderScreen,
+    /// Scheduled runs (plan 9be2c046): the list, a schedule's detail and the editor, and what they
+    /// share (the drivers' capabilities and the checkouts).
+    scheduled: ScheduledScreen,
+    schedule: Option<ScheduleDetailScreen>,
+    schedule_editor: Option<ScheduleEditorScreen>,
+    schedule_setup: Option<ScheduleSetup>,
+    /// The device's time zone, the default of a new schedule.
+    timezone: String,
     /// Counts the conversations opened, so a late answer for an earlier one is never applied.
     conversation_epoch: u64,
     /// What the UI last said about its width, for the session drawer's remembered state.
@@ -669,6 +830,11 @@ impl App {
                 config.commander_debounce,
                 config.commander_prefs.clone(),
             ),
+            scheduled: ScheduledScreen::new(config.clock.clone()),
+            schedule: None,
+            schedule_editor: None,
+            schedule_setup: None,
+            timezone: config.timezone.clone(),
             conversation_epoch: 0,
             width: WidthClass::default(),
             config,
@@ -747,6 +913,13 @@ impl App {
         if let Some(editor) = &mut self.editor {
             editor.set_online(online);
         }
+        self.scheduled.set_online(online);
+        if let Some(schedule) = &mut self.schedule {
+            schedule.set_online(online);
+        }
+        if let Some(editor) = &mut self.schedule_editor {
+            editor.set_online(online);
+        }
         if !online {
             self.catalog.mark_stale();
         }
@@ -799,6 +972,35 @@ impl App {
                 self.catalog.update(event);
                 self.catalog_changed()
             }
+            Event::Scheduled(event) => self.scheduled.update(event),
+            Event::ScheduleDetail(event) => self
+                .schedule
+                .as_mut()
+                .map_or_else(Vec::new, |d| d.update(event)),
+            Event::ScheduleEditor(event) => self.schedule_editor_event(event),
+            Event::ScheduleLoaded {
+                schedule_id,
+                outcome,
+            } => self.schedule_loaded(schedule_id, outcome),
+            Event::ScheduleSetupLoaded {
+                capabilities,
+                checkouts,
+            } => {
+                let setup = ScheduleSetup {
+                    capabilities,
+                    checkouts,
+                };
+                if let Some(editor) = &mut self.schedule_editor {
+                    editor.set_setup(&setup);
+                }
+                self.schedule_setup = Some(setup);
+                Vec::new()
+            }
+            Event::ScheduleSetupFailed { .. } => Vec::new(),
+            Event::ScheduleWritten {
+                schedule_id,
+                outcome,
+            } => self.schedule_written(schedule_id, outcome),
             Event::Repository(event) => match self.repository.as_mut() {
                 Some(screen) => {
                     let known = self.catalog.repository(screen.repository_id());
@@ -992,6 +1194,31 @@ impl App {
         }) {
             let exists = self.catalog.project(project.project_id()).is_some();
             effects.extend(project.update(projects::Event::Refresh, exists));
+        }
+        if self.scheduled.is_open() {
+            effects.extend(self.scheduled.update(scheduled::Event::Refresh));
+        }
+        if let Some(schedule) = self.schedule.as_mut().filter(|s| {
+            in_stack(
+                &self.stack,
+                |route| matches!(route, Route::Schedule(id) if *id == s.schedule_id()),
+            )
+        }) {
+            effects.extend(schedule.update(schedule_detail::Event::Refresh));
+        }
+        if self.stack.last() == Some(&Route::ScheduleEditor)
+            && let Some(editor) = self.schedule_editor.as_mut()
+        {
+            if let Some(id) = editor.schedule_id().filter(|_| editor.needs_schedule()) {
+                effects.push(Effect::LoadSchedule { schedule_id: id });
+            }
+            effects.extend(editor.refresh());
+        }
+        if matches!(
+            self.stack.last(),
+            Some(Route::Schedule(_) | Route::ScheduleEditor)
+        ) {
+            effects.push(Effect::LoadScheduleSetup);
         }
         effects.extend(self.search.update(search::Event::Refresh));
         effects.extend(self.commander_event(commander::Event::Refresh));
@@ -1190,6 +1417,9 @@ impl App {
         {
             editor.project_loaded(&summary.project);
         }
+        if let Some(editor) = &mut self.schedule_editor {
+            editor.set_catalog(&self.catalog);
+        }
         let mut effects = vec![Effect::Persist];
         effects.extend(self.settings.set_catalog(&self.catalog));
         effects.extend(self.avatar_requests());
@@ -1249,6 +1479,18 @@ impl App {
             Change::ProjectAvatarChanged(id) => (Some(id), None),
             Change::RepositoryChanged(id) | Change::RepositoryDeleted(id) => (None, Some(id)),
             Change::WorktreeSettingsChanged(_) => (None, None),
+            Change::ScheduleChanged(id)
+            | Change::ScheduleDeleted(id)
+            | Change::ScheduleRunChanged(id) => {
+                // The open schedule's detail follows its own changes and its runs'. (The list has
+                // its own stream.)
+                if let Some(screen) = self.schedule.as_mut().filter(|s| {
+                    s.schedule_id() == id && in_stack(&self.stack, |r| *r == Route::Schedule(id))
+                }) {
+                    effects.extend(screen.update(schedule_detail::Event::Refresh));
+                }
+                (None, None)
+            }
         };
         if let Some(id) = project_id
             && let Some(screen) = self.project.as_mut().filter(|p| {
@@ -1452,6 +1694,7 @@ impl App {
                     Tab::Search => Route::Search,
                     Tab::Settings => Route::Settings,
                     Tab::Chats => Route::Chats,
+                    Tab::Scheduled => Route::Scheduled,
                 }];
                 self.enter()
             }
@@ -1558,6 +1801,18 @@ impl App {
                 Some(Route::Search) => self.search.update(search::Event::Refresh),
                 Some(Route::Settings) => self.settings.update(settings::Event::Refresh),
                 Some(Route::Chats) => self.chat_list.update(chat_list::Event::Refresh),
+                Some(Route::Scheduled) => self.scheduled.update(scheduled::Event::Refresh),
+                Some(Route::Schedule(_)) => self
+                    .schedule
+                    .as_mut()
+                    .map_or_else(Vec::new, |s| s.update(schedule_detail::Event::Refresh)),
+                Some(Route::ScheduleEditor) => {
+                    let mut effects = self.load_catalog();
+                    if self.online() {
+                        effects.push(Effect::LoadScheduleSetup);
+                    }
+                    effects
+                }
                 Some(Route::Chat) => self
                     .conversation
                     .as_mut()
@@ -1830,6 +2085,7 @@ impl App {
                 self.width = width;
                 Vec::new()
             }
+            intent => self.schedule_intent(intent),
         }
     }
 
@@ -2168,6 +2424,43 @@ impl App {
                     Vec::new()
                 }
             }
+            Some(Route::Scheduled) => self.scheduled.update(scheduled::Event::Opened),
+            Some(Route::Schedule(id)) => {
+                if self
+                    .schedule
+                    .as_ref()
+                    .map(ScheduleDetailScreen::schedule_id)
+                    != Some(id)
+                {
+                    let mut screen =
+                        ScheduleDetailScreen::new(id, self.scheduled.item(id).cloned());
+                    screen.set_online(self.online());
+                    self.schedule = Some(screen);
+                }
+                let mut effects = self.load_catalog();
+                if self.online() {
+                    effects.push(Effect::LoadScheduleSetup);
+                }
+                effects.extend(
+                    self.schedule
+                        .as_mut()
+                        .map_or_else(Vec::new, |s| s.update(schedule_detail::Event::Opened)),
+                );
+                effects
+            }
+            Some(Route::ScheduleEditor) => {
+                let mut effects = self.load_catalog();
+                if self.online() {
+                    effects.push(Effect::LoadScheduleSetup);
+                }
+                if let Some(editor) = self.schedule_editor.as_mut() {
+                    if let Some(id) = editor.schedule_id().filter(|_| editor.needs_schedule()) {
+                        effects.push(Effect::LoadSchedule { schedule_id: id });
+                    }
+                    effects.extend(editor.refresh());
+                }
+                effects
+            }
             None => Vec::new(),
         }
     }
@@ -2339,11 +2632,44 @@ impl App {
             ),
             Route::Chats => (
                 ScreenView::ChatList {
-                    view: self.chat_list.view(self.selected_chat()),
+                    view: self.chat_list_view(),
                     selected: self.conversation_view(),
                 },
                 "Chats".to_owned(),
             ),
+            Route::Scheduled => (
+                ScreenView::Scheduled {
+                    view: self.scheduled.view(),
+                },
+                "Scheduled".to_owned(),
+            ),
+            Route::Schedule(id) => {
+                let cx = schedule_detail::Context {
+                    catalog: &self.catalog,
+                    setup: self.schedule_setup.as_ref(),
+                    clock: &self.config.clock,
+                };
+                let view = match self.schedule.as_ref().filter(|s| s.schedule_id() == *id) {
+                    Some(screen) => screen.view(&cx),
+                    None => ScheduleDetailScreen::new(*id, None).view(&cx),
+                };
+                let title = view.name.clone();
+                (ScreenView::ScheduleDetail { view }, title)
+            }
+            Route::ScheduleEditor => {
+                let (view, title) = match &self.schedule_editor {
+                    Some(editor) => (editor.view(), editor.title()),
+                    None => (
+                        ScheduleEditorScreen::create(
+                            self.config.clock.clone(),
+                            self.timezone.clone(),
+                        )
+                        .view(),
+                        "New schedule".to_owned(),
+                    ),
+                };
+                (ScreenView::ScheduleEditor { view }, title)
+            }
             Route::Chat => {
                 let view = self.conversation_view().unwrap_or_else(|| {
                     self.chat_view(
@@ -2355,7 +2681,7 @@ impl App {
                 (
                     ScreenView::Chat {
                         view,
-                        list: self.chat_list.view(self.selected_chat()),
+                        list: self.chat_list_view(),
                     },
                     title,
                 )
@@ -2396,6 +2722,9 @@ mod tests {
             ScreenView::Settings { .. } => "settings",
             ScreenView::ChatList { .. } => "chats",
             ScreenView::Chat { .. } => "chat",
+            ScreenView::Scheduled { .. } => "scheduled",
+            ScreenView::ScheduleDetail { .. } => "schedule",
+            ScreenView::ScheduleEditor { .. } => "schedule-editor",
         }
     }
 

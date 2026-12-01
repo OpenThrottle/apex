@@ -41,6 +41,7 @@
 //! | repositories list / detail | [`repositories`] | [`RepositoriesView`], [`RepositoryDetailView`] |
 //! | settings (phone access, devices, pairing a phone, worktrees) | [`settings::SettingsScreen`] | [`SettingsView`] |
 //! | pairing this phone (iOS) | [`pairing::PairScreen`] | [`PairView`] |
+//! | scheduled runs: list / detail / editor | [`scheduled::ScheduledScreen`], [`schedule_detail::ScheduleDetailScreen`], [`schedule_editor::ScheduleEditorScreen`] | [`ScheduledView`], [`ScheduleDetailView`], [`ScheduleEditorView`] |
 //! | chat sidebar | [`chat_list::ChatListScreen`] | [`ChatListView`] |
 //! | one conversation | [`conversation::ConversationScreen`] | [`ChatView`] |
 //! | its composer | [`composer::ComposerScreen`] | [`ComposerView`] (inside [`ChatView`]) |
@@ -89,6 +90,9 @@ pub mod projects;
 pub mod repositories;
 pub mod run_config;
 pub mod run_screen;
+pub mod schedule_detail;
+pub mod schedule_editor;
+pub mod scheduled;
 pub mod search;
 pub mod settings;
 pub mod source;
@@ -143,6 +147,13 @@ pub use repositories::{
     CheckoutRowView, RepositoriesView, RepositoryDetailView, RepositoryRowView,
 };
 pub use run_screen::{LOG_WINDOW, RunView, TaskRowView, TaskSnapshot};
+pub use schedule_detail::{ScheduleDetailScreen, ScheduleDetailView, ScheduleRunRowView};
+pub use schedule_editor::{
+    IntervalUnitChoiceView, MisfireChoiceView, PreviewFireView, ScheduleAccessChoiceView,
+    ScheduleDestinationChoiceView, ScheduleEditorScreen, ScheduleEditorView, ScheduleKind,
+    ScheduleKindChoiceView, ScheduleWorkspaceChoiceView, WeekdayChipView, device_timezone,
+};
+pub use scheduled::{LastRunView, ScheduleRowView, ScheduledScreen, ScheduledView};
 pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
 pub use settings::{DeviceRowView, PairingView, PhoneAccessView, SettingsView};
 pub use source::{SourceError, source_from_env};

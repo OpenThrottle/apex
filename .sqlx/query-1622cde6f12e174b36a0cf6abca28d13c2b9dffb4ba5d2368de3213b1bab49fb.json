@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", title AS \"title!\",\n                          title_set_by_user AS \"title_set_by_user!: bool\",\n                          pinned AS \"pinned!: bool\", driver AS \"driver!\", model, effort,\n                          access AS \"access!\", targets AS \"targets!\", resume_session_id, deleted_at,\n                          archived_at, unread AS \"unread!: bool\", forked_from_chat_id,\n                          created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n                   FROM chats\n                   WHERE deleted_at IS NULL AND archived_at IS NOT NULL\n                     AND (updated_at, id) < (?1, ?2)\n                   ORDER BY updated_at DESC, id DESC\n                   LIMIT ?3",
+  "query": "SELECT id AS \"id!\", title AS \"title!\",\n                          title_set_by_user AS \"title_set_by_user!: bool\",\n                          pinned AS \"pinned!: bool\", driver AS \"driver!\", model, effort,\n                          access AS \"access!\", targets AS \"targets!\", resume_session_id, schedule_id,\n                          deleted_at, archived_at, unread AS \"unread!: bool\", forked_from_chat_id,\n                          created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n                   FROM chats\n                   WHERE deleted_at IS NULL AND archived_at IS NULL\n                     AND (pinned, updated_at, id) < (?1, ?2, ?3)\n                   ORDER BY pinned DESC, updated_at DESC, id DESC\n                   LIMIT ?4",
   "describe": {
     "columns": [
       {
@@ -114,8 +114,19 @@
         }
       },
       {
-        "name": "deleted_at",
+        "name": "schedule_id",
         "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "schedule_id"
+          }
+        }
+      },
+      {
+        "name": "deleted_at",
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -126,7 +137,7 @@
       },
       {
         "name": "archived_at",
-        "ordinal": 11,
+        "ordinal": 12,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -137,7 +148,7 @@
       },
       {
         "name": "unread!: bool",
-        "ordinal": 12,
+        "ordinal": 13,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -148,7 +159,7 @@
       },
       {
         "name": "forked_from_chat_id",
-        "ordinal": 13,
+        "ordinal": 14,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -159,7 +170,7 @@
       },
       {
         "name": "created_at!",
-        "ordinal": 14,
+        "ordinal": 15,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -170,7 +181,7 @@
       },
       {
         "name": "updated_at!",
-        "ordinal": 15,
+        "ordinal": 16,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -181,7 +192,7 @@
       }
     ],
     "parameters": {
-      "Right": 3
+      "Right": 4
     },
     "nullable": [
       false,
@@ -196,11 +207,12 @@
       true,
       true,
       true,
+      true,
       false,
       true,
       false,
       false
     ]
   },
-  "hash": "9d08fb0497401c7c3116743a385812dd7db0ef788b01950464acf36d1be5fd48"
+  "hash": "1622cde6f12e174b36a0cf6abca28d13c2b9dffb4ba5d2368de3213b1bab49fb"
 }

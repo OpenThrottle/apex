@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 /// Why a git command did not give an answer.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum GitError {
+pub enum GitError {
     /// Git ran and refused; the text names the subcommand and carries its stderr.
     #[error("{0}")]
     Failed(String),
@@ -29,28 +29,28 @@ pub(crate) enum GitError {
 /// What a git command printed, and whether it succeeded. For commands whose failure is an answer
 /// (a commit a hook refused).
 #[derive(Debug)]
-pub(crate) struct GitOutput {
-    pub(crate) success: bool,
-    pub(crate) stdout: String,
+pub struct GitOutput {
+    pub success: bool,
+    pub stdout: String,
     /// stdout and stderr together, as a person would have seen them.
-    pub(crate) combined: String,
+    pub combined: String,
 }
 
 /// The git program to run.
 #[derive(Clone, Debug)]
-pub(crate) struct Git {
+pub struct Git {
     program: OsString,
 }
 
 impl Git {
-    pub(crate) fn new(program: impl Into<OsString>) -> Self {
+    pub fn new(program: impl Into<OsString>) -> Self {
         Self {
             program: program.into(),
         }
     }
 
     /// Run `git -C dir <args>` and return its stdout; a non-zero exit is [`GitError::Failed`].
-    pub(crate) async fn run(
+    pub async fn run(
         &self,
         dir: &Path,
         args: &[&str],
@@ -68,7 +68,7 @@ impl Git {
     }
 
     /// Run `git -C dir <args>` and return what happened, success or not.
-    pub(crate) async fn output(
+    pub async fn output(
         &self,
         dir: &Path,
         args: &[&str],

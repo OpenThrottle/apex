@@ -24,6 +24,8 @@ mod projects;
 mod repositories;
 mod run_target;
 mod runs;
+mod schedule_runs;
+mod schedules;
 mod search;
 mod sessions;
 mod tasks;
@@ -54,6 +56,7 @@ pub use ot_api::{
 pub use plans::PlanPageRows;
 pub use projects::ProjectAvatar;
 pub use runs::NewRun;
+pub use schedule_runs::{FiredRun, ScheduleRunPageKey, ScheduleRunsPage};
 pub use search::{DirtyEntity, SearchText};
 pub use worktree_reap::CheckoutUsage;
 
