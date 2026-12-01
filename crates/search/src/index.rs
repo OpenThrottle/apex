@@ -132,6 +132,71 @@ fn source_filter(sources: &[SearchSource]) -> Option<String> {
     })
 }
 
+/// The first `limit` hits of `fused` (entity rowids, best first), read on `conn`. `best` maps an
+/// entity to its nearest chunk and that chunk's distance, for the entities the vector half found.
+///
+/// An entity whose row is gone (removed or re-inserted under a new rowid since the candidate queries
+/// ran) is skipped, and the next one takes its place; a best chunk that is gone falls back to the
+/// body. A search never fails because the index changed under it.
+async fn hydrate(
+    conn: &mut sqlx::SqliteConnection,
+    fused: Vec<hybrid::Fused<i64>>,
+    best: &HashMap<i64, (i64, f64)>,
+    limit: usize,
+) -> Result<Vec<Hit>, IndexError> {
+    let mut hits = Vec::new();
+    for fused in fused {
+        if hits.len() >= limit {
+            break;
+        }
+        let row = sqlx::query(
+            "SELECT source, id, plan_id, task_id, title, body FROM search_entity WHERE rowid = ?1",
+        )
+        .bind(fused.key)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(row) = row else {
+            tracing::debug!(
+                rowid = fused.key,
+                "search hit skipped: its entity row is gone"
+            );
+            continue;
+        };
+        let title: String = row.try_get("title")?;
+        let body: String = row.try_get("body")?;
+        let found = best.get(&fused.key);
+        let content: Option<String> = match found {
+            Some(&(chunk, _)) => {
+                sqlx::query_scalar("SELECT content FROM search_chunk WHERE rowid = ?1")
+                    .bind(chunk)
+                    .fetch_optional(&mut *conn)
+                    .await?
+            }
+            None => None,
+        };
+        let text = match content {
+            // The first chunk opens with the title, which the hit already carries.
+            Some(content) => content
+                .strip_prefix(&title)
+                .map_or(content.clone(), |rest| rest.trim_start().to_owned()),
+            None => body,
+        };
+        hits.push(Hit {
+            source: source_of(&row.try_get::<String, _>("source")?)?,
+            id: row.try_get("id")?,
+            plan_id: row.try_get("plan_id")?,
+            task_id: row.try_get("task_id")?,
+            title,
+            snippet: snippet(&text),
+            fused: fused.score,
+            similarity: found.map(|&(_, distance)| 1.0 - distance),
+            text_rank: fused.ranks.get(1).copied().flatten(),
+            vector_rank: fused.ranks.first().copied().flatten(),
+        });
+    }
+    Ok(hits)
+}
+
 /// Remove an entity's rows, if it has any, on `conn`.
 async fn remove_in(
     conn: &mut sqlx::SqliteConnection,
@@ -324,6 +389,9 @@ impl Index {
         limit: usize,
     ) -> Result<Vec<Hit>, IndexError> {
         let filter = source_filter(sources);
+        // Every read below comes from one snapshot (a deferred transaction in WAL mode), so an upsert
+        // or remove committing mid-search cannot take away a row a candidate query named.
+        let mut tx = self.pool.begin().await?;
         // (entity rowid, best chunk rowid, distance), nearest first, one per entity.
         let mut nearest: Vec<(i64, i64, f64)> = Vec::new();
         if let Some(vector) = vector {
@@ -344,7 +412,7 @@ impl Index {
             .bind(vector_bytes(vector)?)
             .bind(i64::try_from(neighbours).unwrap_or(i64::MAX))
             .bind(&filter)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *tx)
             .await?;
             for row in rows {
                 if nearest.iter().all(|seen| seen.0 != row.0) {
@@ -365,7 +433,7 @@ impl Index {
                 .bind(query)
                 .bind(&filter)
                 .bind(i64::try_from(CANDIDATES).unwrap_or(i64::MAX))
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *tx)
                 .await?
             }
             None => Vec::new(),
@@ -376,44 +444,9 @@ impl Index {
             .iter()
             .map(|&(entity, chunk, distance)| (entity, (chunk, distance)))
             .collect();
-        let mut hits = Vec::new();
-        for fused in hybrid::fuse(&[semantic, lexical]).into_iter().take(limit) {
-            let row = sqlx::query(
-                "SELECT source, id, plan_id, task_id, title, body FROM search_entity WHERE rowid = ?1",
-            )
-            .bind(fused.key)
-            .fetch_one(&self.pool)
-            .await?;
-            let title: String = row.try_get("title")?;
-            let body: String = row.try_get("body")?;
-            let found = best.get(&fused.key);
-            let text = match found {
-                Some(&(chunk, _)) => {
-                    let content: String =
-                        sqlx::query_scalar("SELECT content FROM search_chunk WHERE rowid = ?1")
-                            .bind(chunk)
-                            .fetch_one(&self.pool)
-                            .await?;
-                    // The first chunk opens with the title, which the hit already carries.
-                    content
-                        .strip_prefix(&title)
-                        .map_or(content.clone(), |rest| rest.trim_start().to_owned())
-                }
-                None => body,
-            };
-            hits.push(Hit {
-                source: source_of(&row.try_get::<String, _>("source")?)?,
-                id: row.try_get("id")?,
-                plan_id: row.try_get("plan_id")?,
-                task_id: row.try_get("task_id")?,
-                title,
-                snippet: snippet(&text),
-                fused: fused.score,
-                similarity: found.map(|&(_, distance)| 1.0 - distance),
-                text_rank: fused.ranks[1],
-                vector_rank: fused.ranks[0],
-            });
-        }
+        let fused = hybrid::fuse(&[semantic, lexical]);
+        let hits = hydrate(&mut tx, fused, &best, limit).await?;
+        tx.commit().await?;
         Ok(hits)
     }
 
@@ -428,6 +461,85 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn task(id: &str, title: &str, body: &str) -> Entity {
+        Entity {
+            source: SearchSource::Task,
+            id: id.to_owned(),
+            plan_id: None,
+            task_id: None,
+            title: title.to_owned(),
+            body: body.to_owned(),
+        }
+    }
+
+    fn fused(key: i64) -> hybrid::Fused<i64> {
+        hybrid::Fused {
+            key,
+            score: 1.0,
+            ranks: vec![None, Some(1)],
+        }
+    }
+
+    async fn index() -> anyhow::Result<(tempfile::TempDir, Index)> {
+        let dir = tempfile::tempdir()?;
+        let pool = ot_store::open_pool(&dir.path().join("otd.db")).await?;
+        Ok((dir, Index::open(pool).await?))
+    }
+
+    async fn rowid(index: &Index, id: &str) -> anyhow::Result<i64> {
+        Ok(
+            sqlx::query_scalar("SELECT rowid FROM search_entity WHERE id = ?1")
+                .bind(id)
+                .fetch_one(&index.pool)
+                .await?,
+        )
+    }
+
+    /// A candidate query named a rowid that a concurrent upsert or remove has since deleted.
+    #[tokio::test]
+    async fn a_hit_whose_row_is_gone_is_skipped_and_the_page_still_fills() -> anyhow::Result<()> {
+        let (_dir, index) = index().await?;
+        index
+            .upsert(&task("kept", "Kept", "still here"), None)
+            .await?;
+        index
+            .upsert(&task("gone", "Gone", "removed mid-search"), None)
+            .await?;
+        index
+            .upsert(&task("next", "Next", "fills the page"), None)
+            .await?;
+        let (kept, gone, next) = (
+            rowid(&index, "kept").await?,
+            rowid(&index, "gone").await?,
+            rowid(&index, "next").await?,
+        );
+        index.remove(SearchSource::Task, "gone").await?;
+
+        let mut conn = index.pool.acquire().await?;
+        let list = vec![fused(kept), fused(gone), fused(next)];
+        let hits = hydrate(&mut conn, list, &HashMap::new(), 2).await?;
+        let ids: Vec<&str> = hits.iter().map(|hit| hit.id.as_str()).collect();
+        assert_eq!(ids, ["kept", "next"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_best_chunk_that_is_gone_falls_back_to_the_body() -> anyhow::Result<()> {
+        let (_dir, index) = index().await?;
+        index
+            .upsert(&task("t", "Title", "the body text"), None)
+            .await?;
+        let entity = rowid(&index, "t").await?;
+
+        let mut conn = index.pool.acquire().await?;
+        let best = HashMap::from([(entity, (9_999, 0.25))]);
+        let hits = hydrate(&mut conn, vec![fused(entity)], &best, 10).await?;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].snippet, "the body text");
+        assert_eq!(hits[0].similarity, Some(0.75));
+        Ok(())
+    }
 
     #[test]
     fn snippets_are_cut_at_a_word() {

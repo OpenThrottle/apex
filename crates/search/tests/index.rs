@@ -329,3 +329,44 @@ async fn a_wrong_width_vector_is_refused() -> anyhow::Result<()> {
     assert!(index.search("x", Some(&[1.0]), &[], 5).await.is_err());
     Ok(())
 }
+
+/// A search running while the same entities are re-indexed and removed never fails: it reads one
+/// snapshot, and skips a hit whose row is gone (the daemon's search test hit this under load).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn searching_while_entities_are_reindexed_never_fails() -> anyhow::Result<()> {
+    let (_dir, index) = index().await?;
+    let names = ["alpha", "beta", "gamma"];
+    for (axis, name) in names.iter().enumerate() {
+        index
+            .upsert(
+                &task(name, &format!("Churn {name}"), "churn body"),
+                Some(&[chunk("churn body", unit(axis))]),
+            )
+            .await?;
+    }
+
+    let writer = {
+        let index = index.clone();
+        tokio::spawn(async move {
+            for round in 0..200_usize {
+                let name = names[round % names.len()];
+                if round % 3 == 0 {
+                    index.remove(SearchSource::Task, name).await?;
+                }
+                index
+                    .upsert(
+                        &task(name, &format!("Churn {name}"), "churn body"),
+                        Some(&[chunk("churn body", unit(round % 4))]),
+                    )
+                    .await?;
+            }
+            anyhow::Ok(())
+        })
+    };
+    for round in 0..300_usize {
+        let vector = (round % 2 == 0).then(|| unit(round % 4));
+        index.search("churn", vector.as_deref(), &[], 10).await?;
+    }
+    writer.await??;
+    Ok(())
+}
