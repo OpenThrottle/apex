@@ -6,7 +6,7 @@ use ot_app_core::{AppView, ConnectionView, Intent, ScreenView, Tab};
 use crate::chat::ChatScreen;
 use crate::chat_list::{ChatListScreen, open_chat};
 use crate::common::{Banner, Pill, Wide, send};
-use crate::{detail, plans, projects, run, search, settings, task};
+use crate::{commander, detail, plans, projects, run, search, settings, task};
 use ot_app_core::{ChatListView, ChatView};
 
 /// Tells the page's width class (the `700px` breakpoint of `app.css`) to Rust.
@@ -23,7 +23,7 @@ document.addEventListener('keydown', (event) => {
   if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
     event.preventDefault();
     dioxus.send('new');
-  } else if (event.key === 'Escape' && !(event.target.closest && event.target.closest('.rename-input'))) {
+  } else if (event.key === 'Escape' && !(event.target.closest && event.target.closest('.rename-input, .cmd-panel'))) {
     dioxus.send('stop');
   }
 });
@@ -129,8 +129,10 @@ pub fn Shell(view: AppView) -> Element {
     );
     let content_class = if on_chats { "content fill" } else { "content" };
     let online = view.connection.online;
+    let commander = view.commander.clone();
     rsx! {
         div { class: "app",
+            commander::CommanderHotkey {}
             if on_chats {
                 Hotkeys { can_new, can_stop }
             }
@@ -167,6 +169,9 @@ pub fn Shell(view: AppView) -> Element {
                         },
                     }
                 }
+            }
+            if let Some(view) = commander {
+                commander::Commander { view }
             }
         }
     }

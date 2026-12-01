@@ -8,16 +8,16 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AvatarMime, Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    CheckoutKind, Device, DeviceId, DriverCapabilities, MAX_AVATAR_BYTES, NewProject, Note, NoteId,
-    OutputChunk, Patch, Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project, ProjectId,
-    ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus, SearchHit,
-    SearchMode, SearchResults, SearchSource, Task, TaskId, TurnEdit, UnixMillis, WorkStatus,
-    project_color_for,
+    CheckoutKind, Device, DeviceId, DriverCapabilities, IdQuery, MAX_AVATAR_BYTES, NewProject,
+    Note, NoteId, OutputChunk, Patch, Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project,
+    ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus,
+    SearchHit, SearchMode, SearchResults, SearchSource, Task, TaskId, TurnEdit, UnixMillis,
+    WorkStatus, project_color_for,
 };
 use ot_client::{
-    Base64Bytes, Change, ChatSent, ChatTurnsPage, Conflict, Cursor, EntityChanged, Page,
+    Base64Bytes, Change, ChatSent, ChatTurnsPage, Conflict, Cursor, EntityChanged, IdMatch, Page,
     PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, TaskStatusChanged,
-    TurnSettings, plan_page_limit,
+    TurnSettings, id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -1051,6 +1051,39 @@ impl AppClient for MemoryDaemon {
             .take(usize::try_from(limit).unwrap_or(usize::MAX))
             .cloned()
             .collect())
+    }
+
+    async fn resolve_ids(&self, query: String, limit: Option<u32>) -> Fallible<Vec<IdMatch>> {
+        self.reach()?;
+        let Some(query) = IdQuery::parse(&query) else {
+            return Ok(Vec::new());
+        };
+        let limit = usize::try_from(id_resolve_limit(limit)).unwrap_or(usize::MAX);
+        let state = self.state();
+        let mut plans: Vec<&Plan> = state.plans.iter().collect();
+        plans.sort_by_key(|plan| std::cmp::Reverse(plan.updated_at));
+        let mut tasks: Vec<&Task> = state.tasks.iter().collect();
+        tasks.sort_by_key(|task| std::cmp::Reverse(task.updated_at));
+        let plan_matches = plans.into_iter().filter_map(|plan| {
+            Some(IdMatch::Plan {
+                id: plan.id,
+                title: plan.title.clone(),
+                status: plan.status,
+                matched: query.range_in(&plan.id.as_uuid())?,
+            })
+        });
+        let task_matches = tasks.into_iter().filter_map(|task| {
+            let plan = state.plans.iter().find(|plan| plan.id == task.plan_id)?;
+            Some(IdMatch::Task {
+                id: task.id,
+                plan_id: task.plan_id,
+                plan_title: plan.title.clone(),
+                title: task.title.clone(),
+                status: task.status,
+                matched: query.range_in(&task.id.as_uuid())?,
+            })
+        });
+        Ok(plan_matches.chain(task_matches).take(limit).collect())
     }
 
     async fn search_query(&self, query: String) -> Fallible<SearchResults> {

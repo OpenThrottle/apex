@@ -35,6 +35,10 @@ struct OpenThrottleApp: App {
                     .keyboardShortcut("n", modifiers: .command)
                     .disabled(model.view?.tab != .chats)
             }
+            CommandMenu("Go") {
+                Button("Open Commander…") { model.send(.toggleCommander) }
+                    .keyboardShortcut("k", modifiers: .command)
+            }
             CommandGroup(after: .toolbar) {
                 Button("Increase Text Size") { step(textScaleIncreased) }
                     .keyboardShortcut("+", modifiers: .command)

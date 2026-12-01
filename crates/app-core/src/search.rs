@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ot_client::domain::{SearchMode, SearchResults, SearchSource};
+use ot_client::domain::{PlanId, SearchMode, SearchResults, SearchSource, TaskId};
 
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
@@ -11,6 +11,14 @@ use crate::effect::Effect;
 
 /// How long typing must pause before the query is sent.
 pub const DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// The banner for a keyword-only answer, with the daemon's reason when it gave one.
+pub(crate) fn lexical_notice(reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("Showing keyword matches only: {reason}"),
+        None => "Showing keyword matches only".to_owned(),
+    }
+}
 
 /// What a hit is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -158,6 +166,19 @@ impl SearchScreen {
             .map(|(_, r)| (r.mode, r.reason.clone()))
     }
 
+    /// The title of a plan (or, with `task_id`, a task) among the last answer's hits.
+    pub(crate) fn hit_title(&self, plan_id: PlanId, task_id: Option<TaskId>) -> Option<&str> {
+        let (_, results) = self.answer.as_ref()?;
+        results
+            .hits
+            .iter()
+            .find(|h| match task_id {
+                Some(task_id) => h.task_id == Some(task_id),
+                None => h.source == SearchSource::Plan && h.plan_id == Some(plan_id),
+            })
+            .map(|h| h.title.as_str())
+    }
+
     fn trimmed(&self) -> &str {
         self.query.trim()
     }
@@ -245,13 +266,9 @@ impl SearchScreen {
             })
             .collect();
         let hit_count = groups.iter().map(|g| g.hits.len() as u32).sum();
-        let lexical_notice =
-            results
-                .filter(|r| r.mode == SearchMode::Lexical)
-                .map(|r| match &r.reason {
-                    Some(reason) => format!("Showing keyword matches only: {reason}"),
-                    None => "Showing keyword matches only".to_owned(),
-                });
+        let lexical_notice = results
+            .filter(|r| r.mode == SearchMode::Lexical)
+            .map(|r| lexical_notice(r.reason.as_deref()));
         let empty_message = if self.trimmed().is_empty() {
             Some("Search plans, tasks and notes".to_owned())
         } else if results.is_some() && hit_count == 0 {

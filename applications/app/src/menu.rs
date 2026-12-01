@@ -1,4 +1,5 @@
-//! The desktop menu bar: the menus Dioxus gives by default plus a View menu for the text size.
+//! The desktop menu bar: the menus Dioxus gives by default plus a View menu for the text size and
+//! a Go menu for the commander.
 //!
 //! Dioxus replaces its default menu bar when one is given and does not export the default, so
 //! [`menu_bar`] rebuilds the same Window and Edit menus (Edit carries the macOS copy and paste
@@ -13,6 +14,7 @@ use ot_ui::{TextScale, TextZoom};
 const INCREASE: &str = "ot-text-increase";
 const DECREASE: &str = "ot-text-decrease";
 const RESET: &str = "ot-text-reset";
+const COMMANDER: &str = "ot-open-commander";
 
 /// The View menu's items, kept so their enabled state can follow the text size. Menus live on
 /// the main thread, as does every Dioxus desktop component, so a thread-local is enough.
@@ -100,6 +102,13 @@ pub(crate) fn menu_bar() -> Menu {
     } else if let Err(err) = menu.append(&view) {
         eprintln!("ot-app: cannot add the View menu: {err}");
     }
+    let commander = item(COMMANDER, "Open Commander…", "CmdOrCtrl+K");
+    let go = Submenu::new("Go", true);
+    if let Err(err) = go.append_items(&[&commander]) {
+        eprintln!("ot-app: cannot build the Go menu: {err}");
+    } else if let Err(err) = menu.append(&go) {
+        eprintln!("ot-app: cannot add the Go menu: {err}");
+    }
     if cfg!(debug_assertions) {
         match debug_help_menu() {
             Ok(help) => {
@@ -128,6 +137,11 @@ pub(crate) fn zoom_for(event: &MenuEvent) -> Option<TextZoom> {
         RESET => Some(TextZoom::Reset),
         _ => None,
     }
+}
+
+/// Whether a menu event is Go → Open Commander….
+pub(crate) fn is_commander(event: &MenuEvent) -> bool {
+    event.id().as_ref() == COMMANDER
 }
 
 /// Enable each View item only when it would change something.

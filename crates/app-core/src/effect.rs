@@ -7,6 +7,7 @@ use ot_client::domain::{ChatId, ChatTurnId, DeviceId, PlanId, ProjectId, Reposit
 use ot_client::{Cursor, PhoneAccessUpdate, TurnSettings};
 
 use crate::chat_prefs::ChatPrefs;
+use crate::commander_prefs::CommanderPrefs;
 use crate::plans::PlanFilter;
 use crate::project_editor::{AvatarChange, ProjectSave};
 use crate::projects::ProjectWrite;
@@ -197,5 +198,28 @@ pub enum Effect {
     /// Write the composer's remembered choices (the driver's own: a file next to the cache).
     SaveChatPrefs {
         prefs: ChatPrefs,
+    },
+
+    // ----- the ⌘K palette (plan e563d222) -----
+    /// After `delay`, report the palette's `DebounceElapsed { token }`.
+    CommanderDebounce {
+        token: u64,
+        delay: Duration,
+    },
+    /// `id.resolve`: plans and tasks whose id matches `query`. `generation` is echoed back so an
+    /// answer to an older query is dropped.
+    ResolveIds {
+        query: String,
+        limit: u32,
+        generation: u64,
+    },
+    /// `search.query` for the palette. `generation` is echoed back.
+    CommanderSearch {
+        query: String,
+        generation: u64,
+    },
+    /// Write the palette's recents (the driver's own: a file beside the chat prefs).
+    SaveCommanderPrefs {
+        prefs: CommanderPrefs,
     },
 }

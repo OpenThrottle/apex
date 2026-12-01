@@ -22,7 +22,8 @@ use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
     AccessChoiceView, AppView, AvatarImage, AvatarRef, AvatarState, ChatListView, ChatPhase,
     ChatRowView, ChatSectionKind, ChatSectionView, ChatView, CheckoutRowView, ChoiceView,
-    ComposerView, ConnectionStatus, ConnectionView, Credentials, DeviceRowView, FilterChipView,
+    CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, ComposerView,
+    ConnectionStatus, ConnectionView, Credentials, DeviceRowView, FilterChipView, HighlightRange,
     Intent, PairView, PairingView, PhoneAccessView, PlanDetailView, PlanFilter,
     PlanProjectEditView, PlanRowView, PlansView, ProjectBadge, ProjectChoiceView,
     ProjectDetailView, ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
@@ -360,6 +361,19 @@ pub enum Intent {
     SetUtcOffset {
         seconds: i32,
     },
+    OpenCommander,
+    CloseCommander,
+    ToggleCommander,
+    SetCommanderQuery {
+        query: String,
+    },
+    MoveCommanderSelection {
+        delta: i32,
+    },
+    ActivateCommanderRow {
+        row_id: String,
+    },
+    ActivateCommanderSelection,
 }
 
 #[uniffi::remote(Enum)]
@@ -1124,12 +1138,61 @@ pub struct ConnectionView {
 }
 
 #[uniffi::remote(Record)]
+pub struct HighlightRange {
+    pub start: u32,
+    pub end: u32,
+}
+
+#[uniffi::remote(Enum)]
+pub enum CommanderRowKind {
+    Command,
+    Plan,
+    Task,
+    Note,
+    SearchFallback,
+}
+
+#[uniffi::remote(Record)]
+pub struct CommanderRowView {
+    pub id: String,
+    pub kind: CommanderRowKind,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub status: Option<String>,
+    pub status_tone: Option<Tone>,
+    pub shortcut_hint: Option<String>,
+    pub title_highlights: Vec<HighlightRange>,
+    pub id_text: Option<String>,
+    pub id_highlight: Option<HighlightRange>,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct CommanderGroupView {
+    pub title: String,
+    pub rows: Vec<CommanderRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct CommanderView {
+    pub query: String,
+    pub groups: Vec<CommanderGroupView>,
+    pub selected: Option<String>,
+    pub id_lookup_pending: bool,
+    pub search_pending: bool,
+    pub search_mode_note: Option<String>,
+    pub stale: bool,
+}
+
+#[uniffi::remote(Record)]
 pub struct AppView {
     pub screen: ScreenView,
     pub title: String,
     pub tab: Tab,
     pub can_go_back: bool,
     pub connection: ConnectionView,
+    pub commander: Option<CommanderView>,
 }
 
 /// Implemented in Swift: receives each new view, on a Rust thread.

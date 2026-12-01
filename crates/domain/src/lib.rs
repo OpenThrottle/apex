@@ -6,6 +6,7 @@
 mod activity;
 mod chat;
 mod device;
+mod id_query;
 mod ids;
 mod ledger;
 mod message;
@@ -33,6 +34,7 @@ pub use chat::{
     TurnStatus, derive_title,
 };
 pub use device::Device;
+pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
     ArtifactId, ChatId, ChatTurnId, CheckoutId, DeviceId, IdParseError, JobId, MessageId, NoteId,
     PlanId, ProjectId, RepositoryId, RunId, SessionId, TaskId,

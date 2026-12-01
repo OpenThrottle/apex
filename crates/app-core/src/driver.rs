@@ -22,6 +22,8 @@ use crate::cache;
 use crate::chat_list;
 use crate::chat_prefs;
 use crate::client::{AppClient, Connector, RemoteConnector, UnixConnector};
+use crate::commander;
+use crate::commander_prefs;
 use crate::conversation;
 use crate::effect::Effect;
 use crate::effects::{self, Out};
@@ -229,6 +231,9 @@ struct Shared<K: Connector> {
     chat_list_stream: Mutex<Option<AbortHandle>>,
     chat_stream: Mutex<Option<AbortHandle>>,
     reconnecting: AtomicBool,
+    /// The newest palette recents not yet written, and the lock that keeps writes in order.
+    commander_prefs: Mutex<Option<commander_prefs::CommanderPrefs>>,
+    commander_prefs_write: Mutex<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -306,6 +311,30 @@ impl<K: Connector> Shared<K> {
                     tokio::time::sleep(delay).await;
                     out.send(Event::Search(search::Event::DebounceElapsed { token }));
                 });
+            }
+            Effect::CommanderDebounce { token, delay } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    out.send(Event::Commander(commander::Event::DebounceElapsed {
+                        token,
+                    }));
+                });
+            }
+            Effect::SaveCommanderPrefs { prefs } => {
+                if let Some(dir) = self.options.cache_dir.clone() {
+                    // Saves come in bursts (one per plan opened): each write takes the newest
+                    // recents, in order, so an older write never lands last.
+                    *lock(&self.commander_prefs) = Some(prefs);
+                    let shared = Arc::clone(self);
+                    tokio::task::spawn_blocking(move || {
+                        let _writing = lock(&shared.commander_prefs_write);
+                        if let Some(prefs) = lock(&shared.commander_prefs).take() {
+                            // Recents that cannot be written are only missing at the next launch.
+                            let _ = commander_prefs::save(&dir, &prefs);
+                        }
+                    });
+                }
             }
             Effect::Subscribe { since } => {
                 let Some(client) = self.client() else { return };
@@ -480,6 +509,7 @@ async fn run<K: Connector>(
     if let Some(dir) = cache_dir.as_deref() {
         // Elevated chat access does not outlive the app session unless remembered.
         config.chat_prefs = chat_prefs::load(dir).for_new_session();
+        config.commander_prefs = commander_prefs::load(dir);
     }
     let mut app = App::new(config, cached, now_ms());
     // The avatar images the cache directory already holds: badges show them at once, stale.
@@ -494,6 +524,8 @@ async fn run<K: Connector>(
         chat_list_stream: Mutex::new(None),
         chat_stream: Mutex::new(None),
         reconnecting: AtomicBool::new(false),
+        commander_prefs: Mutex::new(None),
+        commander_prefs_write: Mutex::new(()),
     });
     if let Some(plan_id) = open_run {
         // Offline at this point: it only builds the screen.

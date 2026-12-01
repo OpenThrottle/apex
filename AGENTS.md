@@ -27,7 +27,7 @@ recorded in a plan wins over the ADR it names.
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`) |
-| `crates/` | Libraries: `domain`, `markdown`, `api`, `store`, `jobs`, `search`, `import`, `agents`, `loop`, `chat`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `api`, `store`, `jobs`, `search`, `import`, `agents`, `loop`, `chat`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
 | `tests/` | Cross-crate integration tests |
@@ -47,6 +47,7 @@ domain ← api ← {store, jobs, search, agents} ← {loop, chat} ← service �
                      ffi ← {app-core, client}          mcp, cli ← client
       {store, search} ← import ← cli      (the v1 importer, retired at cutover: ADR-18)
 markdown ← app-core                (a leaf with no internal dependencies, ADR-23)
+domain ← commander ← app-core      (the ⌘K palette's scoring and ranking, plan e563d222)
 ```
 
 A crate may use anything below it, transitively. `app-core` must never reach a UI framework (ADR-08, kept by ADR-22).

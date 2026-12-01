@@ -1,0 +1,299 @@
+//! The commander palette (plan e563d222): an overlay over whatever screen is showing. It draws
+//! `AppView.commander` as it is: every label, flag, highlight and order comes from the view.
+//!
+//! Cmd+K (Ctrl+K off macOS) toggles it: [`CommanderHotkey`] catches the key in the page, in the
+//! capture phase so a focused text field cannot swallow it, and the desktop menu's `Go` item
+//! calls [`toggle_commander`]. Both can fire for one press (a menu accelerator may or may not
+//! consume the key before the page sees it), so the toggle ignores a second call in quick
+//! succession.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use dioxus::prelude::*;
+use ot_app_core::driver::Controller;
+use ot_app_core::{
+    CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, HighlightRange, Intent,
+};
+
+use crate::common::{Pill, send};
+
+/// Cmd+K on macOS, Ctrl+K elsewhere, in the capture phase on the window.
+const HOTKEY_LISTENER: &str = r"
+const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+window.addEventListener('keydown', (event) => {
+  const modifier = mac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
+  if (modifier && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    event.stopPropagation();
+    dioxus.send(true);
+  }
+}, true);
+await new Promise(() => {});
+";
+
+/// Scrolls the selected row into view.
+const SCROLL_SELECTED: &str = r"
+const row = document.querySelector('.cmd-row.selected');
+if (row) row.scrollIntoView({ block: 'nearest' });
+";
+
+/// Two toggles closer than this are one key press seen twice.
+const TOGGLE_DEBOUNCE: Duration = Duration::from_millis(250);
+
+static CONTROLLER: Mutex<Option<Controller>> = Mutex::new(None);
+static LAST_TOGGLE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Remembers the app's controller for [`toggle_commander`] (called from outside the component
+/// tree, by the desktop menu).
+pub(crate) fn register(controller: &Controller) {
+    if let Ok(mut slot) = CONTROLLER.lock() {
+        *slot = Some(controller.clone());
+    }
+}
+
+/// Opens the commander, or closes it when it is open. Safe to call from the menu handler and the
+/// page's key handler for the same press.
+pub fn toggle_commander() {
+    let now = Instant::now();
+    if let Ok(mut last) = LAST_TOGGLE.lock() {
+        if last.is_some_and(|at| now.duration_since(at) < TOGGLE_DEBOUNCE) {
+            return;
+        }
+        *last = Some(now);
+    }
+    let controller = CONTROLLER.lock().ok().and_then(|slot| slot.clone());
+    if let Some(controller) = controller {
+        controller.intent(Intent::ToggleCommander);
+    }
+}
+
+/// Catches Cmd/Ctrl+K anywhere in the page. Draws nothing.
+#[component]
+pub fn CommanderHotkey() -> Element {
+    use_future(|| async move {
+        let mut listener = document::eval(HOTKEY_LISTENER);
+        while listener.recv::<bool>().await.is_ok() {
+            toggle_commander();
+        }
+    });
+    rsx! {}
+}
+
+/// The (text, highlighted) runs of `text` given the `char`-index ranges to highlight.
+fn runs(text: &str, ranges: &[HighlightRange]) -> Vec<(String, bool)> {
+    let mut runs: Vec<(String, bool)> = Vec::new();
+    for (index, ch) in text.chars().enumerate() {
+        let on = ranges.iter().any(|r| {
+            usize::try_from(r.start).is_ok_and(|s| s <= index)
+                && usize::try_from(r.end).is_ok_and(|e| index < e)
+        });
+        match runs.last_mut() {
+            Some((run, flag)) if *flag == on => run.push(ch),
+            _ => runs.push((ch.to_string(), on)),
+        }
+    }
+    runs
+}
+
+#[component]
+fn Highlighted(text: String, ranges: Vec<HighlightRange>) -> Element {
+    rsx! {
+        for (run , on) in runs(&text, &ranges) {
+            if on {
+                mark { "{run}" }
+            } else {
+                "{run}"
+            }
+        }
+    }
+}
+
+const fn icon_path(kind: CommanderRowKind) -> &'static str {
+    match kind {
+        CommanderRowKind::Command => "M5 8l4 4-4 4M12 17h7",
+        CommanderRowKind::Plan => "M4 6h16M4 12h16M4 18h10",
+        CommanderRowKind::Task => "M5 12l4 4 10-10",
+        CommanderRowKind::Note => "M6 3h9l4 4v14H6zM9 12h7M9 16h7",
+        CommanderRowKind::SearchFallback => "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4",
+    }
+}
+
+#[component]
+fn Row(row: CommanderRowView, selected: bool) -> Element {
+    let id = row.id.clone();
+    let mut class = String::from("cmd-row");
+    if selected {
+        class.push_str(" selected");
+    }
+    if !row.enabled {
+        class.push_str(" disabled");
+    }
+    let subtitle = if row.enabled {
+        row.subtitle.clone()
+    } else {
+        row.disabled_reason.clone().or_else(|| row.subtitle.clone())
+    };
+    rsx! {
+        li { key: "{row.id}",
+            div {
+                class: "{class}",
+                role: "option",
+                aria_selected: "{selected}",
+                aria_disabled: "{!row.enabled}",
+                onclick: move |_| send(Intent::ActivateCommanderRow { row_id: id.clone() }),
+                svg {
+                    class: "cmd-icon",
+                    view_box: "0 0 24 24",
+                    fill: "none",
+                    stroke: "currentColor",
+                    stroke_width: "2",
+                    stroke_linecap: "round",
+                    stroke_linejoin: "round",
+                    path { d: icon_path(row.kind) }
+                }
+                div { class: "cmd-main",
+                    div { class: "cmd-title",
+                        Highlighted { text: row.title.clone(), ranges: row.title_highlights.clone() }
+                    }
+                    if let Some(id_text) = row.id_text.clone() {
+                        div { class: "cmd-id",
+                            Highlighted {
+                                text: id_text,
+                                ranges: row.id_highlight.into_iter().collect::<Vec<_>>(),
+                            }
+                        }
+                    }
+                    if let Some(subtitle) = subtitle {
+                        div { class: "cmd-sub", "{subtitle}" }
+                    }
+                }
+                if let (Some(status), Some(tone)) = (row.status.clone(), row.status_tone) {
+                    Pill { label: status, tone }
+                }
+                if let Some(hint) = row.shortcut_hint.clone() {
+                    kbd { class: "cmd-hint", "{hint}" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Group(group: CommanderGroupView, selected: Option<String>) -> Element {
+    rsx! {
+        section { class: "cmd-group",
+            h3 { class: "cmd-heading", "{group.title}" }
+            ul { role: "presentation",
+                for row in group.rows.iter() {
+                    Row {
+                        key: "{row.id}",
+                        row: row.clone(),
+                        selected: selected.as_deref() == Some(row.id.as_str()),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The open palette over a dimmed backdrop.
+#[component]
+pub fn Commander(view: CommanderView) -> Element {
+    let selected = view.selected.clone();
+    use_effect(use_reactive!(|selected| {
+        let _ = &selected;
+        document::eval(SCROLL_SELECTED);
+    }));
+    let rows: Vec<String> = view
+        .groups
+        .iter()
+        .flat_map(|g| g.rows.iter().map(|r| r.id.clone()))
+        .collect();
+    rsx! {
+        div { class: "cmd-overlay",
+            div { class: "cmd-backdrop", onclick: move |_| send(Intent::CloseCommander) }
+            div { class: "cmd-panel", role: "dialog", aria_label: "Commander",
+                div { class: "cmd-search",
+                    input {
+                        class: "cmd-input",
+                        r#type: "text",
+                        placeholder: "Type a command, search, or paste an id",
+                        spellcheck: "false",
+                        autocomplete: "off",
+                        // Uncontrolled: the view lags typing by a frame, and re-setting the value would move the caret.
+                        initial_value: "{view.query}",
+                        onmounted: move |e| async move {
+                            let _ = e.set_focus(true).await;
+                        },
+                        oninput: move |e| send(Intent::SetCommanderQuery { query: e.value() }),
+                        onkeydown: move |e| {
+                            let modifiers = e.modifiers();
+                            let command = modifiers.meta() || modifiers.ctrl();
+                            let key = e.key();
+                            match key {
+                                Key::ArrowDown => {
+                                    e.prevent_default();
+                                    send(Intent::MoveCommanderSelection { delta: 1 });
+                                }
+                                Key::ArrowUp => {
+                                    e.prevent_default();
+                                    send(Intent::MoveCommanderSelection { delta: -1 });
+                                }
+                                Key::Enter if !e.is_composing() => {
+                                    e.prevent_default();
+                                    send(Intent::ActivateCommanderSelection);
+                                }
+                                Key::Escape => {
+                                    e.prevent_default();
+                                    send(Intent::CloseCommander);
+                                }
+                                Key::Character(ref text) if modifiers.ctrl() && !modifiers.meta() && text.eq_ignore_ascii_case("n") => {
+                                    e.prevent_default();
+                                    send(Intent::MoveCommanderSelection { delta: 1 });
+                                }
+                                Key::Character(ref text) if modifiers.ctrl() && !modifiers.meta() && text.eq_ignore_ascii_case("p") => {
+                                    e.prevent_default();
+                                    send(Intent::MoveCommanderSelection { delta: -1 });
+                                }
+                                Key::Character(ref text) if command => {
+                                    let nth = text.parse::<usize>().ok().filter(|n| (1..=9).contains(n));
+                                    if let Some(row_id) = nth.and_then(|n| rows.get(n - 1)) {
+                                        e.prevent_default();
+                                        send(Intent::ActivateCommanderRow { row_id: row_id.clone() });
+                                    }
+                                }
+                                _ => {}
+                            }
+                        },
+                    }
+                    if view.id_lookup_pending {
+                        span { class: "spinner", "Finding ids…" }
+                    }
+                    if view.search_pending {
+                        span { class: "spinner", "Searching…" }
+                    }
+                }
+                div { class: "cmd-list", role: "listbox",
+                    for group in view.groups.iter() {
+                        Group {
+                            key: "{group.title}",
+                            group: group.clone(),
+                            selected: view.selected.clone(),
+                        }
+                    }
+                }
+                if view.stale || view.search_mode_note.is_some() {
+                    div { class: "cmd-footer",
+                        if view.stale {
+                            div { "Showing saved data: the daemon is unreachable." }
+                        }
+                        if let Some(note) = &view.search_mode_note {
+                            div { "{note}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
