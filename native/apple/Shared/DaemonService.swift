@@ -1,6 +1,7 @@
 // The macOS side of ADR-12: `otd` is a launchd agent the app registers with SMAppService, so it starts
 // at login and launchd restarts it after a crash (KeepAlive in the bundled plist). This file only
-// registers and reports; whether the daemon is reachable still comes from app-core's connection state.
+// registers, replaces a daemon left over from before an update, and reports; whether the daemon is
+// reachable still comes from app-core's connection state.
 
 #if os(macOS)
 import Foundation
@@ -79,10 +80,14 @@ final class DaemonService: ObservableObject {
         registration = DaemonRegistration(service.status)
     }
 
-    /// First launch: register the agent once. Later launches find it enabled and do nothing.
+    /// First launch: register the agent once. Later launches find it enabled and leave it running,
+    /// unless the bundled `otd` changed since it was started: see `replacesStaleDaemon`.
     func registerIfNeeded() {
         guard Self.isPackaged else { return }
-        guard service.status != .enabled else { return refresh() }
+        if service.status == .enabled {
+            if replacesStaleDaemon() { return }
+            return refresh()
+        }
         do {
             try service.register()
         } catch {
@@ -92,7 +97,41 @@ final class DaemonService: ObservableObject {
                 return
             }
         }
+        Self.recordDaemonStamp()
         refresh()
+    }
+
+    /// An update copied over the app (a new DMG) replaces `Contents/MacOS/otd` on disk, but launchd
+    /// keeps running the old process: the agent is still enabled, and KeepAlive only relaunches it
+    /// after a crash. The old daemon then lacks newer methods ("Method not found") and fixes. So when
+    /// the bundled binary is not the one last registered, restart the agent once. A stamp is missing
+    /// on the first launch of a build that predates it, which then restarts too: correct, since that
+    /// daemon is old.
+    private func replacesStaleDaemon() -> Bool {
+        guard let stamp = Self.bundledDaemonStamp(),
+              stamp != UserDefaults.standard.string(forKey: Self.stampKey)
+        else { return false }
+        // Recorded before restarting, so a failed restart cannot loop.
+        UserDefaults.standard.set(stamp, forKey: Self.stampKey)
+        restart()
+        return true
+    }
+
+    private static let stampKey = "daemonBinaryStamp"
+
+    private static func recordDaemonStamp() {
+        if let stamp = bundledDaemonStamp() { UserDefaults.standard.set(stamp, forKey: stampKey) }
+    }
+
+    /// Identifies the bundled `otd` file: replacing it (any update) changes its inode, and a rebuild
+    /// its size or modification time.
+    private static func bundledDaemonStamp() -> String? {
+        let otd = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/otd").path
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: otd) else { return nil }
+        let inode = (attributes[.systemFileNumber] as? NSNumber)?.stringValue ?? "?"
+        let size = (attributes[.size] as? NSNumber)?.stringValue ?? "?"
+        let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return "\(inode)-\(size)-\(modified)"
     }
 
     func restart() {
