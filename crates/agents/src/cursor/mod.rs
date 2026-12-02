@@ -31,15 +31,20 @@ use serde_json::Value;
 use self::events::{Assistant, Event, Line, ResultEvent, ToolCall, ToolOutcome, parse_line};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Open, Outcome,
-    PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Open,
+    Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
 };
 
 /// The `cursor-agent` on PATH, or `$OT_CURSOR_BIN`.
 pub const BINARY: Binary = Binary {
     name: "cursor-agent",
+    aliases: &["agent"],
     override_env: "OT_CURSOR_BIN",
     version_args: &["--version"],
+    install: Install {
+        url: "https://cursor.com/cli",
+        commands: &["curl https://cursor.com/install -fsS | bash"],
+    },
 };
 
 /// The working directory plus three `--add-dir`s, as for Claude.
@@ -63,7 +68,7 @@ const MODELS: &[(&str, &str)] = &[
 /// Cursor's CLI, run non-interactively with `cursor-agent --print --output-format stream-json`.
 #[derive(Clone, Debug)]
 pub struct CursorDriver {
-    /// The executable: `cursor-agent` off PATH unless overridden ([`BINARY`]).
+    /// The executable: `cursor-agent`, else its alias `agent`, off PATH unless overridden ([`BINARY`]).
     pub program: OsString,
 }
 

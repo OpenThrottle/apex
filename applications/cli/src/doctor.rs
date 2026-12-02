@@ -10,7 +10,7 @@ use ot_client::domain::{
 };
 use ot_client::{
     DaemonInfo, ForgeAuth, ForgeRow, OtApiClient, PathInfo, PathSource, ScheduledWorktreeSummary,
-    summarize_scheduled_worktrees,
+    ShellFailure, summarize_scheduled_worktrees,
 };
 use serde_json::json;
 
@@ -114,13 +114,15 @@ fn daemon_findings(found: &mut Findings, info: &DaemonInfo, socket: &Path, agent
             .collect();
         if !missing.is_empty() {
             found.warnings.push(format!(
-                "the daemon's PATH is from {}, not your login shell, and {} not found: run `ot path add <dir>` or fix your shell profile, then restart the daemon",
+                "the daemon's PATH is from {}, not your login shell{}, and {} not found: {}",
                 info.path.source.as_str(),
+                shell_cause(&info.path).map_or_else(String::new, |cause| format!(" ({cause})")),
                 if let [one] = missing.as_slice() {
                     format!("the {one} CLI was")
                 } else {
                     format!("these agent CLIs were ({})", missing.join(", "))
-                }
+                },
+                shell_fix(&info.path),
             ));
         }
     }
@@ -141,6 +143,10 @@ fn daemon_findings(found: &mut Findings, info: &DaemonInfo, socket: &Path, agent
 /// A link that is not the bundled program is worth a warning. Nothing is said about a dev build,
 /// or about a link that was never made (`ot cli install` is offered in Settings, D9).
 fn cli_findings(found: &mut Findings, cli: &CliStatus) {
+    // An alias or function breaks `ot` from a dev build as much as from the app's.
+    for shadow in &cli.shell_shadows {
+        found.warnings.push(shadow.message.clone());
+    }
     if !cli.in_bundle {
         return;
     }
@@ -189,6 +195,23 @@ fn mcp_findings(found: &mut Findings, mcp: &McpStatus) {
 
 /// `ot` and `ot-mcp`: where each is linked, or that it is not.
 fn cli_lines(cli: &CliStatus) -> Vec<String> {
+    let mut lines = link_lines(cli);
+    lines.extend(cli.shell_shadows.iter().map(|shadow| {
+        format!(
+            "{:<7} shadowed by a shell {}{}",
+            shadow.name,
+            shadow.kind.as_str(),
+            shadow
+                .file
+                .as_deref()
+                .map(|file| format!(" in {file}"))
+                .unwrap_or_default()
+        )
+    }));
+    lines
+}
+
+fn link_lines(cli: &CliStatus) -> Vec<String> {
     if !cli.in_bundle {
         return vec![format!(
             "not running from an OpenThrottle.app bundle ({}); nothing to link",
@@ -255,6 +278,41 @@ fn mcp_line(client: &ClientStatus, note: &str) -> String {
     }
     line.push_str(note);
     line
+}
+
+/// Why the login shell gave no PATH, in a few words: `your shell (/bin/zsh) took 10.0s`.
+fn shell_cause(path: &PathInfo) -> Option<String> {
+    let shell = path.shell.as_deref().unwrap_or("your shell");
+    Some(match path.shell_failure? {
+        ShellFailure::TimedOut => format!(
+            "{shell} took {} and was stopped",
+            crate::path::seconds(path.shell_ms.unwrap_or_default())
+        ),
+        ShellFailure::Failed => format!("{shell} exited with an error"),
+        ShellFailure::NoPath => format!("{shell} printed no PATH"),
+        ShellFailure::NoShell => "SHELL is unset and your user has no login shell".to_owned(),
+        ShellFailure::Unsupported => format!("{shell} is not zsh, bash or fish"),
+        ShellFailure::Spawn => format!("{shell} could not be started"),
+    })
+}
+
+/// The fix that matches [`shell_cause`].
+fn shell_fix(path: &PathInfo) -> String {
+    let add = "run `ot path add <dir>` with the folder the CLI is in";
+    let cause = match path.shell_failure {
+        Some(ShellFailure::TimedOut) => {
+            format!("{add}, or slim your shell's rc files (nvm, pyenv and prompt themes are slow)")
+        }
+        Some(ShellFailure::Failed | ShellFailure::NoPath) => format!(
+            "{add}, or make your rc files work without a terminal (`zsh -l -i -c 'echo $PATH' </dev/null`)"
+        ),
+        _ => format!("{add} or fix your shell profile"),
+    };
+    if path.retry_pending {
+        format!("{cause}; the daemon keeps asking the shell and adopts its PATH when it answers")
+    } else {
+        format!("{cause}, then click Refresh in Settings → Agents")
+    }
 }
 
 /// Where the daemon found `git` or `gh`.
@@ -566,12 +624,16 @@ fn gather(info: Option<&DaemonInfo>, agents: Vec<AgentStatus>) -> Gathered {
     };
     let cli = crate::home().ok().map(|home| {
         let default = cli_tools::default_dir(&effective, &home);
-        cli_tools::status(
+        let mut status = cli_tools::status(
             &exe_dir,
             &cli_tools::candidate_dirs(&home),
             &default,
             &effective,
-        )
+        );
+        if let Some(info) = info {
+            status.shell_shadows = cli_tools::shell_shadows(&info.path);
+        }
+        status
     });
     let claude_override = std::env::var("OT_CLAUDE_BIN").ok();
     let codex_override = std::env::var("OT_CODEX_BIN").ok();
@@ -751,7 +813,7 @@ fn bytes(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use ot_client::domain::{AgentAccountIdentity, SettingSource};
-    use ot_client::{Resolved, ScheduledWorktree, ScheduledWorktreeSize};
+    use ot_client::{Resolved, ScheduledWorktree, ScheduledWorktreeSize, ShadowKind, ShellShadow};
 
     use crate::mcp_register::Client;
 
@@ -832,6 +894,7 @@ mod tests {
             login: account.login(),
             account,
             override_env: Some(format!("OT_{}_BIN", id.to_uppercase())),
+            install: None,
         }
     }
 
@@ -862,8 +925,7 @@ mod tests {
             path: PathInfo {
                 effective: "/usr/bin".to_owned(),
                 source,
-                extra_path_applied: false,
-                extra_path: Vec::new(),
+                ..PathInfo::default()
             },
             git: git.then(|| "/usr/bin/git".to_owned()),
             gh: gh.then(|| "/opt/homebrew/bin/gh".to_owned()),
@@ -896,13 +958,34 @@ mod tests {
             assert!(
                 warning.contains(source.as_str())
                     && warning.contains("claude")
-                    && warning.contains(
-                        "run `ot path add <dir>` or fix your shell profile, then restart the daemon"
-                    ),
+                    && warning.contains("run `ot path add <dir>`")
+                    && warning.contains("click Refresh"),
                 "{warning}"
             );
             assert!(found.problems.is_empty(), "{:?}", found.problems);
         }
+    }
+
+    #[test]
+    fn a_slow_shell_is_named_with_its_time_and_the_matching_fix() {
+        let mut daemon = info(PathSource::Static, true, true);
+        daemon.path.shell = Some("/bin/zsh".to_owned());
+        daemon.path.shell_ms = Some(10_003);
+        daemon.path.shell_failure = Some(ShellFailure::TimedOut);
+        daemon.path.retry_pending = true;
+        let warning = daemon_found(&daemon, &missing_claude()).warnings.join("\n");
+        assert!(
+            warning.contains("(/bin/zsh took 10.0s and was stopped)"),
+            "{warning}"
+        );
+        assert!(warning.contains("slim your shell's rc files"), "{warning}");
+        assert!(warning.contains("keeps asking the shell"), "{warning}");
+
+        daemon.path.shell_failure = Some(ShellFailure::Failed);
+        daemon.path.retry_pending = false;
+        let warning = daemon_found(&daemon, &missing_claude()).warnings.join("\n");
+        assert!(warning.contains("exited with an error"), "{warning}");
+        assert!(warning.contains("work without a terminal"), "{warning}");
     }
 
     #[test]
@@ -960,6 +1043,7 @@ mod tests {
             bundle_dir: "/Applications/OpenThrottle.app/Contents/MacOS".to_owned(),
             default_dir: "/home/me/.local/bin".to_owned(),
             links,
+            shell_shadows: Vec::new(),
         }
     }
 
@@ -1010,6 +1094,100 @@ mod tests {
         assert!(found.warnings[1].contains("not the bundled ot-mcp"));
         assert!(found.problems.is_empty());
         assert!(cli_lines(&status)[0].contains("shadowed by /opt/homebrew/bin/ot"));
+    }
+
+    fn shadows(file: Option<&str>) -> Vec<cli_tools::ShellShadowStatus> {
+        let path = PathInfo {
+            shell: Some("/bin/zsh".to_owned()),
+            shadowed: vec![
+                ShellShadow {
+                    name: "ot".to_owned(),
+                    kind: ShadowKind::Alias,
+                    file: file.map(str::to_owned),
+                },
+                ShellShadow {
+                    name: "ot-mcp".to_owned(),
+                    kind: ShadowKind::Function,
+                    file: None,
+                },
+            ],
+            ..PathInfo::default()
+        };
+        cli_tools::shell_shadows(&path)
+    }
+
+    #[test]
+    fn a_shell_alias_or_function_named_ot_warns_with_where_and_the_fix() {
+        let mut status = cli(
+            true,
+            vec![link("ot", "/home/me/.local/bin", LinkState::Linked)],
+        );
+        status.shell_shadows = shadows(Some("/home/me/.zshrc"));
+        let found = cli_found(&status);
+        assert_eq!(found.warnings.len(), 2, "{:?}", found.warnings);
+        let alias = &found.warnings[0];
+        assert!(alias.starts_with("ot is a shell alias (defined in /home/me/.zshrc)"));
+        assert!(alias.contains("Remove or rename it, then open a new shell"));
+        assert!(alias.contains("`command ot` runs the real one meanwhile"));
+        // No file found: the usual ones for the shell are named.
+        let function = &found.warnings[1];
+        assert!(
+            function.starts_with("ot-mcp is a shell function (look in ~/.zshrc or ~/.zprofile)")
+        );
+        assert!(found.problems.is_empty());
+
+        let lines = cli_lines(&status);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("shadowed by a shell alias in /home/me/.zshrc"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("ot-mcp") && l.contains("shell function"))
+        );
+    }
+
+    #[test]
+    fn a_shell_shadow_warns_from_a_dev_build_too() {
+        let mut status = cli(false, vec![]);
+        status.shell_shadows = shadows(None);
+        assert_eq!(cli_found(&status).warnings.len(), 2);
+        assert!(cli_lines(&status)[0].contains("not running from an OpenThrottle.app bundle"));
+    }
+
+    #[test]
+    fn unknown_shell_findings_say_nothing() {
+        let status = cli(
+            true,
+            vec![link("ot", "/home/me/.local/bin", LinkState::Linked)],
+        );
+        assert!(cli_found(&status).warnings.is_empty());
+        assert_eq!(cli_lines(&status).len(), 2);
+    }
+
+    #[test]
+    fn the_rc_hint_follows_the_shell() {
+        for (shell, hint) in [
+            ("/bin/bash", "~/.bashrc or ~/.bash_profile"),
+            ("/opt/homebrew/bin/fish", "~/.config/fish/config.fish"),
+            ("/bin/tcsh", "your shell's rc files"),
+        ] {
+            let path = PathInfo {
+                shell: Some(shell.to_owned()),
+                shadowed: vec![ShellShadow {
+                    name: "ot".to_owned(),
+                    kind: ShadowKind::Function,
+                    file: None,
+                }],
+                ..PathInfo::default()
+            };
+            assert!(
+                cli_tools::shell_shadows(&path)[0].message.contains(hint),
+                "{shell}"
+            );
+        }
     }
 
     #[test]

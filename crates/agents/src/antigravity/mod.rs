@@ -40,15 +40,20 @@ use self::events::{
 };
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Open, Outcome,
-    PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Open,
+    Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
 };
 
 /// The `agy` on PATH, or `$OT_AGY_BIN`.
 pub const BINARY: Binary = Binary {
     name: "agy",
+    aliases: &[],
     override_env: "OT_AGY_BIN",
     version_args: &["--version"],
+    install: Install {
+        url: "https://antigravity.google/",
+        commands: &["curl -fsSL https://antigravity.google/cli | bash"],
+    },
 };
 
 /// What `agy --help` lists is `low|medium|high|xhigh|max`, but the model `agy models` lists

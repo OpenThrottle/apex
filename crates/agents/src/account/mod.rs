@@ -21,7 +21,7 @@ use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use ot_api::domain::{AgentAccount, AgentStatus, UnattributedReason};
+use ot_api::domain::{AgentAccount, AgentInstall, AgentStatus, UnattributedReason};
 
 use crate::{AgentDriver, child_env};
 
@@ -115,7 +115,7 @@ pub struct SystemHost;
 
 impl Host for SystemHost {
     fn env(&self) -> Vec<(OsString, OsString)> {
-        std::env::vars_os().collect()
+        crate::search_path::host_env()
     }
 
     fn read_to_string(&self, path: &Path) -> Option<String> {
@@ -249,6 +249,17 @@ pub async fn inspect<H: Host>(
         login: account.login(),
         account,
         override_env: binary.map(|binary| binary.override_env.to_owned()),
+        install: binary
+            .filter(|binary| !binary.install.url.is_empty())
+            .map(|binary| AgentInstall {
+                url: binary.install.url.to_owned(),
+                commands: binary
+                    .install
+                    .commands
+                    .iter()
+                    .map(|c| (*c).to_owned())
+                    .collect(),
+            }),
     }
 }
 
@@ -378,6 +389,13 @@ pub struct StatusCache {
 }
 
 impl StatusCache {
+    /// Drop every cached status.
+    pub fn clear(&self) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.clear();
+        }
+    }
+
     /// [`inspect`], or the status from the last [`TTL`] when nothing identity-relevant changed.
     pub async fn status<H: Host>(
         &self,

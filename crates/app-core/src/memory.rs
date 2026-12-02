@@ -107,6 +107,8 @@ struct State {
     /// The wake setting, as the daemon would report it, and what refuses a wake (no admin rights).
     wake: WakeSetting,
     wake_refusal: Option<String>,
+    /// The PATH the daemon reports, with the `extra_path` the demo lets the user edit.
+    path: ot_client::PathInfo,
     pairing_codes: u32,
     /// The global worktree settings row, and each repository's overrides (OT plan 4ae66d2c).
     worktree_global: WorktreeOverrides,
@@ -363,6 +365,10 @@ impl MemoryDaemon {
                         ..WakeSetting::default()
                     },
                     wake_refusal: None,
+                    path: ot_client::PathInfo {
+                        effective: "/usr/bin:/bin".to_owned(),
+                        ..ot_client::PathInfo::default()
+                    },
                     pairing_codes: 0,
                     worktree_global: WorktreeOverrides::default(),
                     worktree_repositories: Vec::new(),
@@ -2114,6 +2120,46 @@ impl AppClient for MemoryDaemon {
     async fn agents_list(&self) -> Fallible<Vec<AgentStatus>> {
         self.reach()?;
         Ok(self.agents_now())
+    }
+
+    async fn agents_refresh(&self) -> Fallible<Vec<AgentStatus>> {
+        self.reach()?;
+        Ok(self.agents_now())
+    }
+
+    async fn path_get(&self) -> Fallible<ot_client::PathInfo> {
+        self.reach()?;
+        Ok(self.state().path.clone())
+    }
+
+    async fn path_set(&self, update: ot_client::PathUpdate) -> Fallible<ot_client::PathInfo> {
+        self.reach()?;
+        for entry in &update.add {
+            // The daemon's rule (`ot_api::check_extra_path`), for the demo.
+            if !entry.starts_with('/') || entry.contains([':', '\n', '\r', '\0']) {
+                return Err(ClientFailure::new(
+                    FailureKind::Invalid,
+                    format!("{entry:?} is not an absolute directory path"),
+                ));
+            }
+        }
+        let mut state = self.state();
+        let path = &mut state.path;
+        path.extra_path.retain(|e| !update.remove.contains(e));
+        for entry in update.add {
+            if !path.extra_path.contains(&entry) {
+                path.extra_path.push(entry);
+            }
+        }
+        path.extra_path_applied = !path.extra_path.is_empty();
+        path.effective = path
+            .extra_path
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once("/usr/bin:/bin"))
+            .collect::<Vec<_>>()
+            .join(":");
+        Ok(path.clone())
     }
 
     async fn chat_list(

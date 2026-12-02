@@ -25,36 +25,36 @@ use ot_app_core::markdown::{
 };
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
-    AccessChoiceView, ActivityView, AgentRowView, AppAskView, AppDecidedView, AppSurfaceView,
-    AppView, AvatarImage, AvatarRef, AvatarState, ChatListView, ChatPhase, ChatRowView,
-    ChatSectionKind, ChatSectionView, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView,
-    CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, ComposerView,
-    ConnectionStatus, ConnectionView, ContextView, CostView, Credentials, DeviceRowView,
-    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
-    DrawerView, DriverChoiceView, EnvironmentRow, FilterChipView, GroupTargetKind, GroupTargetView,
-    HighlightRange, InFlightView, Intent, IntervalUnitChoiceView, LastRunView, MisfireChoiceView,
-    NewGroupView, OpenLinkView, PairView, PairingView, PermissionOutcome, PhoneAccessView,
-    PlanDetailView, PlanFilter, PlanProjectEditView, PlanRowView, PlansView, PreviewFireView,
-    ProjectBadge, ProjectChoiceView, ProjectDetailView, ProjectEditorView, ProjectRefView,
-    ProjectRepositoryRowView, ProjectRowView, ProjectsView, QuestionOptionView, QuestionOutcome,
-    QuestionReply, QuestionView, QueuedTurnView, ReferenceKind, ReferenceView, RepositoriesView,
-    RepositoryChoiceView, RepositoryDetailView, RepositoryRowView, RowAction, RowActionView,
-    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
-    ScheduleDetailView, ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView,
-    ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView,
-    ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenView,
-    SearchGroupView, SearchHitView, SearchView, SessionActionView, SessionCommand,
-    SessionDividerKind, SessionDividerView, SessionView, SettingsPage, SettingsPageEntry,
-    SettingsReveal, SettingsView, SlashCommandView, SourceKind, SwatchView, Tab, TargetChoiceView,
-    TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale, TokenRow, Tone,
-    ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown,
-    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView,
-    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView,
-    WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
-    WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
-    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
-    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
-    WorktreeToggleView,
+    AccessChoiceView, ActivityView, AgentInstallView, AgentPathNoteView, AgentRowView, AppAskView,
+    AppDecidedView, AppSurfaceView, AppView, AvatarImage, AvatarRef, AvatarState, ChatListView,
+    ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView, CheckoutRowView,
+    ChildAgentRowView, ChoiceView, CommanderGroupView, CommanderRowKind, CommanderRowView,
+    CommanderView, ComposerView, ConnectionStatus, ConnectionView, ContextView, CostView,
+    Credentials, DeviceRowView, DictationModelStatus, DictationModelView, DictationPhase,
+    DictationSettingsView, DictationView, DrawerView, DriverChoiceView, EnvironmentRow,
+    ExtraPathView, FilterChipView, GroupTargetKind, GroupTargetView, HighlightRange, InFlightView,
+    Intent, IntervalUnitChoiceView, LastRunView, MisfireChoiceView, NewGroupView, OpenLinkView,
+    PairView, PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter,
+    PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge, ProjectChoiceView,
+    ProjectDetailView, ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
+    ProjectsView, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView,
+    ReferenceKind, ReferenceView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
+    RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView, RunView,
+    ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
+    ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView,
+    ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView, ScheduledWorktreeInput,
+    ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenView, SearchGroupView, SearchHitView,
+    SearchView, SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView,
+    SessionView, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SlashCommandView,
+    SourceKind, SwatchView, Tab, TargetChoiceView, TargetGroupView, TaskDetailRowView,
+    TaskDetailView, TaskRowView, TextScale, TokenRow, Tone, ToolCallView, ToolCategory,
+    TurnItemView, TurnView, UndoView, UsageBreakdown, UsageBreakdownChoiceView,
+    UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
+    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView, WakeView, WeekdayChipView,
+    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
+    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
+    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
@@ -479,6 +479,12 @@ pub enum Intent {
         effort: Option<String>,
     },
     RefreshAgents,
+    AddExtraPath {
+        folder: String,
+    },
+    RemoveExtraPath {
+        folder: String,
+    },
     StartRun,
     CancelRun,
     SetQuery {
@@ -1475,6 +1481,27 @@ pub struct DriverChoiceView {
 }
 
 #[uniffi::remote(Record)]
+pub struct AgentPathNoteView {
+    pub summary: String,
+    pub shell_error: Option<String>,
+    pub hint: String,
+    pub retry: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ExtraPathView {
+    pub title: String,
+    pub explanation: String,
+    pub folders: Vec<String>,
+    pub empty_label: String,
+    pub effective: String,
+    pub can_change: bool,
+    pub change_disabled_reason: Option<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct AgentRowView {
     pub id: String,
     pub name: String,
@@ -1488,6 +1515,16 @@ pub struct AgentRowView {
     pub email: Option<String>,
     pub account_note: Option<String>,
     pub fix: Option<String>,
+    pub install: Option<AgentInstallView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AgentInstallView {
+    pub link_label: String,
+    pub url: String,
+    pub copy_label: String,
+    pub commands: Vec<String>,
+    pub refresh_hint: String,
 }
 
 #[uniffi::remote(Record)]
@@ -2393,6 +2430,8 @@ pub struct SettingsView {
     pub can_refresh_agents: bool,
     pub refresh_agents_disabled_reason: Option<String>,
     pub agents_error: Option<String>,
+    pub agents_path_note: Option<AgentPathNoteView>,
+    pub extra_path: Option<ExtraPathView>,
     pub can_pair: bool,
     pub pair_disabled_reason: Option<String>,
     pub pair_needs_phone_access: bool,

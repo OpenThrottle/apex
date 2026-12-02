@@ -122,7 +122,7 @@ pub mod usage;
 pub mod window_title;
 pub mod worktree_settings;
 
-pub use agents::{AgentRowView, DriverChoiceView};
+pub use agents::{AgentInstallView, AgentPathNoteView, AgentRowView, DriverChoiceView};
 pub use app::{
     App, AppConfig, AppView, ConnectionEvent, ConnectionStatus, ConnectionView, Event, Intent,
     ScreenView, Tab,
@@ -205,7 +205,7 @@ pub use session_commands::{
     SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SlashCommandView,
 };
 pub use settings::{
-    DeviceRowView, NotificationsView, PairingView, PhoneAccessView, SettingsPage,
+    DeviceRowView, ExtraPathView, NotificationsView, PairingView, PhoneAccessView, SettingsPage,
     SettingsPageEntry, SettingsReveal, SettingsView, WakeView,
 };
 pub use source::{SourceError, source_from_env};

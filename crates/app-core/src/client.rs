@@ -21,11 +21,12 @@ use ot_client::{
     ChatTurnsPage, Conflict, Cursor, EntityChanged, FieldError, ForgeCredentialStatus,
     ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpImportPick, McpImportScan, McpImported,
     McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved,
-    NewMcpInstance, OtApiClient, Page, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    ProjectAvatar, ProjectSummary, ResolvedItem, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SettingEntry,
-    SourceControlStatus, TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting,
-    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState, codes,
+    NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo, PathUpdate, PhoneAccess,
+    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem, ScheduleListChanged,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, SettingEntry, SourceControlStatus, TaskStatusChanged, TurnSettings,
+    UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval,
+    WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -418,6 +419,13 @@ pub trait AppClient: Send + Sync + 'static {
     /// Each registered agent CLI: installed, version, login and the account a run would bill
     /// (`agents.list`; the daemon caches it for about a minute).
     fn agents_list(&self) -> impl Future<Output = Fallible<Vec<AgentStatus>>> + Send;
+    /// The same, looked up afresh: PATH re-resolved and the cache bypassed (`agents.refresh`).
+    fn agents_refresh(&self) -> impl Future<Output = Fallible<Vec<AgentStatus>>> + Send;
+    /// The PATH the daemon runs with and where it came from (`path.get`).
+    fn path_get(&self) -> impl Future<Output = Fallible<PathInfo>> + Send;
+    /// Add and remove `extra_path` folders; the daemon applies the new PATH at once (`path.set`).
+    /// Only a local client may.
+    fn path_set(&self, update: PathUpdate) -> impl Future<Output = Fallible<PathInfo>> + Send;
     /// One page of the sidebar (`chat.list`).
     fn chat_list(
         &self,
@@ -1116,6 +1124,18 @@ impl AppClient for ot_client::Client {
 
     async fn agents_list(&self) -> Fallible<Vec<AgentStatus>> {
         OtApiClient::agents_list(self).await.map_err(failure)
+    }
+
+    async fn agents_refresh(&self) -> Fallible<Vec<AgentStatus>> {
+        OtApiClient::agents_refresh(self).await.map_err(failure)
+    }
+
+    async fn path_get(&self) -> Fallible<PathInfo> {
+        OtApiClient::path_get(self).await.map_err(failure)
+    }
+
+    async fn path_set(&self, update: PathUpdate) -> Fallible<PathInfo> {
+        OtApiClient::path_set(self, update).await.map_err(failure)
     }
 
     async fn chat_list(

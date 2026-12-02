@@ -142,7 +142,7 @@ pub fn build(
 /// [`build`] over this process's own environment.
 #[must_use]
 pub fn current(policy: HostEnv, extras: &[(OsString, OsString)]) -> ChildEnv {
-    let host: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let host = crate::search_path::host_env();
     build(&host, policy, extras)
 }
 

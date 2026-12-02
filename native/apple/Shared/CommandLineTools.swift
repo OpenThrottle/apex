@@ -110,14 +110,37 @@ struct CliLinkStatus: Decodable, Equatable {
     let shadowedBy: String?
 }
 
+/// A shell alias or function that runs instead of `ot` or `ot-mcp`. `message` is `ot`'s own wording
+/// (what it is, which file to look in, the fix), shared with `ot doctor`.
+struct CliShellShadow: Decodable, Equatable {
+    let name: String
+    let kind: String
+    let file: String?
+    let message: String
+}
+
 struct CliStatus: Decodable, Equatable {
+    /// The names `ot cli install` links.
+    static let linkedNames = ["ot", "ot-mcp"]
+
     let inBundle: Bool
     let bundleDir: String
     let defaultDir: String
     let links: [CliLinkStatus]
+    /// Absent from an older `ot`; empty also when the daemon could not say.
+    let shellShadows: [CliShellShadow]?
 
+    var shadows: [CliShellShadow] { shellShadows ?? [] }
     var anyInstalled: Bool { links.contains { $0.state == "linked" || $0.state == "stale" } }
-    var allLinked: Bool { !links.isEmpty && links.allSatisfy { $0.state == "linked" } }
+    /// Both names are linked into this bundle, in at least one folder.
+    var allLinked: Bool {
+        Self.linkedNames.allSatisfy { name in
+            links.contains { $0.name == name && $0.state == "linked" }
+        }
+    }
+    /// Something is in the way (a file or a link that is not ours): `install` would refuse, so
+    /// nothing is offered.
+    var blocked: Bool { links.contains { ["foreign", "file", "other"].contains($0.state) } }
 }
 
 struct McpClientStatus: Decodable, Equatable, Identifiable {
@@ -264,7 +287,7 @@ struct CommandLineToolsSettingsSection: View {
     }
 
     private static func warnings(_ cli: CliStatus) -> [String] {
-        var lines: [String] = []
+        var lines = cli.shadows.map(\.message)
         for link in cli.links where link.state == "linked" {
             if let other = link.shadowedBy {
                 lines.append("\(link.name) is shadowed by \(other), which comes earlier on PATH.")
@@ -431,6 +454,106 @@ struct ConnectClaudeCodeSheet: View {
                     Button("Not now") { model.dismiss() }
                         .keyboardShortcut(.cancelAction).disabled(model.busy)
                     Button("Connect") { Task { await model.connect() } }
+                        .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                        .disabled(model.busy)
+                } else {
+                    Button("Close") { model.dismiss() }
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .otPadding(.lg)
+        .frame(width: 440)
+    }
+}
+
+// MARK: - The first-launch offer to link `ot` and `ot-mcp`
+
+/// Once ever, at the first launch of a packaged app whose `ot` and `ot-mcp` are not linked: offer
+/// the Settings "Install" through a sheet. A DMG install links nothing, so `ot path show` and the
+/// docs' other commands would not run. It waits for the daemon (whose login-shell PATH decides the
+/// folder, and which reports a shell alias that would hide `ot`) and for the Claude Code sheet.
+@MainActor
+final class CliFirstLaunch: ObservableObject {
+    /// Set once the sheet has been offered, or found unnecessary; it is never shown again.
+    static let shownKey = "cliLinkSheetShown"
+
+    @Published var presenting = false
+    @Published private(set) var status: CliStatus?
+    @Published private(set) var busy = false
+    @Published private(set) var error: String?
+    private let tools = CommandLineToolsModel()
+    private var started = false
+
+    /// Whether the sheet is due, given what `ot cli status` said. `nil` when it could not be read:
+    /// then it is neither shown nor marked, so the next launch looks again.
+    static func sheetDue(_ status: CliStatus?, alreadyShown: Bool) -> Bool? {
+        guard let status else { return nil }
+        if alreadyShown { return false }
+        return status.inBundle && !status.allLinked && !status.blocked
+    }
+
+    func start(after mcp: McpFirstLaunch) async {
+        guard DaemonService.isPackaged, BundledOt.exists, !started else { return }
+        started = true
+        let defaults = UserDefaults.standard
+        let shown = defaults.bool(forKey: Self.shownKey)
+        if shown { return }
+        let output = await BundledOt.run(["cli", "status", "--json"])
+        let status = output.status == 0
+            ? try? JSONDecoder().decode(CliStatus.self, from: output.stdout) : nil
+        guard let due = Self.sheetDue(status, alreadyShown: shown) else { return }
+        if !due {
+            defaults.set(true, forKey: Self.shownKey)
+            return
+        }
+        // One sheet at a time: the Claude Code one goes first.
+        while mcp.presenting { try? await Task.sleep(nanoseconds: 300_000_000) }
+        self.status = status
+        presenting = true
+    }
+
+    func dismiss() {
+        UserDefaults.standard.set(true, forKey: Self.shownKey)
+        presenting = false
+    }
+
+    func install() async {
+        busy = true
+        error = nil
+        defer { busy = false }
+        await tools.installCli()
+        if let failure = tools.cliError {
+            // Shown once already: a failure here is final too, with a way to close.
+            UserDefaults.standard.set(true, forKey: Self.shownKey)
+            error = failure
+        } else {
+            dismiss()
+        }
+    }
+}
+
+struct LinkCommandLineToolsSheet: View {
+    @ObservedObject var model: CliFirstLaunch
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .md) {
+            Text("Put ot on your PATH").otFont(.title)
+            Text("Link ot and ot-mcp into \(model.status?.defaultDir ?? "a folder on your PATH") so Terminal and your agents can run them. You can undo this in Settings.")
+                .foregroundStyle(Tokens.Colors.textMuted)
+            ForEach(model.status?.shadows ?? [], id: \.name) { shadow in
+                Text(shadow.message).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            if let error = model.error {
+                Text(error).otFont(.caption).foregroundStyle(Tokens.Colors.toneDanger)
+                    .textSelection(.enabled)
+            }
+            OTHStack(spacing: .sm) {
+                Spacer()
+                if model.error == nil {
+                    Button("Not now") { model.dismiss() }
+                        .keyboardShortcut(.cancelAction).disabled(model.busy)
+                    Button("Install") { Task { await model.install() } }
                         .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                         .disabled(model.busy)
                 } else {

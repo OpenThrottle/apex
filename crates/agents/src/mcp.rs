@@ -74,7 +74,7 @@ pub fn has_program(program: &str) -> bool {
     if path.components().count() > 1 {
         return is_executable(path);
     }
-    std::env::var_os("PATH").is_some_and(|paths| {
+    crate::search_path::current().is_some_and(|paths| {
         std::env::split_paths(&paths).any(|dir| is_executable(&dir.join(program)))
     })
 }

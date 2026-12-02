@@ -29,15 +29,20 @@ use self::events::{
 };
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Open, Outcome,
-    PermissionMode, RunRequest, Session, SessionIds, UsageLimit,
+    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Open,
+    Outcome, PermissionMode, RunRequest, Session, SessionIds, UsageLimit,
 };
 
 /// The `codex` on PATH, or `$OT_CODEX_BIN`.
 pub const BINARY: Binary = Binary {
     name: "codex",
+    aliases: &[],
     override_env: "OT_CODEX_BIN",
     version_args: &["--version"],
+    install: Install {
+        url: "https://developers.openai.com/codex/cli",
+        commands: &["npm i -g @openai/codex", "brew install codex"],
+    },
 };
 
 /// What `codex debug models` lists for 0.172 (`low` … `max`; one model also takes `ultra`).

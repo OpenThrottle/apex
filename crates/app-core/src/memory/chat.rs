@@ -8,11 +8,11 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentAccount, AgentAccountIdentity, AgentSession, AgentSessionEnd, AgentStatus, Chat,
-    ChatAccess, ChatAttention, ChatChild, ChatEvent, ChatGroup, ChatGroupId, ChatId, ChatListItem,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, ChildState, CredentialKind,
-    DriverCapabilities, JobId, LoginStatus, ModelOption, Repository, RepositoryId, ScheduleId,
-    TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis, derive_title,
+    AgentAccount, AgentAccountIdentity, AgentInstall, AgentSession, AgentSessionEnd, AgentStatus,
+    Chat, ChatAccess, ChatAttention, ChatChild, ChatEvent, ChatGroup, ChatGroupId, ChatId,
+    ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, ChildState,
+    CredentialKind, DriverCapabilities, JobId, LoginStatus, ModelOption, Repository, RepositoryId,
+    ScheduleId, TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis, derive_title,
 };
 use ot_client::{
     AgentSessionChange, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
@@ -921,6 +921,7 @@ impl MemoryDaemon {
                 login: LoginStatus::Authenticated,
                 account: identity("claude", "max"),
                 override_env: Some("OT_CLAUDE_BIN".to_owned()),
+                install: None,
             },
             AgentStatus {
                 id: "codex".to_owned(),
@@ -931,6 +932,7 @@ impl MemoryDaemon {
                 login: LoginStatus::Authenticated,
                 account: identity("codex", "plus"),
                 override_env: Some("OT_CODEX_BIN".to_owned()),
+                install: None,
             },
             AgentStatus {
                 id: "antigravity".to_owned(),
@@ -941,6 +943,10 @@ impl MemoryDaemon {
                 login: LoginStatus::Unknown,
                 account: AgentAccount::unattributed(UnattributedReason::ProbeFailed),
                 override_env: Some("OT_AGY_BIN".to_owned()),
+                install: Some(AgentInstall {
+                    url: "https://antigravity.google/".to_owned(),
+                    commands: vec!["curl -fsSL https://antigravity.google/cli | bash".to_owned()],
+                }),
             },
         ]
     }

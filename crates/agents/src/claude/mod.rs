@@ -16,15 +16,20 @@ use self::events::{
     Line, ModelUsage, StreamJson, System, Tagged, parse_line, shape_error,
 };
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, HostEnv, Open, Outcome,
+    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, HostEnv, Install, Open, Outcome,
     PermissionDecision, PermissionMode, RunRequest, Session, UsageLimit,
 };
 
 /// The `claude` on PATH, or `$OT_CLAUDE_BIN`.
 pub const BINARY: Binary = Binary {
     name: "claude",
+    aliases: &[],
     override_env: "OT_CLAUDE_BIN",
     version_args: &["--version"],
+    install: Install {
+        url: "https://code.claude.com/docs/en/setup",
+        commands: &["curl -fsSL https://claude.ai/install.sh | bash"],
+    },
 };
 
 /// Claude Code, run non-interactively with `--print --output-format stream-json`.

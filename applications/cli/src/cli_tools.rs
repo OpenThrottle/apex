@@ -15,6 +15,8 @@ use anyhow::Context;
 use clap::{Args as ClapArgs, Subcommand};
 use serde::Serialize;
 
+use ot_client::{PathInfo, ShadowKind};
+
 use crate::daemon::{Where, probe};
 
 /// The binaries linked. Never `otd`: the daemon is started by the app, and a link to it on PATH
@@ -343,6 +345,57 @@ pub(crate) struct CliStatus {
     pub(crate) default_dir: String,
     /// One entry per directory and name, directories in the order checked.
     pub(crate) links: Vec<LinkStatus>,
+    /// Aliases and functions in the login shell that hide `ot` or `ot-mcp`, as the daemon found
+    /// them. Empty also when the daemon is not running or its PATH is a fallback: unknown.
+    #[serde(default)]
+    pub(crate) shell_shadows: Vec<ShellShadowStatus>,
+}
+
+/// A shell alias or function that runs instead of `ot` or `ot-mcp`.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ShellShadowStatus {
+    /// `ot` or `ot-mcp`.
+    pub(crate) name: String,
+    /// `alias` or `function`.
+    pub(crate) kind: ShadowKind,
+    /// The rc file that defines it, when one of the usual ones does.
+    pub(crate) file: Option<String>,
+    /// What the app and `ot doctor` show: what it is, where to look, and the fix.
+    pub(crate) message: String,
+}
+
+/// The usual rc files of `shell` (a path such as `/bin/zsh`), for "look in …".
+fn rc_hint(shell: Option<&str>) -> &'static str {
+    match shell.and_then(|shell| Path::new(shell).file_name()?.to_str()) {
+        Some("zsh") => "~/.zshrc or ~/.zprofile",
+        Some("bash") => "~/.bashrc or ~/.bash_profile",
+        Some("fish") => "~/.config/fish/config.fish",
+        _ => "your shell's rc files",
+    }
+}
+
+/// The daemon's findings (`system.info` `path.shadowed`), with the wording for each.
+pub(crate) fn shell_shadows(path: &PathInfo) -> Vec<ShellShadowStatus> {
+    path.shadowed
+        .iter()
+        .map(|shadow| {
+            let place = match &shadow.file {
+                Some(file) => format!("defined in {file}"),
+                None => format!("look in {}", rc_hint(path.shell.as_deref())),
+            };
+            ShellShadowStatus {
+                name: shadow.name.clone(),
+                kind: shadow.kind,
+                file: shadow.file.clone(),
+                message: format!(
+                    "{name} is a shell {kind} ({place}), so Terminal runs it instead of OpenThrottle's {name}. Remove or rename it, then open a new shell; `command {name}` runs the real one meanwhile",
+                    name = shadow.name,
+                    kind = shadow.kind.as_str(),
+                ),
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -391,20 +444,24 @@ pub(crate) fn status(exe_dir: &Path, dirs: &[PathBuf], default: &Path, path: &st
         bundle_dir: exe_dir.display().to_string(),
         default_dir: default.display().to_string(),
         links,
+        shell_shadows: Vec::new(),
     }
 }
 
 // ---- the shell -------------------------------------------------------------------------------
 
+/// What the daemon reports of its PATH; `None` when it is not reachable.
+pub(crate) async fn daemon_path(at: &Where) -> Option<PathInfo> {
+    let socket = at.socket().ok()?;
+    probe(&socket).await.map(|info| info.path)
+}
+
 /// The PATH to reason about: the daemon's (what agents get), else this process's.
 pub(crate) async fn effective_path(at: &Where) -> String {
-    if let Ok(socket) = at.socket()
-        && let Some(info) = probe(&socket).await
-        && !info.path.effective.is_empty()
-    {
-        return info.path.effective;
+    match daemon_path(at).await {
+        Some(info) if !info.effective.is_empty() => info.effective,
+        _ => std::env::var("PATH").unwrap_or_default(),
     }
-    std::env::var("PATH").unwrap_or_default()
 }
 
 pub(crate) fn run(action: Action) -> anyhow::Result<()> {
@@ -424,7 +481,12 @@ pub(crate) fn run(action: Action) -> anyhow::Result<()> {
         Action::Uninstall { common } => (common, false, false),
         Action::Status { common, json } => (common, false, *json),
     };
-    let path = runtime.block_on(effective_path(&common.at));
+    let daemon = runtime.block_on(daemon_path(&common.at));
+    let path = match &daemon {
+        Some(info) if !info.effective.is_empty() => info.effective.clone(),
+        _ => std::env::var("PATH").unwrap_or_default(),
+    };
+    let shadows = daemon.as_ref().map(shell_shadows).unwrap_or_default();
     let default = default_dir(&path, &home);
     let dirs = match &common.dir {
         Some(dir) => vec![dir.clone()],
@@ -435,11 +497,12 @@ pub(crate) fn run(action: Action) -> anyhow::Result<()> {
         Action::Install { common, .. } => {
             let dir = common.dir.clone().unwrap_or_else(|| default.clone());
             install(&exe_dir, &dir, common.dir.is_some(), force, &path)
-                .map(|report| report_install(&report))
+                .map(|report| report_install(&report) + &report_shadows(&shadows))
         }
         Action::Uninstall { .. } => uninstall(&dirs).map(|removed| report_uninstall(&removed)),
         Action::Status { .. } => {
-            let status = status(&exe_dir, &dirs, &default, &path);
+            let mut status = status(&exe_dir, &dirs, &default, &path);
+            status.shell_shadows = shadows;
             if json {
                 println!("{}", serde_json::to_string_pretty(&status)?);
             } else {
@@ -489,6 +552,13 @@ fn report_install(report: &InstallReport) -> String {
     out
 }
 
+fn report_shadows(shadows: &[ShellShadowStatus]) -> String {
+    shadows
+        .iter()
+        .map(|shadow| format!("warning: {}\n", shadow.message))
+        .collect()
+}
+
 fn report_uninstall(removed: &[PathBuf]) -> String {
     if removed.is_empty() {
         return "nothing to remove\n".to_owned();
@@ -519,6 +589,9 @@ fn report_status(status: &CliStatus) -> String {
             let _ = write!(out, " (shadowed by {other})");
         }
         out.push('\n');
+    }
+    for shadow in &status.shell_shadows {
+        let _ = writeln!(out, "{}: {}", shadow.name, shadow.message);
     }
     out
 }
@@ -744,6 +817,35 @@ mod tests {
         assert_eq!(json["links"][0]["state"], "linked");
         assert_eq!(json["links"][3]["shadowedBy"], serde_json::Value::Null);
         assert!(json["links"][0]["dirOnPath"].is_boolean());
+    }
+
+    #[test]
+    fn shell_shadows_reach_the_json_status_and_the_text_report() {
+        let f = fixture();
+        let dir = f.home.join(".local/bin");
+        let mut s = status(&f.macos, std::slice::from_ref(&dir), &dir, "");
+        assert!(s.shell_shadows.is_empty());
+        s.shell_shadows = shell_shadows(&PathInfo {
+            shell: Some("/bin/zsh".to_owned()),
+            shadowed: vec![ot_client::ShellShadow {
+                name: "ot".to_owned(),
+                kind: ShadowKind::Alias,
+                file: Some("/home/me/.zshrc".to_owned()),
+            }],
+            ..PathInfo::default()
+        });
+        let json = serde_json::to_value(&s).expect("json");
+        let shadow = &json["shellShadows"][0];
+        assert_eq!(shadow["name"], "ot");
+        assert_eq!(shadow["kind"], "alias");
+        assert_eq!(shadow["file"], "/home/me/.zshrc");
+        assert!(
+            shadow["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("shell alias (defined in /home/me/.zshrc)"))
+        );
+        assert!(report_status(&s).contains("ot: ot is a shell alias"));
+        assert!(report_shadows(&s.shell_shadows).starts_with("warning: ot is a shell alias"));
     }
 
     #[test]

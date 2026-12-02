@@ -127,6 +127,17 @@ async fn claude_reports_the_cli_the_version_and_the_login() {
     assert_eq!(status.override_env.as_deref(), Some("OT_CLAUDE_BIN"));
 }
 
+#[test]
+fn every_standard_driver_declares_where_and_how_to_install_it() {
+    let drivers = crate::Drivers::standard();
+    for caps in drivers.capabilities() {
+        let (id, driver) = (caps.id.clone(), drivers.get(&caps.id).expect("registered"));
+        let binary = driver.binary().expect("a real driver runs a CLI");
+        assert!(binary.install.url.starts_with("https://"), "{id}");
+        assert!(!binary.install.commands.is_empty(), "{id}");
+    }
+}
+
 #[tokio::test]
 async fn an_api_key_wins_and_its_value_never_reaches_the_probe() {
     let host = Stub::default()

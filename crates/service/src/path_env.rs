@@ -3,12 +3,24 @@
 //! launchd starts the bundled daemon with the plist's bare PATH, so `claude`, `codex`, `node` and
 //! the rest of what the user's shell finds are invisible to it and to every agent it starts. With
 //! `--resolve-path`, `otd` asks the user's login shell for its PATH before the runtime exists:
-//! `$SHELL -l -i -c` (`-l` for `~/.zprofile`, `-i` for `~/.zshrc`), stdin on `/dev/null`, a 3 s
-//! timeout, in its own process group that is killed whole. Only PATH is taken.
+//! `$SHELL -l -i -c` (`-l` for `~/.zprofile`, `-i` for `~/.zshrc`), stdin on `/dev/null`, a 10 s
+//! budget, in its own process group that is killed whole. Only PATH is taken. With `$SHELL` unset
+//! the passwd entry's shell is asked; a shell that fails under `-i` is asked again without it.
+//!
+//! The same `-c` command also asks, with builtins only, whether `ot` or `ot-mcp` is an alias or
+//! function in that shell ([`parse_shadows`]), between a second pair of sentinels after the PATH. The
+//! finding never fails the PATH answer, and the rc file that defines it is looked for after the
+//! shell has answered ([`find_definition`]). bash only knows aliases in an interactive shell, so the
+//! `-l -c` retry may miss one.
+//!
+//! A lookup that still falls back is retried in the background with a longer budget
+//! ([`BACKGROUND_TIMEOUT`]); its answer is adopted live ([`PathState::reresolve`]), into
+//! [`ot_agents::search_path`] rather than the process environment, which cannot change safely
+//! once the runtime's threads exist.
 //!
 //! The result, in order: `extra_path` (the user's own additions), then the shell's PATH, else the
-//! last PATH the shell answered with (kept in the data folder), else [`STATIC_PATH`]; duplicates
-//! removed. [`resolve`] is the whole decision; the parsing and merging are plain functions.
+//! last PATH the shell answered with (kept in the data folder), else [`STATIC_PATH`], then the
+//! [`ot_api::WELL_KNOWN_DIRS`] agent CLIs install into; duplicates removed. [`resolve`] is the whole decision; the parsing and merging are plain functions.
 
 use std::ffi::OsStr;
 use std::io::Read as _;
@@ -19,11 +31,21 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use ot_api::{PathInfo, PathSource, STATIC_PATH};
+use ot_api::{PathInfo, PathSource, STATIC_PATH, ShadowKind, ShellFailure, ShellShadow};
 use serde::{Deserialize, Serialize};
 
-/// How long the login shell gets to answer.
-pub const SHELL_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long the login shell gets to answer at start. A shell with nvm, pyenv and a prompt theme
+/// takes 4 s warm; a cold first login is slower.
+pub const SHELL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long it gets in a background retry, when nothing is waiting on it.
+pub const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(30);
+/// When the background retries run, after start, while the PATH is still a fallback.
+pub const RETRY_AFTER: [Duration; 4] = [
+    Duration::from_secs(0),
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(15 * 60),
+];
 /// The saved `extra_path`, in the data folder.
 pub const EXTRA_FILE: &str = "extra-path.json";
 /// The last PATH the login shell answered with, in the data folder.
@@ -31,6 +53,11 @@ pub const LAST_GOOD_FILE: &str = "last-good-path";
 
 const BEGIN: &str = "__OT_PATH_BEGIN__";
 const END: &str = "__OT_PATH_END__";
+/// The second answer, after the PATH: what the shell makes of `ot` and `ot-mcp`.
+const SHADOW_BEGIN: &str = "__OT_SHADOW_BEGIN__";
+const SHADOW_END: &str = "__OT_SHADOW_END__";
+/// The names checked for an alias or function: the programs `ot cli install` links.
+pub const SHADOW_NAMES: [&str; 2] = ["ot", "ot-mcp"];
 
 /// The shells we know how to ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,12 +79,31 @@ impl Shell {
         }
     }
 
-    /// The `-c` command: prints PATH between the sentinels. Fish's PATH is a list, so it joins it.
+    /// The `-c` command: prints PATH between the sentinels, then, between a second pair, one
+    /// `name: kind` or `name=kind` line per [`SHADOW_NAMES`] entry (see [`parse_shadows`]). Fish's
+    /// PATH is a list, so it joins it.
+    ///
+    /// The second part uses builtins only (`whence -w`, `type -t`), so it starts no process, and
+    /// it runs after the PATH is printed, so a shell that dies there still answered. The last
+    /// command is a `printf`, so the shell exits 0 whatever the lookups returned.
     #[must_use]
     pub fn command(self) -> String {
         match self {
-            Self::Zsh | Self::Bash => format!("printf '{BEGIN}%s{END}' \"$PATH\""),
-            Self::Fish => format!("printf '{BEGIN}%s{END}' (string join : $PATH)"),
+            Self::Zsh => format!(
+                "printf '{BEGIN}%s{END}' \"$PATH\"; printf '{SHADOW_BEGIN}\\n'; \
+                 builtin whence -w ot ot-mcp; printf '{SHADOW_END}'"
+            ),
+            Self::Bash => format!(
+                "printf '{BEGIN}%s{END}' \"$PATH\"; printf '{SHADOW_BEGIN}\\n'; \
+                 for n in ot ot-mcp; do printf '%s=' \"$n\"; builtin type -t \"$n\" || echo; done; \
+                 printf '{SHADOW_END}'"
+            ),
+            Self::Fish => format!(
+                "printf '{BEGIN}%s{END}' (string join : $PATH); printf '{SHADOW_BEGIN}\\n'; \
+                 for n in ot ot-mcp; printf '%s=' $n; \
+                 if functions -q $n; echo function; else; type -t $n; or echo; end; end; \
+                 printf '{SHADOW_END}'"
+            ),
         }
     }
 }
@@ -78,6 +124,23 @@ pub enum ShellError {
     Failed(String, std::process::ExitStatus),
     #[error("{0} printed no PATH")]
     NoPath(String),
+    #[error("no login shell: SHELL is unset and the passwd entry names none")]
+    NoShell,
+}
+
+impl ShellError {
+    /// What kind of failure it is, for `system.info`.
+    #[must_use]
+    pub const fn failure(&self) -> ShellFailure {
+        match self {
+            Self::Unsupported(_) => ShellFailure::Unsupported,
+            Self::Spawn { .. } => ShellFailure::Spawn,
+            Self::TimedOut(..) => ShellFailure::TimedOut,
+            Self::Failed(..) => ShellFailure::Failed,
+            Self::NoPath(_) => ShellFailure::NoPath,
+            Self::NoShell => ShellFailure::NoShell,
+        }
+    }
 }
 
 /// The text between the last pair of sentinels, so rc-file chatter before, between or after (even
@@ -88,6 +151,111 @@ pub fn parse_output(stdout: &str) -> Option<&str> {
     let begin = stdout[..end].rfind(BEGIN)?;
     let value = &stdout[begin + BEGIN.len()..end];
     (!value.is_empty()).then_some(value)
+}
+
+/// The shell definitions that hide `ot` or `ot-mcp`, from the text between the last pair of shadow
+/// sentinels: zsh prints `ot: alias`, `ot: function`, `ot: command` or `ot: none`; bash and fish
+/// print `ot=alias`, `ot=function`, `ot=file` or `ot=`. Anything else, a missing pair of
+/// sentinels included, is taken as "no finding": the shadow check never fails the PATH answer.
+///
+/// bash expands aliases only in an interactive shell, so the `-l -c` retry (no `-i`) may miss one.
+#[must_use]
+pub fn parse_shadows(stdout: &str) -> Vec<ShellShadow> {
+    let Some(end) = stdout.rfind(SHADOW_END) else {
+        return Vec::new();
+    };
+    let Some(begin) = stdout[..end].rfind(SHADOW_BEGIN) else {
+        return Vec::new();
+    };
+    let mut found: Vec<ShellShadow> = Vec::new();
+    for line in stdout[begin + SHADOW_BEGIN.len()..end].lines() {
+        let Some((name, kind)) = line.split_once([':', '=']) else {
+            continue;
+        };
+        let (name, kind) = (name.trim(), kind.trim());
+        let kind = match kind {
+            "alias" => ShadowKind::Alias,
+            "function" => ShadowKind::Function,
+            _ => continue,
+        };
+        if SHADOW_NAMES.contains(&name) && !found.iter().any(|shadow| shadow.name == name) {
+            found.push(ShellShadow {
+                name: name.to_owned(),
+                kind,
+                file: None,
+            });
+        }
+    }
+    found
+}
+
+/// Whether `line` of an rc file defines `name` as `kind`: `alias ot=…` (fish: `alias ot …`) or
+/// `function ot`, `ot() {`. Comments and anything indented under another construct are not
+/// understood; this only points at a file to look in.
+fn defines(line: &str, name: &str, kind: ShadowKind) -> bool {
+    let line = line.trim_start();
+    let named = |rest: &str, ends: &[char]| {
+        rest.strip_prefix(name)
+            .is_some_and(|after| after.is_empty() || after.starts_with(ends))
+    };
+    match kind {
+        ShadowKind::Alias => {
+            let Some(mut rest) = line.strip_prefix("alias ") else {
+                return false;
+            };
+            // `alias -g ot=…`: skip the options.
+            while let Some(after) = rest.trim_start().strip_prefix('-') {
+                rest = after.split_once(char::is_whitespace).map_or("", |(_, r)| r);
+            }
+            named(rest.trim_start(), &['=', ' ', '\t'])
+        }
+        ShadowKind::Function => {
+            if let Some(rest) = line.strip_prefix("function ") {
+                return named(rest.trim_start(), &[' ', '\t', '(', '{', ';']);
+            }
+            line.strip_prefix(name)
+                .is_some_and(|after| after.trim_start().starts_with("()"))
+        }
+    }
+}
+
+/// The rc files a `shell` reads, relative to `$HOME`, most likely first.
+#[must_use]
+pub fn rc_files(shell: Shell) -> &'static [&'static str] {
+    match shell {
+        Shell::Zsh => &[".zshrc", ".zprofile", ".zshenv", ".zlogin"],
+        Shell::Bash => &[
+            ".bashrc",
+            ".bash_profile",
+            ".bash_aliases",
+            ".profile",
+            ".bash_login",
+        ],
+        Shell::Fish => &[".config/fish/config.fish"],
+    }
+}
+
+/// The first of the usual rc files under `home` that defines `shadow`, or for fish a
+/// `functions/<name>.fish` file. A cheap read of a few small files; it does not follow `source`.
+#[must_use]
+pub fn find_definition(shell: Shell, home: &Path, shadow: &ShellShadow) -> Option<PathBuf> {
+    if shell == Shell::Fish && shadow.kind == ShadowKind::Function {
+        let file = home
+            .join(".config/fish/functions")
+            .join(format!("{}.fish", shadow.name));
+        if file.is_file() {
+            return Some(file);
+        }
+    }
+    rc_files(shell)
+        .iter()
+        .map(|file| home.join(file))
+        .find(|file| {
+            std::fs::read_to_string(file).is_ok_and(|text| {
+                text.lines()
+                    .any(|line| defines(line, &shadow.name, shadow.kind))
+            })
+        })
 }
 
 /// Join `parts` (each a `:`-separated PATH) into one: absolute entries only, first occurrence
@@ -103,16 +271,108 @@ pub fn merge<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     seen.join(":")
 }
 
-/// Ask `shell` for its PATH, at most `timeout`.
+/// `path` followed by the [`ot_api::WELL_KNOWN_DIRS`] it lacks, `~/` expanded from `home`.
+#[must_use]
+pub fn with_well_known(path: &str, home: Option<&Path>) -> String {
+    let dirs: Vec<String> = ot_api::well_known_dirs(home)
+        .iter()
+        .filter_map(|dir| dir.to_str().map(str::to_owned))
+        .collect();
+    merge(std::iter::once(path).chain(dirs.iter().map(String::as_str)))
+}
+
+/// The user's home folder, from `HOME`.
+#[must_use]
+pub fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The shell to ask: `env_shell` (`$SHELL`) when it is set, else the user's login shell from the
+/// passwd entry (launchd does not always pass `SHELL`).
+#[must_use]
+pub fn login_shell(env_shell: Option<&OsStr>) -> Option<PathBuf> {
+    env_shell
+        .filter(|shell| !shell.is_empty())
+        .map(PathBuf::from)
+        .or_else(passwd_shell)
+}
+
+/// The current user's shell in the passwd entry.
+#[must_use]
+pub fn passwd_shell() -> Option<PathBuf> {
+    let user = nix::unistd::User::from_uid(nix::unistd::Uid::current()).ok()??;
+    (!user.shell.as_os_str().is_empty()).then_some(user.shell)
+}
+
+/// What the login shell printed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub path: String,
+    /// The aliases and functions hiding `ot` and `ot-mcp`; empty when none, or not said.
+    pub shadowed: Vec<ShellShadow>,
+}
+
+/// What one login-shell lookup found, and how long it took.
+#[derive(Debug)]
+pub struct Lookup {
+    /// The answer, or why there was no PATH (the last attempt's error).
+    pub result: Result<Answer, ShellError>,
+    /// Both attempts together.
+    pub took: Duration,
+}
+
+/// Ask `shell` for its PATH within `timeout`: with `-l -i -c`, then, when that fails other than by
+/// timing out, with `-l -c` in the time left (rc files can break or exit non-zero under `-i`
+/// with no terminal). Every attempt is logged with its duration.
+#[must_use]
+pub fn lookup(shell: &Path, timeout: Duration) -> Lookup {
+    let started = Instant::now();
+    let mut result = attempt(shell, true, timeout);
+    let retry = matches!(result, Err(ShellError::Failed(..) | ShellError::NoPath(_)));
+    let left = timeout.saturating_sub(started.elapsed());
+    if retry && !left.is_zero() {
+        result = attempt(shell, false, left);
+    }
+    Lookup {
+        result,
+        took: started.elapsed(),
+    }
+}
+
+/// One [`ask_shell`], logged.
+fn attempt(shell: &Path, interactive: bool, timeout: Duration) -> Result<Answer, ShellError> {
+    let started = Instant::now();
+    let result = ask_shell(shell, interactive, timeout);
+    let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let flags = if interactive { "-l -i -c" } else { "-l -c" };
+    match &result {
+        Ok(_) => {
+            tracing::info!(shell = %shell.display(), flags, took_ms, "the login shell answered")
+        }
+        Err(err) => {
+            tracing::warn!(shell = %shell.display(), flags, took_ms, %err, "the login shell gave no PATH")
+        }
+    }
+    result
+}
+
+/// Ask `shell` for its PATH, at most `timeout`: as a login shell, interactive when `interactive`.
 ///
 /// # Errors
 ///
 /// Returns why the shell gave none (see [`ShellError`]).
-pub fn ask_shell(shell: &Path, timeout: Duration) -> Result<String, ShellError> {
+pub fn ask_shell(shell: &Path, interactive: bool, timeout: Duration) -> Result<Answer, ShellError> {
     let name = shell.display().to_string();
     let kind = Shell::of(shell).ok_or_else(|| ShellError::Unsupported(name.clone()))?;
+    let flags: &[&str] = if interactive {
+        &["-l", "-i", "-c"]
+    } else {
+        &["-l", "-c"]
+    };
     let mut child = Command::new(shell)
-        .args(["-l", "-i", "-c"])
+        .args(flags)
         .arg(kind.command())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -163,7 +423,10 @@ pub fn ask_shell(shell: &Path, timeout: Duration) -> Result<String, ShellError> 
     if path.is_empty() {
         return Err(ShellError::NoPath(name));
     }
-    Ok(path)
+    Ok(Answer {
+        path,
+        shadowed: parse_shadows(&text),
+    })
 }
 
 /// SIGKILL the process group `pgid`; a group that is already gone is fine.
@@ -179,13 +442,36 @@ fn kill_group(pgid: u32) {
 pub struct Resolution {
     /// The PATH to run with.
     pub path: String,
+    /// The part `extra_path` goes in front of: the shell's, last good, static or inherited PATH.
+    pub base: String,
     /// Where the part after `extra_path` came from.
     pub source: PathSource,
     /// Whether `extra_path` contributed an entry.
     pub extra_path_applied: bool,
+    /// The shell that was asked; `None` when there was none to ask.
+    pub shell: Option<PathBuf>,
+    /// How long the shell lookup took; `None` when no shell was asked.
+    pub took: Option<Duration>,
+    /// Why the shell gave no PATH, when it did not.
+    pub error: Option<String>,
+    /// The kind of that failure.
+    pub failure: Option<ShellFailure>,
+    /// Aliases and functions in the shell that hide `ot` and `ot-mcp`. Only the login shell's
+    /// answer carries any; a fallback PATH means unknown, so empty.
+    pub shadowed: Vec<ShellShadow>,
 }
 
 impl Resolution {
+    /// Whether asking the same shell again may work: it was slow, failed or printed nothing, not
+    /// missing or unsupported.
+    #[must_use]
+    pub fn retryable(&self) -> bool {
+        matches!(
+            self.failure,
+            Some(ShellFailure::TimedOut | ShellFailure::Failed | ShellFailure::NoPath)
+        )
+    }
+
     /// What `system.info` and `path.get` report, with the saved `extra_path`.
     #[must_use]
     pub fn info(&self, extra_path: Vec<String>) -> PathInfo {
@@ -194,21 +480,45 @@ impl Resolution {
             source: self.source,
             extra_path_applied: self.extra_path_applied,
             extra_path,
+            shell: self.shell.as_ref().map(|shell| shell.display().to_string()),
+            shell_ms: self
+                .took
+                .map(|took| u64::try_from(took.as_millis()).unwrap_or(u64::MAX)),
+            shell_failure: self.failure,
+            shell_error: self.error.clone(),
+            retry_pending: false,
+            shadowed: self.shadowed.clone(),
         }
     }
 }
 
 /// Decide the PATH: `extra_path`, then the shell's (saved as the last good one), else the last
-/// good, else [`STATIC_PATH`]. `shell` is `$SHELL`; `data_dir` holds the saved files.
+/// good, else [`STATIC_PATH`], then the well-known install folders under `home`. `shell` is the
+/// one to ask ([`login_shell`]); `data_dir` holds the saved files.
 #[must_use]
-pub fn resolve(shell: Option<&OsStr>, data_dir: &Path, timeout: Duration) -> Resolution {
+pub fn resolve(
+    shell: Option<&Path>,
+    data_dir: &Path,
+    home: Option<&Path>,
+    timeout: Duration,
+) -> Resolution {
     let extra = load_extra(data_dir);
-    let asked = match shell.filter(|shell| !shell.is_empty()) {
-        Some(shell) => ask_shell(Path::new(shell), timeout),
-        None => Err(ShellError::Unsupported(String::new())),
+    let (asked, took) = match shell {
+        Some(shell) => {
+            let found = lookup(shell, timeout);
+            (found.result, Some(found.took))
+        }
+        None => (Err(ShellError::NoShell), None),
     };
+    let error = asked.as_ref().err().map(ToString::to_string);
+    let failure = asked.as_ref().err().map(ShellError::failure);
+    let mut shadowed = Vec::new();
     let (base, source) = match asked {
-        Ok(path) => {
+        Ok(Answer {
+            path,
+            shadowed: found,
+        }) => {
+            shadowed = found;
             if let Err(err) = write_private(&data_dir.join(LAST_GOOD_FILE), path.as_bytes()) {
                 tracing::warn!(%err, "cannot save the login shell's PATH");
             }
@@ -222,12 +532,43 @@ pub fn resolve(shell: Option<&OsStr>, data_dir: &Path, timeout: Duration) -> Res
             }
         }
     };
-    let extra = merge(extra.iter().map(String::as_str));
+    let (path, extra_path_applied) = compose(&extra, &base, home);
     Resolution {
-        path: merge([extra.as_str(), base.as_str()]),
+        path,
+        base,
         source,
-        extra_path_applied: !extra.is_empty(),
+        extra_path_applied,
+        shell: shell.map(Path::to_owned),
+        took,
+        error,
+        failure,
+        shadowed: locate(shell, home, shadowed),
     }
+}
+
+/// Fill in the rc file of each of `shadowed`, after the lookup, off the shell's clock.
+fn locate(
+    shell: Option<&Path>,
+    home: Option<&Path>,
+    mut shadowed: Vec<ShellShadow>,
+) -> Vec<ShellShadow> {
+    if let (Some(kind), Some(home)) = (shell.and_then(Shell::of), home) {
+        for shadow in &mut shadowed {
+            shadow.file =
+                find_definition(kind, home, shadow).map(|file| file.display().to_string());
+        }
+    }
+    shadowed
+}
+
+/// `extra` in front of `base`, then the well-known install folders: the PATH to run with, and
+/// whether `extra` contributed an entry.
+fn compose(extra: &[String], base: &str, home: Option<&Path>) -> (String, bool) {
+    let extra = merge(extra.iter().map(String::as_str));
+    (
+        with_well_known(&merge([extra.as_str(), base]), home),
+        !extra.is_empty(),
+    )
 }
 
 /// The first executable file called `name` in the directories of `path`; `None` when there is none.
@@ -308,35 +649,107 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// The saved `extra_path` and how this run's PATH was resolved, behind `path.get` / `path.set`.
+/// The saved `extra_path` and how the PATH was resolved, behind `path.get` / `path.set`; and the
+/// re-resolving that adopts a better PATH while `otd` runs.
 #[derive(Debug)]
 pub(crate) struct PathState {
     dir: PathBuf,
-    resolution: Resolution,
+    home: Option<PathBuf>,
+    /// Whether `otd` resolves PATH itself (`--resolve-path`); an inherited PATH is left alone.
+    resolves: bool,
+    resolution: std::sync::Mutex<Resolution>,
     extra: std::sync::Mutex<Vec<String>>,
+    /// Whether the background retry is still asking the shell.
+    retrying: std::sync::atomic::AtomicBool,
 }
 
 impl PathState {
     /// `resolution` is `None` when `otd` did not resolve PATH: the inherited one is reported.
     pub(crate) fn load(dir: &Path, resolution: Option<Resolution>) -> Self {
+        let resolves = resolution.is_some();
+        let inherited = std::env::var("PATH").unwrap_or_default();
         let resolution = resolution.unwrap_or_else(|| Resolution {
-            path: std::env::var("PATH").unwrap_or_default(),
+            base: inherited.clone(),
+            path: inherited,
             source: PathSource::Inherited,
             extra_path_applied: false,
+            shell: None,
+            took: None,
+            error: None,
+            failure: None,
+            shadowed: Vec::new(),
         });
         Self {
             dir: dir.to_owned(),
-            resolution,
+            home: home(),
+            resolves,
+            resolution: std::sync::Mutex::new(resolution),
             extra: std::sync::Mutex::new(load_extra(dir)),
+            retrying: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
+    /// Mark the background retry as running or finished.
+    pub(crate) fn set_retrying(&self, retrying: bool) {
+        self.retrying
+            .store(retrying, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How the PATH in use was resolved.
+    pub(crate) fn resolution(&self) -> Resolution {
+        self.resolution
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub(crate) fn info(&self) -> PathInfo {
-        let extra = self.extra.lock().map_or_else(
-            |poisoned| poisoned.into_inner().clone(),
-            |extra| extra.clone(),
+        let extra = self
+            .extra
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        PathInfo {
+            retry_pending: self.retrying.load(std::sync::atomic::Ordering::Relaxed),
+            ..self.resolution().info(extra)
+        }
+    }
+
+    /// Whether a background retry may still improve the PATH: `otd` resolves it, the shell's
+    /// answer is not in use, and asking that shell again can work.
+    pub(crate) fn wants_retry(&self) -> bool {
+        let resolution = self.resolution();
+        self.resolves && resolution.source != PathSource::LoginShell && resolution.retryable()
+    }
+
+    /// Ask the login shell again (blocking, at most `timeout`) and adopt the result for driver
+    /// lookup and agent children ([`ot_agents::search_path`]). A failed ask never replaces a PATH
+    /// the shell already gave. `None` when nothing was adopted (or `otd` keeps an inherited PATH).
+    pub(crate) fn reresolve(&self, timeout: Duration) -> Option<Resolution> {
+        if !self.resolves {
+            return None;
+        }
+        let current = self.resolution();
+        let next = resolve(
+            current.shell.as_deref(),
+            &self.dir,
+            self.home.as_deref(),
+            timeout,
         );
-        self.resolution.info(extra)
+        if next.source != PathSource::LoginShell && current.source == PathSource::LoginShell {
+            return None;
+        }
+        ot_agents::search_path::adopt(&next.path);
+        tracing::info!(
+            path = %next.path,
+            source = next.source.as_str(),
+            "adopted a new PATH"
+        );
+        *self
+            .resolution
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = next.clone();
+        Some(next)
     }
 
     /// Apply `update`, then save: every entry is checked first, so a bad one changes nothing.
@@ -376,7 +789,18 @@ impl PathState {
         })?;
         *extra = next.clone();
         drop(extra);
-        Ok(self.resolution.info(next))
+        // Live: the new PATH is adopted now, not at the next start.
+        let mut resolution = self
+            .resolution
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (path, applied) = compose(&next, &resolution.base, self.home.as_deref());
+        resolution.path = path;
+        resolution.extra_path_applied = applied;
+        ot_agents::search_path::adopt(&resolution.path);
+        tracing::info!(path = %resolution.path, "adopted the changed extra_path");
+        drop(resolution);
+        Ok(self.info())
     }
 }
 
@@ -421,8 +845,16 @@ mod tests {
             "zsh",
             "printf '__OT_PATH_BEGIN__/home/me/.local/bin:/usr/bin__OT_PATH_END__'",
         );
-        let got = resolve(Some(shell.as_os_str()), dir.path(), Duration::from_secs(5));
-        assert_eq!(got.path, "/home/me/.local/bin:/usr/bin");
+        let got = resolve(
+            Some(shell.as_path()),
+            dir.path(),
+            None,
+            Duration::from_secs(5),
+        );
+        assert_eq!(
+            got.path,
+            with_well_known("/home/me/.local/bin:/usr/bin", None)
+        );
         assert_eq!(got.source, PathSource::LoginShell);
         assert!(!got.extra_path_applied);
         assert_eq!(
@@ -445,12 +877,116 @@ mod tests {
                 log = log.display()
             ),
         );
-        let path = ask_shell(&shell, Duration::from_secs(5)).expect("answers");
+        let path = ask_shell(&shell, true, Duration::from_secs(5))
+            .expect("answers")
+            .path;
         assert_eq!(path, "/a");
         assert_eq!(
             std::fs::read_to_string(&log).expect("log").trim(),
             "-l -i -c"
         );
+    }
+
+    #[test]
+    fn a_shell_slower_than_the_old_three_seconds_still_answers_at_start() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shell = fake_shell(
+            dir.path(),
+            "zsh",
+            "sleep 4\nprintf '__OT_PATH_BEGIN__/slow/bin__OT_PATH_END__'",
+        );
+        let got = resolve(Some(&shell), dir.path(), None, SHELL_TIMEOUT);
+        assert_eq!(got.source, PathSource::LoginShell);
+        assert!(got.path.starts_with("/slow/bin"));
+        assert!(got.took.is_some_and(|took| took >= Duration::from_secs(4)));
+        assert_eq!(got.error, None);
+    }
+
+    #[test]
+    fn a_shell_that_fails_interactively_is_asked_again_without_dash_i() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shell = fake_shell(
+            dir.path(),
+            "zsh",
+            "if [ \"$2\" = -i ]; then exit 1; fi\nprintf '__OT_PATH_BEGIN__/plain/bin__OT_PATH_END__'",
+        );
+        let found = lookup(&shell, Duration::from_secs(5));
+        assert_eq!(found.result.expect("answers").path, "/plain/bin");
+    }
+
+    #[test]
+    fn a_timeout_is_not_retried_without_dash_i() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = dir.path().join("calls");
+        let shell = fake_shell(
+            dir.path(),
+            "zsh",
+            &format!("echo \"$2\" >> {}\nsleep 5", log.display()),
+        );
+        let found = lookup(&shell, Duration::from_secs(1));
+        assert!(matches!(found.result, Err(ShellError::TimedOut(..))));
+        // On a loaded machine the shell may be killed before it logs at all; what matters is that
+        // no second (`-l -c`) attempt ran.
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(calls.lines().all(|flag| flag == "-i"), "{calls:?}");
+        assert!(calls.lines().count() <= 1, "{calls:?}");
+    }
+
+    #[test]
+    fn an_unset_shell_falls_back_to_the_passwd_shell() {
+        let passwd = passwd_shell();
+        assert!(passwd.is_some(), "the test user has a login shell");
+        assert_eq!(login_shell(None), passwd);
+        assert_eq!(login_shell(Some(OsStr::new(""))), passwd);
+        assert_eq!(
+            login_shell(Some(OsStr::new("/bin/zsh"))),
+            Some(PathBuf::from("/bin/zsh"))
+        );
+    }
+
+    #[test]
+    fn a_shell_too_slow_at_start_is_adopted_by_a_later_retry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shell = fake_shell(
+            dir.path(),
+            "zsh",
+            "sleep 1\nprintf '__OT_PATH_BEGIN__/late/bin__OT_PATH_END__'",
+        );
+        let start = resolve(Some(&shell), dir.path(), None, QUICK);
+        assert_eq!(start.source, PathSource::Static);
+        assert!(start.retryable());
+        assert!(
+            start
+                .error
+                .as_deref()
+                .is_some_and(|err| err.contains("did not answer"))
+        );
+
+        let state = PathState::load(dir.path(), Some(start));
+        assert!(state.wants_retry());
+        let adopted = state.reresolve(Duration::from_secs(5)).expect("adopted");
+        assert_eq!(adopted.source, PathSource::LoginShell);
+        assert!(!state.wants_retry());
+        assert_eq!(state.info().source, PathSource::LoginShell);
+        assert!(
+            ot_agents::search_path::current()
+                .is_some_and(|path| path.to_string_lossy().starts_with("/late/bin")),
+            "driver lookup sees the new PATH"
+        );
+        assert_eq!(load_last_good(dir.path()).as_deref(), Some("/late/bin"));
+
+        // A later failure keeps the shell's answer.
+        std::fs::write(&shell, "#!/bin/sh\nexit 1\n").expect("break the shell");
+        assert_eq!(state.reresolve(QUICK), None);
+        assert_eq!(state.info().source, PathSource::LoginShell);
+    }
+
+    #[test]
+    fn an_inherited_path_is_never_retried() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = PathState::load(dir.path(), None);
+        assert!(!state.wants_retry());
+        assert_eq!(state.reresolve(QUICK), None);
     }
 
     #[test]
@@ -474,7 +1010,7 @@ mod tests {
             &format!("sleep 60 &\necho $! > {}\nwait", pidfile.display()),
         );
         let started = Instant::now();
-        let err = ask_shell(&shell, Duration::from_secs(5)).expect_err("times out");
+        let err = ask_shell(&shell, true, Duration::from_secs(5)).expect_err("times out");
         assert!(matches!(err, ShellError::TimedOut(..)), "{err}");
         assert!(started.elapsed() < Duration::from_secs(15));
         let pid: i32 = std::fs::read_to_string(&pidfile)
@@ -497,7 +1033,7 @@ mod tests {
             "zsh",
             "printf '__OT_PATH_BEGIN__/a__OT_PATH_END__'\nexit 2",
         );
-        let err = ask_shell(&shell, Duration::from_secs(5)).expect_err("fails");
+        let err = ask_shell(&shell, true, Duration::from_secs(5)).expect_err("fails");
         assert!(matches!(err, ShellError::Failed(..)), "{err}");
     }
 
@@ -515,7 +1051,9 @@ mod tests {
             "echo 'banner'; echo 'oh-my-zsh: update available'\n\
              printf '__OT_PATH_BEGIN__/real/bin:/usr/bin__OT_PATH_END__'\necho; echo bye",
         );
-        let path = ask_shell(&shell, Duration::from_secs(5)).expect("answers");
+        let path = ask_shell(&shell, true, Duration::from_secs(5))
+            .expect("answers")
+            .path;
         assert_eq!(path, "/real/bin:/usr/bin");
     }
 
@@ -528,18 +1066,18 @@ mod tests {
             "printf '__OT_PATH_BEGIN__/a__OT_PATH_END__'",
         );
         assert!(matches!(
-            ask_shell(&tcsh, QUICK),
+            ask_shell(&tcsh, true, QUICK),
             Err(ShellError::Unsupported(_))
         ));
-        for shell in [Some(tcsh.as_os_str()), Some(OsStr::new("")), None] {
-            let got = resolve(shell, dir.path(), QUICK);
+        for shell in [Some(tcsh.as_path()), None] {
+            let got = resolve(shell, dir.path(), None, QUICK);
             assert_eq!(
-                (got.path.as_str(), got.source),
-                (STATIC_PATH, PathSource::Static)
+                (got.path, got.source),
+                (with_well_known(STATIC_PATH, None), PathSource::Static)
             );
         }
         let missing = dir.path().join("nope").join("zsh");
-        let got = resolve(Some(missing.as_os_str()), dir.path(), QUICK);
+        let got = resolve(Some(missing.as_path()), dir.path(), None, QUICK);
         assert_eq!(got.source, PathSource::Static);
     }
 
@@ -552,13 +1090,24 @@ mod tests {
             "printf '__OT_PATH_BEGIN__/home/me/bin:/usr/bin__OT_PATH_END__'",
         );
         assert_eq!(
-            resolve(Some(good.as_os_str()), dir.path(), Duration::from_secs(5)).source,
+            resolve(
+                Some(good.as_path()),
+                dir.path(),
+                None,
+                Duration::from_secs(5)
+            )
+            .source,
             PathSource::LoginShell
         );
         let bad = fake_shell(dir.path(), "bash", "exit 1");
-        let got = resolve(Some(bad.as_os_str()), dir.path(), Duration::from_secs(5));
+        let got = resolve(
+            Some(bad.as_path()),
+            dir.path(),
+            None,
+            Duration::from_secs(5),
+        );
         assert_eq!(got.source, PathSource::LastGood);
-        assert_eq!(got.path, "/home/me/bin:/usr/bin");
+        assert_eq!(got.path, with_well_known("/home/me/bin:/usr/bin", None));
         // A failure never overwrites it.
         assert_eq!(
             load_last_good(dir.path()).as_deref(),
@@ -580,20 +1129,241 @@ mod tests {
             "zsh",
             "printf '__OT_PATH_BEGIN__/home/me/bin:/usr/bin:/opt/mine/bin:/bin__OT_PATH_END__'",
         );
-        let got = resolve(Some(shell.as_os_str()), dir.path(), Duration::from_secs(5));
-        assert_eq!(got.path, "/opt/mine/bin:/usr/bin:/home/me/bin:/bin");
+        let got = resolve(
+            Some(shell.as_path()),
+            dir.path(),
+            None,
+            Duration::from_secs(5),
+        );
+        assert_eq!(
+            got.path,
+            with_well_known("/opt/mine/bin:/usr/bin:/home/me/bin:/bin", None)
+        );
         assert!(got.extra_path_applied);
 
         // With no shell at all it still leads, ahead of the static PATH.
-        let got = resolve(None, dir.path(), QUICK);
+        let got = resolve(None, dir.path(), None, QUICK);
         assert!(got.path.starts_with("/opt/mine/bin:/usr/bin:/home/me/bin"));
         assert_eq!(got.source, PathSource::LastGood);
+    }
+
+    #[test]
+    fn the_well_known_dirs_follow_every_branch_once() {
+        let home = Path::new("/Users/me");
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Static: nothing was ever saved, no shell.
+        let got = resolve(None, dir.path(), Some(home), QUICK);
+        assert!(got.path.starts_with(STATIC_PATH), "{}", got.path);
+        assert!(got.path.contains(":/Users/me/.local/bin"));
+        assert!(got.path.contains(":/Users/me/.opencode/bin"));
+        // `/opt/homebrew/bin` is in both the static PATH and the list: once only.
+        assert_eq!(got.path.matches("/opt/homebrew/bin").count(), 1);
+        // The shell's entries keep their order, ahead of the list.
+        assert_eq!(
+            with_well_known("/Users/me/.local/bin:/usr/bin", Some(home))
+                .split(':')
+                .take(2)
+                .collect::<Vec<_>>(),
+            ["/Users/me/.local/bin", "/usr/bin"]
+        );
     }
 
     #[test]
     fn merge_keeps_only_absolute_entries_once() {
         assert_eq!(merge(["/a:/b", "/b:rel:/c::"]), "/a:/b:/c");
         assert_eq!(merge(["", "bin"]), "");
+    }
+
+    fn shadow(name: &str, kind: ShadowKind) -> ShellShadow {
+        ShellShadow {
+            name: name.to_owned(),
+            kind,
+            file: None,
+        }
+    }
+
+    #[test]
+    fn zsh_whence_output_gives_aliases_and_functions_only() {
+        let out = "__OT_PATH_BEGIN__/a__OT_PATH_END____OT_SHADOW_BEGIN__\not: alias\not-mcp: function\n__OT_SHADOW_END__";
+        assert_eq!(
+            parse_shadows(out),
+            [
+                shadow("ot", ShadowKind::Alias),
+                shadow("ot-mcp", ShadowKind::Function)
+            ]
+        );
+        for plain in ["command", "none", "builtin", "hashed", "suffix alias"] {
+            let out =
+                format!("__OT_SHADOW_BEGIN__\not: {plain}\not-mcp: {plain}\n__OT_SHADOW_END__");
+            assert_eq!(parse_shadows(&out), [], "{plain}");
+        }
+    }
+
+    #[test]
+    fn bash_and_fish_type_output_gives_aliases_and_functions_only() {
+        let out = "__OT_SHADOW_BEGIN__\not=alias\not-mcp=\n__OT_SHADOW_END__";
+        assert_eq!(parse_shadows(out), [shadow("ot", ShadowKind::Alias)]);
+        let out = "__OT_SHADOW_BEGIN__\not=file\not-mcp=function\n__OT_SHADOW_END__";
+        assert_eq!(parse_shadows(out), [shadow("ot-mcp", ShadowKind::Function)]);
+    }
+
+    #[test]
+    fn shadow_chatter_and_garbage_are_ignored() {
+        // Only the last pair counts; other names, repeats and junk lines are dropped.
+        let out = "motd __OT_SHADOW_BEGIN__\not=alias\n__OT_SHADOW_END__ banner\n\
+                   __OT_SHADOW_BEGIN__\nwarning: something\nls: function\not=function\not=alias\n\
+                   garbage without a separator\n__OT_SHADOW_END__ trailing __OT_SHADOW_BEGIN__";
+        assert_eq!(parse_shadows(out), [shadow("ot", ShadowKind::Function)]);
+    }
+
+    #[test]
+    fn missing_or_broken_shadow_sentinels_mean_no_finding() {
+        assert_eq!(parse_shadows(""), []);
+        assert_eq!(parse_shadows("__OT_PATH_BEGIN__/a__OT_PATH_END__"), []);
+        assert_eq!(parse_shadows("__OT_SHADOW_BEGIN__\not=alias\n"), []);
+        assert_eq!(parse_shadows("ot=alias\n__OT_SHADOW_END__"), []);
+        assert_eq!(
+            parse_shadows("__OT_SHADOW_END__ot=alias__OT_SHADOW_BEGIN__"),
+            []
+        );
+    }
+
+    #[test]
+    fn every_shell_script_prints_the_path_first_and_only_runs_builtins_after() {
+        for shell in [Shell::Zsh, Shell::Bash, Shell::Fish] {
+            let command = shell.command();
+            let path = command.find(BEGIN).expect("path sentinel");
+            let shadow = command.find(SHADOW_BEGIN).expect("shadow sentinel");
+            assert!(path < shadow, "{shell:?}: the PATH is printed first");
+            assert!(
+                command.ends_with(&format!("printf '{SHADOW_END}'")),
+                "{shell:?}"
+            );
+            assert!(command.contains("ot-mcp"));
+        }
+        assert!(Shell::Zsh.command().contains("whence -w ot ot-mcp"));
+        assert!(Shell::Bash.command().contains("type -t"));
+        let fish = Shell::Fish.command();
+        assert!(fish.contains("functions -q") && fish.contains("type -t"));
+    }
+
+    #[test]
+    fn shadow_findings_round_trip_through_resolve_with_the_rc_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::write(home.join(".zshrc"), "export A=1\nalias ot='cd'\n").expect("rc");
+        std::fs::write(home.join(".zprofile"), "# alias ot-mcp=x\n").expect("rc");
+        let shell = fake_shell(
+            dir.path(),
+            "zsh",
+            "echo 'banner'\nprintf '__OT_PATH_BEGIN__/a/bin__OT_PATH_END__'\n\
+             printf '__OT_SHADOW_BEGIN__\\not: alias\\not-mcp: function\\n__OT_SHADOW_END__'",
+        );
+        let got = resolve(
+            Some(&shell),
+            dir.path(),
+            Some(&home),
+            Duration::from_secs(5),
+        );
+        assert_eq!(got.source, PathSource::LoginShell);
+        assert_eq!(
+            got.shadowed,
+            [
+                ShellShadow {
+                    file: Some(home.join(".zshrc").display().to_string()),
+                    ..shadow("ot", ShadowKind::Alias)
+                },
+                // Defined somewhere we do not read: reported without a file.
+                shadow("ot-mcp", ShadowKind::Function),
+            ]
+        );
+        let info = PathState::load(dir.path(), Some(got)).info();
+        assert_eq!(info.shadowed.len(), 2);
+        assert_eq!(info.shadowed[0].name, "ot");
+    }
+
+    #[test]
+    fn a_shell_that_says_nothing_about_shadows_still_answers_the_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (body, _) in [
+            ("printf '__OT_PATH_BEGIN__/a__OT_PATH_END__'", "none"),
+            (
+                "printf '__OT_PATH_BEGIN__/a__OT_PATH_END____OT_SHADOW_BEGIN__\\n???\\n'",
+                "cut off",
+            ),
+        ] {
+            let shell = fake_shell(dir.path(), "zsh", body);
+            let got = resolve(Some(&shell), dir.path(), None, Duration::from_secs(5));
+            assert_eq!(got.source, PathSource::LoginShell);
+            assert!(got.shadowed.is_empty());
+            assert_eq!(got.error, None);
+        }
+    }
+
+    #[test]
+    fn a_fallback_path_carries_no_shadow_findings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let good = fake_shell(
+            dir.path(),
+            "zsh",
+            "printf '__OT_PATH_BEGIN__/a__OT_PATH_END____OT_SHADOW_BEGIN__\\not: alias\\n__OT_SHADOW_END__'",
+        );
+        assert_eq!(
+            resolve(Some(&good), dir.path(), None, Duration::from_secs(5))
+                .shadowed
+                .len(),
+            1
+        );
+        let bad = fake_shell(dir.path(), "bash", "exit 1");
+        let got = resolve(Some(&bad), dir.path(), None, Duration::from_secs(5));
+        assert_eq!(got.source, PathSource::LastGood);
+        assert!(got.shadowed.is_empty());
+    }
+
+    #[test]
+    fn rc_file_definitions_are_recognised() {
+        let a = ShadowKind::Alias;
+        let f = ShadowKind::Function;
+        assert!(defines("alias ot='cd'", "ot", a));
+        assert!(defines("  alias ot=\"cd\"", "ot", a));
+        assert!(defines("alias -g ot=x", "ot", a));
+        assert!(defines("alias ot 'cd'", "ot", a));
+        assert!(!defines("alias ot-mcp=x", "ot", a));
+        assert!(defines("alias ot-mcp=x", "ot-mcp", a));
+        assert!(!defines("alias other=x", "ot", a));
+        assert!(!defines("# alias ot=x", "ot", a));
+        assert!(defines("function ot", "ot", f));
+        assert!(defines("function ot {", "ot", f));
+        assert!(defines("function ot() {", "ot", f));
+        assert!(defines("ot() { cd \"$@\"; }", "ot", f));
+        assert!(defines("ot () {", "ot", f));
+        assert!(!defines("function ot-mcp", "ot", f));
+        assert!(!defines("ot-mcp() {", "ot", f));
+        assert!(!defines("otter() {", "ot", f));
+        assert!(!defines("ot", "ot", f));
+    }
+
+    #[test]
+    fn fish_functions_are_found_in_their_own_file() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let functions = home.path().join(".config/fish/functions");
+        std::fs::create_dir_all(&functions).expect("dir");
+        std::fs::write(functions.join("ot.fish"), "function ot\nend\n").expect("fn");
+        let found = find_definition(
+            Shell::Fish,
+            home.path(),
+            &shadow("ot", ShadowKind::Function),
+        );
+        assert_eq!(found, Some(functions.join("ot.fish")));
+        assert_eq!(
+            find_definition(
+                Shell::Fish,
+                home.path(),
+                &shadow("ot-mcp", ShadowKind::Function)
+            ),
+            None
+        );
     }
 
     #[test]

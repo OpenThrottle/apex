@@ -17,6 +17,13 @@ pub(crate) fn copy_text(text: &str) {
     document::eval(&format!("navigator.clipboard.writeText({json});"));
 }
 
+/// Opens `url` in the default browser, the way a chat's links do. Only for a link app-core
+/// supplied (https).
+pub(crate) fn open_url(url: &str) {
+    let json = serde_json::to_string(url).unwrap_or_else(|_| "\"\"".to_owned());
+    document::eval(&format!("window.open({json}, '_blank', 'noopener');"));
+}
+
 /// The CSS class that colours something by tone.
 pub(crate) const fn tone(tone: Tone) -> &'static str {
     match tone {

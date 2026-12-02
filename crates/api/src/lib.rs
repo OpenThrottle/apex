@@ -64,7 +64,10 @@ pub use pairing::{
     AGENT_PATH, PAIR_PATH, PairedDevice, PairingInvite, PairingPayload, PayloadError,
     fingerprint_of, normalize_fingerprint, to_hex,
 };
-pub use path::{PathInfo, PathSource, PathUpdate, STATIC_PATH, check_extra_path};
+pub use path::{
+    PathInfo, PathSource, PathUpdate, STATIC_PATH, ShadowKind, ShellFailure, ShellShadow,
+    WELL_KNOWN_DIRS, check_extra_path, well_known_dirs,
+};
 pub use phone::{DEFAULT_PHONE_BIND, PhoneAccess, PhoneAccessUpdate, check_advertise, parse_bind};
 pub use project::{Base64Bytes, ProjectAvatar, ProjectSummary, RunTarget, RunTargetSource};
 pub use scheduled_worktrees::{
@@ -127,7 +130,7 @@ pub trait OtApi {
     async fn path_get(&self) -> RpcResult<PathInfo>;
 
     /// Add directories to, or remove them from, `extra_path`. It is saved in the data folder and
-    /// applies when the daemon next starts. Local clients only.
+    /// applies at once: agents are looked up again on the new PATH. Local clients only.
     #[method(name = "path.set", param_kind = map)]
     async fn path_set(&self, update: PathUpdate) -> RpcResult<PathInfo>;
 
@@ -651,6 +654,13 @@ pub trait OtApi {
     /// cached for about a minute; a probe that fails shows as `unknown`, never as an error.
     #[method(name = "agents.list")]
     async fn agents_list(&self) -> RpcResult<Vec<AgentStatus>>;
+
+    /// `agents.list` looked up afresh: the daemon asks the login shell for its PATH again (when it
+    /// resolves PATH itself; a failed ask keeps the PATH it has), forgets every CLI it found and
+    /// every cached status, and probes again. Settings' Refresh, so a CLI installed after the
+    /// daemon started shows without restarting it.
+    #[method(name = "agents.refresh")]
+    async fn agents_refresh(&self) -> RpcResult<Vec<AgentStatus>>;
 
     /// The chats this chat's agent delegated (`delegate_task`, plan 01a2344c), oldest first, each
     /// with its state: the parent's Agents list. Soft-deleted children are left out. Unknown chats

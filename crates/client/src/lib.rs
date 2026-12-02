@@ -46,11 +46,12 @@ pub use ot_api::{
     ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
     ScheduledWorktreeSize, ScheduledWorktreeState, ScheduledWorktreeSummary, SessionActivity,
     SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
-    SourceControlStatus, TaskStatusChanged, TurnSettings, UsageCostByType, UsageSummary, VcsRow,
-    VcsState, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, check_advertise,
-    codes, domain, fingerprint_of, id_resolve_limit, item_resolve_ids, normalize_fingerprint,
-    parse_bind, plan_page_limit, schedule_runs_limit, summarize_scheduled_worktrees,
+    ShadowKind, ShellFailure, ShellShadow, SourceControlStatus, TaskStatusChanged, TurnSettings,
+    UsageCostByType, UsageSummary, VcsRow, VcsState, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
+    chat_page_limit, chat_turns_limit, check_advertise, codes, domain, fingerprint_of,
+    id_resolve_limit, item_resolve_ids, normalize_fingerprint, parse_bind, plan_page_limit,
+    schedule_runs_limit, summarize_scheduled_worktrees,
 };
 
 /// How long reaching a daemon over TCP (connect, TLS, WebSocket upgrade) may take before giving

@@ -38,14 +38,23 @@ use self::events::{Event, Line, RunResult, ToolComplete, last_run_usage, parse_l
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
     AccountSource, AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv,
-    Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+    Install, Open, Outcome, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt,
+    UsageLimit,
 };
 
 /// The `copilot` on PATH, or `$OT_COPILOT_BIN`.
 pub const BINARY: Binary = Binary {
     name: "copilot",
+    aliases: &[],
     override_env: "OT_COPILOT_BIN",
     version_args: &["--version"],
+    install: Install {
+        url: "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli",
+        commands: &[
+            "curl -fsSL https://gh.io/copilot-install | bash",
+            "npm i -g @github/copilot",
+        ],
+    },
 };
 
 /// Copilot Fusion: the service picks the model from what the plan offers. The only model a free

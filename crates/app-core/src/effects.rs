@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use ot_client::domain::{Patch, PlanId, PlanPatch, ProjectPatch, Repository, SettingsScope};
-use ot_client::{McpInstanceRef, ProjectSummary, WakeSettingUpdate};
+use ot_client::{McpInstanceRef, PathUpdate, ProjectSummary, WakeSettingUpdate};
 
 use crate::mcp_import::McpImportEvent;
 use tokio::sync::mpsc::UnboundedSender;
@@ -193,17 +193,26 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Detail(event));
         }
-        Effect::LoadAgents => {
+        Effect::LoadAgents | Effect::RefreshAgents => {
+            let fresh = matches!(effect, Effect::RefreshAgents);
             let loaded = async {
-                let agents = client.agents_list().await?;
+                let agents = if fresh {
+                    client.agents_refresh().await?
+                } else {
+                    client.agents_list().await?
+                };
                 let capabilities = client.chat_capabilities().await?;
-                Ok::<_, ClientFailure>((agents, capabilities))
+                // Read after a refresh re-resolved PATH. Why agents are missing is a nicety: a
+                // daemon that cannot say keeps the note it had.
+                let path = client.path_get().await.ok();
+                Ok::<_, ClientFailure>((agents, capabilities, path))
             }
             .await;
             let event = match loaded {
-                Ok((agents, capabilities)) => agents::Event::Loaded {
+                Ok((agents, capabilities, path)) => agents::Event::Loaded {
                     agents,
                     capabilities,
+                    path,
                 },
                 Err(failure) => {
                     out.failed(&failure);
@@ -213,6 +222,18 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Agents(event));
+        }
+        Effect::SetExtraPath { add, remove } => {
+            let event = match client.path_set(PathUpdate { add, remove }).await {
+                Ok(path) => settings::Event::PathChanged(path),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::PathChangeFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
         }
         Effect::CancelRun { plan_id, run_id } => {
             let event = match client.run_request_cancel(run_id).await {

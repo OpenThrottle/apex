@@ -253,6 +253,14 @@ pub enum Intent {
     SetPhoneAccess {
         enabled: bool,
     },
+    /// On settings › Agents: add a folder to `extra_path` (the daemon checks it is an absolute directory).
+    AddExtraPath {
+        folder: String,
+    },
+    /// On settings › Agents: remove a folder from `extra_path`.
+    RemoveExtraPath {
+        folder: String,
+    },
     /// On settings: turn "Wake this Mac for scheduled runs" on or off.
     SetWakeForSchedules {
         enabled: bool,
@@ -1812,6 +1820,7 @@ impl App {
             agents::Event::Loaded {
                 agents,
                 capabilities,
+                path,
             } => {
                 self.agent_setup = Some((agents.clone(), capabilities.clone()));
                 let mut effects = self
@@ -1821,6 +1830,9 @@ impl App {
                     self.settings
                         .update(settings::Event::AgentsLoaded(agents.clone())),
                 );
+                if let Some(path) = path {
+                    effects.extend(self.settings.update(settings::Event::PathLoaded(path)));
+                }
                 if let Some(detail) = &mut self.detail {
                     effects.extend(detail.update(detail::Event::AgentsLoaded {
                         agents,
@@ -2398,6 +2410,12 @@ impl App {
             Intent::SetPhoneAccess { enabled } => self
                 .settings
                 .update(settings::Event::PhoneAccessTapped { enabled }),
+            Intent::AddExtraPath { folder } => self
+                .settings
+                .update(settings::Event::ExtraPathAddTapped { folder }),
+            Intent::RemoveExtraPath { folder } => self
+                .settings
+                .update(settings::Event::ExtraPathRemoveTapped { folder }),
             Intent::SetWakeForSchedules { enabled } => self
                 .settings
                 .update(settings::Event::WakeTapped { enabled }),
