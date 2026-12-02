@@ -10,8 +10,8 @@ use ot_client::domain::{
     WorktreeSettingsPatch,
 };
 use ot_client::{
-    Cursor, ForgeCredentialUpdate, McpInstancePatch, NewMcpInstance, PhoneAccessUpdate,
-    TurnSettings,
+    Cursor, ForgeCredentialUpdate, McpImportPick, McpInstancePatch, NewMcpInstance,
+    PhoneAccessUpdate, TurnSettings,
 };
 use uuid::Uuid;
 
@@ -270,6 +270,15 @@ pub enum Effect {
         instance: McpInstanceId,
         client_id: Option<String>,
         client_secret: Option<SecretText>,
+    },
+    /// Read a repository's MCP config files for servers to import (`mcp.importScan`).
+    ScanMcpImport {
+        repository: RepositoryId,
+    },
+    /// Import the picked servers (`mcp.import`); they come back on for the repository only.
+    ImportMcpServers {
+        repository: RepositoryId,
+        picks: Vec<McpImportPick>,
     },
     /// Drop the connection and keep trying to make a new one.
     Reconnect,

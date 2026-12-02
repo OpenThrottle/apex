@@ -19,13 +19,13 @@ use ot_client::domain::{
 use ot_client::{
     AgentSessionChange, Base64Bytes, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
     ChatTurnsPage, Conflict, Cursor, EntityChanged, FieldError, ForgeCredentialStatus,
-    ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpInstancePatch, McpInstanceRef,
-    McpInstanceState, McpOAuthStarted, McpSecretSaved, NewMcpInstance, OtApiClient, Page,
-    PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    ResolvedItem, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    ScheduledWorktree, ScheduledWorktreeSize, SettingEntry, SourceControlStatus, TaskStatusChanged,
-    TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
-    WorktreeRemoval, WorktreeSettingsState, codes,
+    ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpImportPick, McpImportScan, McpImported,
+    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved,
+    NewMcpInstance, OtApiClient, Page, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage,
+    ProjectAvatar, ProjectSummary, ResolvedItem, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SettingEntry,
+    SourceControlStatus, TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting,
+    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -383,6 +383,17 @@ pub trait AppClient: Send + Sync + 'static {
         client_id: Option<String>,
         client_secret: Option<String>,
     ) -> impl Future<Output = Fallible<McpInstanceState>> + Send;
+    /// A repository's MCP config files and the servers in them (`mcp.importScan`).
+    fn mcp_import_scan(
+        &self,
+        repository: RepositoryId,
+    ) -> impl Future<Output = Fallible<McpImportScan>> + Send;
+    /// Import the picked servers from a repository's MCP config files (`mcp.import`).
+    fn mcp_import_servers(
+        &self,
+        repository: RepositoryId,
+        picks: Vec<McpImportPick>,
+    ) -> impl Future<Output = Fallible<Vec<McpImported>>> + Send;
     /// Status changes of every plan, replayed from `since` (an event id) when given.
     fn subscribe_status(
         &self,
@@ -1050,6 +1061,22 @@ impl AppClient for ot_client::Client {
         client_secret: Option<String>,
     ) -> Fallible<McpInstanceState> {
         OtApiClient::mcp_oauth_client(self, instance, client_id, client_secret)
+            .await
+            .map_err(failure)
+    }
+
+    async fn mcp_import_scan(&self, repository: RepositoryId) -> Fallible<McpImportScan> {
+        OtApiClient::mcp_import_scan(self, repository)
+            .await
+            .map_err(failure)
+    }
+
+    async fn mcp_import_servers(
+        &self,
+        repository: RepositoryId,
+        picks: Vec<McpImportPick>,
+    ) -> Fallible<Vec<McpImported>> {
+        OtApiClient::mcp_import(self, repository, picks)
             .await
             .map_err(failure)
     }

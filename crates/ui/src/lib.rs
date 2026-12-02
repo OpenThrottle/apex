@@ -47,8 +47,8 @@ use ot_app_core::AppView;
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 pub use ot_app_core::{
-    DictationEngine, DictationSink, Intent, ModelAvailability, ModelSink, SourceError, Tab,
-    source_from_env,
+    DictationEngine, DictationSink, Intent, McpImportInput, McpInput, ModelAvailability, ModelSink,
+    SourceError, Tab, source_from_env,
 };
 pub use shortcuts::{toggle_session_details, toggle_sidebar};
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};

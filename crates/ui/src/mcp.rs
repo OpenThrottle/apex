@@ -8,10 +8,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    Intent, McpBadgeView, McpConnectForm, McpConnectView, McpEntryForm, McpInput, McpManageView,
-    McpOAuthClientEntry, McpOAuthView, McpOpenUrlView, McpOverrideRowView, McpPresetView,
-    McpRepositoryView, McpSecretEntry, McpSecretRowView, McpServerRowView, McpSettingsView,
-    McpToolsView, McpTransportKind, Tone, mcp_name_problem,
+    Intent, McpBadgeView, McpConnectForm, McpConnectView, McpEntryForm, McpImportInput,
+    McpImportRowView, McpImportView, McpInput, McpManageView, McpOAuthClientEntry, McpOAuthView,
+    McpOpenUrlView, McpOverrideRowView, McpPresetView, McpRepositoryView, McpSecretEntry,
+    McpSecretRowView, McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind, Tone,
+    mcp_name_problem,
 };
 
 use crate::common::{Banner, Pill, Segmented, Switch, send};
@@ -969,6 +970,7 @@ pub fn McpRepositoryBlock(view: McpRepositoryView) -> Element {
             if let Some(reason) = &view.disabled_reason {
                 div { class: "subtitle", "{reason}" }
             }
+            ImportBlock { view: view.import.clone() }
             if let Some(message) = &view.empty_message {
                 div { class: "subtitle", "{message}" }
             }
@@ -976,6 +978,148 @@ pub fn McpRepositoryBlock(view: McpRepositoryView) -> Element {
                 div { class: "ws-card",
                     for row in view.rows.iter() {
                         OverrideRow { key: "{row.instance_id}", row: row.clone() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn import(input: McpImportInput) {
+    mcp(McpInput::Import(input));
+}
+
+/// "Import from .mcp.json" (OT plan 01a23052): the action while closed, the list of the
+/// repository's own servers while open. Draws nothing when its files hold none.
+#[component]
+fn ImportBlock(view: McpImportView) -> Element {
+    if !view.available && view.notice.is_none() && view.error.is_none() {
+        return rsx! {};
+    }
+    let repository_id = view.repository_id.clone();
+    rsx! {
+        if let Some(notice) = &view.notice {
+            Banner { text: notice.clone(), tone: Tone::Success }
+        }
+        if let Some(error) = &view.error {
+            Banner { text: error.clone(), tone: Tone::Danger }
+        }
+        div { class: "ws-card mcp-import", "data-import": "{view.repository_id}",
+            div { class: "ws-row",
+                div { class: "ws-row-text",
+                    div { class: "title-row",
+                        span { class: "ws-row-title", "Servers this repository configures" }
+                        if let Some(badge) = &view.changed_badge {
+                            Pill { label: badge.clone(), tone: Tone::Warning }
+                        }
+                    }
+                    if let Some(summary) = &view.summary {
+                        div { class: "ws-row-desc", "{summary}" }
+                    }
+                }
+                div { class: "ws-row-control",
+                    if view.open {
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            onclick: move |_| import(McpImportInput::Close),
+                            "Cancel"
+                        }
+                    } else {
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            disabled: !view.available,
+                            onclick: move |_| import(McpImportInput::Open {
+                                repository_id: repository_id.clone(),
+                            }),
+                            "{view.action_label}"
+                        }
+                    }
+                }
+            }
+            if view.open {
+                for row in view.rows.iter() {
+                    ImportRow { key: "{row.row_id}", row: row.clone() }
+                }
+                for problem in view.problems.iter() {
+                    div { class: "ws-note mcp-warn", "{problem}" }
+                }
+                div { class: "ws-row",
+                    div { class: "ws-row-text",
+                        div { class: "ws-row-desc",
+                            "Each server is turned on for this repository only. Secrets move into the Keychain."
+                        }
+                    }
+                    div { class: "ws-row-control",
+                        button {
+                            r#type: "button",
+                            class: "btn primary",
+                            disabled: !view.can_import,
+                            onclick: move |_| import(McpImportInput::Import),
+                            if view.importing { "Importing…" } else { "{view.import_label}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One server of the import list: a checkbox, what it runs, its secrets by hint, and a rename box
+/// when its name is taken.
+#[component]
+fn ImportRow(row: McpImportRowView) -> Element {
+    let pick_id = row.row_id.clone();
+    let rename_id = row.row_id.clone();
+    let check_id = format!("mcp-import-{}", row.row_id);
+    rsx! {
+        div { class: "ws-row mcp-import-row", "data-candidate": "{row.key}",
+            div { class: "ws-row-text",
+                label { class: "mcp-check mcp-import-pick", r#for: "{check_id}",
+                    input {
+                        id: "{check_id}",
+                        r#type: "checkbox",
+                        checked: row.picked,
+                        onchange: move |event| import(McpImportInput::Pick {
+                            row_id: pick_id.clone(),
+                            picked: event.checked(),
+                        }),
+                    }
+                    span { class: "ws-row-title", "{row.title}" }
+                    if let Some(existing) = &row.existing {
+                        Pill { label: existing.clone(), tone: Tone::Neutral }
+                    }
+                }
+                div { class: "ws-row-desc mcp-transport", "{row.transport}" }
+                for secret in row.secrets.iter() {
+                    div { class: "ws-row-desc", span { class: "mcp-hint", "{secret}" } }
+                }
+                if let Some(note) = &row.env_note {
+                    div { class: "ws-row-desc", "{note}" }
+                }
+                for warning in row.warnings.iter() {
+                    div { class: "ws-row-desc mcp-warn", "{warning}" }
+                }
+                if let Some(error) = row.rename.as_ref().and_then(|r| r.error.clone()) {
+                    div { class: "ws-error", role: "alert", "{error}" }
+                }
+            }
+            if let Some(rename) = &row.rename {
+                div { class: "ws-row-control",
+                    input {
+                        r#type: "text",
+                        class: "ws-input",
+                        aria_label: "Import {row.key} as",
+                        value: "{rename.text}",
+                        placeholder: "{rename.placeholder}",
+                        spellcheck: false,
+                        autocomplete: "off",
+                        aria_invalid: rename.error.is_some(),
+                        oninput: move |event| import(McpImportInput::Rename {
+                            row_id: rename_id.clone(),
+                            name: event.value(),
+                        }),
                     }
                 }
             }
@@ -1043,8 +1187,32 @@ mod tests {
                 error: None,
                 can_save: true,
             };
+            let mut with_import = block.clone();
+            with_import.import = McpImportView {
+                repository_id: "r".to_owned(),
+                available: true,
+                open: true,
+                changed_badge: Some("Changed since last import".to_owned()),
+                rows: vec![McpImportRowView {
+                    row_id: ".mcp.json:linear".to_owned(),
+                    key: "linear".to_owned(),
+                    title: "linear (.mcp.json)".to_owned(),
+                    picked: true,
+                    secrets: vec!["API_TOKEN ghp_…ER00 → moves to the Keychain".to_owned()],
+                    rename: Some(ot_app_core::McpImportRenameView {
+                        text: String::new(),
+                        placeholder: "linear-2".to_owned(),
+                        error: None,
+                    }),
+                    ..McpImportRowView::default()
+                }],
+                can_import: true,
+                import_label: "Import 1 server".to_owned(),
+                ..McpImportView::default()
+            };
             rsx! {
                 McpRepositoryBlock { view: block }
+                McpRepositoryBlock { view: with_import }
                 McpRepositoryBlock { view: McpRepositoryView::default() }
                 ToolsEditor { instance_id: "i".to_owned(), tools }
             }

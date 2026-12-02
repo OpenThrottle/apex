@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO mcp_instances\n             (id, name, preset_key, transport_json, allowed_tools_json, builtin,\n              created_at, updated_at, auth_json)\n         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6, ?7)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "a4a03941a810fef1f3f915f9a75e9131e07436cdfd37709299bf257dea42b73a"
+}

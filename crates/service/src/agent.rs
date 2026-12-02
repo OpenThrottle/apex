@@ -122,6 +122,8 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "ledger.listForTask",
     "mcp.add",
     "mcp.catalog",
+    "mcp.import",
+    "mcp.importScan",
     "mcp.list",
     "mcp.oauthClient",
     "mcp.oauthSignOut",

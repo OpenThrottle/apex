@@ -1600,8 +1600,11 @@ impl App {
                 |route| matches!(route, Route::Repository(id) if *id == r.repository_id()),
             )
         }) {
-            let known = self.catalog.repository(repository.repository_id());
+            let id = repository.repository_id();
+            let known = self.catalog.repository(id);
             effects.extend(repository.update(repositories::Event::Refresh, known));
+            // Its MCP block (and `.mcp.json` scan) too: opened offline, it asked for nothing.
+            effects.extend(self.settings.mcp_opened_for_repository(id));
         }
         if let Some(project) = self.project.as_mut().filter(|p| {
             in_stack(
@@ -3116,7 +3119,7 @@ impl App {
                     );
                 }
                 // Its MCP servers block reads the same servers Settings does.
-                effects.extend(self.settings.mcp_opened_for_repository());
+                effects.extend(self.settings.mcp_opened_for_repository(id));
                 effects
             }
             Some(Route::ProjectEditor) => {
@@ -4875,7 +4878,8 @@ mod tests {
                 Effect::LoadCheckouts {
                     repository_id: repository
                 },
-                Effect::LoadMcpServers
+                Effect::LoadMcpServers,
+                Effect::ScanMcpImport { repository }
             ]
         );
         assert_eq!(

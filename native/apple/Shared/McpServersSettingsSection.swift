@@ -98,6 +98,9 @@ struct McpRepositoryBlock: View {
                 muted(view.note)
                 if let error = view.error { Banner(text: error, tone: .danger) }
                 if let reason = view.disabledReason { muted(reason) }
+                if !mcpReadOnly {
+                    McpImportBlock(view: view.import) { send(.mcp(input: .import($0))) }
+                }
                 if let message = view.emptyMessage { muted(message) }
                 if !view.rows.isEmpty {
                     SettingsCard {
@@ -119,6 +122,112 @@ struct McpRepositoryBlock: View {
         Text(text).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// "Import from .mcp.json" (OT plan 01a23052): the action while closed, the list of the
+/// repository's own servers while open. The Mac only: a phone never imports (ADR-16).
+private struct McpImportBlock: View {
+    let view: McpImportView
+    let send: (McpImportInput) -> Void
+
+    var body: some View {
+        if view.available || view.notice != nil || view.error != nil {
+            OTVStack(alignment: .leading, spacing: .sm) {
+                if let notice = view.notice { Banner(text: notice, tone: .success) }
+                if let error = view.error { Banner(text: error, tone: .danger) }
+                SettingsCard {
+                    McpRow {
+                        OTVStack(alignment: .leading, spacing: .xs) {
+                            OTHStack(spacing: .sm) {
+                                mcpTitle("Servers this repository configures")
+                                if let badge = view.changedBadge {
+                                    SoftPill(text: badge, tone: .warning)
+                                }
+                            }
+                            if let summary = view.summary { mcpDesc(summary) }
+                        }
+                    } trailing: {
+                        if view.open {
+                            Button("Cancel") { send(.close) }.buttonStyle(.bordered)
+                        } else {
+                            Button(view.actionLabel) {
+                                send(.open(repositoryId: view.repositoryId))
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(!view.available)
+                        }
+                    }
+                    if view.open {
+                        ForEach(view.rows, id: \.rowId) { row in
+                            McpImportRow(row: row, send: send)
+                        }
+                        ForEach(view.problems, id: \.self) { problem in
+                            McpRow { Text(problem).otFont(.caption).foregroundStyle(Tone.warning.color) }
+                        }
+                        McpRow {
+                            mcpDesc(
+                                "Each server is turned on for this repository only. Secrets move into the Keychain."
+                            )
+                        } trailing: {
+                            Button(view.importing ? "Importing…" : view.importLabel) { send(.import) }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(!view.canImport)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One server of the import list: a checkbox, what it runs, its secrets by hint, and a rename box
+/// when its name is taken.
+private struct McpImportRow: View {
+    let row: McpImportRowView
+    let send: (McpImportInput) -> Void
+
+    var body: some View {
+        McpRow {
+            OTVStack(alignment: .leading, spacing: .xs) {
+                OTHStack(spacing: .sm) {
+                    Toggle(
+                        isOn: Binding(
+                            get: { row.picked },
+                            set: { send(.pick(rowId: row.rowId, picked: $0)) }
+                        )
+                    ) { mcpTitle(row.title) }
+                    #if os(macOS)
+                    .toggleStyle(.checkbox)
+                    #endif
+                    if let existing = row.existing { SoftPill(text: existing, tone: .neutral) }
+                }
+                Text(row.transport).otFont(.mono).foregroundStyle(Tokens.Colors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(row.secrets, id: \.self) { secret in
+                    Text(secret).otFont(.mono).foregroundStyle(Tokens.Colors.textMuted)
+                }
+                if let note = row.envNote { mcpDesc(note) }
+                ForEach(row.warnings, id: \.self) { warning in
+                    Text(warning).otFont(.caption).foregroundStyle(Tone.warning.color)
+                }
+                if let error = row.rename?.error { mcpError(error) }
+            }
+        } trailing: {
+            if let rename = row.rename {
+                TextField(
+                    "Import \(row.key) as",
+                    text: Binding(
+                        get: { rename.text },
+                        set: { send(.rename(rowId: row.rowId, name: $0)) }
+                    ),
+                    prompt: Text(rename.placeholder)
+                )
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                .frame(maxWidth: 270)
+            }
+        }
     }
 }
 

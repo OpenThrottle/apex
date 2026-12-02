@@ -55,7 +55,8 @@ pub use id::{
     id_resolve_limit, item_resolve_ids,
 };
 pub use mcp::{
-    McpCatalogEntry, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
+    McpCatalogEntry, McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan,
+    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
     McpRepositoryOverride, McpResolved, McpSecretSaved, NewMcpInstance,
 };
 pub use page::{Cursor, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PlanPage, plan_page_limit};
@@ -1177,6 +1178,27 @@ pub trait OtApi {
         path: Option<String>,
         repository_id: Option<RepositoryId>,
     ) -> RpcResult<McpResolved>;
+
+    /// The MCP config files in a repository's primary checkout (`.mcp.json`, `.cursor/mcp.json`,
+    /// `.vscode/mcp.json`; OT plan 01a23052) and the servers in them that can be imported. Each
+    /// candidate names an existing instance with its name or its command or URL; each file says
+    /// whether it changed since it was last imported. A literal secret appears only as its masked
+    /// hint. `INVALID` for a repository with no primary checkout. Local clients only.
+    #[method(name = "mcp.importScan", param_kind = map)]
+    async fn mcp_import_scan(&self, repository_id: RepositoryId) -> RpcResult<McpImportScan>;
+
+    /// Import the picked servers from a repository's MCP config files as custom instances, each
+    /// enabled for that repository only (never globally). A literal secret is moved into the
+    /// secret store and kept only as its masked hint; a `${VAR}` reference is kept, and a run
+    /// passes the variable through from the daemon's environment. A name already taken gets a
+    /// `-2`, `-3`… suffix, unless the pick names one, which must be free. Records the import, so a
+    /// later scan flags a changed file. Local clients only; records a change event.
+    #[method(name = "mcp.import", param_kind = map)]
+    async fn mcp_import(
+        &self,
+        repository_id: RepositoryId,
+        picks: Vec<McpImportPick>,
+    ) -> RpcResult<Vec<McpImported>>;
 
     /// The MCP servers a run was given, and the enabled ones it was left without (with why).
     #[method(name = "run.mcpServers", param_kind = map)]

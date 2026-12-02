@@ -92,6 +92,7 @@ pub mod drawer;
 pub mod driver;
 pub mod effect;
 mod effects;
+pub mod mcp_import;
 pub mod mcp_settings;
 pub mod memory;
 pub mod notifications;
@@ -162,6 +163,9 @@ pub use drawer::{
     InFlightView, SessionView, TokenRow,
 };
 pub use effect::Effect;
+pub use mcp_import::{
+    McpImportEvent, McpImportInput, McpImportRenameView, McpImportRowView, McpImportView,
+};
 pub use mcp_settings::{
     McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm, McpInput,
     McpManageView, McpOAuthClientEntry, McpOAuthView, McpOpenUrlView, McpOverrideRowView,

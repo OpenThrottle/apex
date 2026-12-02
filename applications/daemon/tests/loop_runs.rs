@@ -856,6 +856,211 @@ printf 'x\n' > x.txt; cat "$FAKE/success.out""#,
     Ok(())
 }
 
+/// Run the real `ot mcp <args>` against `otd`; its stdout, which must have exited zero.
+fn ot_mcp(otd: &Daemon, args: &[&str]) -> anyhow::Result<String> {
+    let out = Command::new(common::bins::ot()?)
+        .arg("mcp")
+        .args(args)
+        .arg("--socket")
+        .arg(&otd.socket)
+        .env_remove("OTD_SOCKET")
+        .env_remove("OTD_DB")
+        .output()?;
+    ensure!(
+        out.status.success(),
+        "ot mcp {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+/// Every file under `dir`, read whole, for searching for a value that must not be there.
+fn all_bytes(dir: &Path) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            bytes.extend(all_bytes(&path)?);
+        } else {
+            bytes.extend(std::fs::read(&path)?);
+        }
+    }
+    Ok(bytes)
+}
+
+fn holds(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+/// OT plan 01a23052, end to end: a repository's `.mcp.json` imported with the real `ot`, a run in
+/// that repository gets the servers (the `${VAR}` passed through, the literal token only in the
+/// agent's env), another repository does not, and the token is nowhere else: not in the
+/// database, its WAL, the daemon's logs or the agent's argv. Placeholder values only.
+#[tokio::test]
+async fn an_imported_mcp_json_reaches_its_repositorys_run_and_nothing_else() -> anyhow::Result<()> {
+    const TOKEN: &str = "ghp_E2EplaceholderE2Eplaceholder0000";
+    const ENV_VALUE: &str = "placeholder-docs-value";
+    let scratch = Scratch::new()?;
+    let mcp_json = scratch.repo.join(".mcp.json");
+    let file = format!(
+        r#"{{"mcpServers": {{
+  "tools": {{"command": "sh", "args": ["-c", "exit 0"], "env": {{"GITHUB_TOKEN": "{TOKEN}"}}}},
+  "remote": {{"type": "http", "url": "https://docs.example.com/mcp",
+              "headers": {{"Authorization": "Bearer ${{OT_E2E_DOCS_TOKEN}}"}}}},
+  "linear": {{"type": "http", "url": "https://mcp.example.com/linear"}}
+}}}}"#
+    );
+    std::fs::write(&mcp_json, &file)?;
+    let claude = scratch.fake_claude(
+        r#"for a; do printf '%s\n' "$a"; done > "$FAKE/argv"
+env > "$FAKE/env"
+printf 'x\n' > x.txt; cat "$FAKE/success.out""#,
+    )?;
+    let ot = common::bins::ot()?;
+    let logs = scratch.data.join("logs");
+    std::fs::create_dir_all(&logs)?;
+    let forge_log = scratch.data.join("prs.jsonl");
+    let otd = Daemon::start_with_env(
+        &scratch.data,
+        FAST,
+        &[
+            "--forge",
+            "fake",
+            "--forge-log",
+            &forge_log.to_string_lossy(),
+            "--worktrees",
+            &scratch.worktrees.to_string_lossy(),
+            "--ot-bin",
+            &ot.to_string_lossy(),
+            "--log-dir",
+            &logs.to_string_lossy(),
+        ],
+        &[
+            ("OT_CLAUDE_BIN", claude.as_path()),
+            ("OT_E2E_DOCS_TOKEN", Path::new(ENV_VALUE)),
+            ("RUST_LOG", Path::new("info")),
+        ],
+    )
+    .await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    let other_dir = scratch.data.join("other-checkout");
+    std::fs::create_dir_all(&other_dir)?;
+    let other = client
+        .repository_register(NewRepository {
+            name: "other".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    client
+        .checkout_register(NewCheckout {
+            repository_id: other.id,
+            kind: CheckoutKind::Primary,
+            path: other_dir.to_string_lossy().into_owned(),
+            branch: None,
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    // An instance already called `linear`: the import's must get a suffix.
+    client
+        .mcp_add(ot_client::NewMcpInstance {
+            preset_key: Some("linear".to_owned()),
+            ..ot_client::NewMcpInstance::default()
+        })
+        .await?;
+    let at = scratch.repo.to_string_lossy().into_owned();
+
+    let listed = ot_mcp(&otd, &["import", "--repo", &at])?;
+    ensure!(!listed.contains(TOKEN), "{listed}");
+    ensure!(listed.contains("ghp_…0000"), "{listed}");
+    let imported = ot_mcp(&otd, &["import", "--repo", &at, "--all"])?;
+    ensure!(!imported.contains(TOKEN), "{imported}");
+    ensure!(
+        imported.contains("Imported linear-2"),
+        "the clash is suffixed: {imported}"
+    );
+
+    // Only the first repository gets them.
+    let elsewhere: Vec<String> = client
+        .mcp_resolve(None, Some(other.id))
+        .await?
+        .resolution
+        .included
+        .into_iter()
+        .map(|spec| spec.name.to_string())
+        .collect();
+    for name in ["tools", "remote", "linear-2"] {
+        ensure!(
+            !elsewhere.contains(&name.to_owned()),
+            "{name} in {elsewhere:?}"
+        );
+    }
+
+    // A run in it gets all three, the token and the env value only in the agent's environment.
+    let (plan, _) = loop_plan(&client, &repository, &["Make x"], None).await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let argv = std::fs::read_to_string(scratch.fake.join("argv"))?;
+    let (names, config) = mcp_servers_in(&argv)?;
+    for name in ["tools", "remote", "linear-2"] {
+        ensure!(names.contains(&name.to_owned()), "{name} not in {names:?}");
+    }
+    assert_eq!(
+        config["mcpServers"]["remote"]["headers"]["Authorization"],
+        "Bearer ${OT_E2E_DOCS_TOKEN}"
+    );
+    ensure!(
+        !argv.contains(TOKEN) && !argv.contains(ENV_VALUE),
+        "argv:\n{argv}"
+    );
+    let env = std::fs::read_to_string(scratch.fake.join("env"))?;
+    ensure!(
+        env.lines()
+            .any(|l| l == format!("OT_E2E_DOCS_TOKEN={ENV_VALUE}"))
+    );
+    ensure!(
+        env.lines()
+            .any(|l| l == format!("OT_MCP_TOOLS_GITHUB_TOKEN={TOKEN}"))
+    );
+
+    // Nowhere at rest: the database, its WAL, the logs.
+    let mut at_rest = Vec::new();
+    for name in ["otd.db", "otd.db-wal"] {
+        if let Ok(bytes) = std::fs::read(scratch.data.join(name)) {
+            at_rest.extend(bytes);
+        }
+    }
+    ensure!(!at_rest.is_empty());
+    ensure!(!holds(&at_rest, TOKEN), "the token is in the database");
+    // A changed file is flagged on the next scan.
+    std::fs::write(&mcp_json, file.replace("exit 0", "exit 1"))?;
+    let scan: ot_client::McpImportScan =
+        serde_json::from_str(&ot_mcp(&otd, &["import", "--repo", &at, "--json"])?)?;
+    ensure!(scan.files[0].changed_since_import, "{scan:?}");
+
+    // The logs are written in the background: stop the daemon cleanly so they are flushed.
+    let _ = client.system_shutdown().await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let log_bytes = loop {
+        let bytes = all_bytes(&logs).unwrap_or_default();
+        if holds(&bytes, "imported MCP servers") || Instant::now() > deadline {
+            break bytes;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    ensure!(
+        holds(&log_bytes, "imported MCP servers"),
+        "the import is logged"
+    );
+    ensure!(!holds(&log_bytes, TOKEN), "the token is in the logs");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_cancel_request_kills_the_agent_mid_turn_and_stashes_the_task() -> anyhow::Result<()> {
     let scratch = Scratch::new()?;

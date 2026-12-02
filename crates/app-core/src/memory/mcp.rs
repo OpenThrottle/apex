@@ -3,17 +3,20 @@
 //! name, a valid transport, the built-in instance being disable-only). Secret values are dropped
 //! after a hint is made from them, as the real daemon keeps them in the Keychain.
 
+use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use ot_client::domain::{
-    BUILTIN_MCP_NAME, McpAuth, McpField, McpInstance, McpInstanceId, McpName, McpOAuth,
-    McpOAuthStatus, McpOwnClient, McpPreset, McpRuntime, McpScope, McpTransport, McpValue,
-    RepositoryId, UnixMillis, check_allowed_tools, check_auth, default_allowed_tools, mask_secret,
-    mcp_preset, mcp_presets,
+    BUILTIN_MCP_NAME, McpAuth, McpField, McpImportSource, McpInstance, McpInstanceId, McpName,
+    McpOAuth, McpOAuthStatus, McpOwnClient, McpPreset, McpRuntime, McpScope, McpTransport,
+    McpValue, RepositoryId, UnixMillis, check_allowed_tools, check_auth, default_allowed_tools,
+    mask_secret, mcp_preset, mcp_presets, parse_mcp_file, same_server, transport_env_refs,
+    unique_name,
 };
 use ot_client::{
-    Change, McpCatalogEntry, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
-    McpRepositoryOverride, McpSecretSaved, NewMcpInstance,
+    Change, McpCatalogEntry, McpImportCandidateState, McpImportFileState, McpImportPick,
+    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpRepositoryOverride, McpSecretSaved, NewMcpInstance,
 };
 
 use super::MemoryDaemon;
@@ -32,7 +35,30 @@ pub(super) struct McpState {
     entries: Vec<Entry>,
     /// Runtimes the pretend machine lacks.
     missing: Vec<McpRuntime>,
+    /// Each repository's pretend `.mcp.json` (OT plan 01a23052); [`DEMO_MCP_JSON`] when unset.
+    files: BTreeMap<RepositoryId, String>,
+    /// The file's text at each repository's last import, standing in for its digest.
+    imported: BTreeMap<RepositoryId, (String, UnixMillis)>,
 }
+
+/// The `.mcp.json` every demo repository has until a test sets another. Its token is a
+/// placeholder, never a real credential.
+pub(super) const DEMO_MCP_JSON: &str = r#"{
+  "mcpServers": {
+    "linear": { "type": "http", "url": "https://mcp.linear.app/mcp" },
+    "playwright": { "command": "npx", "args": ["@playwright/mcp@latest"] },
+    "docs-search": {
+      "type": "http",
+      "url": "https://docs.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
+    },
+    "internal-api": {
+      "command": "uvx",
+      "args": ["internal-api-mcp"],
+      "env": { "API_TOKEN": "ghp_DEMOplaceholderDEMOplaceholder00" }
+    }
+  }
+}"#;
 
 impl Default for McpState {
     fn default() -> Self {
@@ -59,6 +85,8 @@ impl Default for McpState {
                 overrides: Vec::new(),
             }],
             missing: Vec::new(),
+            files: BTreeMap::new(),
+            imported: BTreeMap::new(),
         }
     }
 }
@@ -110,6 +138,15 @@ impl McpState {
             (!a.instance.builtin, a.instance.name.as_str())
                 .cmp(&(!b.instance.builtin, b.instance.name.as_str()))
         });
+    }
+}
+
+impl McpState {
+    fn file(&self, repository: RepositoryId) -> String {
+        self.files
+            .get(&repository)
+            .cloned()
+            .unwrap_or_else(|| DEMO_MCP_JSON.to_owned())
     }
 }
 
@@ -175,6 +212,157 @@ impl MemoryDaemon {
             entry.enabled = true;
             entry.overrides.push((monorepo, false));
         }
+    }
+
+    /// Give a repository another pretend `.mcp.json`; an empty text is no file.
+    pub fn set_mcp_json(&self, repository: RepositoryId, text: &str) {
+        self.state().mcp.files.insert(repository, text.to_owned());
+    }
+
+    /// `mcp.importScan`: the pretend `.mcp.json` of a repository.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown repository.
+    pub fn mcp_import_scan_now(&self, repository: RepositoryId) -> Fallible<McpImportScan> {
+        let state = self.state();
+        if !state.repositories.iter().any(|r| r.id == repository) {
+            return Err(ClientFailure::new(
+                FailureKind::NotFound,
+                "no such repository",
+            ));
+        }
+        let text = state.mcp.file(repository);
+        let last = state.mcp.imported.get(&repository);
+        let mut file = McpImportFileState {
+            source: McpImportSource::ClaudeCode,
+            found: !text.is_empty(),
+            changed_since_import: last.is_some_and(|(old, _)| *old != text),
+            last_imported_at: last.map(|(_, at)| *at),
+            error: None,
+            problems: Vec::new(),
+        };
+        let mut candidates = Vec::new();
+        match parse_mcp_file(McpImportSource::ClaudeCode, &text) {
+            Ok(parsed) => {
+                file.problems = parsed.problems;
+                for server in parsed.servers {
+                    let candidate = server.candidate;
+                    let named = state
+                        .mcp
+                        .entries
+                        .iter()
+                        .find(|e| e.instance.name == candidate.name);
+                    let existing =
+                        named
+                            .or_else(|| {
+                                state.mcp.entries.iter().find(|e| {
+                                    same_server(&e.instance.transport, &candidate.transport)
+                                })
+                            })
+                            .map(|e| e.instance.name.clone());
+                    candidates.push(McpImportCandidateState {
+                        name_taken: named.is_some(),
+                        existing,
+                        candidate,
+                    });
+                }
+            }
+            Err(err) => file.error = Some(err.to_string()),
+        }
+        let others =
+            [McpImportSource::Cursor, McpImportSource::VsCode].map(|source| McpImportFileState {
+                source,
+                found: false,
+                changed_since_import: false,
+                last_imported_at: None,
+                error: None,
+                problems: Vec::new(),
+            });
+        let mut files = vec![file];
+        files.extend(others);
+        Ok(McpImportScan {
+            repository_id: repository,
+            files,
+            candidates,
+        })
+    }
+
+    /// `mcp.import`: each pick as a custom server on for the repository only. A secret keeps only
+    /// its hint, as the real daemon moves the value into the Keychain.
+    ///
+    /// # Errors
+    /// `Invalid` for a pick not in the file or a taken rename; `NotFound` for an unknown
+    /// repository.
+    pub fn mcp_import_now(
+        &self,
+        repository: RepositoryId,
+        picks: Vec<McpImportPick>,
+    ) -> Fallible<Vec<McpImported>> {
+        let mut state = self.state();
+        if !state.repositories.iter().any(|r| r.id == repository) {
+            return Err(ClientFailure::new(
+                FailureKind::NotFound,
+                "no such repository",
+            ));
+        }
+        let text = state.mcp.file(repository);
+        let parsed = parse_mcp_file(McpImportSource::ClaudeCode, &text)
+            .map_err(|err| invalid(err.to_string()))?;
+        let mut taken: Vec<McpName> = state
+            .mcp
+            .entries
+            .iter()
+            .map(|e| e.instance.name.clone())
+            .collect();
+        let mut chosen = Vec::new();
+        for pick in &picks {
+            let server = parsed
+                .servers
+                .iter()
+                .find(|s| pick.source == McpImportSource::ClaudeCode && s.candidate.key == pick.key)
+                .ok_or_else(|| invalid(format!("{} has no server {:?}", pick.source, pick.key)))?;
+            let name = match &pick.name {
+                Some(name) if taken.contains(name) => {
+                    return Err(invalid(format!(
+                        "an MCP server named {name:?} already exists"
+                    )));
+                }
+                Some(name) => name.clone(),
+                None => unique_name(&server.candidate.name, |n| taken.contains(n)),
+            };
+            taken.push(name.clone());
+            chosen.push((pick.clone(), server.candidate.clone(), name));
+        }
+        let now = UnixMillis::now();
+        let mut imported = Vec::new();
+        for (pick, candidate, name) in chosen {
+            let instance = McpInstance {
+                id: McpInstanceId::new_v7(),
+                name,
+                preset_key: None,
+                transport: candidate.transport,
+                auth: McpAuth::Static,
+                allowed_tools: default_allowed_tools(),
+                builtin: false,
+                created_at: now,
+                updated_at: now,
+            };
+            state.mcp.entries.push(Entry {
+                instance: instance.clone(),
+                enabled: false,
+                overrides: vec![(repository, true)],
+            });
+            imported.push(McpImported {
+                source: pick.source,
+                key: pick.key,
+                env_refs: transport_env_refs(&instance.transport),
+                instance,
+            });
+        }
+        state.mcp.sort();
+        state.mcp.imported.insert(repository, (text, now));
+        Self::publish(&mut state, Change::McpServersChanged);
+        Ok(imported)
     }
 
     /// Runtimes the pretend machine lacks, as `mcp.catalog` reports them.
