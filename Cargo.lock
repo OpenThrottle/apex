@@ -4332,6 +4332,8 @@ dependencies = [
  "ot-git",
  "ot-jobs",
  "ot-store",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sqlx",

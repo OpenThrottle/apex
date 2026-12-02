@@ -257,6 +257,31 @@ pub fn authorize_url(endpoint: &str, request: &AuthorizeRequest<'_>) -> Result<S
     Ok(url.into())
 }
 
+/// The daemon's HTTPS client: rustls over the ring provider with the platform's certificate
+/// verifier, at most 5 redirects, and an OpenThrottle user agent. Each request gives up after
+/// `timeout`. Cheap to clone; build it once and share it.
+///
+/// # Errors
+/// [`OAuthError::Setup`] when TLS cannot be set up.
+pub fn https_client(timeout: Duration) -> Result<reqwest::Client, OAuthError> {
+    use rustls_platform_verifier::BuilderVerifierExt as _;
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|err| OAuthError::Setup(err.to_string()))?
+    .with_platform_verifier()
+    .map_err(|err| OAuthError::Setup(err.to_string()))?
+    .with_no_client_auth();
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .user_agent(concat!("OpenThrottle/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|err| OAuthError::Setup(err.to_string()))
+}
+
 /// The HTTP side of a sign-in. Cheap to clone.
 #[derive(Clone, Debug)]
 pub struct OAuthClient {
@@ -273,28 +298,14 @@ struct Registered {
 }
 
 impl OAuthClient {
-    /// A client over rustls (ring) with the platform's certificate verifier.
+    /// A client over rustls (ring) with the platform's certificate verifier: [`https_client`].
     ///
     /// # Errors
     /// [`OAuthError::Setup`] when TLS cannot be set up.
     pub fn new() -> Result<Self, OAuthError> {
-        use rustls_platform_verifier::BuilderVerifierExt as _;
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|err| OAuthError::Setup(err.to_string()))?
-        .with_platform_verifier()
-        .map_err(|err| OAuthError::Setup(err.to_string()))?
-        .with_no_client_auth();
-        let http = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls)
-            .timeout(REQUEST_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::limited(5))
-            .user_agent(concat!("OpenThrottle/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|err| OAuthError::Setup(err.to_string()))?;
-        Ok(Self { http })
+        Ok(Self {
+            http: https_client(REQUEST_TIMEOUT)?,
+        })
     }
 
     fn unreachable(url: &str, err: reqwest::Error) -> OAuthError {

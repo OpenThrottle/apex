@@ -17,6 +17,7 @@ ot-agents.workspace = true
 ot-git.workspace = true
 ot-jobs.workspace = true
 ot-store.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -27,5 +28,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
+rustls.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true

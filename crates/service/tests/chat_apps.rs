@@ -1,17 +1,19 @@
-//! `chat.app.resolve` and `chat.app.callTool` in process (plan 01a2344c), against ot-chat's example
-//! MCP App server, set up as a global MCP instance (plan c95247a4) as the chat's agent got it.
+//! `chat.app.resolve` and `chat.app.callTool` in process (plans 01a2344c and d8f58049), against
+//! ot-chat's example MCP App server, set up as a global MCP instance (plan c95247a4) as the chat's
+//! agent got it: over stdio, and over streamable HTTP with a secret bearer header.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, ensure};
 use jsonrpsee::core::params::ObjectParams;
 use jsonrpsee::{MethodsError, RpcModule};
 use ot_api::domain::{
-    ChatAccess, ChatId, ChatTurnId, CheckoutKind, McpAuth, McpTransport, NewChat, NewChatTurn,
-    NewCheckout, NewRepository, default_allowed_tools,
+    ChatAccess, ChatId, ChatTurnId, CheckoutKind, McpAuth, McpTransport, McpValue, NewChat,
+    NewChatTurn, NewCheckout, NewRepository, default_allowed_tools,
 };
 use ot_api::{ChatAppResource, OtApiServer as _, codes};
-use ot_service::{Config, Service};
+use ot_service::{Config, MemorySecretStore, SecretStore, Service};
 use ot_store::NewMcpRow;
 use serde_json::{Value, json};
 
@@ -19,7 +21,8 @@ use serde_json::{Value, json};
 fn server_bin() -> anyhow::Result<PathBuf> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = std::process::Command::new(cargo)
+    let mut build = std::process::Command::new(cargo);
+    build
         .args([
             "build",
             "-q",
@@ -29,8 +32,23 @@ fn server_bin() -> anyhow::Result<PathBuf> {
             "mcp_app_server",
         ])
         .args(["--message-format", "json"])
-        .current_dir(&root)
-        .output()?;
+        .current_dir(&root);
+    // Cargo gives a test its package's variables. Passed on, they tell build scripts that watch
+    // them (ring's) to run again, and every test would rebuild the example.
+    for (key, _) in std::env::vars() {
+        let package = [
+            "CARGO_PKG_",
+            "CARGO_MANIFEST_",
+            "CARGO_CRATE_",
+            "CARGO_CFG_",
+        ]
+        .iter()
+        .any(|prefix| key.starts_with(prefix));
+        if package || key == "OUT_DIR" {
+            build.env_remove(key);
+        }
+    }
+    let output = build.output()?;
     ensure!(
         output.status.success(),
         "building the example server failed"
@@ -64,8 +82,40 @@ fn code_of(err: MethodsError) -> Option<i32> {
     }
 }
 
+/// The token the HTTP server requires, saved as the instance's `Authorization` secret.
+const TOKEN: &str = "demo-token";
+
+/// How the rig serves the example.
+#[derive(Clone, Copy)]
+enum Serve {
+    Stdio,
+    /// Over HTTP, requiring `Bearer TOKEN`; the instance's saved secret is `saved`.
+    Http {
+        saved: &'static str,
+    },
+}
+
+/// The example served over HTTP on a free port, stopped when dropped.
+async fn http_server() -> anyhow::Result<(tokio::process::Child, String)> {
+    use tokio::io::AsyncBufReadExt as _;
+    let mut child = tokio::process::Command::new(server_bin()?)
+        .args(["--http", "127.0.0.1:0", "--require-header"])
+        .arg(format!("Authorization: Bearer {TOKEN}"))
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let stdout = child.stdout.take().context("no stdout")?;
+    let url = tokio::io::BufReader::new(stdout)
+        .lines()
+        .next_line()
+        .await?
+        .context("the server printed no URL")?;
+    Ok((child, url))
+}
+
 struct Rig {
     _dir: tempfile::TempDir,
+    _server: Option<tokio::process::Child>,
     _service: Service,
     module: RpcModule<Service>,
     chat: ChatId,
@@ -77,29 +127,61 @@ impl Rig {
     /// that called `mcp__demo__show_forecast` (`app`), `mcp__demo__plain_tool` (`plain`) and
     /// `Bash` (`bash`).
     async fn start() -> anyhow::Result<Self> {
+        Self::serving(Serve::Stdio).await
+    }
+
+    async fn serving(serve: Serve) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         let config = Config {
             model_dir: dir.path().join("no-model"),
+            secrets: Some(Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>),
             ..Config::default()
         };
         let service = Service::open(&dir.path().join("otd.db"), config).await?;
+        let module = service.clone().into_rpc();
         let store = service.store();
+        let (server, transport) = match serve {
+            Serve::Stdio => (
+                None,
+                McpTransport::Stdio {
+                    command: server_bin()?.display().to_string(),
+                    args: Vec::new(),
+                    env: std::collections::BTreeMap::new(),
+                },
+            ),
+            Serve::Http { .. } => {
+                let (child, url) = http_server().await?;
+                let headers = std::collections::BTreeMap::from([(
+                    "Authorization".to_owned(),
+                    McpValue::Secret {
+                        prefix: Some("Bearer ".to_owned()),
+                        hint: None,
+                    },
+                )]);
+                (Some(child), McpTransport::Http { url, headers })
+            }
+        };
         store
             .create_mcp_instance(
                 NewMcpRow {
                     name: "demo".parse()?,
                     preset_key: None,
-                    transport: McpTransport::Stdio {
-                        command: server_bin()?.display().to_string(),
-                        args: Vec::new(),
-                        env: std::collections::BTreeMap::new(),
-                    },
+                    transport,
                     auth: McpAuth::Static,
                     allowed_tools: default_allowed_tools(),
                 },
                 true,
             )
             .await?;
+        if let Serve::Http { saved } = serve {
+            module
+                .call::<_, Value>(
+                    "mcp.setSecret",
+                    params(json!({"instance": "demo",
+                        "field": {"kind": "header", "name": "Authorization"}, "value": saved}))?,
+                )
+                .await?;
+        }
         let repository = store
             .register_repository(NewRepository {
                 id: None,
@@ -168,9 +250,9 @@ impl Rig {
                 .append_chat_event(chat.id, Some(turn.id), kind, &payload)
                 .await?;
         }
-        let module = service.clone().into_rpc();
         Ok(Self {
             _dir: dir,
+            _server: server,
             _service: service,
             module,
             chat: chat.id,
@@ -245,5 +327,43 @@ async fn an_app_calls_tools_on_its_own_server() -> anyhow::Result<()> {
         .await
         .err();
     assert_eq!(err.and_then(code_of), Some(codes::APP_UNAVAILABLE));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_http_servers_app_resolves_and_takes_calls() -> anyhow::Result<()> {
+    let rig = Rig::serving(Serve::Http { saved: TOKEN }).await?;
+    let app = rig
+        .resolve("app")
+        .await?
+        .context("show_forecast has an app")?;
+    assert_eq!(app.uri, "ui://demo/forecast");
+    assert_eq!(app.read_only_tools, ["get_forecast"]);
+    let result: Value = rig
+        .module
+        .call(
+            "chat.app.callTool",
+            params(
+                json!({"chatId": rig.chat, "turnId": rig.turn, "callId": "app",
+                "tool": "set_alarm", "arguments": {"at": "07:00"}}),
+            )?,
+        )
+        .await?;
+    assert_eq!(
+        result.pointer("/content/0/text"),
+        Some(&json!("Alarm set for 07:00"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stale_token_asks_to_sign_in_again() -> anyhow::Result<()> {
+    let rig = Rig::serving(Serve::Http { saved: "stale" }).await?;
+    let Err(MethodsError::JsonRpc(err)) = rig.resolve("app").await else {
+        anyhow::bail!("a refused token is an error");
+    };
+    assert_eq!(err.code(), codes::APP_UNAVAILABLE);
+    assert!(err.message().contains("sign in to it again"), "{err:?}");
+    assert!(!err.message().contains("stale"), "no secret in the message");
     Ok(())
 }
