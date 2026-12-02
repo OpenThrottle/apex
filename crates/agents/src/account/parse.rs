@@ -177,6 +177,55 @@ pub fn codex_account(auth_json: Option<&str>, has_api_key: bool) -> AgentAccount
     }
 }
 
+/// `codex app-server`'s `account/read` reply: `{"id":1,"result":{"account":{"type":"chatgpt",
+/// "email":…,"planType":…,"workspaceName":…}}}`. Only these fields are read.
+#[derive(Debug, Default, Deserialize)]
+struct CodexAccountReply {
+    #[serde(default)]
+    result: Option<CodexAccountResult>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CodexAccountResult {
+    #[serde(default)]
+    account: Option<CodexAccountInfo>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexAccountInfo {
+    #[serde(default, deserialize_with = "text")]
+    email: Option<String>,
+    #[serde(default, deserialize_with = "text")]
+    plan_type: Option<String>,
+    #[serde(default, deserialize_with = "text")]
+    workspace_name: Option<String>,
+}
+
+/// A Codex subscription `identity` with the email, plan and workspace `codex app-server`'s
+/// `account/read` reported (`reply` is its JSON line). The key stays the `auth.json` account id, so
+/// an account seen before and after this is the same one. A missing or unreadable reply changes
+/// nothing.
+#[must_use]
+pub fn with_codex_account_read(
+    identity: AgentAccountIdentity,
+    reply: Option<&str>,
+) -> AgentAccountIdentity {
+    let Some(info) = reply
+        .and_then(object::<CodexAccountReply>)
+        .and_then(|reply| reply.result)
+        .and_then(|result| result.account)
+    else {
+        return identity;
+    };
+    AgentAccountIdentity {
+        email: info.email.map(|e| e.to_lowercase()).or(identity.email),
+        plan: info.plan_type.or(identity.plan),
+        org_name: info.workspace_name.or(identity.org_name),
+        ..identity
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct GoogleAccountsFile {
     #[serde(default, deserialize_with = "text")]
@@ -200,6 +249,118 @@ pub fn antigravity_account(accounts_json: Option<&str>, has_api_key: bool) -> Ag
         Some(email) => AgentAccount::Identified(subscription(provider, email.clone(), Some(email))),
         None => AgentAccount::unattributed(UnattributedReason::NotLoggedIn),
     }
+}
+
+/// What `cursor-agent status --format json` reports. Only these fields are read; the token flags
+/// beside them (`hasAccessToken`, …) are skipped.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CursorStatusFile {
+    #[serde(default, deserialize_with = "flag")]
+    is_authenticated: bool,
+    #[serde(default)]
+    user_info: Option<CursorUserInfo>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CursorUserInfo {
+    #[serde(default, deserialize_with = "text")]
+    email: Option<String>,
+    #[serde(default)]
+    user_id: Option<serde_json::Value>,
+    #[serde(default)]
+    team_id: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "text")]
+    team_name: Option<String>,
+}
+
+/// A JSON id that may be a number or a string, as text.
+fn id_text(value: Option<&serde_json::Value>) -> Option<String> {
+    match value? {
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        _ => None,
+    }
+}
+
+/// Cursor, from `cursor-agent status --format json`. The key is `<teamId>:<userId>` (`<userId>`
+/// with no team), so one person on a personal and a team plan is two accounts, as for Claude; the
+/// email is kept for the label. `has_api_key` is `CURSOR_API_KEY` in the run's environment, which
+/// wins. The plan (`cursor-agent about`'s `subscriptionTier`) is not read: that command checks for
+/// updates over the network on every call.
+#[must_use]
+pub fn cursor_account(status_json: Option<&str>, has_api_key: bool) -> AgentAccount {
+    let provider = "cursor";
+    if has_api_key {
+        return api_key(provider);
+    }
+    let Some(file) = status_json.and_then(|raw| object::<CursorStatusFile>(raw.trim())) else {
+        return AgentAccount::unattributed(UnattributedReason::ProbeFailed);
+    };
+    let info = file.user_info.unwrap_or_default();
+    let user = id_text(info.user_id.as_ref());
+    let team = id_text(info.team_id.as_ref());
+    let (true, Some(user)) = (file.is_authenticated, user) else {
+        return AgentAccount::unattributed(UnattributedReason::NotLoggedIn);
+    };
+    let key = team
+        .as_ref()
+        .map_or_else(|| user.clone(), |team| format!("{team}:{user}"));
+    AgentAccount::Identified(AgentAccountIdentity {
+        org_id: team,
+        org_name: info.team_name,
+        ..subscription(provider, key, info.email.map(|e| e.to_lowercase()))
+    })
+}
+
+/// Copilot's `config.json`: only `lastLoggedInUser` is read (the token is in the Keychain, or in a
+/// plain-text field this struct never names).
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CopilotConfigFile {
+    #[serde(default)]
+    last_logged_in_user: Option<CopilotUser>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CopilotUser {
+    #[serde(default, deserialize_with = "text")]
+    host: Option<String>,
+    #[serde(default, deserialize_with = "text")]
+    login: Option<String>,
+}
+
+/// The account a Copilot run bills: `COPILOT_GITHUB_TOKEN` when set, else the last `copilot login`
+/// in `config.json` (JSON with `//` comment lines), keyed `<host>:<login>` with the host's scheme
+/// dropped, so `github.com:octocat`.
+#[must_use]
+pub fn copilot_account(config_json: Option<&str>, has_api_key: bool) -> AgentAccount {
+    let provider = "copilot";
+    if has_api_key {
+        return api_key(provider);
+    }
+    let json: String = config_json
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let user = object::<CopilotConfigFile>(&json).and_then(|file| file.last_logged_in_user);
+    let Some(CopilotUser {
+        host,
+        login: Some(login),
+    }) = user
+    else {
+        return AgentAccount::unattributed(UnattributedReason::NotLoggedIn);
+    };
+    let host = host.unwrap_or_else(|| "https://github.com".to_owned());
+    let host = host
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_lowercase();
+    AgentAccount::Identified(subscription(provider, format!("{host}:{login}"), None))
 }
 
 #[cfg(test)]
@@ -378,5 +539,71 @@ mod tests {
             serde_json::to_value(not_logged_in()).expect("json"),
             serde_json::json!({"kind": "unattributed", "reason": "not_logged_in"})
         );
+    }
+
+    #[test]
+    fn cursor_keys_the_account_on_team_and_user() {
+        let json = r#"{"status":"authenticated","isAuthenticated":true,"hasAccessToken":true,"userInfo":{"email":"Dev@Example.com","userId":42,"teamId":7,"teamName":"Example Team"}}"#;
+        let account = cursor_account(Some(json), false);
+        let identity = account
+            .identity()
+            .cloned()
+            .unwrap_or_else(|| subscription("x", String::new(), None));
+        assert_eq!(identity.provider, "cursor");
+        assert_eq!(identity.external_account_id, "7:42");
+        assert_eq!(identity.email.as_deref(), Some("dev@example.com"));
+        assert_eq!(identity.org_name.as_deref(), Some("Example Team"));
+        let personal = r#"{"isAuthenticated":true,"userInfo":{"userId":"42"}}"#;
+        assert_eq!(
+            cursor_account(Some(personal), false)
+                .identity()
+                .map(|i| i.external_account_id.clone()),
+            Some("42".to_owned())
+        );
+    }
+
+    #[test]
+    fn cursor_a_key_wins_and_a_logged_out_cli_is_not_logged_in() {
+        assert_eq!(cursor_account(None, true), api_key_for("cursor"));
+        assert_eq!(
+            cursor_account(
+                Some(r#"{"status":"unauthenticated","isAuthenticated":false}"#),
+                false
+            ),
+            not_logged_in()
+        );
+        assert_eq!(
+            cursor_account(Some("not json"), false),
+            AgentAccount::unattributed(UnattributedReason::ProbeFailed)
+        );
+    }
+
+    #[test]
+    fn codex_account_read_adds_the_email_and_plan_and_keeps_the_key() {
+        let identity = subscription("codex", "acct-1".to_owned(), None);
+        let reply = r#"{"id":1,"result":{"account":{"type":"chatgpt","email":"Dev@Example.com","planType":"plus","workspaceName":null},"userId":"user-1"}}"#;
+        let read = with_codex_account_read(identity.clone(), Some(reply));
+        assert_eq!(read.external_account_id, "acct-1");
+        assert_eq!(read.email.as_deref(), Some("dev@example.com"));
+        assert_eq!(read.plan.as_deref(), Some("plus"));
+        assert_eq!(read.org_name, None);
+        assert_eq!(with_codex_account_read(identity.clone(), None), identity);
+        assert_eq!(
+            with_codex_account_read(identity.clone(), Some("garbage")),
+            identity
+        );
+    }
+
+    #[test]
+    fn copilot_is_identified_by_its_last_login_and_never_by_a_token() {
+        let config = "// User settings belong in settings.json.\n// This file is managed automatically.\n{\n  \"copilotTokens\": {\"x\": \"gho_secret\"},\n  \"lastLoggedInUser\": {\"host\": \"https://github.com\", \"login\": \"Octocat\"}\n}\n";
+        let AgentAccount::Identified(identity) = copilot_account(Some(config), false) else {
+            panic!("expected an identity");
+        };
+        assert_eq!(identity.external_account_id, "github.com:Octocat");
+        assert!(!format!("{identity:?}").contains("gho_secret"));
+        assert_eq!(copilot_account(Some(config), true), api_key_for("copilot"));
+        assert_eq!(copilot_account(Some("{}"), false), not_logged_in());
+        assert_eq!(copilot_account(None, false), not_logged_in());
     }
 }

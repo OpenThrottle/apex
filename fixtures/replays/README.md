@@ -12,7 +12,7 @@ and the Claude recorder pins `permissions.defaultMode` to `default` there, so a 
 sorted, which v1's recordings did not do.
 
 Record with `cargo run -p ot-agents --example record_agent -- <driver> <scenario>|all`, where
-`<driver>` is `claude`, `codex` or `antigravity`. Each scenario takes its argv from that driver's
+`<driver>` is `claude`, `codex`, `antigravity`, `cursor`, `opencode` or `copilot`. Each scenario takes its argv from that driver's
 `command()`, and the recorder pins each CLI's permission default and scrubs each CLI's own host
 values (below). Re-apply the sanitizer to a folder without a CLI run with `--resanitize <driver>`.
 
@@ -23,6 +23,9 @@ values (below). Re-apply the sanitizer to a folder without a CLI run with `--res
 | `claude/` | Claude Code 2.1.332 | by apex, 2026-11-30 | see above |
 | `codex/` | `codex exec --json`, codex-cli 0.172.0 | by apex, 2026-12-01 (`multi-tool` too, once the sanitizer scrubbed the login name its `ls -la` prints) | spec for the Codex driver |
 | `antigravity/` | `agy -p … --output-format stream-json`, agy 1.5.21 | by apex, 2026-12-01 | spec for the Antigravity driver (a `"model": null` header means the CLI's own default model) |
+| `cursor/` | `cursor-agent --print --output-format stream-json`, 2026.11.22 | by apex, 2026-12-01 | spec for the Cursor driver; no `fork` (cursor-agent cannot fork a chat) |
+| `opencode/` | `opencode run --format json`, opencode 1.19.6, `opencode/big-pickle` | by apex, 2026-12-01 | spec for the OpenCode driver (v1's 1.18 recordings are superseded) |
+| `copilot/` | `copilot -p --output-format json`, copilot 1.0.118, `auto` (free plan) | by apex, 2026-12-01 | spec for the Copilot driver; no `fork` (Copilot forks only interactively) |
 
 Every committed recording passes the recorder's leak check (`crates/agents/tests/fixtures_clean.rs`
 runs it over all of them). The check also refuses the recording host's login name (`$USER`,
@@ -41,7 +44,7 @@ sequential UUIDs, account, user and organization ids, and the host-only `config.
 is dropped. Stderr carries `Reading additional input from stdin...`.
 
 **Antigravity (agy).** `agy -p <prompt> --output-format stream-json --add-dir <cwd>`, plus a mode:
-`--settings '{"agentMode":""}'` (default; since 1.5.19 agy's own headless default is Auto, which writes
+`--settings '{"agentMode":"","permissions":{"allow":[]}}'` (default, with no host allow rule; since 1.5.19 agy's own headless default is Auto, which writes
 files and runs sandboxed shell commands unasked, so the default posture is pinned in the argv),
 `--mode accept-edits` or `--dangerously-skip-permissions`; then `--conversation <id>` on a resume and
 `--model`/`--effort` when set (the `thinking` scenario's `max` is `xhigh`: the one model refuses
@@ -56,14 +59,54 @@ tokens (`ya29.`, `AIza…`), and a path split across an answer's `text_delta`s (
 are sanitized joined, the whole text going in the first). Stderr carries `error: …` on a failure and
 `jetski: no output produced …` on a refusal.
 
+**Cursor (cursor-agent).** `cursor-agent --print --output-format stream-json --stream-partial-output
+--workspace <cwd> --trust [--add-dir …]`, plus a mode: `--mode ask` (default: read-only, so the
+`permission-denied` model declines the write and no tool is refused), nothing (accept-edits: cursor's
+agent mode, which applies edits and refuses a shell command outside the host's
+`~/.cursor/cli-config.json` allowlist as `result.rejected`), or `--force`; then `--resume <id>` and
+`--model`, and `--` before the prompt. No system-prompt flag (the prompt gets a prefix) and no effort
+flag (a model id names its effort, so the `thinking` scenario runs at the default). cursor-agent assigns
+the chat id (`system.init.session_id`); no `create-chat` mint is needed. Text streams as `assistant`
+deltas (`timestamp_ms`, no `model_call_id`) and is repeated once per segment, consolidated, before a
+tool call and at the end; `result.result` glues every segment together. An unknown model is plain text
+on stderr and exit 1, with no event. The `interrupt` scenario sends SIGTERM 500 ms into the answer;
+cursor-agent exits 143 with no `result`. Scrubbed: `~/.cursor` as `<CURSOR_HOME>`, the chat, request and
+call ids as sequential UUIDs.
+
+**OpenCode.** `opencode run --format json --dir <cwd> [--auto] [-s <id> [--fork]] -m <model> --
+<prompt>`, on OpenCode Zen's free `opencode/big-pickle` (no provider key). The access mode is not in
+the argv: the driver sets `OPENCODE_CONFIG_CONTENT` to permission rules (`edit` and `bash` denied,
+`edit` allowed, or both allowed with `--auto`; `external_directory` denied except each extra
+directory, the catch-all first because the last matching rule wins). No system-prompt flag (a
+prefix) and no effort (`--variant` is model-specific and an unknown one is ignored, so `thinking` runs
+at the default). OpenCode mints the session id (`ses_…`, on every event; not a UUID, so it is kept as
+recorded) and `--fork` makes a new one. Text arrives whole per part; there is no terminal event, the
+`step_finish` with reason `stop` ends the run. An unknown model is an `error` event and exit 1.
+
+**Copilot.** `copilot --prompt=<prompt> --output-format json --no-ask-user --disable-builtin-mcps
+--sync-session=off`, then the access mode (`--disallow-temp-dir`; `--allow-tool=write
+--disallow-temp-dir`; `--allow-all`), `--add-dir=<dir>` per extra directory, `--session-id=<uuid>` or
+`--resume=<id>`, and `--model=<id>` when one is named; the free plan's `auto` is the default. A `-p` run
+denies any request no rule approves (`error.code: "denied"`): `permission-denied` shows the edit tool
+and the shell both denied. `write` also approves a read-only command's redirect into a file, so
+`accept-edits` wrote `out.txt` with `printf … > out.txt`. No system-prompt flag (a prefix) and no effort
+(`auto` refuses one, so `thinking` runs at the default). OT names the session; a resumed turn has
+`session.resume` with no id, and `result` carries it. Tokens are not in the stream (the driver reads the
+session's `events.jsonl`), so the replays report none. An unknown model is a `session.error` and exit 1;
+`interrupt` is an `abort` and a `result` with exit 143. Left out as host configuration: the MCP server,
+skill, agent and tool lists, `instruction.update` and `session.usage_checkpoint`. Scrubbed:
+`~/.copilot` as `<COPILOT_HOME>`, the opaque request and call ids.
+
 **Not recorded.** No recording carries a usage limit, a login failure or a rate limit: forcing one
 would spend the owner's quota. The decoders are tested on synthetic lines instead (`assert_usage_limited`;
 the wording is read from each CLI's binary and changelog, not from a run), so re-check the wording when a
-CLI's major version moves. Codex's `interrupt` is cut at `turn.started` and a killed (SIGKILL) codex turn
-leaves a rollout with no abort marker; a recording of a cancel followed by a resume under a wider
-sandbox has not been made (a live check found the resumed turn still read-only).
+CLI's major version moves. Codex's `interrupt` is cut at `turn.started`. A codex turn killed with SIGKILL
+left a rollout with no abort marker, and the next resume kept the old read-only sandbox even under
+full access; a cancel now sends SIGTERM to the CLI's process group first (`process::STOP_GRACE`),
+and `live_codex.rs`'s `a_full_access_resume_after_a_cancel_can_write` checks the resume writes. Every
+CLI here exits within a second of SIGTERM (measured 2026-12-01).
 
-**Live runs.** `crates/agents/tests/live_codex.rs` and `live_antigravity.rs` (ignored; real login, a little
+**Live runs.** `crates/agents/tests/live_codex.rs`, `live_antigravity.rs`, `live_cursor.rs`, `live_opencode.rs` and `live_copilot.rs` (ignored; real login, a little
 usage) run a turn and a resumed one through the real process path; the daemon's
 `a_real_claude_runs_a_two_task_plan_end_to_end` does the same for the loop. A recording is the spec; these
 tests are the check that the CLI has not drifted from it.

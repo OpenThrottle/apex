@@ -12,6 +12,9 @@ use crate::account::{StatusCache, SystemHost};
 use crate::antigravity::AntigravityDriver;
 use crate::claude::ClaudeDriver;
 use crate::codex::CodexDriver;
+use crate::copilot::CopilotDriver;
+use crate::cursor::CursorDriver;
+use crate::opencode::OpencodeDriver;
 
 /// One registered driver and, once found, where its CLI is.
 struct Entry {
@@ -39,14 +42,18 @@ impl fmt::Debug for Drivers {
 }
 
 impl Drivers {
-    /// The real drivers: `claude`, `codex` and `antigravity` (each CLI on PATH, or `OT_CLAUDE_BIN` /
-    /// `OT_CODEX_BIN` / `OT_AGY_BIN`).
+    /// The real drivers: `claude`, `codex`, `antigravity`, `cursor`, `opencode` and `copilot`
+    /// (each CLI on PATH, or `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` / `OT_CURSOR_BIN` /
+    /// `OT_OPENCODE_BIN` / `OT_COPILOT_BIN`).
     #[must_use]
     pub fn standard() -> Self {
         Self::default()
             .with("claude", Arc::new(ClaudeDriver::default()))
             .with("codex", Arc::new(CodexDriver::default()))
             .with("antigravity", Arc::new(AntigravityDriver::default()))
+            .with("cursor", Arc::new(CursorDriver::default()))
+            .with("opencode", Arc::new(OpencodeDriver::default()))
+            .with("copilot", Arc::new(CopilotDriver::default()))
     }
 
     /// Add (or replace) the driver named `id`.

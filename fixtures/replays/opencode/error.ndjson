@@ -1,0 +1,4 @@
+{"backend":"opencode","cliVersion":"1.19.6","model":"not-a-real-model","recordedAt":"2026-12-01T21:48:11.000Z","scenario":"error","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["run","--format","json","--dir","<CWD>","-m","not-a-real-model","--","Reply with exactly: pong"],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"error\":{\"data\":{\"message\":\"Unexpected server error. Check server logs for details.\",\"ref\":\"err_839076f2\"},\"name\":\"UnknownError\"},\"sessionID\":\"ses_dcc6ba0a9ffeB7DOcxABqrS2o3\",\"timestamp\":1796161691736,\"type\":\"error\"}","type":"inbound"}
+{"code":1,"signal":null,"type":"exit"}

@@ -46,6 +46,7 @@ http = "1.5.0"
 hyper = "1.13.0"
 jiff = "1.0.3"
 jsonrpsee = "0.26.2"
+nix = { version = "0.31.4", default-features = false, features = ["signal"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }

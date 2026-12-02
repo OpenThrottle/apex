@@ -544,7 +544,7 @@ impl ComposerScreen {
             .as_ref()
             .is_some_and(|e| caps.efforts.contains(e))
         {
-            self.effort = Some(caps.default_effort.clone());
+            self.effort = caps.preselected_effort();
         }
         if !caps.access_modes.contains(&self.access) {
             self.access = ChatAccess::Supervised;
@@ -1896,21 +1896,21 @@ mod tests {
     #[test]
     fn a_chat_whose_driver_is_not_registered_is_read_only() {
         let (mut screen, _) = ready(ChatPrefs::default());
-        let mut cursor = chat("imported", 1, false);
-        cursor.driver = "cursor".to_owned();
+        let mut grok = chat("imported", 1, false);
+        grok.driver = "grok".to_owned();
         screen.update(Event::Opened {
-            chat_id: Some(cursor.id),
-            chat: Some(cursor),
+            chat_id: Some(grok.id),
+            chat: Some(grok),
         });
         screen.update(Event::DraftChanged("hello".to_owned()));
         let v = screen.view(false);
         assert!(!v.can_send);
         assert_eq!(
             v.send_disabled_reason.as_deref(),
-            Some("Cursor chats are read-only in this version")
+            Some("Grok chats are read-only in this version")
         );
         assert_eq!(
-            screen.driver, "cursor",
+            screen.driver, "grok",
             "never relabelled as the first driver"
         );
         assert_eq!(screen.update(Event::SendTapped), [], "nothing is sent");
@@ -2242,6 +2242,26 @@ mod tests {
             crate::agents::tests::status("antigravity", false, LoginStatus::Unknown),
         ]));
         screen
+    }
+
+    #[test]
+    fn a_driver_with_no_effort_setting_preselects_none() {
+        let mut screen = three_drivers(ChatPrefs::default());
+        let mut cursor = other_caps("cursor", "Cursor", "auto");
+        cursor.efforts.clear();
+        cursor.default_effort.clear();
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![caps(), cursor],
+            checkouts: vec![checkout("main", CheckoutKind::Primary)],
+            repositories: Vec::new(),
+        });
+        screen.update(Event::DriverSelected("cursor".to_owned()));
+        assert_eq!(screen.driver, "cursor");
+        assert_eq!(
+            screen.effort, None,
+            "never an empty effort the daemon would refuse"
+        );
+        assert!(screen.view(false).efforts.is_empty());
     }
 
     #[test]

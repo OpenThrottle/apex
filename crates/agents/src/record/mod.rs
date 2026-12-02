@@ -114,15 +114,18 @@ pub async fn record_scenario(
     let mut pending: Vec<(PathBuf, String)> = Vec::new();
     // A CLI that assigns its own conversation id (Codex, agy) is resumed by the one it reported.
     let mut assigned: Option<String> = None;
+    let efforts = driver.capabilities().efforts;
 
     for (index, turn) in scenario.turns.iter().enumerate() {
         let request = RunRequest {
             model: model.map(str::to_owned),
             permission: turn.permission,
-            effort: turn.effort.map(|e| {
-                // The scenarios' `max` is each CLI's top effort.
-                if e == "max" { profile.top_effort } else { e }.to_owned()
-            }),
+            // The scenarios' `max` is each CLI's top effort. A CLI with no effort setting (Cursor:
+            // the model id names it) records the turn at its default.
+            effort: turn
+                .effort
+                .filter(|_| !efforts.is_empty())
+                .map(|e| if e == "max" { profile.top_effort } else { e }.to_owned()),
             append_system_prompt: turn.append_system_prompt.map(str::to_owned),
             cwd: Some(cwd.path().to_path_buf()),
             add_dirs: if turn.add_dirs {

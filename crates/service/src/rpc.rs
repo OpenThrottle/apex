@@ -344,7 +344,7 @@ impl Service {
             effort: given
                 .effort
                 .or_else(|| fallback.and_then(|chat| chat.effort.clone()))
-                .or_else(|| Some(caps.default_effort.clone())),
+                .or_else(|| caps.preselected_effort()),
             access: given
                 .access
                 .or_else(|| fallback.map(|chat| chat.access))
@@ -395,10 +395,10 @@ impl Service {
                 .map_or_else(|| chat.driver.clone(), |caps| caps.name.clone()),
             model_name: model.map(|option| option.name.clone()),
             model_id,
-            effort: chat
-                .effort
-                .clone()
-                .or_else(|| caps.as_ref().map(|caps| caps.default_effort.clone())),
+            effort: chat.effort.clone().or_else(|| {
+                caps.as_ref()
+                    .and_then(DriverCapabilities::preselected_effort)
+            }),
             access: chat.access,
             full_access_on_primary: chat.access == ChatAccess::FullAccess
                 && targets

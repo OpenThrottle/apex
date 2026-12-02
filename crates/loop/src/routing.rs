@@ -134,6 +134,27 @@ mod tests {
         ),
     ];
 
+    const CURSOR: Expected = [
+        (
+            "default",
+            "claude-sonnet-5-5-high",
+            "claude-sonnet-5-5-high",
+            None,
+        ),
+        (
+            "escalate",
+            "claude-opus-5-5-high",
+            "claude-opus-5-5-high",
+            None,
+        ),
+        (
+            "review",
+            "claude-fable-5-2-high",
+            "claude-fable-5-2-high",
+            None,
+        ),
+    ];
+
     fn policy_or_panic() -> &'static Policy {
         let Some(policy) = policy() else {
             panic!("the policy must parse");
@@ -161,6 +182,7 @@ mod tests {
                 ("claude", &CLAUDE),
                 ("codex", &CODEX),
                 ("antigravity", &ANTIGRAVITY),
+                ("cursor", &CURSOR),
             ] {
                 assert_eq!(
                     route(driver, Some(category)),
@@ -192,6 +214,7 @@ mod tests {
             ("claude", &CLAUDE),
             ("codex", &CODEX),
             ("antigravity", &ANTIGRAVITY),
+            ("cursor", &CURSOR),
         ] {
             let want = Some(expect(table, "default"));
             assert_eq!(route(driver, Some("zzz")), want, "{driver}");

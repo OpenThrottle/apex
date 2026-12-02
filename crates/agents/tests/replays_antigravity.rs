@@ -336,8 +336,8 @@ fn a_finished_turn_reports_the_turn_usage_and_the_last_calls() -> anyhow::Result
     let (usage, last) = usage_of(&decode(&recording("simple-turn")?))
         .ok_or_else(|| anyhow::anyhow!("no finish"))?;
     let expected = TokenUsage {
-        input: 10_100,
-        output: 24,
+        input: 10_099,
+        output: 23,
         cache_read: 0,
         cache_creation: 0,
     };
@@ -351,22 +351,22 @@ fn a_finished_turn_reports_the_turn_usage_and_the_last_calls() -> anyhow::Result
     assert_eq!(
         usage,
         Some(TokenUsage {
-            input: 12_421,
-            output: 265,
-            cache_read: 8_059,
+            input: 12_397,
+            output: 221,
+            cache_read: 8_048,
             cache_creation: 0
         })
     );
     assert_eq!(
         last,
         Some(TokenUsage {
-            input: 2_313,
-            output: 118,
-            cache_read: 8_059,
+            input: 2_300,
+            output: 87,
+            cache_read: 8_048,
             cache_creation: 0
         })
     );
-    assert_eq!(last.map(|u| u.prompt_tokens()), Some(2_313 + 8_059));
+    assert_eq!(last.map(|u| u.prompt_tokens()), Some(2_300 + 8_048));
 
     // A run that never reached a model reports none.
     assert_eq!(

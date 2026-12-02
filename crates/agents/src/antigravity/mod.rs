@@ -18,7 +18,7 @@
 //!
 //! | Access | argv |
 //! | --- | --- |
-//! | supervised | `--settings {"agentMode":""}` (agy's Default mode: a write, a shell command or an MCP call is refused, `result.denied_actions` names it) |
+//! | supervised | `--settings {"agentMode":"","permissions":{"allow":[]}}` (agy's Default mode: a write, a shell command or an MCP call is refused, `result.denied_actions` names it) |
 //! | auto-accept edits | `--mode accept-edits` |
 //! | full access | `--dangerously-skip-permissions` |
 //!
@@ -61,9 +61,12 @@ const DEFAULT_EFFORT: &str = "medium";
 const MODEL: &str = "gemini-4-hydrogen";
 /// The working directory plus three `--add-dir`s, as for Claude.
 const MAX_TARGETS: u32 = 4;
-/// `--settings` JSON that selects agy's Default agent mode for this run only (what `/config` saves
-/// as `"agentMode": ""`).
-const DEFAULT_MODE_SETTINGS: &str = r#"{"agentMode":""}"#;
+/// `--settings` JSON for a supervised run only: agy's Default agent mode (what `/config` saves as
+/// `"agentMode": ""`) and no allow rules. A host's `permissions.allow` (`command(*)`, say) would
+/// otherwise approve what supervised must refuse; a later settings layer replaces the list rather
+/// than adding to it (measured on 1.5.21: an earlier `command(*)` was refused under this one). Deny
+/// rules, which only narrow, are left to the host.
+const DEFAULT_MODE_SETTINGS: &str = r#"{"agentMode":"","permissions":{"allow":[]}}"#;
 
 /// Antigravity, run non-interactively with `agy -p … --output-format stream-json`.
 #[derive(Clone, Debug)]
@@ -610,7 +613,7 @@ mod tests {
                 "--add-dir",
                 "/work",
                 "--settings",
-                r#"{"agentMode":""}"#
+                r#"{"agentMode":"","permissions":{"allow":[]}}"#
             ]
         );
     }

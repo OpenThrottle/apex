@@ -37,7 +37,7 @@ pub const API_KEY_ACCOUNT_ID: &str = "api_key";
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentAccountIdentity {
-    /// The driver id (`claude`, `codex`, `antigravity`).
+    /// The driver id (`claude`, `codex`, `antigravity`, `cursor`, `opencode`, `copilot`).
     pub provider: String,
     /// Stable per account: `<orgId>:<email>` for Claude, the account id for Codex, the active
     /// email for Antigravity, [`API_KEY_ACCOUNT_ID`] for an API key.
@@ -106,6 +106,9 @@ fn provider_name(provider: &str) -> String {
         "claude" => "Claude".to_owned(),
         "codex" => "Codex".to_owned(),
         "antigravity" => "Antigravity".to_owned(),
+        "cursor" => "Cursor".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        "copilot" => "GitHub Copilot".to_owned(),
         other => capitalized(other),
     }
 }
@@ -200,6 +203,9 @@ impl AgentStatus {
             "claude" => "install Claude Code (https://claude.ai/install.sh)",
             "codex" => "install Codex (`npm i -g @openai/codex` or `brew install codex`)",
             "antigravity" => "install Antigravity (`agy`)",
+            "cursor" => "install Cursor's CLI (`curl https://cursor.com/install -fsS | bash`)",
+            "opencode" => "install OpenCode (`brew install opencode` or `npm i -g opencode-ai`)",
+            "copilot" => "install GitHub Copilot CLI (`npm i -g @github/copilot`)",
             _ => "install it",
         };
         match &self.override_env {
@@ -215,6 +221,11 @@ impl AgentStatus {
             "claude" => "not logged in: run `claude auth login` (or `claude /login`)",
             "codex" => "not logged in: run `codex login`",
             "antigravity" => "not logged in: run `agy` and sign in",
+            "cursor" => "not logged in: run `cursor-agent login`",
+            "opencode" => {
+                "no provider: run `opencode auth login`, or use an `opencode/…` free model"
+            }
+            "copilot" => "not logged in: run `copilot login`",
             _ => "not logged in: sign in with its CLI",
         }
     }

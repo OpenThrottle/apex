@@ -1,4 +1,4 @@
-//! A chat whose driver is not registered (cursor, grok and opencode chats imported from v1) is
+//! A chat whose driver is not registered (grok and opencode chats imported from v1) is
 //! read-only: a send fails with a clear error, and creates no turn or run on another driver.
 
 use jsonrpsee::core::params::ObjectParams;
@@ -22,7 +22,7 @@ async fn a_send_on_an_unregistered_driver_is_rejected_cleanly() -> anyhow::Resul
             id: None,
             title: "From v1".to_owned(),
             title_set_by_user: true,
-            driver: "cursor".to_owned(),
+            driver: "grok".to_owned(),
             model: None,
             effort: None,
             access: ChatAccess::Supervised,
@@ -36,10 +36,10 @@ async fn a_send_on_an_unregistered_driver_is_rejected_cleanly() -> anyhow::Resul
     let err = module
         .call::<_, serde_json::Value>("chat.send", params)
         .await
-        .expect_err("a cursor chat cannot take a turn");
+        .expect_err("a grok chat cannot take a turn");
     let message = err.to_string();
     assert!(
-        message.contains("cursor") && message.contains("read-only"),
+        message.contains("grok") && message.contains("read-only"),
         "a clear error: {message}"
     );
     assert!(

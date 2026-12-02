@@ -1,0 +1,178 @@
+//! A typed model of `opencode run --format json` stdout (opencode 1.19.6).
+//!
+//! One JSON object per line, tagged by `type`; each carries the session id (`sessionID`, minted by
+//! the CLI as `ses_…`) and, except `error`, a `part`. There is no terminal event: the last
+//! `step_finish` whose reason is not `tool-calls` ends the run. Fields the loop or the UI uses are
+//! typed, the rest are left out (serde ignores them). The top-level enum is wrapped in [`Open`].
+//!
+//! | `type` | `part` holds |
+//! | --- | --- |
+//! | `step_start` | the start of one model call |
+//! | `text` | `id` and the part's whole `text` (a snapshot, not a delta) |
+//! | `tool_use` | `tool`, `callID` and `state` (`status`: `pending`, `running`, `completed`, `error`; `input`, `output`, `error`) |
+//! | `step_finish` | `reason` (`tool-calls` or `stop`), the call's `tokens` and `cost` |
+//! | `error` | (no part) `error.name` and `error.data.message` |
+
+use ot_api::domain::TokenUsage;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::Open;
+use crate::claude::events::Tagged;
+
+impl Tagged for Event {
+    const FIELD: &'static str = "type";
+    const TAGS: &'static [&'static str] =
+        &["step_start", "text", "tool_use", "step_finish", "error"];
+}
+
+/// One stdout line.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Line {
+    Event(Box<Open<Event>>),
+    /// Not a JSON object: a notice printed into stdout.
+    Noise(String),
+}
+
+/// Parse one stdout line. `None` for a blank line.
+#[must_use]
+pub fn parse_line(line: &str) -> Option<Line> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.starts_with('{') {
+        return Some(Line::Noise(trimmed.to_owned()));
+    }
+    Some(match serde_json::from_str::<Open<Event>>(trimmed) {
+        Ok(event) => Line::Event(Box::new(event)),
+        Err(_) => Line::Noise(trimmed.to_owned()),
+    })
+}
+
+/// A top-level event, tagged by `type`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    StepStart(Envelope<Value>),
+    Text(Envelope<TextPart>),
+    ToolUse(Envelope<ToolPart>),
+    StepFinish(Envelope<StepFinish>),
+    Error(ErrorEvent),
+}
+
+impl Event {
+    /// The session id the event carries.
+    #[must_use]
+    pub fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::StepStart(e) => e.session_id.as_deref(),
+            Self::Text(e) => e.session_id.as_deref(),
+            Self::ToolUse(e) => e.session_id.as_deref(),
+            Self::StepFinish(e) => e.session_id.as_deref(),
+            Self::Error(e) => e.session_id.as_deref(),
+        }
+    }
+}
+
+/// The fields every event but `error` shares.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Envelope<P> {
+    #[serde(default, rename = "sessionID")]
+    pub session_id: Option<String>,
+    pub part: P,
+}
+
+/// `text`: the whole text of one part so far.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextPart {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// `tool_use`: one state of one tool call.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolPart {
+    pub tool: String,
+    #[serde(rename = "callID")]
+    pub call_id: String,
+    pub state: ToolState,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolState {
+    pub status: String,
+    #[serde(default)]
+    pub input: Value,
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub error: Option<Value>,
+}
+
+/// `step_finish`: one model call ended.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StepFinish {
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub tokens: Option<Tokens>,
+    #[serde(default)]
+    pub cost: Option<f64>,
+}
+
+/// One call's tokens. `input` excludes the cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tokens {
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub output: u64,
+    #[serde(default)]
+    pub reasoning: u64,
+    #[serde(default)]
+    pub cache: Cache,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cache {
+    #[serde(default)]
+    pub read: u64,
+    #[serde(default)]
+    pub write: u64,
+}
+
+impl From<&Tokens> for TokenUsage {
+    fn from(tokens: &Tokens) -> Self {
+        Self {
+            input: tokens.input,
+            output: tokens.output.saturating_add(tokens.reasoning),
+            cache_read: tokens.cache.read,
+            cache_creation: tokens.cache.write,
+        }
+    }
+}
+
+/// `error`: the run failed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ErrorEvent {
+    #[serde(default, rename = "sessionID")]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub error: Value,
+}
+
+impl ErrorEvent {
+    /// The error's text: `error.data.message`, else `error.message`, else `error.name`.
+    #[must_use]
+    pub fn message(&self) -> String {
+        ["/data/message", "/message", "/name"]
+            .iter()
+            .find_map(|at| self.error.pointer(at).and_then(Value::as_str))
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or("opencode reported an error")
+            .to_owned()
+    }
+}

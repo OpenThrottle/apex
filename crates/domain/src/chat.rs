@@ -174,7 +174,8 @@ pub struct DriverCapabilities {
     pub models: Vec<ModelOption>,
     /// The efforts in the CLI's own vocabulary, lowest first.
     pub efforts: Vec<String>,
-    /// The effort the composer preselects; one of `efforts`.
+    /// The effort the composer preselects; one of `efforts`, or empty when `efforts` is (a CLI with
+    /// no effort setting, such as Cursor, whose model id names it).
     pub default_effort: String,
     /// The access modes the driver can honour.
     pub access_modes: Vec<ChatAccess>,
@@ -189,6 +190,15 @@ pub struct DriverCapabilities {
     /// wait for the answer, instead of refusing it. A driver without it keeps refusing.
     #[serde(default)]
     pub permission_prompts: bool,
+}
+
+impl DriverCapabilities {
+    /// The effort a new chat, turn or schedule starts with: [`Self::default_effort`], or none for a
+    /// driver that lists no efforts.
+    #[must_use]
+    pub fn preselected_effort(&self) -> Option<String> {
+        Some(self.default_effort.clone()).filter(|effort| !effort.is_empty())
+    }
 }
 
 /// A chat.

@@ -40,7 +40,7 @@ Advisory rules (prose):
 
 ## Per-driver models
 
-Each tier's top-level `agentModel` and `recordAs` are Claude's, and the interactive loop reads only those. A tier's optional `drivers.<id>` block (`codex`, `antigravity`) gives the same tier for another agent CLI the headless runner can drive: `agentModel` is what the CLI is passed, `recordAs` the model id recorded on the session, and an optional `effort` is passed as the run's effort. A plan-pinned `effort` or `model` in its run config still wins. A driver with no block runs on its CLI's own model, and the runner records the model the CLI reports (nothing if it reports none). Both codex and antigravity keep one model across tiers and raise effort for `escalate` (high) and `review` (xhigh); the `default` tier sets no effort.
+Each tier's top-level `agentModel` and `recordAs` are Claude's, and the interactive loop reads only those. A tier's optional `drivers.<id>` block (`codex`, `antigravity`, `cursor`) gives the same tier for another agent CLI the headless runner can drive: `agentModel` is what the CLI is passed, `recordAs` the model id recorded on the session, and an optional `effort` is passed as the run's effort. A plan-pinned `effort` or `model` in its run config still wins. A driver with no block runs on its CLI's own model, and the runner records the model the CLI reports (nothing if it reports none). Both codex and antigravity keep one model across tiers and raise effort for `escalate` (high) and `review` (xhigh); the `default` tier sets no effort. cursor has no effort setting, so its tiers change the model instead: Sonnet, Opus and Fable, each at high effort.
 
 ## Headless runners
 

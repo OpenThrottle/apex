@@ -9,7 +9,14 @@ use ot_agents::replay::Recording;
 fn every_recording_is_clean_and_loads() -> anyhow::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/replays");
     let mut count = 0;
-    for backend in ["claude", "codex", "antigravity"] {
+    for backend in [
+        "claude",
+        "codex",
+        "antigravity",
+        "cursor",
+        "opencode",
+        "copilot",
+    ] {
         for entry in std::fs::read_dir(root.join(backend))? {
             let path = entry?.path();
             if path.extension().is_none_or(|e| e != "ndjson") {
@@ -25,8 +32,8 @@ fn every_recording_is_clean_and_loads() -> anyhow::Result<()> {
         }
     }
     anyhow::ensure!(
-        count >= 35,
-        "expected 15 + 11 + 11 recordings, found {count}"
+        count >= 84,
+        "expected 17 + 13 + 13 + 13 + 15 + 13 recordings, found {count}"
     );
     Ok(())
 }

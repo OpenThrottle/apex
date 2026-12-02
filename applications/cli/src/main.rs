@@ -41,7 +41,7 @@ enum Command {
         event: String,
     },
     /// Report daemon health, schema version, model cache, paired devices, log location and the agent
-    /// CLIs (claude, codex, antigravity) with the login each would bill.
+    /// CLIs (claude, codex, antigravity, cursor, opencode, copilot) with the login each would bill.
     /// Exits non-zero when something is unhealthy.
     Doctor(doctor::Args),
     /// Start, stop or inspect the `otd` daemon (headless and CI use; the macOS app runs it as a

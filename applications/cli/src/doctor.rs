@@ -332,6 +332,7 @@ mod tests {
             ("codex", "run `codex login`"),
             ("claude", "run `claude auth login`"),
             ("antigravity", "run `agy` and sign in"),
+            ("cursor", "run `cursor-agent login`"),
         ] {
             let line = agent_line(&agent(
                 id,
