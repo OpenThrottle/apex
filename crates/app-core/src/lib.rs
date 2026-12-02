@@ -110,6 +110,7 @@ pub mod search;
 pub mod session_commands;
 pub mod settings;
 pub mod source;
+pub mod source_control;
 pub mod task;
 #[cfg(test)]
 mod testing;
@@ -196,6 +197,12 @@ pub use settings::{
     SettingsView,
 };
 pub use source::{SourceError, source_from_env};
+pub use source_control::{
+    ForgeChoiceView, ForgeCredentialView, ForgeKindView, ForgeRowView, HostMappingView,
+    HostMappingsView, SourceControlCredential, SourceControlInput, SourceControlRowInfo,
+    SourceControlSourceKind, SourceControlTextView, SourceControlToggleView, SourceControlView,
+    VcsRowView,
+};
 pub use task::TaskDetailView;
 pub use text_scale::{TEXT_SCALE_STEPS, TextScale};
 pub use usage::{

@@ -282,7 +282,7 @@ async fn main() -> anyhow::Result<()> {
         }),
         forge: match args.forge.as_str() {
             "fake" => ForgeChoice::Fake(args.forge_log),
-            _ => ForgeChoice::Gh,
+            _ => ForgeChoice::Detect,
         },
         embedder_idle: Duration::from_millis(args.embedder_idle_ms),
         log_dir: Some(log_dir),

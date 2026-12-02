@@ -37,6 +37,7 @@ use crate::common::conflict_message;
 mod chat;
 mod mcp;
 mod scheduling;
+mod source_control;
 mod usage;
 
 /// The simulated run of the demo's benchmark plan.
@@ -114,6 +115,8 @@ struct State {
     schedule: scheduling::ScheduleState,
     /// MCP servers (OT plan c95247a4).
     mcp: mcp::McpState,
+    /// Source control settings and forge logins.
+    source_control: source_control::SourceControlState,
     /// Agent usage, one entry per model call (plan ed3dae8b).
     usage: Vec<UsageEntry>,
     usage_scanned_at: Option<UnixMillis>,
@@ -359,6 +362,7 @@ impl MemoryDaemon {
                     chat: chat::ChatState::default(),
                     schedule: scheduling::ScheduleState::default(),
                     mcp: mcp::McpState::default(),
+                    source_control: source_control::SourceControlState::default(),
                     usage: Vec::new(),
                     usage_scanned_at: None,
                     usage_refreshes: 0,
@@ -1420,6 +1424,52 @@ impl AppClient for MemoryDaemon {
         let state = self.state();
         worktree_state(&state, scope)?;
         Ok(state.cleanup_preview.clone())
+    }
+
+    async fn source_control_status(
+        &self,
+        repository_id: Option<RepositoryId>,
+        refresh: bool,
+    ) -> Fallible<ot_client::SourceControlStatus> {
+        self.reach()?;
+        self.source_control_status_now(repository_id, refresh)
+    }
+
+    async fn set_setting(
+        &self,
+        scope: SettingsScope,
+        key: ot_client::domain::SettingKey,
+        value: serde_json::Value,
+    ) -> Fallible<ot_client::SettingEntry> {
+        self.reach()?;
+        self.set_setting_now(scope, key, &value)
+    }
+
+    async fn clear_setting(
+        &self,
+        scope: SettingsScope,
+        key: ot_client::domain::SettingKey,
+    ) -> Fallible<ot_client::SettingEntry> {
+        self.reach()?;
+        self.clear_setting_now(scope, key)
+    }
+
+    async fn set_forge_credential(
+        &self,
+        update: ot_client::ForgeCredentialUpdate,
+    ) -> Fallible<ot_client::ForgeCredentialStatus> {
+        self.reach()?;
+        self.set_forge_credential_now(update)
+    }
+
+    async fn clear_forge_credential(
+        &self,
+        kind: ot_client::domain::ForgeKind,
+        host: String,
+        repository_id: Option<RepositoryId>,
+    ) -> Fallible<ot_client::ForgeCredentialStatus> {
+        self.reach()?;
+        self.clear_forge_credential_now(kind, host, repository_id)
     }
 
     async fn mcp_list_servers(&self) -> Fallible<Vec<McpInstanceState>> {

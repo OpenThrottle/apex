@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM settings WHERE scope = ?1 AND key = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "64d0d986744e431d268a274b77c4c6b1ff0bd92658beed214b67d27f167a6ad6"
+}

@@ -1,0 +1,163 @@
+//! The `settings` table: typed values per scope (`global` or a repository id), resolved
+//! repository, then global, then the built-in default.
+
+use ot_api::domain::{
+    RepositoryId, ResolvedSetting, SettingKey, SettingsScope, UnixMillis, resolve_setting,
+};
+use serde_json::Value;
+use sqlx::SqliteConnection;
+
+use crate::{Store, StoreError};
+
+const GLOBAL: &str = "global";
+
+fn scope_text(scope: SettingsScope) -> String {
+    match scope {
+        SettingsScope::Global => GLOBAL.to_owned(),
+        SettingsScope::Repository(id) => id.to_string(),
+    }
+}
+
+fn parse_value(text: &str) -> Result<Value, StoreError> {
+    serde_json::from_str(text).map_err(StoreError::corrupt)
+}
+
+async fn ensure_repository(
+    conn: &mut SqliteConnection,
+    scope: SettingsScope,
+) -> Result<(), StoreError> {
+    if let SettingsScope::Repository(id) = scope {
+        let id = id.to_string();
+        let found = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!: i64" FROM repositories WHERE id = ?1"#,
+            id
+        )
+        .fetch_one(conn)
+        .await?;
+        if found == 0 {
+            return Err(StoreError::NotFound("repository"));
+        }
+    }
+    Ok(())
+}
+
+async fn value_in(
+    conn: &mut SqliteConnection,
+    scope: &str,
+    key: SettingKey,
+) -> Result<Option<Value>, StoreError> {
+    let name = key.as_str();
+    sqlx::query_scalar!(
+        "SELECT value_json FROM settings WHERE scope = ?1 AND key = ?2",
+        scope,
+        name
+    )
+    .fetch_optional(conn)
+    .await?
+    .map(|text| parse_value(&text))
+    .transpose()
+}
+
+impl Store {
+    /// The value a scope itself stores for a key (`None` inherits). A repository that does not
+    /// exist has none.
+    pub async fn get_setting(
+        &self,
+        scope: SettingsScope,
+        key: SettingKey,
+    ) -> Result<Option<Value>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        value_in(&mut conn, &scope_text(scope), key).await
+    }
+
+    /// Store an override. The value is validated against the key's type first (and a
+    /// repository-only key is refused at global scope); an invalid one is
+    /// [`StoreError::Invalid`] and nothing is written. A repository scope must exist. Returns the
+    /// stored (normalized) value.
+    pub async fn set_setting(
+        &self,
+        scope: SettingsScope,
+        key: SettingKey,
+        value: &Value,
+    ) -> Result<Value, StoreError> {
+        let value = key
+            .validate_for(value, matches!(scope, SettingsScope::Global))
+            .map_err(|err| StoreError::Invalid(err.to_string()))?;
+        let text = value.to_string();
+        let scope_text = scope_text(scope);
+        let name = key.as_str();
+        let now = UnixMillis::now().0;
+        let mut tx = self.begin().await?;
+        ensure_repository(&mut tx, scope).await?;
+        sqlx::query!(
+            "INSERT INTO settings (scope, key, value_json, updated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (scope, key) DO UPDATE
+                 SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            scope_text,
+            name,
+            text,
+            now,
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(value)
+    }
+
+    /// Delete an override so the key inherits again. Clearing what is not set is not an error.
+    pub async fn clear_setting(
+        &self,
+        scope: SettingsScope,
+        key: SettingKey,
+    ) -> Result<(), StoreError> {
+        let scope_text = scope_text(scope);
+        let name = key.as_str();
+        let mut tx = self.begin().await?;
+        ensure_repository(&mut tx, scope).await?;
+        sqlx::query!(
+            "DELETE FROM settings WHERE scope = ?1 AND key = ?2",
+            scope_text,
+            name
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Every override a scope stores, by key name.
+    pub async fn list_settings(
+        &self,
+        scope: SettingsScope,
+    ) -> Result<Vec<(SettingKey, Value)>, StoreError> {
+        let scope_text = scope_text(scope);
+        let rows = sqlx::query!(
+            "SELECT key, value_json FROM settings WHERE scope = ?1 ORDER BY key",
+            scope_text
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let key = SettingKey::parse(&row.key).map_err(StoreError::corrupt)?;
+                Ok((key, parse_value(&row.value_json)?))
+            })
+            .collect()
+    }
+
+    /// The effective value of a key: the repository's override, else the global one, else the
+    /// built-in default, with the layer it came from. `None` is the global scope.
+    pub async fn resolve_setting(
+        &self,
+        key: SettingKey,
+        repository_id: Option<RepositoryId>,
+    ) -> Result<ResolvedSetting, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        let repository = match repository_id {
+            Some(id) => value_in(&mut conn, &id.to_string(), key).await?,
+            None => None,
+        };
+        let global = value_in(&mut conn, GLOBAL, key).await?;
+        Ok(resolve_setting(key, repository, global))
+    }
+}

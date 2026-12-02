@@ -11,14 +11,17 @@ use ot_client::domain::{
     RepositoryPatch, RunId, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults,
     Task, TaskId, TurnEdit, UsageRange, WorkStatus,
 };
-use ot_client::domain::{McpField, McpScope, SettingsScope, WorktreeSettingsPatch};
+use ot_client::domain::{
+    ForgeKind, McpField, McpScope, SettingKey, SettingsScope, WorktreeSettingsPatch,
+};
 use ot_client::{
     AgentSessionChange, Base64Bytes, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnsPage, Conflict, Cursor, EntityChanged, FieldError, IdMatch, McpCatalogEntry,
-    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved,
-    NewMcpInstance, OtApiClient, Page, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    ProjectAvatar, ProjectSummary, ResolvedItem, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings, UsageSummary,
+    ChatTurnsPage, Conflict, Cursor, EntityChanged, FieldError, ForgeCredentialStatus,
+    ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpInstancePatch, McpInstanceRef,
+    McpInstanceState, McpOAuthStarted, McpSecretSaved, NewMcpInstance, OtApiClient, Page,
+    PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
+    ResolvedItem, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    SettingEntry, SourceControlStatus, TaskStatusChanged, TurnSettings, UsageSummary,
     WorktreeCleanupEntry, WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
@@ -258,6 +261,38 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         scope: SettingsScope,
     ) -> impl Future<Output = Fallible<WorktreeSettingsState>> + Send;
+    /// What Settings > Source control shows for a scope (`sourceControl.status`); `refresh` asks
+    /// the forge CLIs again instead of using the daemon's short cache.
+    fn source_control_status(
+        &self,
+        repository_id: Option<RepositoryId>,
+        refresh: bool,
+    ) -> impl Future<Output = Fallible<SourceControlStatus>> + Send;
+    /// Override one setting at a scope (`settings.set`). Only a local client may.
+    fn set_setting(
+        &self,
+        scope: SettingsScope,
+        key: SettingKey,
+        value: serde_json::Value,
+    ) -> impl Future<Output = Fallible<SettingEntry>> + Send;
+    /// Make one setting inherit again at a scope (`settings.clear`). Only a local client may.
+    fn clear_setting(
+        &self,
+        scope: SettingsScope,
+        key: SettingKey,
+    ) -> impl Future<Output = Fallible<SettingEntry>> + Send;
+    /// Save a forge login (`forge.setCredential`). Only a local client may.
+    fn set_forge_credential(
+        &self,
+        update: ForgeCredentialUpdate,
+    ) -> impl Future<Output = Fallible<ForgeCredentialStatus>> + Send;
+    /// Delete a forge login (`forge.clearCredential`). Only a local client may.
+    fn clear_forge_credential(
+        &self,
+        kind: ForgeKind,
+        host: String,
+        repository_id: Option<RepositoryId>,
+    ) -> impl Future<Output = Fallible<ForgeCredentialStatus>> + Send;
     /// What worktree cleanup would do now, removing nothing.
     fn worktree_cleanup_preview(
         &self,
@@ -770,6 +805,53 @@ impl AppClient for ot_client::Client {
         scope: SettingsScope,
     ) -> Fallible<WorktreeSettingsState> {
         OtApiClient::settings_worktrees_reset(self, scope)
+            .await
+            .map_err(failure)
+    }
+
+    async fn source_control_status(
+        &self,
+        repository_id: Option<RepositoryId>,
+        refresh: bool,
+    ) -> Fallible<SourceControlStatus> {
+        OtApiClient::source_control_status(self, repository_id, Some(refresh))
+            .await
+            .map_err(failure)
+    }
+
+    async fn set_setting(
+        &self,
+        scope: SettingsScope,
+        key: SettingKey,
+        value: serde_json::Value,
+    ) -> Fallible<SettingEntry> {
+        OtApiClient::settings_set(self, scope, key, value)
+            .await
+            .map_err(failure)
+    }
+
+    async fn clear_setting(&self, scope: SettingsScope, key: SettingKey) -> Fallible<SettingEntry> {
+        OtApiClient::settings_clear(self, scope, key)
+            .await
+            .map_err(failure)
+    }
+
+    async fn set_forge_credential(
+        &self,
+        update: ForgeCredentialUpdate,
+    ) -> Fallible<ForgeCredentialStatus> {
+        OtApiClient::forge_set_credential(self, update)
+            .await
+            .map_err(failure)
+    }
+
+    async fn clear_forge_credential(
+        &self,
+        kind: ForgeKind,
+        host: String,
+        repository_id: Option<RepositoryId>,
+    ) -> Fallible<ForgeCredentialStatus> {
+        OtApiClient::forge_clear_credential(self, kind, host, repository_id)
             .await
             .map_err(failure)
     }

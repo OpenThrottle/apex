@@ -52,6 +52,7 @@ use crate::scheduled::{self, ScheduleSetup, ScheduleWritten, ScheduledScreen, Sc
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::session_commands::SessionCommand;
 use crate::settings::{self, SettingsPage, SettingsPageEntry, SettingsScreen, SettingsView};
+use crate::source_control::{self, SourceControlInput};
 use crate::task::{self, TaskDetailView};
 use crate::usage::{self, UsageBreakdown, UsageMetric, UsageScreen, UsageScreenView};
 use crate::worktree_settings::{self, WorktreeInput};
@@ -255,6 +256,11 @@ pub enum Intent {
     SetPhoneAddresses {
         bind: String,
         advertise: String,
+    },
+    /// On settings: something in the Source control section (OT plan 9be2c046): opening it, the scope
+    /// picker, a switch or field, a host mapping, a reset, a token or a refresh.
+    SourceControl {
+        input: SourceControlInput,
     },
     /// On settings: something in the Worktrees section (OT plan 4ae66d2c): the scope picker, a field, an
     /// Advanced group, a reset or the cleanup preview.
@@ -2264,6 +2270,9 @@ impl App {
                         input,
                     )))
             }
+            Intent::SourceControl { input } => self.settings.update(
+                settings::Event::SourceControl(source_control::Event::Input(input)),
+            ),
             Intent::Mcp { input } => self
                 .settings
                 .update(settings::Event::Mcp(mcp_settings::Event::Input(input))),

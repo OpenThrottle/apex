@@ -13,7 +13,8 @@ use ot_agents::{
 };
 use ot_jobs::{Handler, Jobs};
 use ot_loop::{
-    BoxFuture, DriverCheck, Drivers, FakeForge, PlanRunner, PlanRuns, RunnerConfig, StartOptions,
+    BoxFuture, DriverCheck, Drivers, ForgeRegistry, PlanRunner, PlanRuns, RunnerConfig,
+    StartOptions,
 };
 use ot_store::Store;
 use ot_store::domain::{
@@ -245,7 +246,7 @@ impl Fixture {
             self.store.clone(),
             RunnerConfig::new(self.worktrees()),
             Drivers::default().with(driver_id, driver),
-            Arc::new(FakeForge::default()),
+            Arc::new(ForgeRegistry::fake(self.store.clone(), None)),
         )
         .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
             UnattributedReason::Unsupported,
@@ -388,7 +389,7 @@ async fn an_unknown_driver_fails_the_run_before_any_worktree_is_made() -> anyhow
         fx.store.clone(),
         RunnerConfig::new(fx.worktrees()),
         Drivers::default(),
-        Arc::new(FakeForge::default()),
+        Arc::new(ForgeRegistry::fake(fx.store.clone(), None)),
     );
     let result = runner.handle(lease.job, CancellationToken::new()).await;
     assert!(result.is_err());

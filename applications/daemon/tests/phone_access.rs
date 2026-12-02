@@ -469,3 +469,63 @@ async fn a_remote_desktop_pairs_from_a_payload_then_connects_from_its_credential
     );
     otd.kill9().await
 }
+
+#[tokio::test]
+async fn a_phone_can_read_settings_but_not_change_them() -> anyhow::Result<()> {
+    use ot_client::domain::{SettingKey, SettingsScope};
+    use serde_json::json;
+
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start_saved(dir.path(), TIMING, &[]).await?;
+    let local = otd.unix().await?;
+    let up = local.phone_access_set(on("127.0.0.1:0")).await?;
+    let (_, phone) = phone(&local, &up).await?;
+    let key = SettingKey::SourceControlRemote;
+
+    assert!(!phone.settings_get(SettingsScope::Global, key).await?.is_set);
+    let set = phone
+        .settings_set(SettingsScope::Global, key, json!("evil"))
+        .await;
+    assert!(is_code(&set, codes::FORBIDDEN), "{set:?}");
+    local
+        .settings_set(SettingsScope::Global, key, json!("fork"))
+        .await?;
+    let clear = phone.settings_clear(SettingsScope::Global, key).await;
+    assert!(is_code(&clear, codes::FORBIDDEN), "{clear:?}");
+    assert!(local.settings_get(SettingsScope::Global, key).await?.is_set);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_phone_cannot_save_or_clear_a_forge_credential() -> anyhow::Result<()> {
+    use ot_client::ForgeCredentialUpdate;
+    use ot_client::domain::ForgeKind;
+
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start_saved(dir.path(), TIMING, &[]).await?;
+    let local = otd.unix().await?;
+    let up = local.phone_access_set(on("127.0.0.1:0")).await?;
+    let (_, phone) = phone(&local, &up).await?;
+    let update = |username: &str| ForgeCredentialUpdate {
+        kind: ForgeKind::Bitbucket,
+        host: "bitbucket.org".to_owned(),
+        repository_id: None,
+        username: username.to_owned(),
+        secret: "ATBB-secret".to_owned(),
+    };
+
+    let set = phone.forge_set_credential(update("phone")).await;
+    assert!(is_code(&set, codes::FORBIDDEN), "{set:?}");
+    let saved = local.forge_set_credential(update("me")).await?;
+    assert!(saved.is_set);
+    assert_eq!(saved.username.as_deref(), Some("me"));
+    let clear = phone
+        .forge_clear_credential(ForgeKind::Bitbucket, "bitbucket.org".to_owned(), None)
+        .await;
+    assert!(is_code(&clear, codes::FORBIDDEN), "{clear:?}");
+    let cleared = local
+        .forge_clear_credential(ForgeKind::Bitbucket, "bitbucket.org".to_owned(), None)
+        .await?;
+    assert!(!cleared.is_set);
+    Ok(())
+}

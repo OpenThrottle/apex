@@ -49,9 +49,15 @@ fn commit(dir: &Path, message: &str) -> anyhow::Result<String> {
 
 /// A repository registered with `dir` as its primary checkout.
 async fn register(client: &Client, dir: &Path) -> anyhow::Result<Repository> {
+    register_on(client, dir, "https://github.com/acme/app.git").await
+}
+
+/// Like [`register`], with the repository's remote (which decides its forge).
+async fn register_on(client: &Client, dir: &Path, remote_url: &str) -> anyhow::Result<Repository> {
     let repo = client
         .repository_register(NewRepository {
             name: "app".to_owned(),
+            remote_url: Some(remote_url.to_owned()),
             default_branch: Some("main".to_owned()),
             ..NewRepository::default()
         })
@@ -235,5 +241,49 @@ async fn the_harvest_reads_footers_links_squashes_and_runs_at_startup() -> anyho
             .iter()
             .any(|a| a.sha.as_deref() == Some(missed.as_str()))
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_harvest_reads_a_gitlab_repositorys_squash_form() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    git(work.path(), &["init", "-b", "main"])?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let repo = register_on(&client, work.path(), "https://gitlab.com/acme/app.git").await?;
+    let (plan, _) = plan_with_tasks(&client, 0).await?;
+    let run = client
+        .run_register(plan.id, Some("m".to_owned()), Some("b".to_owned()), None)
+        .await?;
+    client
+        .run_set_checkout(run.id, work.path().to_string_lossy().into_owned())
+        .await?;
+    client
+        .run_settle(run.id, RunStatus::Completed, None, Some(9), None)
+        .await?;
+
+    // GitHub's `(#9)` is not GitLab's form: no pull request is attributed. GitLab's is `(!9)`.
+    let github_form = commit(
+        work.path(),
+        &format!("feat: a (#9)\n\nPlan-Id: {}", plan.id),
+    )?;
+    let gitlab_form = commit(
+        work.path(),
+        &format!(
+            "feat: b\n\nSee merge request acme/app!9\n\nPlan-Id: {}",
+            plan.id
+        ),
+    )?;
+    client.ledger_harvest(repo.id).await?;
+    let ledger = wait_for(&client, plan.id, 3).await?;
+    let run_of = |sha: &str| {
+        ledger
+            .iter()
+            .find(|a| a.sha.as_deref() == Some(sha))
+            .map(|a| a.run_id)
+    };
+    assert_eq!(run_of(&gitlab_form), Some(Some(run.id)), "{ledger:?}");
+    assert_eq!(run_of(&github_form), Some(None), "{ledger:?}");
     Ok(())
 }

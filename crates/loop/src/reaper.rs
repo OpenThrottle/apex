@@ -26,7 +26,7 @@ use ot_store::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::forge::{Forge, ForgeError, PullRequestState};
+use crate::forge::{ForgeError, ForgeRegistry, PullRequestState};
 use crate::hooks::MANAGED_EXCLUDE;
 use crate::worktree;
 use ot_git::{Git, GitError};
@@ -131,7 +131,7 @@ impl Pick {
 pub struct Reaper {
     store: Store,
     git: Git,
-    forge: Arc<dyn Forge>,
+    forges: Arc<ForgeRegistry>,
     config: ReaperConfig,
     /// When each repository was last fetched.
     fetched: Arc<Mutex<HashMap<RepositoryId, Instant>>>,
@@ -140,11 +140,11 @@ pub struct Reaper {
 impl Reaper {
     /// A reaper that runs `git` from the `PATH`.
     #[must_use]
-    pub fn new(store: Store, forge: Arc<dyn Forge>, config: ReaperConfig) -> Self {
+    pub fn new(store: Store, forges: Arc<ForgeRegistry>, config: ReaperConfig) -> Self {
         Self {
             store,
             git: Git::new("git"),
-            forge,
+            forges,
             config,
             fetched: Arc::default(),
         }
@@ -616,7 +616,11 @@ impl Reaper {
         }
         let tip = tip.stdout.trim().to_owned();
 
-        match self.forge.pull_request_status(&dir, branch, cancel).await {
+        let status = match self.forges.for_status(repository).await {
+            Some(forge) => forge.pull_request_status(&dir, branch, cancel).await,
+            None => Ok(None),
+        };
+        match status {
             Ok(Some(pr)) => {
                 let merged = pr.state == PullRequestState::Merged
                     && (pr.head_ref_oid == tip

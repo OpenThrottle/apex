@@ -14,7 +14,7 @@
 //! search was answered.
 //!
 //! Settings is split into pages (OT plan a276701b), [`SettingsPage`]: General (connection, search,
-//! offline cache and dictation), Agents, Worktrees, MCP Servers and Devices (phone access and
+//! offline cache and dictation), Agents, Worktrees, Source control, MCP Servers and Devices (phone access and
 //! pairing). The page is part of the route; this screen keeps the one on show so that opening or
 //! refreshing a page loads only what that page shows, and so the pairing poll runs only while
 //! Devices is showing. The Worktrees (OT plan 4ae66d2c) and MCP servers sections are sub-models of
@@ -32,6 +32,7 @@ use crate::dictation_model::DictationModelView;
 use crate::dictation_settings::{self, DictationSettingsView};
 use crate::effect::Effect;
 use crate::mcp_settings::{self, McpSettings, McpSettingsView};
+use crate::source_control::{self, SourceControl, SourceControlInput, SourceControlView};
 use crate::worktree_settings::{self, WorktreeSettingsView, WorktreesSettings};
 
 /// One page of Settings. The order of [`SettingsPage::ALL`] is the order both UIs list them in.
@@ -44,6 +45,8 @@ pub enum SettingsPage {
     Agents,
     /// Where worktrees go, how their branches are named and when they are cleaned up.
     Worktrees,
+    /// The version control systems, forges and pull request defaults.
+    SourceControl,
     /// The MCP servers agent runs can use.
     Mcp,
     /// Phone access, pairing and the paired devices.
@@ -52,10 +55,11 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Every page, in the order they are listed.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::General,
         Self::Agents,
         Self::Worktrees,
+        Self::SourceControl,
         Self::Mcp,
         Self::Devices,
     ];
@@ -67,6 +71,7 @@ impl SettingsPage {
             Self::General => "General",
             Self::Agents => "Agents",
             Self::Worktrees => "Worktrees",
+            Self::SourceControl => "Source control",
             Self::Mcp => "MCP Servers",
             Self::Devices => "Devices",
         }
@@ -162,6 +167,8 @@ pub enum Event {
     Worktrees(worktree_settings::Event),
     /// Something in the MCP servers section.
     Mcp(mcp_settings::Event),
+    /// Something in the Source control section.
+    SourceControl(source_control::Event),
     /// The agent CLIs arrived.
     AgentsLoaded(Vec<AgentStatus>),
     /// They could not be read; `None` when the daemon is simply unreachable.
@@ -284,6 +291,8 @@ pub struct SettingsView {
     pub devices_notice: Option<String>,
     /// Where worktrees go, how their branches are named and when they are cleaned up.
     pub worktrees: WorktreeSettingsView,
+    /// The version control systems and forges, and the pull request defaults.
+    pub source_control: SourceControlView,
     /// The MCP servers agent runs can use: what is on, where, and how to add and manage them.
     pub mcp: McpSettingsView,
     /// Dictation: the speech model, its download, and how dictation has been used (see
@@ -340,6 +349,7 @@ pub struct SettingsScreen {
     phone_error: Option<String>,
     phone_notice: Option<String>,
     worktrees: WorktreesSettings,
+    source_control: SourceControl,
     mcp: McpSettings,
     /// The devices there were when the code was made: a new one means the code was used.
     baseline: BTreeSet<DeviceId>,
@@ -384,6 +394,7 @@ impl SettingsScreen {
             phone_error: None,
             phone_notice: None,
             worktrees: WorktreesSettings::new(),
+            source_control: SourceControl::new(),
             mcp: McpSettings::new(),
             baseline: BTreeSet::new(),
             busy: false,
@@ -435,6 +446,7 @@ impl SettingsScreen {
     /// This app cannot pair phones, for `reason`.
     pub(crate) fn set_pairing_unavailable(&mut self, reason: Option<String>) {
         self.mcp.set_read_only(reason.clone());
+        self.source_control.set_read_only(reason.clone());
         self.pairing_unavailable = reason;
     }
 
@@ -462,7 +474,9 @@ impl SettingsScreen {
     /// The projects and repositories changed: the scope picker lists them.
     pub(crate) fn set_catalog(&mut self, catalog: &crate::catalog::Catalog) -> Vec<Effect> {
         self.mcp.set_catalog(catalog);
-        self.worktrees.set_catalog(catalog)
+        let mut effects = self.source_control.set_catalog(catalog);
+        effects.extend(self.worktrees.set_catalog(catalog));
+        effects
     }
 
     /// A repository's screen opened: it shows its MCP servers, so read them.
@@ -480,6 +494,7 @@ impl SettingsScreen {
 
     pub(crate) fn set_online(&mut self, online: bool) {
         self.worktrees.set_online(online);
+        self.source_control.set_online(online);
         self.mcp.set_online(online);
         self.online = online;
         if !online {
@@ -670,6 +685,7 @@ impl SettingsScreen {
                 ]
             }
             Event::Worktrees(event) => self.worktrees.update(event),
+            Event::SourceControl(event) => self.source_control.update(event),
             Event::Mcp(event) => self.mcp.update(event),
             Event::AgentsLoaded(agents) => {
                 self.agents = Some(agents);
@@ -707,6 +723,10 @@ impl SettingsScreen {
             SettingsPage::General => vec![Effect::Ping],
             SettingsPage::Agents => vec![Effect::LoadAgents],
             SettingsPage::Worktrees => self.worktrees.update(worktree_settings::Event::Opened),
+            // Reading it asks the forge CLIs what they are, so it waits until the page opens.
+            SettingsPage::SourceControl => self
+                .source_control
+                .update(source_control::Event::Input(SourceControlInput::Open)),
             SettingsPage::Mcp => self.mcp.update(mcp_settings::Event::Opened),
             SettingsPage::Devices => {
                 // A code still on show from an earlier visit is watched again.
@@ -887,6 +907,7 @@ impl SettingsScreen {
             devices_error: self.error.clone(),
             devices_notice: self.notice.clone(),
             worktrees: self.worktrees.view(),
+            source_control: self.source_control.view(),
             mcp: self.mcp.view(),
             dictation: dictation_settings::view(
                 self.dictation_available,
@@ -929,6 +950,13 @@ mod tests {
             }]
         );
         assert_eq!(
+            open(&mut screen, SettingsPage::SourceControl),
+            [Effect::LoadSourceControl {
+                scope: ot_client::domain::SettingsScope::Global,
+                refresh: false
+            }]
+        );
+        assert_eq!(
             open(&mut screen, SettingsPage::Mcp),
             [Effect::LoadMcpServers]
         );
@@ -962,7 +990,14 @@ mod tests {
         let labels: Vec<_> = view.pages.iter().map(|e| e.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["General", "Agents", "Worktrees", "MCP Servers", "Devices"]
+            [
+                "General",
+                "Agents",
+                "Worktrees",
+                "Source control",
+                "MCP Servers",
+                "Devices"
+            ]
         );
         let selected: Vec<_> = view.pages.iter().filter(|e| e.selected).collect();
         assert_eq!(selected.len(), 1);

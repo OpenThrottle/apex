@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use ot_loop::{FakeForge, Forge, Pick, PullRequestState, ReapMode, Reaper, ReaperConfig};
+use ot_loop::{FakeForge, ForgeRegistry, Pick, PullRequestState, ReapMode, Reaper, ReaperConfig};
 use ot_store::domain::{
     ChatAccess, Checkout, CheckoutKind, InactiveDays, NewChat, NewChatTurn, NewCheckout, NewPlan,
     NewRepository, Patch, PlanId, Repository, RunId, RunStatus, SettingsScope, UnixMillis,
@@ -109,10 +109,10 @@ async fn fixture_with(forge: FakeForge) -> anyhow::Result<Fixture> {
         })
         .await?;
     let forge = Arc::new(forge);
-    let dyn_forge: Arc<dyn Forge> = forge.clone();
+    let registry = Arc::new(ForgeRegistry::fake_with(store.clone(), forge.clone()));
     let mut config = ReaperConfig::new(ot_store::domain::WorktreeSettings::default());
     config.unreferenced_grace = std::time::Duration::ZERO;
-    let reaper = Reaper::new(store.clone(), dyn_forge, config);
+    let reaper = Reaper::new(store.clone(), registry, config);
     Ok(Fixture {
         _root: root,
         primary,
@@ -324,8 +324,8 @@ async fn a_brand_new_unreferenced_worktree_is_not_called_deleted() -> anyhow::Re
     let mut fx = fixture().await?;
     let mut config = ReaperConfig::new(ot_store::domain::WorktreeSettings::default());
     config.unreferenced_grace = std::time::Duration::from_secs(3600);
-    let forge: Arc<dyn Forge> = fx.forge.clone();
-    fx.reaper = Reaper::new(fx.store.clone(), forge, config);
+    let registry = Arc::new(ForgeRegistry::fake_with(fx.store.clone(), fx.forge.clone()));
+    fx.reaper = Reaper::new(fx.store.clone(), registry, config);
     fx.settings(on(true, false, None)).await?;
     let wt = fx.worktree("fresh", true).await?;
     assert!(fx.apply_at(0).await?.is_empty());

@@ -48,7 +48,7 @@ use uuid::Uuid;
 
 use crate::availability::{DriverCheck, RegistryCheck};
 use crate::config::RunConfig;
-use crate::forge::{Forge, ForgeError, PullRequestRequest};
+use crate::forge::{ForgeError, ForgeRegistry, PullRequestRequest};
 use crate::hooks::{self, HookConfig, RUN_ID_ENV, SOCKET_ENV};
 use crate::output::{Lines, PlanOutput};
 use crate::prompt::{PromptInput, build_prompt, commit_fix_prompt, tail, validation_fix_prompt};
@@ -119,7 +119,7 @@ struct Inner {
     availability: Arc<dyn DriverCheck>,
     /// Which account a task session bills, resolved as it begins.
     accounts: AccountResolver,
-    forge: Arc<dyn Forge>,
+    forges: Arc<ForgeRegistry>,
     stub: StubPlanRunner,
     git: Git,
 }
@@ -357,7 +357,7 @@ impl PlanRunner {
         store: Store,
         config: RunnerConfig,
         drivers: Drivers,
-        forge: Arc<dyn Forge>,
+        forges: Arc<ForgeRegistry>,
     ) -> Self {
         let stub = StubPlanRunner::new(store.clone(), config.stub_step);
         let git = Git::new(config.git.clone());
@@ -370,7 +370,7 @@ impl PlanRunner {
                 drivers,
                 availability,
                 accounts,
-                forge,
+                forges,
                 stub,
                 git,
             }),
@@ -613,11 +613,19 @@ impl Inner {
         if !ot_git::valid_branch(&self.git, &primary, &branch, cancel).await? {
             return Err(Stop::Fail(format!("{branch:?} is not a valid branch name")));
         }
+        let forge = self
+            .forges
+            .resolve(&repository, config.remote.as_deref())
+            .await
+            .map_err(|err| Stop::Fail(err.to_string()))?;
         let base = ot_git::base_ref(
             &self.git,
             &primary,
-            repository.default_branch.as_deref(),
-            &config.remote,
+            forge
+                .base
+                .as_deref()
+                .or(repository.default_branch.as_deref()),
+            &forge.remote,
             settings.start_from_remote,
             cancel,
         )
@@ -677,6 +685,7 @@ impl Inner {
             path,
             branch,
             base,
+            forge,
             managed_ignored,
         })
     }
@@ -1283,21 +1292,24 @@ impl Inner {
                 .trim(),
             ctx.run.id
         );
+        let resolved = &ctx.ws.forge;
         let request = PullRequestRequest {
+            kind: resolved.kind,
             worktree: ctx.ws.path.clone(),
-            remote: ctx.config.remote.clone(),
+            remote: resolved.remote.clone(),
             branch: ctx.ws.branch.clone(),
             base: ctx
                 .ws
                 .base
-                .strip_prefix(&format!("{}/", ctx.config.remote))
+                .strip_prefix(&format!("{}/", resolved.remote))
                 .unwrap_or(&ctx.ws.base)
                 .to_owned(),
+            draft: resolved.draft,
             head_sha: head.clone(),
             title,
             body,
         };
-        match self.forge.open_pull_request(&request, ctx.cancel).await {
+        match resolved.forge.open_pull_request(&request, ctx.cancel).await {
             Ok(number) => {
                 ctx.out
                     .line(None, &format!("[loop] opened pull request #{number}"))

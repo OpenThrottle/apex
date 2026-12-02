@@ -16,14 +16,19 @@ ot-git.workspace = true
 ot-jobs.workspace = true
 ot-search.workspace = true
 ot-store.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
+base64.workspace = true
 tempfile.workspace = true

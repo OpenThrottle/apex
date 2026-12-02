@@ -1,5 +1,5 @@
 //! Settings, one page at a time (app-core's `SettingsPage`): General (connection, search, offline
-//! cache, dictation), Agents, Worktrees, MCP Servers and Devices (phone access and paired devices).
+//! cache, dictation), Agents, Worktrees, Source control, MCP Servers and Devices (phone access and paired devices).
 //! A wide window lists the pages under Settings in the sidebar; a narrow one shows them as a
 //! segmented control at the top of the screen.
 
@@ -16,6 +16,7 @@ use crate::phone::PhoneAccessSection;
 use crate::settings_rows::{
     AdvancedRow, ChoiceRow, InactiveRow, ScopeBar, SettingsSection, TextRow, ToggleRow,
 };
+use crate::source_control::SourceControlSection;
 
 fn worktrees(input: WorktreeInput) {
     send(Intent::Worktrees { input });
@@ -43,6 +44,7 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
                 SettingsPage::General => rsx! { GeneralPage { view } },
                 SettingsPage::Agents => rsx! { AgentsPage { view } },
                 SettingsPage::Worktrees => rsx! { WorktreesSection { view: view.worktrees } },
+                SettingsPage::SourceControl => rsx! { SourceControlSection { view: view.source_control } },
                 SettingsPage::Mcp => rsx! { McpSection { view: view.mcp } },
                 SettingsPage::Devices => rsx! {
                     if let Some(phone) = view.phone_access.clone() {

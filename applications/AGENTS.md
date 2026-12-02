@@ -7,7 +7,7 @@ a crate.
 | Folder | Binary | Role |
 | --- | --- | --- |
 | `daemon/` | `otd` | Owns the SQLite file, the job runner and agent runs; serves the `api` over a Unix socket and TCP+TLS (ADR-09, ADR-12) |
-| `cli/` | `ot` | The command line; agent hooks run as `ot hook <event>` (ADR-05); `ot doctor` reports health (ADR-21) |
+| `cli/` | `ot` | The command line; agent hooks run as `ot hook <event>` (ADR-05); `ot doctor` reports health, with one line per forge (CLI, sign-in, repositories using it; ADR-21) |
 | `mcp/` | `ot-mcp` | The MCP server over stdio, talking to `otd` through `ot-client` (ADR-03) |
 | `app/` | `ot-app` | The Dioxus app shell over `ot-ui`, for Linux, Windows and as the cross-platform fallback; the Apple app is SwiftUI in `native/apple` (ADR-22). `OT_SOURCE=remote` connects it to a paired daemon (see [docs/remote-access.md](../docs/remote-access.md)) |
 

@@ -169,3 +169,59 @@ async fn the_worktrees_flag_is_the_default_location_but_never_overrides_a_saved_
     assert_eq!(saved.defaults.location.as_deref(), Some(flag_text.as_str()));
     Ok(())
 }
+
+#[tokio::test]
+async fn scoped_settings_round_trip_over_the_api() -> anyhow::Result<()> {
+    use ot_client::domain::SettingKey;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let repo = repository(&client, "api").await?;
+    let scope = SettingsScope::Repository(repo);
+    let key = SettingKey::SourceControlRemote;
+
+    let unset = client.settings_get(scope, key).await?;
+    assert!(!unset.is_set);
+    assert_eq!(unset.value, json!("origin"));
+
+    client
+        .settings_set(SettingsScope::Global, key, json!("fork"))
+        .await?;
+    let r = client.settings_resolve(key, Some(repo)).await?;
+    assert_eq!((r.value, r.source), (json!("fork"), SettingSource::Global));
+
+    let set = client.settings_set(scope, key, json!("upstream")).await?;
+    assert!(set.is_set);
+    let r = client.settings_resolve(key, Some(repo)).await?;
+    assert_eq!(
+        (r.value, r.source),
+        (json!("upstream"), SettingSource::Repository)
+    );
+
+    let cleared = client.settings_clear(scope, key).await?;
+    assert!(!cleared.is_set);
+    let r = client.settings_resolve(key, Some(repo)).await?;
+    assert_eq!(r.source, SettingSource::Global);
+
+    let bad = client.settings_set(scope, key, json!(3)).await;
+    assert!(is_code(&bad, codes::INVALID), "{bad:?}");
+    let global_kind = client
+        .settings_set(
+            SettingsScope::Global,
+            SettingKey::ForgeKind,
+            json!("github"),
+        )
+        .await;
+    assert!(is_code(&global_kind, codes::INVALID), "{global_kind:?}");
+    let missing = client
+        .settings_set(
+            SettingsScope::Repository(RepositoryId::new_v7()),
+            key,
+            json!("x"),
+        )
+        .await;
+    assert!(is_code(&missing, codes::NOT_FOUND), "{missing:?}");
+    Ok(())
+}
