@@ -58,6 +58,7 @@ struct ChatRow {
     archived_at: Option<i64>,
     unread: bool,
     forked_from_chat_id: Option<String>,
+    pr_url: Option<String>,
     created_at: i64,
     updated_at: i64,
 }
@@ -98,6 +99,7 @@ impl TryFrom<ChatRow> for Chat {
                 .map(|id| id.parse())
                 .transpose()
                 .map_err(StoreError::corrupt)?,
+            pr_url: row.pr_url,
             created_at: UnixMillis(row.created_at),
             updated_at: UnixMillis(row.updated_at),
         })
@@ -243,7 +245,7 @@ pub(crate) async fn get_chat_in(
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                  deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id,
+                  deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, pr_url,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
@@ -520,7 +522,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id,
+                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, pr_url,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                    WHERE deleted_at IS NULL AND archived_at IS NOT NULL
@@ -543,7 +545,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id,
+                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, pr_url,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                    WHERE deleted_at IS NULL AND archived_at IS NULL
@@ -706,6 +708,29 @@ impl Store {
         Ok(chat)
     }
 
+    /// Record the pull request the chat's agent opened, replacing any earlier one. Leaves
+    /// `updated_at` alone. Publishes the chat change only when the value changed.
+    pub async fn set_chat_pr_url(&self, id: ChatId, pr_url: &str) -> Result<Chat, StoreError> {
+        let key = id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        let changed = sqlx::query!(
+            "UPDATE chats SET pr_url = ?2 WHERE id = ?1 AND pr_url IS NOT ?2",
+            key,
+            pr_url,
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        let chat = get_chat_in(&mut conn, &key)
+            .await?
+            .ok_or(StoreError::NotFound("chat"))?;
+        drop(conn);
+        if changed > 0 {
+            self.publish_chat_changed(chat.id).await;
+        }
+        Ok(chat)
+    }
+
     /// The driver session a forked chat's first turn forks from, until that turn's session has
     /// started. `None` for any other chat.
     pub async fn chat_fork_session(&self, id: ChatId) -> Result<Option<String>, StoreError> {
@@ -742,9 +767,9 @@ impl Store {
         let now = UnixMillis::now().0;
         sqlx::query!(
             "INSERT INTO chats (id, title, title_set_by_user, driver, model, effort, access,
-                                targets, forked_from_chat_id, fork_session_id, created_at,
-                                updated_at)
-             VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                                targets, forked_from_chat_id, fork_session_id, pr_url,
+                                created_at, updated_at)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
             new_key,
             title,
             src.driver,
@@ -754,6 +779,7 @@ impl Store {
             targets,
             source_id,
             session,
+            src.pr_url,
             now,
         )
         .execute(&mut *tx)

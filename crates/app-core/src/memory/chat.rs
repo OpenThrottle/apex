@@ -109,6 +109,7 @@ impl ChatState {
             archived_at: None,
             unread: true,
             forked_from_chat_id: None,
+            pr_url: None,
             created_at: now,
             updated_at: now,
         };
@@ -496,6 +497,7 @@ impl MemoryDaemon {
                 archived_at: None,
                 unread: false,
                 forked_from_chat_id: None,
+                pr_url: None,
                 created_at: UnixMillis(now - age),
                 updated_at: UnixMillis(now - age),
             };
@@ -1327,6 +1329,7 @@ impl MemoryDaemon {
                         archived_at: None,
                         unread: false,
                         forked_from_chat_id: None,
+                        pr_url: None,
                         created_at: now,
                         updated_at: now,
                     });

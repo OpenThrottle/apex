@@ -14,7 +14,7 @@ use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     AgentAccount, Chat, ChatAccess, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId,
-    PermissionAnswer, PermissionResolvedBy, TurnStatus, UnattributedReason,
+    PermissionAnswer, PermissionResolvedBy, TurnPrUrl, TurnStatus, UnattributedReason,
 };
 use ot_store::{CHAT_TURN_JOB, Refusal, Store, StoreError};
 
@@ -90,6 +90,8 @@ struct Seen {
     /// Requests the store could not record: refused to the agent on the next poll, so it is
     /// never left waiting on a prompt nobody can see.
     unrecorded: Vec<String>,
+    /// The pull request the turn opened, from its events so far.
+    pr: TurnPrUrl,
 }
 
 impl ChatRunner {
@@ -291,6 +293,7 @@ impl ChatRunner {
         self.resolve_pending(started.id, unanswered).await;
         drop(answers);
 
+        self.remember_pr(&started, &seen).await;
         let cost = seen.finished.as_ref().and_then(|(_, cost)| *cost);
         match ended {
             Ended::Cancelled => {
@@ -351,6 +354,18 @@ impl ChatRunner {
             }
         }
         Ok(())
+    }
+
+    /// A turn that opened a pull request leaves it on the chat, replacing an earlier one; a turn
+    /// that opened none leaves the chat's alone. Whatever the turn's outcome: a pull request it
+    /// opened before failing is still open.
+    async fn remember_pr(&self, turn: &ChatTurn, seen: &Seen) {
+        let Some(url) = seen.pr.found() else {
+            return;
+        };
+        if let Err(err) = self.store.set_chat_pr_url(turn.chat_id, url).await {
+            tracing::warn!(%err, chat = %turn.chat_id, "could not store the chat's pull request");
+        }
     }
 
     /// The compaction turn of the chat's session succeeded: end the session `compacted` and begin
@@ -649,6 +664,7 @@ impl ChatRunner {
                 }
             }
         };
+        seen.pr.observe(&stored);
         match serde_json::to_value(&stored) {
             Ok(payload) => {
                 if let Err(err) = self

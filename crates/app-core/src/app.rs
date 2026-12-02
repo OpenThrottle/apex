@@ -2980,14 +2980,19 @@ impl App {
 
     fn conversation_view(&self) -> Option<ChatView> {
         let conversation = self.conversation.as_ref()?;
-        let title = conversation
+        let listed = conversation
             .chat_id()
-            .and_then(|id| self.chat_list.chat(id))
-            .map(|item| item.chat.title.as_str());
-        Some(self.chat_view(
-            conversation.view(title, self.composer_view(conversation.has_open_turn())),
-            conversation.home(),
-        ))
+            .and_then(|id| self.chat_list.chat(id));
+        let title = listed.map(|item| item.chat.title.as_str());
+        let mut view = conversation.view(title, self.composer_view(conversation.has_open_turn()));
+        // The sidebar's row is the freshest copy of the chat: a pull request a turn opened since
+        // the chat loaded is on it.
+        if let Some(item) = listed
+            && let Some(pr_url) = item.chat.pr_url.as_deref()
+        {
+            view.copy_actions = crate::chat_ref::copy_actions(&item.chat.id, Some(pr_url));
+        }
+        Some(self.chat_view(view, conversation.home()))
     }
 
     /// The composer's view, with the chats a pasted chat link can be named after.

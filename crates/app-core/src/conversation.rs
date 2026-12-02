@@ -2125,9 +2125,14 @@ impl ConversationScreen {
         }
     }
 
-    /// The last pull request link in the agent's messages, newest turn first.
+    /// The pull request the chat's agent opened: the one otd recorded on the chat, else (for a
+    /// chat from before otd recorded them) the last pull request link in the agent's loaded
+    /// messages, newest turn first.
     #[must_use]
     pub fn pr_url(&self) -> Option<String> {
+        if let Some(url) = self.chat.as_ref().and_then(|chat| chat.pr_url.clone()) {
+            return Some(url);
+        }
         self.turns.iter().rev().find_map(|turn| {
             turn.items.iter().rev().find_map(|item| match item {
                 Item::Text { doc, .. } => chat_ref::last_pr_url_in(doc),

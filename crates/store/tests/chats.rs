@@ -342,3 +342,34 @@ async fn turn_changes_write_their_event_in_causal_order() -> anyhow::Result<()> 
     assert_eq!(events[4].payload, json!({ "turn": started }));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_chat_remembers_its_pull_request_and_a_fork_copies_it() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat("ship it")).await?;
+    assert_eq!(chat.pr_url, None);
+
+    let first = "https://github.com/acme/app/pull/1";
+    let set = store.set_chat_pr_url(chat.id, first).await?;
+    assert_eq!(set.pr_url.as_deref(), Some(first));
+    assert_eq!(set.updated_at, chat.updated_at);
+
+    // Latest wins.
+    let second = "https://github.com/acme/app/pull/2";
+    store.set_chat_pr_url(chat.id, second).await?;
+    let read = store
+        .get_chat(chat.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("gone"))?;
+    assert_eq!(read.pr_url.as_deref(), Some(second));
+
+    store.set_chat_resume_session(chat.id, "session-1").await?;
+    let fork = store.fork_chat(chat.id).await?;
+    assert_eq!(fork.pr_url.as_deref(), Some(second));
+
+    assert!(matches!(
+        store.set_chat_pr_url(ChatId::new_v7(), first).await.err(),
+        Some(StoreError::NotFound(_))
+    ));
+    Ok(())
+}
