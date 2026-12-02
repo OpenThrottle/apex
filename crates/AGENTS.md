@@ -14,19 +14,22 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
 - `import`: the re-runnable v1 Postgres to SQLite importer behind `ot import v1` (ADR-18): upserts by v1
   id, v1 wins for imported rows, v2-created rows are never touched; copies v1's embeddings into the
   search index. Retired at cutover.
-- `agents`: typed agent CLI drivers (ADR-20), specified by `fixtures/replays/`: `claude`, `codex` and
-  `antigravity` (`agy`), registered in `Drivers::standard()` and picked by id; each CLI is found on `PATH`
-  or by `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN`. A driver maps the three access modes to its CLI's
+- `agents`: typed agent CLI drivers (ADR-20), specified by `fixtures/replays/`: `claude`, `codex`,
+  `antigravity` (`agy`), `cursor` (`cursor-agent`), `opencode` and `copilot`, registered in `Drivers::standard()`
+  and picked by id; each CLI is found on `PATH` or by `OT_CLAUDE_BIN` / `OT_CODEX_BIN` / `OT_AGY_BIN` /
+  `OT_CURSOR_BIN` / `OT_OPENCODE_BIN` / `OT_COPILOT_BIN`. A driver maps the three access modes to its CLI's
   own flags (see its module docs) and decodes the CLI's stream into `AgentEvent`s, ending a run on a
   subscription usage limit as `Outcome::UsageLimited`. `account` probes which login a run would bill
   (`agents.list`, cached for a minute, never fails: `claude auth status`, codex's `auth.json`, agy's active
-  Google account; only non-secret fields, and an API key in the environment only flips the credential kind);
+  Google account, `cursor-agent status --format json`, Copilot's `lastLoggedInUser` in `config.json`; OpenCode bills per provider and is unattributed; only non-secret fields, and an API key in the environment only flips the credential kind);
   the daemon stores that account on every chat turn and task session. `record` is the recorder behind
-  `cargo run -p ot-agents --example record_agent -- <claude|codex|antigravity> <scenario>|all`, with a
+  `cargo run -p ot-agents --example record_agent -- <claude|codex|antigravity|cursor|opencode|copilot> <scenario>|all`, with a
   sanitizer per driver (see `fixtures/replays/README.md`); never hand-edit a recording. The ignored live
-  tests `tests/live_codex.rs` and `tests/live_antigravity.rs` run the real CLI and spend a little usage:
+  tests `tests/live_codex.rs`, `tests/live_antigravity.rs`, `tests/live_cursor.rs`, `tests/live_opencode.rs` and `tests/live_copilot.rs` run the real CLI and spend a little usage:
   `cargo nextest run -p ot-agents --run-ignored only -E 'binary(live_codex)'`. A usage limit cannot be
   provoked safely, so each driver's decoder is tested with synthetic lines (`assert_usage_limited`).
+  `process::run` gives the CLI its own process group; a run that is dropped (a cancel, a lost lease) is
+  stopped with SIGTERM to the group and SIGKILL after `STOP_GRACE`, never SIGKILL alone.
 - `loop`: the OT Loop, orchestrating plan runs over `jobs` and `agents`.
 - `chat`: chat turns (ADR-24): the `chat_turn` job over `store`, `jobs` and `agents`, a sibling of `loop`
   that never depends on it. Streams deltas live, stores complete events as `ChatAgentEvent`s.

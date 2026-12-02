@@ -38,6 +38,9 @@ pub fn profile(driver_id: &str) -> Option<Profile> {
         "claude" => Some(CLAUDE),
         "codex" => Some(CODEX),
         "antigravity" => Some(ANTIGRAVITY),
+        "cursor" => Some(CURSOR),
+        "opencode" => Some(OPENCODE),
+        "copilot" => Some(COPILOT),
         _ => None,
     }
 }
@@ -109,7 +112,7 @@ const CODEX: Profile = Profile {
 };
 
 /// agy pins its posture in the argv, as codex does: a default turn passes `--settings
-/// {"agentMode":""}`, which beats the host's saved mode and agy's own Auto default (since 1.5.19 a
+/// {"agentMode":"","permissions":{"allow":[]}}`, which beats the host's saved mode and agy's own Auto default (since 1.5.19 a
 /// headless run with no saved mode starts in Auto, which writes files and runs sandboxed shell
 /// commands unasked), so the directory needs nothing. Its `init`
 /// carries the host's tool list (`tools`), which is protocol, and `expanded_commands`; neither names
@@ -146,6 +149,131 @@ const ANTIGRAVITY: Profile = Profile {
     top_effort: "xhigh",
 };
 
+/// cursor-agent pins its posture in the argv (`--mode ask`, nothing, or `--force`), so the directory
+/// needs nothing. A host allowlist in `~/.cursor/cli-config.json` can still let an accept-edits
+/// shell command run; the recordings were made with one that allows nothing the prompts ask for.
+/// Its `init` names the key source (`apiKeySource`) and nothing else of the account; a shell tool
+/// call carries the chat and request ids (`conversationId`, `requestId`), which the sanitizer
+/// renumbers like every other UUID.
+const CURSOR: Profile = Profile {
+    default_model: None,
+    setup: |_| Ok(()),
+    redact_keys: &[
+        "account",
+        "account_id",
+        "apiKeySource",
+        "email",
+        "organization",
+        "organizationName",
+        "plugins",
+        "userEmail",
+        "user_id",
+    ],
+    config_home: || {
+        Some(PathToken {
+            path: home()?.join(".cursor").to_string_lossy().into_owned(),
+            token: "<CURSOR_HOME>",
+        })
+    },
+    host_only: no_host_only,
+    // With partial output every piece of the answer is an `assistant` event; the first one is the
+    // start of the answer.
+    streaming_marker: "\"type\":\"assistant\"",
+    interrupt_after: Duration::from_millis(500),
+    // No effort setting: the recorder drops the scenarios' effort for it.
+    top_effort: "max",
+};
+
+/// OpenCode pins its posture in `OPENCODE_CONFIG_CONTENT` (the driver's command sets it; it is not
+/// part of the recorded argv), which beats the host's own config, so the directory needs nothing.
+/// The recordings use OpenCode Zen's free model, which needs no provider key.
+const OPENCODE: Profile = Profile {
+    default_model: Some("opencode/big-pickle"),
+    setup: |_| Ok(()),
+    redact_keys: &[
+        "account",
+        "account_id",
+        "apiKeySource",
+        "email",
+        "organization",
+        "organizationName",
+        "plugins",
+        "responseHeaders",
+        "user_id",
+    ],
+    config_home: || {
+        Some(PathToken {
+            path: home()?
+                .join(".local/share/opencode")
+                .to_string_lossy()
+                .into_owned(),
+            token: "<OPENCODE_DATA>",
+        })
+    },
+    host_only: no_host_only,
+    // Text arrives whole at the end of a call, so the first step is the signal.
+    streaming_marker: "\"type\":\"step_start\"",
+    interrupt_after: Duration::from_millis(500),
+    // No effort setting: the recorder drops the scenarios' effort for it.
+    top_effort: "max",
+};
+
+/// Lines that describe the recording host's Copilot setup, not the run: its MCP servers (with their
+/// instructions), skills, custom agents, tool lists, the runtime's instruction updates, and usage
+/// checkpoints that carry the whole tool list. The decoder ignores all of them.
+fn is_copilot_host_line(line: &str) -> bool {
+    [
+        "\"type\":\"session.mcp_servers_loaded\"",
+        "\"type\":\"session.mcp_server_tools_loaded\"",
+        "\"type\":\"session.skills_loaded\"",
+        "\"type\":\"session.custom_agents_updated\"",
+        "\"type\":\"session.tools_updated\"",
+        "\"type\":\"session.usage_checkpoint\"",
+        "\"type\":\"instruction.update\"",
+    ]
+    .iter()
+    .any(|tag| line.contains(tag))
+}
+
+/// Copilot pins its posture in the argv (no allow rule, `--allow-tool=write` or `--allow-all`), and
+/// a `-p` run denies whatever no rule approves, so the directory needs nothing; it is not a trusted
+/// folder, so no repository hook or MCP config loads. The recordings use the free plan's `auto`
+/// model. Every call carries opaque request ids, which are replaced.
+const COPILOT: Profile = Profile {
+    default_model: None,
+    setup: |_| Ok(()),
+    redact_keys: &[
+        "account",
+        "apiCallId",
+        "apiKeySource",
+        "email",
+        "encryptedContent",
+        "github_request_id",
+        "model_call_id",
+        "organization",
+        "organizationName",
+        "plugins",
+        "providerCallId",
+        "reasoningOpaque",
+        "request_id",
+        "serviceRequestId",
+        "usageId",
+    ],
+    config_home: || {
+        Some(PathToken {
+            path: crate::copilot::copilot_home(|name| std::env::var_os(name))?
+                .to_string_lossy()
+                .into_owned(),
+            token: "<COPILOT_HOME>",
+        })
+    },
+    host_only: is_copilot_host_line,
+    streaming_marker: "\"type\":\"assistant.message_delta\"",
+    interrupt_after: Duration::from_millis(200),
+    // No effort setting on `auto`: the recorder drops the scenarios' effort for it.
+    top_effort: "max",
+};
+
 #[cfg(test)]
 mod tests {
     use super::super::sanitize::DEFAULT_REDACT_KEYS;
@@ -153,12 +281,19 @@ mod tests {
 
     #[test]
     fn every_driver_with_a_skeleton_has_a_profile() {
-        for id in ["claude", "codex", "antigravity"] {
+        for id in [
+            "claude",
+            "codex",
+            "antigravity",
+            "cursor",
+            "opencode",
+            "copilot",
+        ] {
             assert!(profile(id).is_some(), "{id}");
         }
         assert!(profile("nobody").is_none());
         assert!(DEFAULT_REDACT_KEYS.iter().all(|k| {
-            ["codex", "antigravity"]
+            ["codex", "antigravity", "cursor", "opencode", "copilot"]
                 .iter()
                 .all(|id| profile(id).is_some_and(|p| p.redact_keys.contains(k)))
         }));

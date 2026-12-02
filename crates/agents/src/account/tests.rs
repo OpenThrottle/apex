@@ -14,6 +14,8 @@ struct Stub {
     files: HashMap<PathBuf, String>,
     /// (first argument, what the command prints); a command not listed cannot start.
     commands: Vec<(&'static str, CommandOutput)>,
+    /// (first argument, what the command answers a conversation with).
+    replies: Vec<(&'static str, String)>,
     runs: AtomicUsize,
     /// The environment the last command was started with.
     last_env: Mutex<Vec<(OsString, OsString)>>,
@@ -30,6 +32,11 @@ impl Stub {
 
     fn file(mut self, path: &str, text: &str) -> Self {
         self.files.insert(path.into(), text.to_owned());
+        self
+    }
+
+    fn answers(mut self, first_arg: &'static str, stdout: &str) -> Self {
+        self.replies.push((first_arg, stdout.to_owned()));
         self
     }
 
@@ -68,6 +75,28 @@ impl Host for Stub {
             .iter()
             .find(|(first, _)| args.first() == Some(first))
             .map(|(_, output)| output.clone())
+    }
+
+    async fn converse(
+        &self,
+        _: &Path,
+        args: &[&str],
+        env: &[(OsString, OsString)],
+        _: &str,
+        until: &str,
+        _: Duration,
+    ) -> Option<String> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        *self.last_env.lock().expect("lock") = env.to_vec();
+        self.replies
+            .iter()
+            .find(|(first, _)| args.first() == Some(first))
+            .and_then(|(_, stdout)| {
+                stdout
+                    .lines()
+                    .find(|l| l.contains(until))
+                    .map(str::to_owned)
+            })
     }
 }
 
@@ -202,6 +231,31 @@ async fn codex_reads_auth_json_under_codex_home_else_home() {
 }
 
 #[tokio::test]
+async fn codex_reads_the_email_and_plan_from_the_app_server() {
+    let host = Stub::default()
+        .env(&[("HOME", "/h")])
+        .file("/h/.codex/auth.json", r#"{"auth_mode":"chatgpt","tokens":{"account_id":"acct-1"}}"#)
+        .answers(
+            "app-server",
+            "{\"id\":0,\"result\":{}}\n{\"id\":1,\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":\"dev@example.com\",\"planType\":\"pro\"}}}",
+        );
+    let status = inspect(&host, &CodexDriver::default(), cli()).await;
+    let identity = status.account.identity().cloned();
+    assert_eq!(
+        identity.as_ref().map(|i| i.external_account_id.as_str()),
+        Some("acct-1")
+    );
+    assert_eq!(
+        identity.as_ref().and_then(|i| i.plan.as_deref()),
+        Some("pro")
+    );
+    assert_eq!(
+        identity.and_then(|i| i.email),
+        Some("dev@example.com".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn codex_openai_api_key_presence_wins() {
     let host = Stub::default()
         .env(&[("HOME", "/h"), ("OPENAI_API_KEY", "sk")])
@@ -329,6 +383,27 @@ async fn real_machine() {
                 .identity()
                 .map(|_| "identified")
                 .unwrap_or("unattributed"),
+        );
+    }
+}
+
+/// The probes against this machine's real CLIs and logins: prints what `agents.list` would say.
+/// Ignored (it runs every installed CLI's probe); run it by hand:
+/// `cargo nextest run -p ot-agents --run-ignored only -E 'test(the_real_logins_are_read)' --no-capture`.
+#[tokio::test]
+#[ignore = "runs the installed agent CLIs' login probes"]
+async fn the_real_logins_are_read() {
+    for status in crate::Drivers::standard().statuses().await {
+        let identity = status.account.identity();
+        println!(
+            "{:<12} installed={} login={:?} kind={:?} plan={:?} org={:?} email={}",
+            status.id,
+            status.installed,
+            status.login,
+            identity.map(|i| i.credential_kind),
+            identity.and_then(|i| i.plan.as_deref()),
+            identity.and_then(|i| i.org_name.as_deref()),
+            identity.and_then(|i| i.email.as_deref()).is_some(),
         );
     }
 }

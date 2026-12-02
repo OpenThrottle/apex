@@ -38,7 +38,9 @@
     "default model (gpt-6-luna) and vary effort instead: `default` leaves effort to the CLI, `escalate`",
     "is high, `review` is xhigh. antigravity lists one model (gemini-4-hydrogen), so its tiers vary",
     "effort the same way. Use the base model id: an id that names its effort (-high) conflicts with",
-    "--effort. Ids and efforts are checked against each driver's capabilities in ot-loop's tests."
+    "--effort. cursor has no effort setting (a model id names it), so its tiers pick the model: the",
+    "same families as Claude's (Sonnet, Opus, Fable) at high effort, as `cursor-agent models` lists",
+    "them. Ids and efforts are checked against each driver's capabilities in ot-loop's tests."
   ],
   "tiers": {
     "default": {
@@ -53,6 +55,10 @@
         "antigravity": {
           "agentModel": "gemini-4-hydrogen",
           "recordAs": "gemini-4-hydrogen"
+        },
+        "cursor": {
+          "agentModel": "claude-sonnet-5-5-high",
+          "recordAs": "claude-sonnet-5-5-high"
         }
       }
     },
@@ -70,6 +76,10 @@
           "agentModel": "gemini-4-hydrogen",
           "recordAs": "gemini-4-hydrogen",
           "effort": "high"
+        },
+        "cursor": {
+          "agentModel": "claude-opus-5-5-high",
+          "recordAs": "claude-opus-5-5-high"
         }
       }
     },
@@ -88,6 +98,10 @@
           "agentModel": "gemini-4-hydrogen",
           "recordAs": "gemini-4-hydrogen",
           "effort": "xhigh"
+        },
+        "cursor": {
+          "agentModel": "claude-fable-5-2-high",
+          "recordAs": "claude-fable-5-2-high"
         }
       }
     }

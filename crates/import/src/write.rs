@@ -1047,10 +1047,10 @@ fn account_record(row: &sqlx::sqlite::SqliteRow) -> anyhow::Result<AgentAccountR
 ///   derived from the first prompt. Access is `supervised`, effort is unset, and `targets` is
 ///   empty: v1's repository links do not name a checkout reliably.
 /// - The driver is the backend whose `<name>SessionId` the metadata holds, else v1's provider,
-///   else `claude`, never relabelled. `claudeSessionId`, `codexSessionId` (Codex's `thread_id`) and
-///   `antigravitySessionId` (the agy conversation id) become `resume_session_id` for their own
-///   driver; a chat from a driver apex lacks (cursor, grok, opencode) keeps its driver id with no
-///   resume id, and the app shows it read-only.
+///   else `claude`, never relabelled. `claudeSessionId`, `codexSessionId` (Codex's `thread_id`),
+///   `antigravitySessionId` (the agy conversation id), `cursorSessionId` (the cursor-agent chat id)
+///   and `opencodeSessionId` become `resume_session_id` for their own driver; a chat from a driver
+///   apex lacks (grok) keeps its driver id with no resume id, and the app shows it read-only.
 /// - Each `user` message and the `assistant` messages after it make one turn, whose id is the user
 ///   message's v1 id, `seq` its order, status `COMPLETED` (`FAILED` when a reply records an error,
 ///   `INTERRUPTED` when no reply was recorded). Its events are `turnAdded`, the reply's events

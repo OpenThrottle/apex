@@ -4227,6 +4227,7 @@ name = "ot-agents"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "nix",
  "ot-api",
  "regex",
  "serde",
@@ -4265,6 +4266,7 @@ name = "ot-app-core"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "ot-api",
  "ot-charts",
  "ot-client",
  "ot-commander",

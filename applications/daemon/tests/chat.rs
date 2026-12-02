@@ -456,13 +456,38 @@ fn text_of(turn: &ot_client::ChatTurnEvents) -> String {
 #[tokio::test]
 #[ignore = "runs the real claude CLI (costs usage); run it by hand"]
 async fn a_real_claude_chat_resumes_across_turns_and_a_restart() -> anyhow::Result<()> {
+    real_chat_resumes("claude", "sonnet", Some("low")).await
+}
+
+/// The same check on the installed `cursor-agent` (`auto`; Cursor has no effort setting).
+#[tokio::test]
+#[ignore = "runs the real cursor-agent CLI (costs usage); run it by hand"]
+async fn a_real_cursor_chat_resumes_across_turns_and_a_restart() -> anyhow::Result<()> {
+    real_chat_resumes("cursor", "auto", None).await
+}
+
+/// The same check on the installed `opencode`, on OpenCode Zen's free model.
+#[tokio::test]
+#[ignore = "runs the real opencode CLI; run it by hand"]
+async fn a_real_opencode_chat_resumes_across_turns_and_a_restart() -> anyhow::Result<()> {
+    real_chat_resumes("opencode", "opencode/big-pickle", None).await
+}
+
+/// The same check on the installed `copilot`, on the free plan's `auto` model.
+#[tokio::test]
+#[ignore = "runs the real copilot CLI (costs usage); run it by hand"]
+async fn a_real_copilot_chat_resumes_across_turns_and_a_restart() -> anyhow::Result<()> {
+    real_chat_resumes("copilot", "auto", None).await
+}
+
+async fn real_chat_resumes(driver: &str, model: &str, effort: Option<&str>) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let work = dir.path().join("work");
     std::fs::create_dir(&work)?;
     let settings = |target| {
         Some(TurnSettings {
-            model: Some("sonnet".to_owned()),
-            effort: Some("low".to_owned()),
+            model: Some(model.to_owned()),
+            effort: effort.map(str::to_owned),
             access: None,
             targets: Some(vec![target]),
         })
@@ -476,7 +501,7 @@ async fn a_real_claude_chat_resumes_across_turns_and_a_restart() -> anyhow::Resu
         .chat_send(
             None,
             "Remember the word ZEPHYR. Reply with only the word OK.".to_owned(),
-            None,
+            Some(driver.to_owned()),
             settings(target),
         )
         .await?;

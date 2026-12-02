@@ -25,10 +25,12 @@ use crate::v1::ConversationMessage;
 /// The backends v1 names that apex has a driver for, and keeps a resume id for. v1 stores a
 /// backend's session in the conversation metadata under `<backend>SessionId` (v1's
 /// `sessionMetadataKey`): Claude's session id, Codex's `thread_id` (`codexSessionId`) and the agy
-/// conversation id (`antigravitySessionId`). The other v1 backends (cursor, grok, opencode) have no
-/// apex driver yet: their chats keep that driver id and no resume id, so they can be read but not
+/// conversation id (`antigravitySessionId`), and the cursor-agent chat id v1 minted with
+/// `create-chat` (`cursorSessionId`), which `--resume` takes as it is, and the OpenCode session id
+/// (`opencodeSessionId`, from OpenCode's own local store). grok, the one other v1 backend, has no
+/// apex driver yet: its chats keep that driver id and no resume id, so they can be read but not
 /// continued.
-const RESUMABLE: [&str; 3] = ["claude", "codex", "antigravity"];
+const RESUMABLE: [&str; 5] = ["claude", "codex", "antigravity", "cursor", "opencode"];
 
 /// The driver of a v1 conversation: the backend whose `<name>SessionId` its metadata holds
 /// (`claude` first), else the recorded provider, else `claude` (v1's default backend). The
@@ -56,7 +58,7 @@ pub(crate) fn driver(provider: Option<&str>, metadata: &Value) -> String {
 }
 
 /// The id to resume the conversation with: the `<driver>SessionId` of a driver apex has (claude,
-/// codex, antigravity). A driver apex does not have yet gets none.
+/// codex, antigravity, cursor, opencode). A driver apex does not have yet gets none.
 pub(crate) fn resume_session(driver: &str, metadata: &Value) -> Option<String> {
     RESUMABLE
         .contains(&driver)
@@ -307,12 +309,29 @@ mod tests {
 
     #[test]
     fn deferred_drivers_keep_their_id_and_no_resume() {
-        for name in ["cursor", "grok", "opencode"] {
+        for name in ["grok", "someday"] {
             let meta = json!({ format!("{name}SessionId"): "s-1" });
             assert_eq!(driver(Some("openai"), &meta), name);
             assert_eq!(driver(Some(name), &json!({})), name);
             assert_eq!(resume_session(name, &meta), None);
         }
+    }
+
+    #[test]
+    fn an_opencode_chat_resumes_by_its_session() {
+        let meta = json!({"opencodeSessionId": "ses_1"});
+        assert_eq!(driver(Some("openai"), &meta), "opencode");
+        assert_eq!(resume_session("opencode", &meta).as_deref(), Some("ses_1"));
+    }
+
+    #[test]
+    fn a_cursor_chat_resumes_by_the_id_v1_minted() {
+        let meta = json!({"cursorSessionId": "1bed510b-0000-4000-8000-000000000000"});
+        assert_eq!(driver(Some("openai"), &meta), "cursor");
+        assert_eq!(
+            resume_session("cursor", &meta).as_deref(),
+            Some("1bed510b-0000-4000-8000-000000000000")
+        );
     }
 
     #[test]

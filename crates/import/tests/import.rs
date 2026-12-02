@@ -419,7 +419,7 @@ async fn each_backend_keeps_its_driver_and_only_registered_ones_resume() -> Resu
             "openai",
             r#"{"cursorSessionId":"cur-1"}"#,
             "cursor",
-            None,
+            Some("cur-1"),
         ),
         (2_005, "grok", r"{}", "grok", None),
         (
@@ -427,7 +427,7 @@ async fn each_backend_keeps_its_driver_and_only_registered_ones_resume() -> Resu
             "opencode",
             r#"{"opencodeSessionId":"o-1"}"#,
             "opencode",
-            None,
+            Some("o-1"),
         ),
     ];
     let mut snapshot = Snapshot::default();

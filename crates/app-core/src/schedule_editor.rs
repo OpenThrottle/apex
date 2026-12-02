@@ -665,7 +665,7 @@ impl ScheduleEditorScreen {
                 .as_ref()
                 .is_some_and(|e| caps.efforts.contains(e))
             {
-                self.effort = Some(caps.default_effort.clone());
+                self.effort = caps.preselected_effort();
             }
             if !caps.access_modes.contains(&self.access) {
                 self.access = ChatAccess::Supervised;

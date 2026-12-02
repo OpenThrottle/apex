@@ -1,16 +1,26 @@
 //! Running an agent CLI: spawn from a [`CommandSpec`], decode stdout as it arrives, and always end
 //! with exactly one [`AgentEvent::Finished`].
+//!
+//! A run that is dropped before it ends (a cancel, a lost lease) stops its CLI gracefully: SIGTERM
+//! to the CLI's whole process group, then SIGKILL after [`STOP_GRACE`] to whatever of the group is
+//! left. A CLI that is only SIGKILLed can leave its own state half written (a killed `codex exec
+//! resume` kept the old read-only sandbox for the next turn), and a tool it started would outlive
+//! it as an orphan.
 
 use std::process::Stdio;
+use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, Command};
+use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{AgentDriver, AgentEvent, CommandSpec, child_env};
 
 /// How much stderr is kept for the error message.
 const STDERR_KEEP: usize = 64 * 1024;
+
+/// How long a CLI sent SIGTERM has to exit before its process group is SIGKILLed.
+pub const STOP_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
@@ -72,9 +82,10 @@ async fn feed_stdin(mut stdin: ChildStdin, input: Input, mut close: oneshot::Rec
 }
 
 /// Run `spec` with `driver`'s decoder, sending every event to `events`. The process gets an
-/// allowlisted environment ([`child_env`]). Stdin is closed when the driver says so
-/// ([`crate::DriverTraits::close_stdin`], every driver so far), so a CLI that tries to prompt fails
-/// instead of hanging. Dropping the returned future kills the process.
+/// allowlisted environment ([`child_env`]) and a process group of its own. Stdin is closed when the
+/// driver says so ([`crate::DriverTraits::close_stdin`]), so a CLI that tries to prompt fails
+/// instead of hanging. Dropping the returned future stops the process: SIGTERM to its group,
+/// SIGKILL after [`STOP_GRACE`].
 ///
 /// With an `input`, stdin is a pipe instead: the initial lines are written, then each line sent
 /// to `input.later`, and stdin is closed when the run's [`AgentEvent::Finished`] is decoded (the
@@ -96,8 +107,10 @@ pub async fn run(
             Stdio::piped()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
+    // A group of its own, so a stop reaches the tools it started too.
+    #[cfg(unix)]
+    command.process_group(0);
     if let Some(cwd) = &spec.cwd {
         command.current_dir(cwd);
     }
@@ -124,7 +137,9 @@ pub async fn run(
     } else {
         held_stdin = child.stdin.take();
     }
-    let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let mut child = Running(Some(child));
+    let (Some(stdout), Some(mut stderr)) = (stdout, stderr) else {
         return Err(RunError::Io(std::io::Error::other(
             "no stdout or stderr pipe",
         )));
@@ -177,4 +192,166 @@ pub async fn run(
     Ok(Exit {
         code: status.code(),
     })
+}
+
+/// A started CLI, stopped gracefully ([`stop`]) if it is dropped before it was waited for.
+struct Running(Option<Child>);
+
+impl Running {
+    async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        let Some(child) = self.0.as_mut() else {
+            return Err(std::io::Error::other("the agent was already waited for"));
+        };
+        let status = child.wait().await?;
+        self.0 = None;
+        Ok(status)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.take() {
+            stop(child);
+        }
+    }
+}
+
+/// SIGTERM to the child's process group now, and SIGKILL to what is left of the group after
+/// [`STOP_GRACE`] (at once if the child exits sooner: the group may outlive its leader). Without a
+/// runtime to wait on (it is shutting down), SIGKILL at once.
+fn stop(mut child: Child) {
+    let Some(pid) = child.id() else {
+        // Already reaped.
+        return;
+    };
+    signal_group(pid, Signal::Term);
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        signal_group(pid, Signal::Kill);
+        let _ = child.start_kill();
+        return;
+    };
+    runtime.spawn(async move {
+        let exited = tokio::time::timeout(STOP_GRACE, child.wait()).await;
+        signal_group(pid, Signal::Kill);
+        if exited.is_err() {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+        }
+    });
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Signal {
+    Term,
+    Kill,
+}
+
+#[cfg(unix)]
+fn signal_group(pid: u32, signal: Signal) {
+    use nix::sys::signal::{Signal as Nix, killpg};
+    use nix::unistd::Pid;
+    let Ok(pid) = i32::try_from(pid) else { return };
+    let signal = match signal {
+        Signal::Term => Nix::SIGTERM,
+        Signal::Kill => Nix::SIGKILL,
+    };
+    // A group that is already gone is the common case after a clean exit, not an error.
+    if let Err(error) = killpg(Pid::from_raw(pid), signal)
+        && error != nix::errno::Errno::ESRCH
+    {
+        tracing::warn!(%error, pid, ?signal, "could not signal the agent's process group");
+    }
+}
+
+#[cfg(not(unix))]
+fn signal_group(_pid: u32, _signal: Signal) {}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::path::Path;
+    use std::time::Instant;
+
+    use super::*;
+
+    /// A shell that starts a grandchild, writes its pid and waits. `ignore_term` makes both ignore
+    /// SIGTERM (an ignored signal stays ignored across exec), as a CLI that will not stop would.
+    fn sleeper(dir: &Path, ignore_term: bool) -> CommandSpec {
+        let trap = if ignore_term { "trap '' TERM; " } else { "" };
+        CommandSpec {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("{trap}sleep 60 & echo $! > grandchild; wait").into(),
+            ],
+            cwd: Some(dir.to_path_buf()),
+            env: Vec::new(),
+        }
+    }
+
+    fn alive(pid: i32) -> bool {
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
+    }
+
+    async fn grandchild(dir: &Path) -> anyhow::Result<i32> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(dir.join("grandchild"))
+                && let Ok(pid) = text.trim().parse()
+            {
+                return Ok(pid);
+            }
+            anyhow::ensure!(Instant::now() < deadline, "the grandchild never started");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn gone_within(pid: i32, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        while Instant::now() < deadline {
+            if !alive(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        !alive(pid)
+    }
+
+    /// Start the sleeper and drop the run once its grandchild is up, as a cancel does; the
+    /// grandchild's pid.
+    async fn start_then_cancel(ignore_term: bool) -> anyhow::Result<i32> {
+        let dir = tempfile::tempdir()?;
+        let driver = crate::claude::ClaudeDriver::default();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let run = run(&driver, sleeper(dir.path(), ignore_term), tx, None);
+        tokio::pin!(run);
+        tokio::select! {
+            pid = grandchild(dir.path()) => pid,
+            ended = &mut run => anyhow::bail!("the run ended early: {ended:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_run_stops_the_whole_group_with_sigterm() -> anyhow::Result<()> {
+        let pid = start_then_cancel(false).await?;
+        assert!(
+            gone_within(pid, STOP_GRACE - Duration::from_secs(1)).await,
+            "SIGTERM reached the grandchild before the grace ran out"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_cli_that_ignores_sigterm_is_killed_after_the_grace() -> anyhow::Result<()> {
+        let started = Instant::now();
+        let pid = start_then_cancel(true).await?;
+        assert!(
+            gone_within(pid, STOP_GRACE + Duration::from_secs(3)).await,
+            "SIGKILL reached the group"
+        );
+        assert!(
+            started.elapsed() >= STOP_GRACE,
+            "it was given the grace first"
+        );
+        Ok(())
+    }
 }

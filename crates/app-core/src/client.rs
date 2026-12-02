@@ -440,7 +440,8 @@ pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
             let kind = match call.code() {
                 codes::NOT_FOUND => FailureKind::NotFound,
                 codes::FORBIDDEN => FailureKind::Forbidden,
-                codes::INVALID if message.contains("cursor") => FailureKind::CursorTooOld,
+                // "event cursor", not "cursor": a driver is named Cursor ("Cursor has no model …").
+                codes::INVALID if message.contains("event cursor") => FailureKind::CursorTooOld,
                 codes::INVALID => FailureKind::Invalid,
                 _ => FailureKind::Other,
             };
@@ -1044,5 +1045,27 @@ impl Connector for RemoteConnector {
             }
         }
         Err(last)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn invalid(message: &str) -> ot_client::ClientError {
+        ot_client::ClientError::Call(ot_api::ApiError::Invalid(message.to_owned()).into())
+    }
+
+    #[test]
+    fn only_an_event_cursor_error_is_a_stale_cursor() {
+        assert_eq!(
+            failure_of(&invalid("that event cursor is older than the daemon keeps")).kind,
+            FailureKind::CursorTooOld
+        );
+        // The Cursor agent driver names itself in its own refusals.
+        assert_eq!(
+            failure_of(&invalid("invalid input: Cursor needs at least one target")).kind,
+            FailureKind::Invalid
+        );
     }
 }

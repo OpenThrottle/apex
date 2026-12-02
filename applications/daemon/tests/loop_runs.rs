@@ -989,13 +989,38 @@ async fn a_red_final_gate_restores_the_branch_and_opens_no_pull_request() -> any
     Ok(())
 }
 
-/// The one real-agent check: the installed `claude` (`sonnet`) works a trivial two-task plan in a
+/// The real-agent check: the installed `claude` (`sonnet`) works a trivial two-task plan in a
 /// scratch repository, with the fake forge and bypass permissions inside the run's worktree only.
 /// Costs real usage, so never part of the gate:
 /// `cargo nextest run -p otd --test loop_runs --run-ignored only --no-capture`.
 #[tokio::test]
 #[ignore = "runs the real claude CLI (costs usage); run it by hand"]
 async fn a_real_claude_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> {
+    real_two_task_plan("claude", "sonnet").await
+}
+
+/// The same plan on the installed `cursor-agent`.
+#[tokio::test]
+#[ignore = "runs the real cursor-agent CLI (costs usage); run it by hand"]
+async fn a_real_cursor_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> {
+    real_two_task_plan("cursor", "auto").await
+}
+
+/// The same plan on the installed `opencode`, on OpenCode Zen's free model.
+#[tokio::test]
+#[ignore = "runs the real opencode CLI; run it by hand"]
+async fn a_real_opencode_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> {
+    real_two_task_plan("opencode", "opencode/big-pickle").await
+}
+
+/// The same plan on the installed `copilot`, on the free plan's `auto` model.
+#[tokio::test]
+#[ignore = "runs the real copilot CLI (costs usage); run it by hand"]
+async fn a_real_copilot_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> {
+    real_two_task_plan("copilot", "auto").await
+}
+
+async fn real_two_task_plan(driver: &str, model: &str) -> anyhow::Result<()> {
     let scratch = Scratch::new()?;
     let otd = scratch.daemon_with(None).await?;
     let client = otd.unix().await?;
@@ -1027,7 +1052,14 @@ async fn a_real_claude_runs_a_two_task_plan_end_to_end() -> anyhow::Result<()> {
         tasks.push(client.task_create(task).await?);
     }
 
-    let run = start(&client, &plan).await?;
+    let run = client
+        .run_start(
+            plan.id,
+            Some(model.to_owned()),
+            None,
+            Some(driver.to_owned()),
+        )
+        .await?;
     let deadline = Instant::now() + Duration::from_secs(600);
     let run = loop {
         let run = client.run_get(run.id).await?.context("run gone")?;

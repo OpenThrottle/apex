@@ -1,0 +1,552 @@
+//! The OpenCode driver (`opencode run --format json`).
+//!
+//! OpenCode bills each provider by its own key or login, configured in OpenCode itself: OT passes
+//! no provider key (an operator adds one through the passthrough), so there is no account to
+//! attribute. OpenCode Zen's free models (`opencode/…`) need none, and are what the capabilities
+//! list and the recordings use. The CLI mints the session id (`ses_…`, in every event), resumed with
+//! `-s <id>` and forked with `-s <id> --fork`. No system-prompt flag (the prompt gets a prefix), and
+//! no effort list: `--variant` is model-specific and an unknown one is silently ignored.
+//!
+//! The access modes are OpenCode permission rules, passed inline in `OPENCODE_CONFIG_CONTENT`
+//! (which beats the user's global and project config), so no file is written. Rules are ordered
+//! with the last match winning, so a catch-all deny comes before each allowed directory:
+//!
+//! | Access | Rules | Flag |
+//! | --- | --- | --- |
+//! | supervised | `edit` and `bash` denied | |
+//! | auto-accept edits | `edit` allowed, `bash` denied | |
+//! | full access | `edit` and `bash` allowed | `--auto` |
+//!
+//! Every mode denies `external_directory` except the extra directories of the request, so `--dir`
+//! plus those is the whole workspace. A denied call ends `error` with "The user has specified a rule
+//! which prevents you from using this specific tool call". See [`events`].
+
+pub mod events;
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
+use serde_json::Value;
+
+use self::events::{ErrorEvent, Event, Line, StepFinish, ToolPart, parse_line};
+use crate::claude::events::{Tagged, shape_error};
+use crate::{
+    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, Open, Outcome,
+    PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
+};
+
+/// The `opencode` on PATH, or `$OT_OPENCODE_BIN`.
+pub const BINARY: Binary = Binary {
+    name: "opencode",
+    override_env: "OT_OPENCODE_BIN",
+    version_args: &["--version"],
+};
+
+/// The variable OpenCode reads inline config from, above every config file.
+pub const CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
+
+/// OpenCode Zen's free models (`opencode models opencode`, 1.19.6): they run with no provider key.
+/// Any `provider/model` the user has configured is accepted by `-m`; these are what the composer
+/// offers.
+const MODELS: &[(&str, &str)] = &[
+    ("opencode/big-pickle", "Big Pickle"),
+    (
+        "opencode/deepseek-v4.1-flash-free",
+        "DeepSeek V4.1 Flash (free)",
+    ),
+    ("opencode/mimo-v2.6-flash-free", "MiMo V2.6 Flash (free)"),
+    (
+        "opencode/nemotron-3.5-super-vl-free",
+        "Nemotron 3.5 Super VL (free)",
+    ),
+];
+const DEFAULT_MODEL: &str = "opencode/big-pickle";
+/// The working directory plus three extra directories, as for Claude.
+const MAX_TARGETS: u32 = 4;
+
+/// OpenCode, run non-interactively with `opencode run --format json`.
+#[derive(Clone, Debug)]
+pub struct OpencodeDriver {
+    /// The executable: `opencode` off PATH unless overridden ([`BINARY`]).
+    pub program: OsString,
+}
+
+impl Default for OpencodeDriver {
+    fn default() -> Self {
+        Self {
+            program: BINARY.program(),
+        }
+    }
+}
+
+/// A JSON string literal.
+fn quoted(text: &str) -> String {
+    Value::String(text.to_owned()).to_string()
+}
+
+impl OpencodeDriver {
+    /// The argument vector for `request` (already adapted: the system prompt is in the prompt), in
+    /// the order the recordings carry it. The prompt is last, after `--`.
+    #[must_use]
+    pub fn args(request: &RunRequest) -> Vec<String> {
+        let mut args: Vec<String> = ["run", "--format", "json"].map(str::to_owned).to_vec();
+        if let Some(cwd) = &request.cwd {
+            args.extend(["--dir".to_owned(), cwd.to_string_lossy().into_owned()]);
+        }
+        if request.permission == PermissionMode::Bypass {
+            args.push("--auto".to_owned());
+        }
+        match &request.session {
+            Session::New(_) => {}
+            Session::Resume(id) => args.extend(["-s".to_owned(), id.clone()]),
+            Session::Fork { from, .. } => {
+                args.extend(["-s".to_owned(), from.clone(), "--fork".to_owned()]);
+            }
+        }
+        if let Some(model) = &request.model {
+            args.extend(["-m".to_owned(), model.clone()]);
+        }
+        args.extend(["--".to_owned(), request.prompt.clone()]);
+        args
+    }
+
+    /// The inline config (`OPENCODE_CONFIG_CONTENT`) that pins `permission` and admits exactly
+    /// `add_dirs` outside the working directory. Written by hand: rule order matters (the last
+    /// match wins), and a JSON map would sort the keys.
+    #[must_use]
+    pub fn config(permission: PermissionMode, add_dirs: &[PathBuf]) -> String {
+        let (edit, bash) = match permission {
+            PermissionMode::Default => ("deny", "deny"),
+            PermissionMode::AcceptEdits => ("allow", "deny"),
+            PermissionMode::Bypass => ("allow", "allow"),
+        };
+        let mut dirs = vec![format!("{}:\"deny\"", quoted("*"))];
+        for dir in add_dirs {
+            let dir = dir.to_string_lossy();
+            let dir = dir.trim_end_matches('/');
+            dirs.push(format!("{}:\"allow\"", quoted(&format!("{dir}/**"))));
+        }
+        format!(
+            "{{\"permission\":{{\"edit\":\"{edit}\",\"bash\":\"{bash}\",\"external_directory\":{{{}}}}}}}",
+            dirs.join(",")
+        )
+    }
+}
+
+impl AgentDriver for OpencodeDriver {
+    fn id(&self) -> &'static str {
+        "opencode"
+    }
+
+    fn capabilities(&self) -> DriverCapabilities {
+        DriverCapabilities {
+            id: self.id().to_owned(),
+            name: "OpenCode".to_owned(),
+            models: MODELS
+                .iter()
+                .map(|(id, name)| ModelOption {
+                    id: (*id).to_owned(),
+                    name: (*name).to_owned(),
+                    is_default: *id == DEFAULT_MODEL,
+                    context_window: None,
+                })
+                .collect(),
+            efforts: Vec::new(),
+            default_effort: String::new(),
+            access_modes: ChatAccess::ALL.to_vec(),
+            max_targets: MAX_TARGETS,
+            target_required: true,
+            fork: true,
+            permission_prompts: false,
+        }
+    }
+
+    fn binary(&self) -> Option<Binary> {
+        Some(BINARY)
+    }
+
+    /// OpenCode mints its own session id and has no system-prompt flag.
+    fn traits(&self) -> DriverTraits {
+        DriverTraits {
+            session_ids: SessionIds::Assigned,
+            system_prompt: SystemPrompt::PromptPrefix,
+            cwd_as_add_dir: false,
+            close_stdin: true,
+        }
+    }
+
+    fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
+        let request = &request.adapted(&self.traits());
+        if let Some(effort) = request.effort.as_deref().filter(|e| !e.is_empty()) {
+            return Err(format!(
+                "opencode has no effort setting ({effort:?}): its --variant is model-specific"
+            ));
+        }
+        Ok(CommandSpec {
+            program: self.program.clone(),
+            args: Self::args(request)
+                .into_iter()
+                .map(OsString::from)
+                .collect(),
+            cwd: request.cwd.clone(),
+            env: vec![(
+                CONFIG_ENV.into(),
+                Self::config(request.permission, &request.add_dirs).into(),
+            )],
+        })
+    }
+
+    // Provider keys come only from the operator's passthrough: OT names none of its own.
+
+    fn decoder(&self) -> Box<dyn Decoder> {
+        Box::new(OpencodeDecoder::default())
+    }
+}
+
+/// Decodes one OpenCode run.
+#[derive(Debug, Default)]
+pub struct OpencodeDecoder {
+    finished: bool,
+    /// The session id was reported.
+    session: bool,
+    /// Each text part of the current model call so far, by part id, in order: a part arrives as a
+    /// whole snapshot, and each new piece of it is sent as a delta.
+    parts: Vec<(String, String)>,
+    /// The latest text: the answer.
+    answer: Option<String>,
+    /// Tool calls whose `ToolCall` was sent.
+    opened: HashSet<String>,
+    /// Tokens and cost summed over the run's model calls, and the latest call's.
+    usage: Option<TokenUsage>,
+    last_call_usage: Option<TokenUsage>,
+    cost: Option<f64>,
+    turns: u32,
+}
+
+fn other(kind: &str, raw: impl serde::Serialize) -> AgentEvent {
+    AgentEvent::Other {
+        kind: kind.to_owned(),
+        raw: serde_json::to_value(raw).unwrap_or(Value::Null),
+    }
+}
+
+fn unknown_or_malformed<T: Tagged>(unknown_kind: &str, raw: &Value) -> AgentEvent {
+    match shape_error::<T>(raw) {
+        Some((tag, error)) => {
+            tracing::warn!(%tag, %error, "opencode json: known type with an unexpected shape");
+            other(&format!("malformed/{tag}"), raw)
+        }
+        None => other(unknown_kind, raw),
+    }
+}
+
+/// Whether a failed call was refused by a permission rule.
+fn is_denial(text: &str) -> bool {
+    text.contains("prevents you from using this specific tool call")
+}
+
+/// Whether `text` says the provider's plan or credits are spent. OpenCode passes each provider's
+/// own wording through (an OpenAI-compatible "exceeded your current quota", Anthropic's usage
+/// limit, OpenCode Zen's credits); a plain rate limit is retried inside OpenCode and is not one.
+fn is_usage_limit(text: &str) -> bool {
+    let text = text.replace('\u{2019}', "'").to_lowercase();
+    [
+        "usage limit",
+        "exceeded your current quota",
+        "insufficient_quota",
+        "insufficient credits",
+        "out of credits",
+        "credit balance is too low",
+        "spend limit",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
+}
+
+fn add(a: TokenUsage, b: TokenUsage) -> TokenUsage {
+    TokenUsage {
+        input: a.input.saturating_add(b.input),
+        output: a.output.saturating_add(b.output),
+        cache_read: a.cache_read.saturating_add(b.cache_read),
+        cache_creation: a.cache_creation.saturating_add(b.cache_creation),
+    }
+}
+
+impl OpencodeDecoder {
+    /// A text snapshot: the new piece as a `TextDelta`.
+    fn text(&mut self, id: String, text: String) -> Vec<AgentEvent> {
+        let at = match self.parts.iter().position(|(part, _)| *part == id) {
+            Some(at) => at,
+            None => {
+                self.parts.push((id, String::new()));
+                self.parts.len() - 1
+            }
+        };
+        let sent = self.parts[at].1.len();
+        let new = text
+            .get(sent..)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned);
+        if new.is_some() {
+            self.parts[at].1 = text;
+        }
+        new.map(AgentEvent::TextDelta).into_iter().collect()
+    }
+
+    /// The model call ended: each of its text parts, whole. The last one is the answer.
+    fn flush_text(&mut self, events: &mut Vec<AgentEvent>) {
+        for (_, text) in std::mem::take(&mut self.parts) {
+            let text = text.trim();
+            if !text.is_empty() {
+                self.answer = Some(text.to_owned());
+                events.push(AgentEvent::Text(text.to_owned()));
+            }
+        }
+    }
+
+    fn finished(&mut self, outcome: Outcome) -> AgentEvent {
+        self.finished = true;
+        AgentEvent::Finished {
+            result: matches!(outcome, Outcome::Success)
+                .then(|| self.answer.take())
+                .flatten(),
+            outcome,
+            cost_usd: self.cost,
+            turns: (self.turns > 0).then_some(self.turns),
+            usage: self.usage,
+            last_call_usage: self.last_call_usage,
+            context_window: None,
+        }
+    }
+
+    fn tool(&mut self, part: ToolPart) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        if self.opened.insert(part.call_id.clone()) {
+            events.push(AgentEvent::ToolCall {
+                id: part.call_id.clone(),
+                name: part.tool.clone(),
+                input: part.state.input.clone(),
+            });
+        }
+        match part.state.status.as_str() {
+            "completed" => events.push(AgentEvent::ToolResult {
+                id: part.call_id,
+                output: part.state.output.unwrap_or_default(),
+                is_error: false,
+            }),
+            "error" => {
+                let text = match &part.state.error {
+                    Some(Value::String(text)) => text.clone(),
+                    Some(other) => other.to_string(),
+                    None => "tool error".to_owned(),
+                };
+                events.push(AgentEvent::ToolResult {
+                    id: part.call_id,
+                    output: text.clone(),
+                    is_error: true,
+                });
+                if is_denial(&text) {
+                    events.push(AgentEvent::PermissionDenied {
+                        tool: part.tool,
+                        message: text,
+                    });
+                }
+            }
+            _ => {}
+        }
+        events
+    }
+
+    fn step_finish(&mut self, step: StepFinish, raw: &Value) -> Vec<AgentEvent> {
+        if self.finished {
+            return vec![other("step_finish/after_finished", raw)];
+        }
+        let mut events = Vec::new();
+        self.flush_text(&mut events);
+        self.turns += 1;
+        if let Some(tokens) = &step.tokens {
+            let call = TokenUsage::from(tokens);
+            self.last_call_usage = Some(call);
+            self.usage = Some(self.usage.map_or(call, |sum| add(sum, call)));
+        }
+        if let Some(cost) = step.cost {
+            self.cost = Some(self.cost.unwrap_or(0.0) + cost);
+        }
+        events.push(match step.reason.as_deref() {
+            Some("tool-calls") => other("step_finish", raw),
+            Some("stop") | None => self.finished(Outcome::Success),
+            Some(reason) => self.finished(Outcome::Error {
+                message: format!("opencode stopped: {reason}"),
+            }),
+        });
+        events
+    }
+
+    fn error(&mut self, error: &ErrorEvent, raw: &Value) -> Vec<AgentEvent> {
+        if self.finished {
+            return vec![other("error/after_finished", raw)];
+        }
+        let message = error.message();
+        let outcome = if is_usage_limit(&message) || is_usage_limit(&error.error.to_string()) {
+            Outcome::UsageLimited(UsageLimit {
+                window: None,
+                resets_at: None,
+            })
+        } else {
+            Outcome::Error { message }
+        };
+        vec![self.finished(outcome)]
+    }
+
+    fn event(&mut self, event: Event, raw: &Value) -> Vec<AgentEvent> {
+        let mut events = Vec::new();
+        if !self.session
+            && let Some(id) = event.session_id()
+        {
+            self.session = true;
+            events.push(AgentEvent::SessionStarted {
+                session_id: id.to_owned(),
+                model: None,
+            });
+        }
+        match event {
+            Event::StepStart(_) => events.push(other("step_start", raw)),
+            Event::Text(text) => {
+                let part = text.part;
+                events.extend(self.text(part.id.unwrap_or_default(), part.text));
+            }
+            Event::ToolUse(tool) => events.extend(self.tool(tool.part)),
+            Event::StepFinish(step) => events.extend(self.step_finish(step.part, raw)),
+            Event::Error(error) => events.extend(self.error(&error, raw)),
+        }
+        events
+    }
+}
+
+impl Decoder for OpencodeDecoder {
+    fn decode(&mut self, line: &str) -> Vec<AgentEvent> {
+        match parse_line(line) {
+            None => Vec::new(),
+            Some(Line::Noise(text)) => vec![other("noise", text)],
+            Some(Line::Event(event)) => match *event {
+                Open::Unknown(raw) => vec![unknown_or_malformed::<Event>("unknown/event", &raw)],
+                Open::Known(event) => {
+                    let raw = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                    self.event(event, &raw)
+                }
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::testing::assert_usage_limited;
+
+    fn request(permission: PermissionMode) -> RunRequest {
+        RunRequest {
+            permission,
+            cwd: Some(PathBuf::from("/work")),
+            ..RunRequest::new("hi", Uuid::nil())
+        }
+    }
+
+    #[test]
+    fn each_access_mode_is_a_rule_set_and_only_full_access_is_auto() -> anyhow::Result<()> {
+        let rules = |p| -> anyhow::Result<Value> {
+            Ok(serde_json::from_str(&OpencodeDriver::config(p, &[]))?)
+        };
+        let default = rules(PermissionMode::Default)?;
+        assert_eq!(default["permission"]["edit"], "deny");
+        assert_eq!(default["permission"]["bash"], "deny");
+        let edits = rules(PermissionMode::AcceptEdits)?;
+        assert_eq!(edits["permission"]["edit"], "allow");
+        assert_eq!(edits["permission"]["bash"], "deny");
+        assert_eq!(
+            rules(PermissionMode::Bypass)?["permission"]["bash"],
+            "allow"
+        );
+        assert!(
+            !OpencodeDriver::args(&request(PermissionMode::AcceptEdits))
+                .contains(&"--auto".to_owned())
+        );
+        assert!(
+            OpencodeDriver::args(&request(PermissionMode::Bypass)).contains(&"--auto".to_owned())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_extra_directory_is_allowed_after_the_catch_all_deny() {
+        let config = OpencodeDriver::config(
+            PermissionMode::Default,
+            &[PathBuf::from("/a \"b\"/"), PathBuf::from("/c")],
+        );
+        let deny = config.find(r#""*":"deny""#).unwrap_or(usize::MAX);
+        let allow = config.find(r#""/a \"b\"/**":"allow""#).unwrap_or(0);
+        assert!(deny < allow, "{config}");
+        assert!(config.contains(r#""/c/**":"allow""#));
+        assert!(serde_json::from_str::<Value>(&config).is_ok(), "{config}");
+    }
+
+    #[test]
+    fn the_command_carries_the_rules_and_the_prompt_last() -> anyhow::Result<()> {
+        let spec = OpencodeDriver::default()
+            .command(&RunRequest {
+                session: Session::Fork {
+                    from: "ses_1".to_owned(),
+                    new: Uuid::nil(),
+                },
+                append_system_prompt: Some("Be terse.".to_owned()),
+                ..request(PermissionMode::Default)
+            })
+            .map_err(anyhow::Error::msg)?;
+        let args: Vec<String> = spec
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.windows(3).any(|w| w == ["-s", "ses_1", "--fork"]));
+        assert_eq!(&args[args.len() - 2..], ["--", "Be terse.\n\nhi"]);
+        assert!(spec.env.iter().any(|(k, _)| k == CONFIG_ENV));
+        let effort = RunRequest {
+            effort: Some("high".to_owned()),
+            ..request(PermissionMode::Default)
+        };
+        assert!(OpencodeDriver::default().command(&effort).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_spent_quota_is_a_usage_limit() {
+        let line = r#"{"type":"error","sessionID":"ses_1","error":{"name":"APIError","data":{"message":"You exceeded your current quota, please check your plan and billing details.","statusCode":429}}}"#;
+        assert_usage_limited(&mut OpencodeDecoder::default(), &[line]);
+    }
+
+    #[test]
+    fn a_text_snapshot_streams_what_is_new_and_the_step_sends_it_whole() {
+        let mut decoder = OpencodeDecoder::default();
+        let a = r#"{"type":"text","sessionID":"s","part":{"id":"p1","text":"po"}}"#;
+        let b = r#"{"type":"text","sessionID":"s","part":{"id":"p1","text":"pong"}}"#;
+        let end = r#"{"type":"step_finish","sessionID":"s","part":{"reason":"stop"}}"#;
+        let events: Vec<_> = [a, b, b, end]
+            .iter()
+            .flat_map(|l| decoder.decode(l))
+            .collect();
+        let shown: Vec<String> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::TextDelta(t) => Some(format!("+{t}")),
+                AgentEvent::Text(t) => Some(t.clone()),
+                AgentEvent::Finished { result, .. } => result.clone().map(|r| format!("={r}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, ["+po", "+ng", "pong", "=pong"]);
+    }
+}

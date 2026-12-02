@@ -4,7 +4,8 @@
 //! reaches a child only through its driver's [`HostEnv`] or the operator passthrough, and its
 //! PRESENCE alone decides the credential kind (a key beats a login). The account identity comes
 //! only from non-secret sources: `claude auth status --json`, Codex's `auth_mode` and
-//! `tokens.account_id`, Antigravity's `active` Google account ([`parse`]).
+//! `tokens.account_id`, Antigravity's `active` Google account, `cursor-agent status --format json`,
+//! Copilot's `lastLoggedInUser` ([`parse`]).
 //!
 //! Probes run with the allowlisted environment a run would get ([`child_env`]), so they report the
 //! account a run would bill (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `HOME` as the child sees them). All
@@ -45,6 +46,10 @@ pub enum AccountSource {
     CodexAuthFile,
     /// `~/.gemini/google_accounts.json`.
     GoogleAccounts,
+    /// `cursor-agent status --format json`.
+    CursorStatus,
+    /// `$COPILOT_HOME/config.json` (default `~/.copilot`): its `lastLoggedInUser`.
+    CopilotConfig,
 }
 
 impl AccountSource {
@@ -55,6 +60,10 @@ impl AccountSource {
             Self::ClaudeAuthStatus => &["ANTHROPIC_API_KEY"],
             Self::CodexAuthFile => &["OPENAI_API_KEY"],
             Self::GoogleAccounts => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+            Self::CursorStatus => &["CURSOR_API_KEY"],
+            // A Copilot-specific token beats the stored login; `GH_TOKEN` and `GITHUB_TOKEN` never
+            // reach the CLI (its `host_env` leaves them out).
+            Self::CopilotConfig => &["COPILOT_GITHUB_TOKEN"],
         }
     }
 }
@@ -84,6 +93,20 @@ pub trait Host: Send + Sync {
         env: &[(OsString, OsString)],
         timeout: Duration,
     ) -> impl Future<Output = Option<CommandOutput>> + Send;
+
+    /// Run `program` with exactly `env`, write `input` to its stdin and keep stdin open (a JSON-RPC
+    /// server exits on EOF before it answers), and return the first stdout line that contains
+    /// `until`; the process is then stopped. `None` when it cannot start, ends first, or outlives
+    /// `timeout`.
+    fn converse(
+        &self,
+        program: &Path,
+        args: &[&str],
+        env: &[(OsString, OsString)],
+        input: &str,
+        until: &str,
+        timeout: Duration,
+    ) -> impl Future<Output = Option<String>> + Send;
 }
 
 /// The real machine.
@@ -123,6 +146,46 @@ impl Host for SystemHost {
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
+    }
+
+    async fn converse(
+        &self,
+        program: &Path,
+        args: &[&str],
+        env: &[(OsString, OsString)],
+        input: &str,
+        until: &str,
+        timeout: Duration,
+    ) -> Option<String> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let mut command = tokio::process::Command::new(program);
+        command
+            .args(args)
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = command.spawn().ok()?;
+        let mut stdin = child.stdin.take()?;
+        let stdout = child.stdout.take()?;
+        let talk = async move {
+            stdin.write_all(input.as_bytes()).await.ok()?;
+            stdin.flush().await.ok()?;
+            let mut lines = tokio::io::BufReader::new(stdout).lines();
+            while let Some(line) = lines.next_line().await.ok()? {
+                if line.contains(until) {
+                    return Some(line);
+                }
+            }
+            // Keep stdin open until here: it is dropped with this future.
+            drop(stdin);
+            None
+        };
+        let reply = tokio::time::timeout(timeout, talk).await.ok().flatten();
+        let _ = child.start_kill();
+        reply
     }
 }
 
@@ -201,15 +264,15 @@ async fn account<H: Host>(
         .iter()
         .any(|name| var(env, name).is_some());
     let home = var(env, "HOME").map(PathBuf::from);
+    // The key's VALUE never reaches a probe: only its presence decides.
+    let probe_env: Vec<_> = env
+        .iter()
+        .filter(|(name, _)| !source.api_key_vars().iter().any(|key| name == key))
+        .cloned()
+        .collect();
     match source {
         AccountSource::Unsupported => AgentAccount::unattributed(UnattributedReason::Unsupported),
         AccountSource::ClaudeAuthStatus => {
-            // The key's VALUE never reaches the probe: only its presence decides.
-            let probe_env: Vec<_> = env
-                .iter()
-                .filter(|(name, _)| !source.api_key_vars().iter().any(|key| name == key))
-                .cloned()
-                .collect();
             let status = match path {
                 Some(path) => {
                     host.run(
@@ -227,15 +290,73 @@ async fn account<H: Host>(
         }
         AccountSource::CodexAuthFile => {
             let auth = codex_dir(env).and_then(|dir| host.read_to_string(&dir.join("auth.json")));
-            parse::codex_account(auth.as_deref(), has_api_key)
+            let account = parse::codex_account(auth.as_deref(), has_api_key);
+            // A ChatGPT login: its email, plan and workspace come from `codex app-server`'s
+            // `account/read`, which answers from the login without a token in the reply.
+            match (account, path) {
+                (AgentAccount::Identified(identity), Some(path))
+                    if identity.credential_kind == ot_api::domain::CredentialKind::Subscription =>
+                {
+                    let reply = host
+                        .converse(
+                            path,
+                            &["app-server"],
+                            &probe_env,
+                            CODEX_ACCOUNT_READ,
+                            CODEX_ACCOUNT_REPLY,
+                            PROBE_TIMEOUT,
+                        )
+                        .await;
+                    AgentAccount::Identified(parse::with_codex_account_read(
+                        identity,
+                        reply.as_deref(),
+                    ))
+                }
+                (account, _) => account,
+            }
         }
         AccountSource::GoogleAccounts => {
             let accounts = home
                 .and_then(|home| host.read_to_string(&home.join(".gemini/google_accounts.json")));
             parse::antigravity_account(accounts.as_deref(), has_api_key)
         }
+        AccountSource::CursorStatus => {
+            if has_api_key {
+                return parse::cursor_account(None, true);
+            }
+            let status = match path {
+                Some(path) => {
+                    host.run(
+                        path,
+                        &["status", "--format", "json"],
+                        &probe_env,
+                        PROBE_TIMEOUT,
+                    )
+                    .await
+                }
+                None => None,
+            };
+            parse::cursor_account(status.as_ref().map(|out| out.stdout.as_str()), false)
+        }
+        AccountSource::CopilotConfig => {
+            let config = crate::copilot::copilot_home(|name| var(env, name).map(OsStr::to_owned))
+                .and_then(|dir| host.read_to_string(&dir.join("config.json")));
+            parse::copilot_account(config.as_deref(), has_api_key)
+        }
     }
 }
+
+/// `codex app-server`'s JSON-RPC handshake and `account/read`, one message a line.
+const CODEX_ACCOUNT_READ: &str = concat!(
+    r#"{"method":"initialize","id":0,"params":{"clientInfo":{"name":"openthrottle","title":"OpenThrottle","version":"0"}}}"#,
+    "\n",
+    r#"{"method":"initialized"}"#,
+    "\n",
+    r#"{"method":"account/read","id":1,"params":{"refreshToken":false}}"#,
+    "\n",
+);
+/// The reply to `account/read` (`"id":1`).
+const CODEX_ACCOUNT_REPLY: &str = r#""id":1,"#;
 
 /// What a cached status depends on: the driver, its CLI, and the (non-secret) variables that pick
 /// the account. The key's value is never part of it, only whether one is set.
@@ -248,7 +369,7 @@ struct CacheKey {
 }
 
 /// Variables whose value moves which account a run bills.
-const IDENTITY_DIRS: &[&str] = &["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"];
+const IDENTITY_DIRS: &[&str] = &["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME"];
 
 /// Statuses reused for [`TTL`] per (driver, CLI, identity-relevant environment).
 #[derive(Debug, Default)]
