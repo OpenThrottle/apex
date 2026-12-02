@@ -49,6 +49,7 @@ domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← ser
 git ← {loop, chat}                 (a leaf: running git and creating worktrees, plan 9be2c046)
 markdown ← app-core                (a leaf with no internal dependencies, ADR-23)
 oauth ← service                    (the OAuth client otd signs in to MCP servers with, plan c95247a4)
+design-tokens ← app-core           (token CSS for the sandboxed HTML surface, plan 01a2344c)
 charts ← app-core                  (chart geometry both UIs draw, a leaf too: plan ed3dae8b)
 domain ← commander ← app-core      (the ⌘K palette's scoring and ranking, plan e563d222)
 domain ← schedule ← store          (next fire and validation of scheduled runs, plan 9be2c046)

@@ -25,32 +25,33 @@ use ot_app_core::markdown::{
 };
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
-    AccessChoiceView, ActivityView, AgentRowView, AppView, AvatarImage, AvatarRef, AvatarState,
-    ChatListView, ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView,
-    CheckoutRowView, ChoiceView, CommanderGroupView, CommanderRowKind, CommanderRowView,
-    CommanderView, ComposerView, ConnectionStatus, ConnectionView, ContextView, CostView,
-    Credentials, DeviceRowView, DictationModelStatus, DictationModelView, DictationPhase,
-    DictationSettingsView, DictationView, DrawerView, DriverChoiceView, EnvironmentRow,
-    FilterChipView, HighlightRange, InFlightView, Intent, IntervalUnitChoiceView, LastRunView,
-    MisfireChoiceView, PairView, PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView,
-    PlanFilter, PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge,
-    ProjectChoiceView, ProjectDetailView, ProjectEditorView, ProjectRefView,
-    ProjectRepositoryRowView, ProjectRowView, ProjectsView, QuestionOptionView, QuestionOutcome,
-    QuestionReply, QuestionView, QueuedTurnView, ReferenceKind, ReferenceView, RepositoriesView,
-    RepositoryChoiceView, RepositoryDetailView, RepositoryRowView, RowAction, RowActionView,
-    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
-    ScheduleDetailView, ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView,
-    ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScreenView, SearchGroupView,
-    SearchHitView, SearchView, SessionView, SettingsReveal, SettingsView, SourceKind, SwatchView,
-    Tab, TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView,
-    TextScale, TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView,
-    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
-    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
-    UsageTileView, UsageView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
-    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup,
-    WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView, WorktreePreviewView,
-    WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind,
-    WorktreeTextView, WorktreeToggleView,
+    AccessChoiceView, ActivityView, AgentRowView, AppAskView, AppDecidedView, AppSurfaceView,
+    AppView, AvatarImage, AvatarRef, AvatarState, ChatListView, ChatPhase, ChatRowView,
+    ChatSectionKind, ChatSectionView, ChatView, CheckoutRowView, ChoiceView, CommanderGroupView,
+    CommanderRowKind, CommanderRowView, CommanderView, ComposerView, ConnectionStatus,
+    ConnectionView, ContextView, CostView, Credentials, DeviceRowView, DictationModelStatus,
+    DictationModelView, DictationPhase, DictationSettingsView, DictationView, DrawerView,
+    DriverChoiceView, EnvironmentRow, FilterChipView, HighlightRange, InFlightView, Intent,
+    IntervalUnitChoiceView, LastRunView, MisfireChoiceView, OpenLinkView, PairView, PairingView,
+    PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter, PlanProjectEditView,
+    PlanRowView, PlansView, PreviewFireView, ProjectBadge, ProjectChoiceView, ProjectDetailView,
+    ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectsView,
+    QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView,
+    ReferenceKind, ReferenceView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
+    RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView, RunView,
+    ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
+    ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView,
+    ScheduleWorkspaceChoiceView, ScheduledView, ScreenView, SearchGroupView, SearchHitView,
+    SearchView, SessionView, SettingsReveal, SettingsView, SourceKind, SwatchView, Tab,
+    TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale,
+    TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown,
+    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView,
+    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView,
+    WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
+    WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
+    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
+    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
+    WorktreeToggleView,
 };
 use ot_app_core::{
     DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink,
@@ -194,6 +195,21 @@ pub fn markdown_parse(markdown: String) -> Document {
 #[uniffi::export]
 pub fn markdown_is_safe_link(url: String) -> bool {
     ot_app_core::markdown::is_safe_link(&url)
+}
+
+/// The page a sandboxed HTML surface's `WKWebView` loads (plan 01a2344c): `content` (an agent's
+/// visual or an MCP App) in a sandboxed frame, themed at `text_scale`, with the relay to the `ot`
+/// message handler. The Dioxus app builds the same frame from the same document.
+#[uniffi::export]
+pub fn sandbox_host_page(content: String, text_scale: f32) -> String {
+    ot_app_core::sandbox::host_page(&ot_app_core::sandbox::document(&content, text_scale))
+}
+
+/// The height a sandboxed frame reported in `message` (the JSON text the relay hands the `ot`
+/// handler), in points; `None` when the message is not a size report.
+#[uniffi::export]
+pub fn sandbox_reported_height(message: String) -> Option<f64> {
+    ot_app_core::sandbox::reported_height(&message)
 }
 
 #[uniffi::remote(Enum)]
@@ -410,6 +426,16 @@ pub enum Intent {
     CancelRenameChat,
     StopChat,
     LoadEarlierTurns,
+    SurfaceMessage {
+        call_id: String,
+        json: String,
+        dark: bool,
+    },
+    AnswerAppAsk {
+        call_id: String,
+        ask_id: u64,
+        choice: PermissionChoice,
+    },
     AnswerPermission {
         turn_id: String,
         request_id: String,
@@ -989,6 +1015,26 @@ pub enum TurnItemView {
     Warning {
         message: String,
     },
+    Visual {
+        id: String,
+        title: Option<String>,
+        label: String,
+        html: String,
+    },
+    App {
+        id: String,
+        label: String,
+        state: AppSurfaceView,
+        outbox: Vec<String>,
+    },
+    AppAsk {
+        call_id: String,
+        ask: AppAskView,
+        can_respond: bool,
+    },
+    AppAskDecided {
+        decided: AppDecidedView,
+    },
     PermissionPrompt {
         request_id: String,
         tool: String,
@@ -1216,6 +1262,36 @@ pub struct ChatView {
     pub drawer: Option<DrawerView>,
     pub drawer_open: bool,
     pub focus_composer: u64,
+    pub open_link: Option<OpenLinkView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct OpenLinkView {
+    pub token: u64,
+    pub url: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct AppAskView {
+    pub ask_id: u64,
+    pub action: String,
+    pub summary: String,
+    pub input: String,
+    pub asker: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct AppDecidedView {
+    pub action: String,
+    pub summary: String,
+    pub outcome: PermissionOutcome,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AppSurfaceView {
+    Loading,
+    Ready { html: String, border: bool },
+    Unavailable { message: String },
 }
 
 #[uniffi::remote(Enum)]

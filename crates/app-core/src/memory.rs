@@ -2062,6 +2062,29 @@ impl AppClient for MemoryDaemon {
         // The demo agent never asks, so there is nothing to answer.
         self.reach()
     }
+    async fn chat_app_resolve(
+        &self,
+        _chat_id: ChatId,
+        _turn_id: ChatTurnId,
+        call_id: String,
+    ) -> Fallible<Option<ot_client::ChatAppResource>> {
+        self.reach()?;
+        Ok(self.chat_app(&call_id))
+    }
+
+    async fn chat_app_call_tool(
+        &self,
+        _chat_id: ChatId,
+        _turn_id: ChatTurnId,
+        _call_id: String,
+        tool: String,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Fallible<serde_json::Value> {
+        self.reach()?;
+        // The demo's apps get an echo: what was called, with what.
+        Ok(serde_json::json!({"content": [{"type": "text",
+            "text": format!("{tool} {}", serde_json::Value::Object(arguments))}]}))
+    }
 
     async fn chat_queue_edit(&self, turn_id: ChatTurnId, edit: TurnEdit) -> Fallible<ChatTurn> {
         self.reach()?;

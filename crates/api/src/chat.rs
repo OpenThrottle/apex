@@ -65,6 +65,29 @@ pub struct ChatTurnsPage {
     pub last_event_id: i64,
 }
 
+/// What `chat.app.resolve` returns (plan 01a2344c): the MCP App a tool call shows, to render below
+/// the call in the sandboxed surface.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAppResource {
+    /// The MCP server, as the agent named it (`mcp__<server>__<tool>`).
+    pub server: String,
+    /// The tool the agent called.
+    pub tool: String,
+    /// The app's `ui://` resource.
+    pub uri: String,
+    /// The app's HTML.
+    pub html: String,
+    /// The resource's `_meta.ui` (its CSP wishes, `prefersBorder`), as the server sent it; null
+    /// when it sent none.
+    #[serde(default)]
+    pub meta: serde_json::Value,
+    /// The server's tools that say they change nothing (`readOnlyHint`): an app may call these
+    /// without asking the user.
+    #[serde(default)]
+    pub read_only_tools: Vec<String>,
+}
+
 /// What `chat.send` returns.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

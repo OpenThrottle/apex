@@ -26,6 +26,8 @@ pub mod codes {
     pub const PERMISSION_ALREADY_ANSWERED: i32 = -32018;
     /// The turn is no longer running, so its permission request cannot be answered.
     pub const PERMISSION_TURN_SETTLED: i32 = -32019;
+    /// An MCP App's server could not be started or reached, or refused (plan 01a2344c).
+    pub const APP_UNAVAILABLE: i32 = -32020;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -89,6 +91,10 @@ pub enum Conflict {
     #[error("turn {turn_id} is no longer running: its permission request cannot be answered")]
     #[serde(rename_all = "camelCase")]
     PermissionTurnSettled { turn_id: ChatTurnId },
+    /// The MCP server behind an app could not be started or reached, or answered with an error;
+    /// `message` says which, for people.
+    #[error("{message}")]
+    AppUnavailable { server: String, message: String },
 }
 
 impl Conflict {
@@ -105,6 +111,7 @@ impl Conflict {
             Self::RunTargetNone { .. } => codes::RUN_TARGET_NONE,
             Self::PermissionAlreadyAnswered { .. } => codes::PERMISSION_ALREADY_ANSWERED,
             Self::PermissionTurnSettled { .. } => codes::PERMISSION_TURN_SETTLED,
+            Self::AppUnavailable { .. } => codes::APP_UNAVAILABLE,
         }
     }
 

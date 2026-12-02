@@ -19,6 +19,10 @@ struct ChatScreen: View {
         #endif
     }
 
+    @Environment(\.openURL) private var openURL
+    /// The last link a sandboxed surface asked to open that was opened.
+    @State private var openedLink: UInt64?
+
     var body: some View {
         VStack(spacing: 0) {
             ChatThread(view: view, send: send)
@@ -42,6 +46,14 @@ struct ChatScreen: View {
             }
         }
         .background(Tokens.Colors.surface)
+        // A link a sandboxed surface asked to open (app-core checked it is http, https or mailto),
+        // once per token: one asked for before this screen appeared is not opened again.
+        .onAppear { openedLink = view.openLink?.token }
+        .onChange(of: view.openLink?.token) { _, token in
+            guard let link = view.openLink, token != openedLink, let url = URL(string: link.url) else { return }
+            openedLink = token
+            openURL(url)
+        }
         #if os(iOS)
         .toolbar {
             if view.drawer != nil {
@@ -191,6 +203,7 @@ private struct ItemView: View {
     /// The turn the item belongs to; a permission answer names it.
     let turnId: String
     let send: (Intent) -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         switch item {
@@ -244,6 +257,14 @@ private struct ItemView: View {
                 Tokens.Colors.toneWarning.opacity(0.12),
                 in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
             )
+        case let .visual(id, _, label, html):
+            SandboxedHTMLView(content: html, label: label) { json in
+                send(.surfaceMessage(callId: id, json: json, dark: colorScheme == .dark))
+            }
+        case let .app(id, label, state, outbox):
+            AppSurface(id: id, label: label, state: state, outbox: outbox) { json in
+                send(.surfaceMessage(callId: id, json: json, dark: colorScheme == .dark))
+            }
         case let .permissionPrompt(requestId, tool, summary, input, reason, blockedPath, inFlight, canRespond):
             PermissionCard(
                 tool: tool, summary: summary, input: input, reason: reason, blockedPath: blockedPath,
@@ -251,6 +272,17 @@ private struct ItemView: View {
             ) { choice in
                 send(.answerPermission(turnId: turnId, requestId: requestId, choice: choice, message: nil))
             }
+        case let .appAsk(callId, ask, canRespond):
+            PermissionCard(
+                tool: ask.action, summary: ask.summary, input: ask.input, reason: ask.asker,
+                blockedPath: nil, inFlight: false, canRespond: canRespond
+            ) { choice in
+                send(.answerAppAsk(callId: callId, askId: ask.askId, choice: choice))
+            }
+        case let .appAskDecided(decided):
+            PermissionResolvedRow(
+                tool: decided.action, summary: decided.summary, outcome: decided.outcome, message: nil
+            )
         case let .permissionResolved(tool, summary, outcome, message):
             PermissionResolvedRow(tool: tool, summary: summary, outcome: outcome, message: message)
         case let .questionPrompt(requestId, questions, inFlight, canRespond):
@@ -260,6 +292,40 @@ private struct ItemView: View {
             .id(requestId)
         case let .questionResolved(replies, outcome):
             QuestionResolvedRows(replies: replies, outcome: outcome)
+        }
+    }
+}
+
+/// The MCP App a tool call shows (plan 01a2344c), right below the call: loading, unavailable, or the
+/// app in its sandboxed surface, framed when it asks to be.
+private struct AppSurface: View {
+    let id: String
+    let label: String
+    let state: AppSurfaceView
+    let outbox: [String]
+    let onMessage: (String) -> Void
+
+    var body: some View {
+        switch state {
+        case .loading:
+            Label { Text("Loading the app…") } icon: { ProgressView().controlSize(.small) }
+                .otFont(.caption)
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case let .unavailable(message):
+            Label(message, systemImage: "exclamationmark.triangle")
+                .otFont(.caption)
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case let .ready(html, border):
+            SandboxedHTMLView(content: html, label: label, onMessage: onMessage, outbox: outbox)
+                .clipShape(RoundedRectangle(cornerRadius: border ? Tokens.Radius.md : 0))
+                .overlay {
+                    if border {
+                        RoundedRectangle(cornerRadius: Tokens.Radius.md)
+                            .strokeBorder(Tokens.Colors.border)
+                    }
+                }
         }
     }
 }

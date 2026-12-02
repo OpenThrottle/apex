@@ -36,10 +36,10 @@ use ot_domain::{
 };
 
 pub use chat::{
-    CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, ChatSent, ChatSession,
-    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
-    chat_turns_limit,
+    CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, ChatAppResource,
+    ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, TurnSettings,
+    chat_page_limit, chat_turns_limit,
 };
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
 pub use error::{ApiError, Conflict, FieldError, ScheduleField, codes};
@@ -761,6 +761,33 @@ pub trait OtApi {
         request_id: String,
         answers: Option<QuestionAnswers>,
     ) -> RpcResult<()>;
+    /// The MCP App a tool call of the chat shows (plan 01a2344c), or null when its tool has none.
+    /// The call is named, never the server: the daemon starts the server the call's agent used
+    /// (`mcp__<server>__<tool>`), as the chat's MCP set gives it (the instances on for the
+    /// checkout's repository, plan c95247a4), and reads the resource the tool declares (`_meta.ui.resourceUri`) or the `ui://` URI its result
+    /// names. A server that is not on, was left out, or cannot be started, reached or read is
+    /// `APP_UNAVAILABLE`; an unknown
+    /// turn or call, or a built-in tool, is not found.
+    #[method(name = "chat.app.resolve", param_kind = map)]
+    async fn chat_app_resolve(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        call_id: String,
+    ) -> RpcResult<Option<ChatAppResource>>;
+
+    /// Call `tool` on the MCP server of the app a tool call of the chat shows, for that app: the
+    /// server's `CallToolResult`, as JSON. The app's host asks the user first where it should
+    /// (plan 01a2344c); the daemon checks only that the call is the chat's and names an MCP tool.
+    #[method(name = "chat.app.callTool", param_kind = map)]
+    async fn chat_app_call_tool(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        call_id: String,
+        tool: String,
+        arguments: Option<serde_json::Map<String, serde_json::Value>>,
+    ) -> RpcResult<serde_json::Value>;
 
     /// Change a queued follow-up (prompt, model, effort, access, targets), checked as in
     /// `chat.send`. Refused once the turn has started or is about to.

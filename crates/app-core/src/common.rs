@@ -191,6 +191,13 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         Conflict::PermissionTurnSettled { .. } => {
             "That turn has already ended, so the request can no longer be answered.".to_owned()
         }
+        Conflict::AppUnavailable { server, message } => {
+            let mut text = format!("The {server} app is unavailable: {message}");
+            if !text.ends_with('.') {
+                text.push('.');
+            }
+            text
+        }
     }
 }
 

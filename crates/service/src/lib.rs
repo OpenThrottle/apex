@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use ot_api::OtApiServer as _;
 use ot_api::domain::{DeviceId, RepositoryId, WorktreeSettings};
+use ot_chat::apps::McpApps;
 use ot_chat::{CHAT_TURN_JOB, ChatConfig, ChatRunner};
 use ot_jobs::KindFilter;
 use ot_jobs::{Jobs, JobsError, Worker, WorkerConfig};
@@ -136,6 +137,8 @@ pub struct Config {
     pub builtin_mcp: Option<BuiltinMcp>,
     /// How long an MCP server's OAuth sign-in waits for the browser to come back.
     pub oauth_sign_in_timeout: Duration,
+    /// Starts the MCP servers a chat's agent used, to show their apps (plan 01a2344c).
+    pub mcp_apps: McpApps,
 }
 
 /// Which transcripts the usage scan reads.
@@ -201,6 +204,7 @@ impl Default for Config {
             secrets: None,
             builtin_mcp: None,
             oauth_sign_in_timeout: Duration::from_secs(10 * 60),
+            mcp_apps: McpApps::new(Duration::from_secs(30)),
         }
     }
 }

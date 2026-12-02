@@ -17,16 +17,20 @@ use std::time::Duration;
 use ot_client::domain::{
     AgentAccountRecord, Chat, ChatAgentEvent, ChatEvent, ChatId, ChatListItem, ChatRunOutcome,
     ChatTurn, ChatTurnId, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Question,
-    QuestionAnswers, TurnStatus,
+    QuestionAnswers, TurnStatus, Visual, is_visual_tool, mcp_tool_parts,
 };
 use ot_client::{
-    ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, TurnSettings,
+    ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
+    TurnSettings,
 };
 use ot_markdown::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use self::apps::{AppAskView, AppDecidedView, AppSurfaceView, OpenLinkView};
 use crate::client::ClientFailure;
+
+mod apps;
 use crate::common::{Clock, OFFLINE_REASON, Tone, clip};
 use crate::composer::ComposerView;
 use crate::drawer::{self, DrawerView};
@@ -40,6 +44,8 @@ pub const DRAWER_TICK: Duration = Duration::from_secs(1);
 
 /// The token of a `chat.send` the conversation makes itself (Retry): the composer's start at 1.
 pub const RETRY_TOKEN: u64 = 0;
+/// The `chat.send` token of a message an MCP App sent as the user (plan 01a2344c).
+pub const APP_MESSAGE_TOKEN: u64 = u64::MAX;
 
 /// How many of a conversation's newest turns the offline cache keeps.
 pub const CACHED_TURNS: usize = 50;
@@ -217,6 +223,44 @@ pub enum Event {
     ActionFailed {
         message: Option<String>,
     },
+    /// `chat.app.resolve` answered for tool call `call_id` (plan 01a2344c): its app, or `None`
+    /// when its tool has none. `generation` echoes [`Effect::ResolveApp`].
+    AppResolved {
+        generation: u64,
+        call_id: String,
+        app: Option<ChatAppResource>,
+    },
+    AppResolveFailed {
+        generation: u64,
+        call_id: String,
+        message: String,
+    },
+    /// A sandboxed surface's content (the app or visual of tool call `call_id`) sent `json`, as the
+    /// UI's relay passed it on. `dark` is whether the UI shows dark now.
+    SurfaceMessage {
+        call_id: String,
+        json: String,
+        dark: bool,
+    },
+    /// `chat.app.callTool` answered a call an app made as its request `request_id`.
+    AppToolAnswered {
+        call_id: String,
+        request_id: Value,
+        result: Result<Value, String>,
+    },
+    /// The user answered ask `ask_id` of the surface of tool call `call_id`.
+    AppAskAnswered {
+        call_id: String,
+        ask_id: u64,
+        choice: PermissionChoice,
+    },
+    /// A file a surface saved was written (`Ok` is the file name it was saved under) or not.
+    /// `request_id` is the app's request, to answer; none for a visual's.
+    AppFileSaved {
+        call_id: String,
+        request_id: Option<Value>,
+        result: Result<String, String>,
+    },
 }
 
 /// A tool call with its result, ready to draw.
@@ -270,6 +314,41 @@ pub enum TurnItemView {
     /// A notice from the daemon, not the agent: an MCP server left out of the turn, say.
     Warning {
         message: String,
+    },
+    /// A visual the agent published with ot-mcp's `show_visual` (plan 01a2344c), in place of the
+    /// tool call: draw `html` in the sandboxed surface (`sandbox::document`). It stays where the
+    /// agent made it, so it sits above the reply it wrote next.
+    Visual {
+        /// The tool call's id: stable, so a UI keeps the frame across updates.
+        id: String,
+        title: Option<String>,
+        /// What assistive technology calls it: "Visual: Build times", or "Visual".
+        label: String,
+        html: String,
+    },
+    /// The MCP App a tool call shows (plan 01a2344c), right below the call. Draw `state`'s HTML in
+    /// the sandboxed surface, send what the content posts as `Intent::SurfaceMessage` with this
+    /// `id`, and post `outbox` into it, oldest first, each message once.
+    App {
+        /// The tool call's id.
+        id: String,
+        /// What assistive technology calls it: "App: show_forecast (demo)".
+        label: String,
+        state: AppSurfaceView,
+        outbox: Vec<String>,
+    },
+    /// A sandboxed surface (the app or visual of tool call `call_id`) is waiting for the user to
+    /// allow or deny something it asked to do (plan 01a2344c): the chat's approval card, "Allow
+    /// {action}?". Answer it with `Intent::AnswerAppAsk`.
+    AppAsk {
+        call_id: String,
+        ask: AppAskView,
+        /// The ask can be answered now: the daemon is reachable.
+        can_respond: bool,
+    },
+    /// Something a surface asked to do, and what the user answered.
+    AppAskDecided {
+        decided: AppDecidedView,
     },
     /// The agent is waiting for the user to allow or deny `tool`: shown while the turn runs and the
     /// request has no answer. Answer it with the `AnswerPermission` intent.
@@ -431,6 +510,17 @@ pub struct ChatView {
     /// new thread is asked for (⌘N, New Thread, the palette) and is 0 on every other thread, so
     /// selecting an existing one never takes focus from the list.
     pub focus_composer: u64,
+    /// A link a sandboxed surface asked to open (plan 01a2344c): open it in the browser each time
+    /// its token changes.
+    pub open_link: Option<OpenLinkView>,
+}
+
+/// A tool call's details, owned, so the apps can change while they are read.
+struct OwnedCall {
+    turn_id: ChatTurnId,
+    visual: bool,
+    input: Value,
+    result: Option<(String, bool)>,
 }
 
 #[derive(Debug)]
@@ -801,6 +891,8 @@ pub struct ConversationScreen {
     ticking: bool,
     /// Showing a conversation restored from the offline cache; the first load replaces it.
     from_cache: bool,
+    /// The MCP Apps the thread's tool calls show, and its surfaces' links.
+    apps: apps::Apps,
 }
 
 fn upsert_by_seq(turns: &mut Vec<TurnState>, turn: ChatTurn) {
@@ -842,6 +934,7 @@ impl ConversationScreen {
             home: None,
             ticking: false,
             from_cache: false,
+            apps: apps::Apps::default(),
         }
     }
 
@@ -1036,8 +1129,138 @@ impl ConversationScreen {
     }
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
+        let mut effects = self.apply(event);
+        effects.extend(self.resolve_apps());
+        effects
+    }
+
+    /// Resolve the apps of the finished MCP tool calls not asked about yet (plan 01a2344c).
+    fn resolve_apps(&mut self) -> Vec<Effect> {
+        let Some(chat_id) = self.chat_id.filter(|_| self.online && self.loaded) else {
+            return Vec::new();
+        };
+        let calls: Vec<(ChatTurnId, String)> = self
+            .turns
+            .iter()
+            .flat_map(|state| {
+                state.items.iter().filter_map(|item| match item {
+                    Item::Tool {
+                        call_id,
+                        name,
+                        result: Some(result),
+                        ..
+                    } if !result.is_error
+                        && mcp_tool_parts(name).is_some()
+                        && !is_visual_tool(name) =>
+                    {
+                        Some((state.turn.id, call_id.clone()))
+                    }
+                    _ => None,
+                })
+            })
+            .collect();
+        self.apps.resolve_new(chat_id, self.generation, calls)
+    }
+
+    /// The tool call `call_id`: whether it is a visual, its input and its result (text, error).
+    fn call(&self, call_id: &str) -> Option<OwnedCall> {
+        self.turns.iter().find_map(|state| {
+            state.items.iter().find_map(|item| match item {
+                Item::Tool {
+                    call_id: id,
+                    name,
+                    input,
+                    result,
+                    ..
+                } if id == call_id => Some(OwnedCall {
+                    turn_id: state.turn.id,
+                    visual: is_visual_tool(name),
+                    input: input.clone(),
+                    result: result.as_ref().map(|r| (r.output.clone(), r.is_error)),
+                }),
+                _ => None,
+            })
+        })
+    }
+
+    fn apply(&mut self, event: Event) -> Vec<Effect> {
         match event {
-            Event::Opened | Event::Refresh => self.load(),
+            Event::AppResolved {
+                generation,
+                call_id,
+                app,
+            } => {
+                if generation == self.generation {
+                    self.apps.resolved(&call_id, app);
+                }
+                Vec::new()
+            }
+            Event::AppResolveFailed {
+                generation,
+                call_id,
+                message,
+            } => {
+                if generation == self.generation {
+                    self.apps.failed(&call_id, message);
+                }
+                Vec::new()
+            }
+            Event::SurfaceMessage {
+                call_id,
+                json,
+                dark,
+            } => {
+                let Some(chat_id) = self.chat_id.filter(|_| self.online) else {
+                    return Vec::new();
+                };
+                let Some(call) = self.call(&call_id) else {
+                    return Vec::new();
+                };
+                let context = apps::CallContext {
+                    turn_id: call.turn_id,
+                    input: &call.input,
+                    result: call.result.as_ref().map(|(o, e)| (o.as_str(), *e)),
+                };
+                self.apps
+                    .message(chat_id, &call_id, &json, call.visual, context, dark)
+            }
+            Event::AppToolAnswered {
+                call_id,
+                request_id,
+                result,
+            } => {
+                self.apps.answered(&call_id, &request_id, result);
+                Vec::new()
+            }
+            Event::AppAskAnswered {
+                call_id,
+                ask_id,
+                choice,
+            } => match self.chat_id.filter(|_| self.online) {
+                Some(chat_id) => self.apps.answer(chat_id, &call_id, ask_id, choice),
+                None => Vec::new(),
+            },
+            Event::AppFileSaved {
+                call_id,
+                request_id,
+                result,
+            } => {
+                if let Some(request_id) = request_id {
+                    self.apps.answered(
+                        &call_id,
+                        &request_id,
+                        result.map(|name| serde_json::json!({ "savedAs": name })),
+                    );
+                } else if let Err(message) = result {
+                    self.error = Some(message);
+                }
+                Vec::new()
+            }
+            Event::Refresh => {
+                self.apps.retry_unavailable();
+                self.load()
+            }
+            Event::Opened => self.load(),
             Event::LoadEarlier => match (self.chat_id, self.earlier) {
                 (Some(chat_id), Some(before))
                     if self.online && !self.loading_earlier && !self.loading =>
@@ -1453,6 +1676,9 @@ impl ConversationScreen {
         match turn.items.last() {
             Some(Item::Tool {
                 name, result: None, ..
+            }) if is_visual_tool(name) => (ChatPhase::RunningTool, "Drawing a visual…".to_owned()),
+            Some(Item::Tool {
+                name, result: None, ..
             }) => (ChatPhase::RunningTool, format!("Running {name}…")),
             Some(
                 Item::Permission {
@@ -1462,6 +1688,21 @@ impl ConversationScreen {
             ) => (ChatPhase::Thinking, "Waiting for your answer…".to_owned()),
             _ => (ChatPhase::Thinking, "Thinking…".to_owned()),
         }
+    }
+
+    /// The answered and pending asks of surface `call_id`, below it. `who` names the surface.
+    fn push_asks(&self, items: &mut Vec<TurnItemView>, call_id: &str, who: &str) {
+        let (decided, pending) = self.apps.asks(call_id, who);
+        items.extend(
+            decided
+                .into_iter()
+                .map(|decided| TurnItemView::AppAskDecided { decided }),
+        );
+        items.extend(pending.into_iter().map(|ask| TurnItemView::AppAsk {
+            call_id: call_id.to_owned(),
+            ask,
+            can_respond: self.online,
+        }));
     }
 
     fn turn_view(&self, state: &TurnState) -> TurnView {
@@ -1490,6 +1731,23 @@ impl ConversationScreen {
                     result,
                     ..
                 } => {
+                    // A visual shows itself, not its call; a call that failed shows as a call.
+                    if is_visual_tool(name)
+                        && !result.as_ref().is_some_and(|r| r.is_error)
+                        && let Ok(visual) = Visual::from_input(input)
+                    {
+                        items.push(TurnItemView::Visual {
+                            id: call_id.clone(),
+                            label: visual
+                                .title
+                                .as_ref()
+                                .map_or_else(|| "Visual".to_owned(), |t| format!("Visual: {t}")),
+                            title: visual.title,
+                            html: visual.html,
+                        });
+                        self.push_asks(&mut items, call_id, "The visual");
+                        continue;
+                    }
                     let category = ToolCategory::of_tool(name);
                     let call = ToolCallView {
                         id: call_id.clone(),
@@ -1522,6 +1780,24 @@ impl ConversationScreen {
                             label: category.label(1),
                             calls: vec![call],
                         }),
+                    }
+                    // The call's MCP App, right below it.
+                    if let Some((state, outbox)) = self.apps.view(call_id) {
+                        let label = mcp_tool_parts(name).map_or_else(
+                            || format!("App: {name}"),
+                            |(server, tool)| format!("App: {tool} ({server})"),
+                        );
+                        items.push(TurnItemView::App {
+                            id: call_id.clone(),
+                            label,
+                            state,
+                            outbox,
+                        });
+                        let who = mcp_tool_parts(name).map_or_else(
+                            || "The app".to_owned(),
+                            |(server, tool)| format!("The {tool} app ({server})"),
+                        );
+                        self.push_asks(&mut items, call_id, &who);
                     }
                 }
                 Item::Denied { tool, message, .. } => items.push(TurnItemView::PermissionDenied {
@@ -1758,6 +2034,7 @@ impl ConversationScreen {
                 .map(|s| drawer::build(s, self.clock.now_ms(), self.home.as_deref())),
             drawer_open: false,
             focus_composer: 0,
+            open_link: self.apps.link(),
         }
     }
 }
@@ -1797,6 +2074,18 @@ fn clean_answers(answers: QuestionAnswers) -> Option<QuestionAnswers> {
         })
         .collect::<Option<QuestionAnswers>>()
         .filter(|answers| !answers.is_empty())
+}
+
+/// Send `text`, which an MCP App posted as the user, as the chat's next prompt, with the chat's
+/// last settings.
+fn app_message(chat_id: ChatId, text: String) -> Effect {
+    Effect::SendChat {
+        token: APP_MESSAGE_TOKEN,
+        chat_id: Some(chat_id),
+        prompt: text,
+        driver: None,
+        settings: TurnSettings::default(),
+    }
 }
 
 fn permission_outcome(resolution: &Resolution) -> PermissionOutcome {
@@ -2148,6 +2437,573 @@ pub(crate) mod tests {
         assert_eq!(v.turns[0].items.len(), 2);
         assert_eq!(v.phase, ChatPhase::Thinking);
         assert_eq!(screen.cursor, 8);
+    }
+
+    #[test]
+    fn a_visual_shows_in_place_of_its_tool_call_above_the_reply() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "chart it");
+        let tool = "mcp__openthrottle-apex__show_visual";
+        let events = vec![
+            tool_call(1, &t, "a", "Read", json!({"file_path": "times.csv"})),
+            tool_result(2, &t, "a", "1,2,3"),
+            tool_call(
+                3,
+                &t,
+                "v",
+                tool,
+                json!({"html": "<svg id='chart'></svg>", "title": "Build times"}),
+            ),
+        ];
+        open(&mut screen, page(vec![(t.clone(), events)], None, 3));
+        started(&mut screen);
+        let v = view(&screen);
+        // It shows as soon as the call is made, while the tool runs.
+        assert_eq!(v.phase_label, "Drawing a visual…");
+        let items = &v.turns[0].items;
+        assert!(matches!(&items[0], TurnItemView::Tools { calls, .. } if calls.len() == 1));
+        assert_eq!(
+            items[1],
+            TurnItemView::Visual {
+                id: "v".to_owned(),
+                title: Some("Build times".to_owned()),
+                label: "Visual: Build times".to_owned(),
+                html: "<svg id='chart'></svg>".to_owned(),
+            }
+        );
+        stream(
+            &mut screen,
+            ChatStreamEvent::Event {
+                event: tool_result(4, &t, "v", "Shown above your reply."),
+            },
+        );
+        stream(
+            &mut screen,
+            ChatStreamEvent::Event {
+                event: text(5, &t, "Builds got faster."),
+            },
+        );
+        let items = view(&screen).turns[0].items.clone();
+        assert_eq!(items.len(), 3, "{items:?}");
+        assert!(
+            matches!(&items[1], TurnItemView::Visual { label, .. } if label == "Visual: Build times")
+        );
+        assert!(matches!(&items[2], TurnItemView::Text { .. }));
+    }
+
+    #[test]
+    fn a_visual_the_tool_refused_shows_as_a_tool_call() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Completed, "chart it");
+        let events = vec![
+            tool_call(1, &t, "v", "show_visual", json!({"html": "<p>x</p>"})),
+            event(
+                2,
+                &t,
+                "toolResult",
+                json!({"kind": "toolResult", "id": "v", "output": "denied", "isError": true}),
+            ),
+            tool_call(3, &t, "w", "show_visual", json!({"html": " "})),
+        ];
+        open(&mut screen, page(vec![(t.clone(), events)], None, 3));
+        let items = view(&screen).turns[0].items.clone();
+        let [TurnItemView::Tools { calls, .. }] = &items[..] else {
+            panic!("expected one tool group, got {items:?}");
+        };
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].is_error);
+        // No title: the label still names it.
+        let mut screen = online(&chat);
+        let events = vec![tool_call(
+            1,
+            &t,
+            "v",
+            "show_visual",
+            json!({"html": "<p>x</p>"}),
+        )];
+        open(&mut screen, page(vec![(t.clone(), events)], None, 1));
+        assert!(matches!(
+            &view(&screen).turns[0].items[..],
+            [TurnItemView::Visual { label, title: None, .. }] if label == "Visual"
+        ));
+    }
+
+    fn demo_app() -> ChatAppResource {
+        ChatAppResource {
+            server: "demo".to_owned(),
+            tool: "show_forecast".to_owned(),
+            uri: "ui://demo/forecast".to_owned(),
+            html: "<p>app</p>".to_owned(),
+            meta: json!({"prefersBorder": true}),
+            read_only_tools: vec!["get_forecast".to_owned()],
+        }
+    }
+
+    /// A conversation with one finished `mcp__demo__show_forecast` call (`app`), its app resolved.
+    fn with_app() -> (Chat, ConversationScreen) {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Completed, "forecast");
+        let events = vec![
+            tool_call(
+                1,
+                &t,
+                "app",
+                "mcp__demo__show_forecast",
+                json!({"city": "Oslo"}),
+            ),
+            tool_result(2, &t, "app", "Sunny in Oslo"),
+        ];
+        let effects = open(&mut screen, page(vec![(t, events)], None, 2));
+        let generation = screen.generation;
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::ResolveApp { call_id, .. } if call_id == "app")),
+            "{effects:?}"
+        );
+        screen.update(Event::AppResolved {
+            generation,
+            call_id: "app".to_owned(),
+            app: Some(demo_app()),
+        });
+        (chat, screen)
+    }
+
+    fn app_outbox(screen: &ConversationScreen) -> Vec<Value> {
+        view(screen).turns[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TurnItemView::App { outbox, .. } => Some(
+                    outbox
+                        .iter()
+                        .filter_map(|json| serde_json::from_str(json).ok())
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    fn surface(screen: &mut ConversationScreen, call_id: &str, message: Value) -> Vec<Effect> {
+        screen.update(Event::SurfaceMessage {
+            call_id: call_id.to_owned(),
+            json: message.to_string(),
+            dark: true,
+        })
+    }
+
+    #[test]
+    fn an_mcp_tool_calls_app_resolves_once_and_shows_below_the_call() {
+        let (_chat, mut screen) = with_app();
+        let items = view(&screen).turns[0].items.clone();
+        assert!(matches!(&items[0], TurnItemView::Tools { calls, .. } if calls[0].id == "app"));
+        assert_eq!(
+            items[1],
+            TurnItemView::App {
+                id: "app".to_owned(),
+                label: "App: show_forecast (demo)".to_owned(),
+                state: AppSurfaceView::Ready {
+                    html: "<p>app</p>".to_owned(),
+                    border: true
+                },
+                outbox: Vec::new(),
+            }
+        );
+        // Asked once: later updates do not ask again.
+        assert!(screen.update(Event::Ticked { generation: 0 }).is_empty());
+    }
+
+    #[test]
+    fn the_bridge_initializes_then_sends_the_calls_input_and_result() {
+        let (_chat, mut screen) = with_app();
+        surface(
+            &mut screen,
+            "app",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ui/initialize", "params": {}}),
+        );
+        let outbox = app_outbox(&screen);
+        assert_eq!(outbox[0]["id"], 1);
+        assert_eq!(outbox[0]["result"]["hostContext"]["theme"], "dark");
+        assert_eq!(outbox[0]["result"]["hostInfo"]["name"], "OpenThrottle");
+        surface(
+            &mut screen,
+            "app",
+            json!({"jsonrpc": "2.0", "method": "ui/notifications/initialized"}),
+        );
+        let outbox = app_outbox(&screen);
+        assert_eq!(outbox[1]["method"], "ui/notifications/tool-input");
+        assert_eq!(outbox[1]["params"]["arguments"], json!({"city": "Oslo"}));
+        assert_eq!(outbox[2]["method"], "ui/notifications/tool-result");
+        assert_eq!(outbox[2]["params"]["content"][0]["text"], "Sunny in Oslo");
+        // Something the host does not do is refused, not ignored.
+        surface(
+            &mut screen,
+            "app",
+            json!({"jsonrpc": "2.0", "id": 9, "method": "ui/request-display-mode", "params": {}}),
+        );
+        assert_eq!(app_outbox(&screen)[3]["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn an_apps_tool_call_goes_to_its_server_and_the_answer_back_to_it() {
+        let (chat, mut screen) = with_app();
+        let effects = surface(
+            &mut screen,
+            "app",
+            json!({"jsonrpc": "2.0", "id": "r1", "method": "tools/call",
+                "params": {"name": "get_forecast", "arguments": {"city": "Bergen"}}}),
+        );
+        let [
+            Effect::CallAppTool {
+                chat_id,
+                call_id,
+                request_id,
+                tool,
+                arguments,
+                ..
+            },
+        ] = &effects[..]
+        else {
+            panic!("expected one tool call, got {effects:?}");
+        };
+        assert_eq!(
+            (*chat_id, call_id.as_str(), request_id, tool.as_str()),
+            (chat.id, "app", &json!("r1"), "get_forecast")
+        );
+        assert_eq!(arguments.get("city"), Some(&json!("Bergen")));
+        screen.update(Event::AppToolAnswered {
+            call_id: "app".to_owned(),
+            request_id: json!("r1"),
+            result: Ok(json!({"content": [{"type": "text", "text": "Rain"}]})),
+        });
+        screen.update(Event::AppToolAnswered {
+            call_id: "app".to_owned(),
+            request_id: json!("r2"),
+            result: Err("the server is gone".to_owned()),
+        });
+        let outbox = app_outbox(&screen);
+        assert_eq!(outbox[0]["result"]["content"][0]["text"], "Rain");
+        assert_eq!(outbox[1]["error"]["message"], "the server is gone");
+    }
+
+    /// The surface `call_id`'s pending asks.
+    fn asks(screen: &ConversationScreen) -> Vec<(String, AppAskView)> {
+        view(screen).turns[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TurnItemView::AppAsk { call_id, ask, .. } => Some((call_id.clone(), ask.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn answer(
+        screen: &mut ConversationScreen,
+        call_id: &str,
+        ask_id: u64,
+        allow: bool,
+    ) -> Vec<Effect> {
+        screen.update(Event::AppAskAnswered {
+            call_id: call_id.to_owned(),
+            ask_id,
+            choice: if allow {
+                PermissionChoice::Allow
+            } else {
+                PermissionChoice::Deny
+            },
+        })
+    }
+
+    #[test]
+    fn an_apps_write_tool_waits_for_the_user_and_a_deny_refuses_it() {
+        let (chat, mut screen) = with_app();
+        // set_alarm is not read-only: nothing is called yet.
+        let effects = surface(
+            &mut screen,
+            "app",
+            json!({"jsonrpc": "2.0", "id": "w1", "method": "tools/call",
+                "params": {"name": "set_alarm", "arguments": {"at": "07:00"}}}),
+        );
+        assert!(effects.is_empty(), "{effects:?}");
+        let pending = asks(&screen);
+        let [(call_id, ask)] = &pending[..] else {
+            panic!("expected one ask, got {pending:?}");
+        };
+        assert_eq!(call_id, "app");
+        assert_eq!(ask.action, "set_alarm");
+        assert_eq!(ask.summary, r#"{"at":"07:00"}"#);
+        assert_eq!(ask.asker, "The show_forecast app (demo) asks");
+        assert!(ask.input.contains("\"tool\": \"set_alarm\""));
+        // The card sits right below the app.
+        let items = view(&screen).turns[0].items.clone();
+        assert!(matches!(&items[1], TurnItemView::App { .. }));
+        assert!(matches!(
+            &items[2],
+            TurnItemView::AppAsk {
+                can_respond: true,
+                ..
+            }
+        ));
+
+        let effects = answer(&mut screen, "app", ask.ask_id, true);
+        assert!(matches!(
+            &effects[..],
+            [Effect::CallAppTool { chat_id, tool, request_id, .. }]
+                if *chat_id == chat.id && tool == "set_alarm" && *request_id == json!("w1")
+        ));
+        // Answered once: a second answer does nothing.
+        assert!(answer(&mut screen, "app", ask.ask_id, true).is_empty());
+        assert!(asks(&screen).is_empty());
+
+        surface(
+            &mut screen,
+            "app",
+            json!({"jsonrpc": "2.0", "id": "w2", "method": "tools/call",
+                "params": {"name": "set_alarm", "arguments": {"at": "08:00"}}}),
+        );
+        let ask = asks(&screen)[0].1.clone();
+        assert!(answer(&mut screen, "app", ask.ask_id, false).is_empty());
+        let outbox = app_outbox(&screen);
+        assert_eq!(outbox.last().map(|m| m["id"].clone()), Some(json!("w2")));
+        assert_eq!(
+            outbox.last().map(|m| m["error"]["code"].clone()),
+            Some(json!(-32000))
+        );
+        // What was decided stays, in its place.
+        let decided: Vec<_> = view(&screen).turns[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TurnItemView::AppAskDecided { decided } => Some(decided.outcome),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            decided,
+            [PermissionOutcome::Allowed, PermissionOutcome::Denied]
+        );
+    }
+
+    #[test]
+    fn links_messages_and_file_saves_ask_first() {
+        let (chat, mut screen) = with_app();
+        surface(
+            &mut screen,
+            "app",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ui/open-link",
+                "params": {"url": "https://example.com/a"}}),
+        );
+        // An unsafe link is refused without asking.
+        surface(
+            &mut screen,
+            "app",
+            json!({"jsonrpc": "2.0", "id": 2, "method": "ui/open-link",
+                "params": {"url": "javascript:alert(1)"}}),
+        );
+        surface(
+            &mut screen,
+            "app",
+            json!({"jsonrpc": "2.0", "id": 3, "method": "ui/message",
+                "params": {"role": "user", "content": [{"type": "text", "text": "What to wear?"}]}}),
+        );
+        surface(
+            &mut screen,
+            "app",
+            json!({"jsonrpc": "2.0", "id": 4, "method": "ui/download-file",
+                "params": {"filename": "forecast.csv", "text": "day,temp"}}),
+        );
+        assert_eq!(view(&screen).open_link, None);
+        let pending = asks(&screen);
+        let actions: Vec<&str> = pending.iter().map(|(_, a)| a.action.as_str()).collect();
+        assert_eq!(
+            actions,
+            [
+                "opening a link",
+                "sending a message as you",
+                "saving a file"
+            ]
+        );
+        assert_eq!(pending[2].1.summary, "forecast.csv (8 bytes) to Downloads");
+        assert_eq!(app_outbox(&screen)[0]["error"]["code"], -32000);
+
+        assert!(answer(&mut screen, "app", pending[0].1.ask_id, true).is_empty());
+        assert_eq!(
+            view(&screen).open_link,
+            Some(OpenLinkView {
+                token: 1,
+                url: "https://example.com/a".to_owned()
+            })
+        );
+        let effects = answer(&mut screen, "app", pending[1].1.ask_id, true);
+        assert!(matches!(
+            &effects[..],
+            [Effect::SendChat { token: APP_MESSAGE_TOKEN, chat_id: Some(id), prompt, .. }]
+                if *id == chat.id && prompt == "What to wear?"
+        ));
+        let effects = answer(&mut screen, "app", pending[2].1.ask_id, true);
+        let [
+            Effect::SaveAppFile {
+                name,
+                bytes,
+                request_id,
+                ..
+            },
+        ] = &effects[..]
+        else {
+            panic!("expected a save, got {effects:?}");
+        };
+        assert_eq!(
+            (name.as_str(), &bytes[..], request_id),
+            ("forecast.csv", &b"day,temp"[..], &Some(json!(4)))
+        );
+        screen.update(Event::AppFileSaved {
+            call_id: "app".to_owned(),
+            request_id: Some(json!(4)),
+            result: Ok("forecast (2).csv".to_owned()),
+        });
+        let outbox = app_outbox(&screen);
+        assert_eq!(
+            outbox.last().map(|m| m["result"]["savedAs"].clone()),
+            Some(json!("forecast (2).csv"))
+        );
+    }
+
+    #[test]
+    fn asks_wait_while_offline() {
+        let (_chat, mut screen) = with_app();
+        surface(
+            &mut screen,
+            "app",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ui/open-link",
+                "params": {"url": "https://example.com"}}),
+        );
+        let ask = asks(&screen)[0].1.clone();
+        screen.set_online(false);
+        assert!(matches!(
+            view(&screen).turns[0].items.last(),
+            Some(TurnItemView::AppAsk {
+                can_respond: false,
+                ..
+            })
+        ));
+        answer(&mut screen, "app", ask.ask_id, true);
+        assert_eq!(view(&screen).open_link, None);
+        assert_eq!(asks(&screen).len(), 1);
+    }
+
+    #[test]
+    fn a_link_in_a_visual_asks_then_opens_and_nothing_else_it_sends_does_anything() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Completed, "chart");
+        let events = vec![tool_call(
+            1,
+            &t,
+            "v",
+            "show_visual",
+            json!({"html": "<a href=x>x</a>"}),
+        )];
+        open(&mut screen, page(vec![(t, events)], None, 1));
+        let effects = surface(
+            &mut screen,
+            "v",
+            json!({"jsonrpc": "2.0", "id": "l", "method": "tools/call", "params": {"name": "x"}}),
+        );
+        assert!(effects.is_empty());
+        assert!(asks(&screen).is_empty());
+        surface(
+            &mut screen,
+            "v",
+            json!({"jsonrpc": "2.0", "id": "ot-link-1", "method": "ui/open-link",
+                "params": {"url": "https://example.com/docs"}}),
+        );
+        let pending = asks(&screen);
+        assert_eq!(pending[0].1.asker, "The visual asks");
+        assert!(matches!(
+            &view(&screen).turns[0].items[..],
+            [TurnItemView::Visual { .. }, TurnItemView::AppAsk { .. }]
+        ));
+        answer(&mut screen, "v", pending[0].1.ask_id, true);
+        assert_eq!(
+            view(&screen).open_link.map(|l| l.url),
+            Some("https://example.com/docs".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_tool_without_an_app_shows_nothing_and_an_unavailable_one_is_retried() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Completed, "go");
+        let events = vec![
+            tool_call(1, &t, "a", "mcp__demo__plain", json!({})),
+            tool_result(2, &t, "a", "ok"),
+            tool_call(3, &t, "b", "mcp__demo__other", json!({})),
+            tool_result(4, &t, "b", "ok"),
+            tool_call(5, &t, "c", "Bash", json!({"command": "ls"})),
+            tool_result(6, &t, "c", "ok"),
+            tool_call(
+                7,
+                &t,
+                "v",
+                "mcp__ot__show_visual",
+                json!({"html": "<p>v</p>"}),
+            ),
+            tool_result(8, &t, "v", "Shown"),
+        ];
+        let effects = open(&mut screen, page(vec![(t, events)], None, 8));
+        let asked: Vec<&str> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ResolveApp { call_id, .. } => Some(call_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        // MCP calls only: not built-in tools, and not visuals.
+        assert_eq!(asked, ["a", "b"]);
+        let generation = screen.generation;
+        screen.update(Event::AppResolved {
+            generation,
+            call_id: "a".to_owned(),
+            app: None,
+        });
+        screen.update(Event::AppResolveFailed {
+            generation,
+            call_id: "b".to_owned(),
+            message: "the server did not start".to_owned(),
+        });
+        let apps: Vec<_> = view(&screen).turns[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TurnItemView::App { id, state, .. } => Some((id.clone(), state.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            apps,
+            [(
+                "b".to_owned(),
+                AppSurfaceView::Unavailable {
+                    message: "the server did not start".to_owned()
+                }
+            )]
+        );
+        // A refresh asks again about the one that failed, not the one without an app.
+        let effects = screen.update(Event::Refresh);
+        let asked: Vec<&str> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ResolveApp { call_id, .. } => Some(call_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked, ["b"]);
     }
 
     #[test]

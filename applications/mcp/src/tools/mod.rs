@@ -12,6 +12,7 @@ mod search;
 mod sessions;
 mod system;
 mod tasks;
+mod visuals;
 
 use crate::support::ToolDef;
 
@@ -30,6 +31,7 @@ pub(crate) fn all() -> Vec<ToolDef> {
         notes::tools(),
         search::tools(),
         system::tools(),
+        visuals::tools(),
     ]
     .into_iter()
     .flatten()

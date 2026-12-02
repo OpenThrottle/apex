@@ -5,13 +5,14 @@
 use dioxus::prelude::*;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
-    ChatPhase, ChatView, Intent, PermissionOutcome, QuestionOutcome, QuestionReply, QuestionView,
-    QueuedTurnView, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView,
+    AppSurfaceView, ChatPhase, ChatView, Intent, PermissionOutcome, QuestionOutcome, QuestionReply,
+    QuestionView, QueuedTurnView, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView,
 };
 
 use crate::common::{Banner, Dot, Empty, Icon, Pill, send};
 use crate::composer::Composer;
 use crate::markdown::Markdown;
+use crate::sandbox::{FrameMessage, SandboxFrame};
 
 const ICON_STOP: &str = "M7 7h10v10H7z";
 const ICON_RETRY: &str = "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5";
@@ -23,6 +24,16 @@ const ICON_NOW: &str = "M12 19V5M5 12l7-7 7 7";
 const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
 const ICON_ASK: &str =
     "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6M12 17h.01";
+
+/// How a settled permission request or app ask reads: its verb and its icon.
+const fn outcome_mark(outcome: PermissionOutcome) -> (&'static str, &'static str) {
+    match outcome {
+        PermissionOutcome::Allowed => ("Allowed", ICON_CHECK),
+        PermissionOutcome::Denied => ("Denied", ICON_REMOVE),
+        PermissionOutcome::Cancelled => ("Cancelled", ICON_STOP),
+        PermissionOutcome::Interrupted => ("Interrupted", ICON_CLOCK),
+    }
+}
 
 const fn category_icon(category: ToolCategory) -> &'static str {
     match category {
@@ -44,6 +55,19 @@ const fn category_icon(category: ToolCategory) -> &'static str {
 #[component]
 pub fn ChatScreen(view: ChatView, online: bool) -> Element {
     let key = view.chat_id.clone().unwrap_or_else(|| "new".to_owned());
+    // A link a sandboxed surface asked to open (app-core checked it is http, https or mailto),
+    // once per token: one asked for before this screen appeared is not opened again.
+    let open_link = view.open_link.clone();
+    let mut opened = use_signal(|| open_link.as_ref().map(|link| link.token));
+    use_effect(use_reactive!(|open_link| {
+        if let Some(link) = open_link
+            && *opened.peek() != Some(link.token)
+            && let Ok(url) = serde_json::to_string(&link.url)
+        {
+            opened.set(Some(link.token));
+            document::eval(&format!("window.open({url}, '_blank', 'noopener');"));
+        }
+    }));
     rsx! {
         div { class: "chat",
             Thread { view: view.clone() }
@@ -180,6 +204,59 @@ fn Item(turn_id: String, item: TurnItemView) -> Element {
                 span { "{message}" }
             }
         },
+        TurnItemView::Visual {
+            id, label, html, ..
+        } => {
+            let call_id = id.clone();
+            rsx! {
+                SandboxFrame {
+                    key: "{id}",
+                    content: html,
+                    label,
+                    on_message: move |message: FrameMessage| send(Intent::SurfaceMessage {
+                        call_id: call_id.clone(),
+                        json: message.json,
+                        dark: message.dark,
+                    }),
+                }
+            }
+        }
+        TurnItemView::App {
+            id,
+            label,
+            state,
+            outbox,
+        } => match state {
+            AppSurfaceView::Loading => rsx! {
+                div { class: "app-surface app-note caption", role: "status",
+                    span { class: "spinner", "Loading the app…" }
+                }
+            },
+            AppSurfaceView::Unavailable { message } => rsx! {
+                div { class: "app-surface app-note caption", role: "note",
+                    Icon { d: ICON_WARN }
+                    span { "{message}" }
+                }
+            },
+            AppSurfaceView::Ready { html, border } => {
+                let call_id = id.clone();
+                rsx! {
+                    div { class: if border { "app-surface app-bordered" } else { "app-surface" },
+                        SandboxFrame {
+                            key: "{id}",
+                            content: html,
+                            label,
+                            outbox,
+                            on_message: move |message: FrameMessage| send(Intent::SurfaceMessage {
+                                call_id: call_id.clone(),
+                                json: message.json,
+                                dark: message.dark,
+                            }),
+                        }
+                    }
+                }
+            }
+        },
         TurnItemView::PermissionPrompt {
             request_id,
             tool,
@@ -191,8 +268,6 @@ fn Item(turn_id: String, item: TurnItemView) -> Element {
             can_respond,
         } => rsx! {
             PermissionCard {
-                turn_id,
-                request_id,
                 tool,
                 summary,
                 input,
@@ -200,6 +275,12 @@ fn Item(turn_id: String, item: TurnItemView) -> Element {
                 blocked_path,
                 in_flight,
                 can_respond,
+                on_answer: move |choice| send(Intent::AnswerPermission {
+                    turn_id: turn_id.clone(),
+                    request_id: request_id.clone(),
+                    choice,
+                    message: None,
+                }),
             }
         },
         TurnItemView::QuestionPrompt {
@@ -238,18 +319,51 @@ fn Item(turn_id: String, item: TurnItemView) -> Element {
                 }
             }
         }
+        TurnItemView::AppAsk {
+            call_id,
+            ask,
+            can_respond,
+        } => {
+            let ask_id = ask.ask_id;
+            rsx! {
+                PermissionCard {
+                    tool: ask.action,
+                    summary: ask.summary,
+                    input: ask.input,
+                    reason: Some(ask.asker),
+                    blocked_path: None,
+                    in_flight: false,
+                    can_respond,
+                    on_answer: move |choice| send(Intent::AnswerAppAsk {
+                        call_id: call_id.clone(),
+                        ask_id,
+                        choice,
+                    }),
+                }
+            }
+        }
+        TurnItemView::AppAskDecided { decided } => {
+            let (verb, icon) = outcome_mark(decided.outcome);
+            let first_line = decided
+                .summary
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            rsx! {
+                div { class: "perm-done", role: "note",
+                    Icon { d: icon }
+                    span { class: "perm-done-text", "{verb} {decided.action}: {first_line}" }
+                }
+            }
+        }
         TurnItemView::PermissionResolved {
             tool,
             summary,
             outcome,
             message,
         } => {
-            let (verb, icon) = match outcome {
-                PermissionOutcome::Allowed => ("Allowed", ICON_CHECK),
-                PermissionOutcome::Denied => ("Denied", ICON_REMOVE),
-                PermissionOutcome::Cancelled => ("Cancelled", ICON_STOP),
-                PermissionOutcome::Interrupted => ("Interrupted", ICON_CLOCK),
-            };
+            let (verb, icon) = outcome_mark(outcome);
             let first_line = summary.lines().next().unwrap_or_default().to_owned();
             rsx! {
                 div { class: "perm-done", role: "note",
@@ -494,8 +608,6 @@ fn QuestionCard(
 /// meaning (the keydown stops there). Focus moves to a new card unless the user is typing.
 #[component]
 fn PermissionCard(
-    turn_id: String,
-    request_id: String,
     tool: String,
     summary: String,
     input: String,
@@ -503,21 +615,12 @@ fn PermissionCard(
     blocked_path: Option<String>,
     in_flight: bool,
     can_respond: bool,
+    on_answer: EventHandler<PermissionChoice>,
 ) -> Element {
     let mut expanded = use_signal(|| false);
-    let answer = {
-        let (turn_id, request_id) = (turn_id.clone(), request_id.clone());
-        move |choice: PermissionChoice| {
-            send(Intent::AnswerPermission {
-                turn_id: turn_id.clone(),
-                request_id: request_id.clone(),
-                choice,
-                message: None,
-            });
-        }
-    };
-    let (allow, deny, allow_btn, deny_btn) =
-        (answer.clone(), answer.clone(), answer.clone(), answer);
+    // Copy: each handler below takes its own.
+    let answer = move |choice: PermissionChoice| on_answer.call(choice);
+    let (allow, deny, allow_btn, deny_btn) = (answer, answer, answer, answer);
     let summary_class = if tool == "Bash" {
         "perm-summary mono"
     } else {

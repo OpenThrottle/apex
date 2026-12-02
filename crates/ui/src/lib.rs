@@ -24,6 +24,7 @@ mod phone;
 mod plans;
 mod projects;
 mod run;
+mod sandbox;
 mod schedule_editor;
 mod scheduled;
 mod search;
@@ -195,6 +196,8 @@ pub fn App(launch: Launch) -> Element {
         }
     });
     rsx! {
+        // Frames load nothing and never navigate: the sandboxed surfaces are `srcdoc` documents.
+        document::Meta { http_equiv: "Content-Security-Policy", content: sandbox::PAGE_POLICY }
         Stylesheets {}
         match view() {
             Some(view) => rsx! {

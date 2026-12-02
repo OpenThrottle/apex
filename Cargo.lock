@@ -4298,10 +4298,12 @@ name = "ot-app-core"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "ot-api",
  "ot-charts",
  "ot-client",
  "ot-commander",
+ "ot-design-tokens",
  "ot-markdown",
  "serde",
  "serde_json",
@@ -4324,7 +4326,9 @@ name = "ot-chat"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "ot-agents",
+ "ot-api",
  "ot-git",
  "ot-jobs",
  "ot-store",
@@ -4332,6 +4336,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",

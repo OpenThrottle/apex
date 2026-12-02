@@ -13,8 +13,8 @@ use ot_client::domain::{
 };
 use ot_client::domain::{McpField, McpScope, SettingsScope, WorktreeSettingsPatch};
 use ot_client::{
-    Base64Bytes, ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor,
-    EntityChanged, FieldError, IdMatch, McpCatalogEntry, McpInstancePatch, McpInstanceRef,
+    Base64Bytes, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict,
+    Cursor, EntityChanged, FieldError, IdMatch, McpCatalogEntry, McpInstancePatch, McpInstanceRef,
     McpInstanceState, McpOAuthStarted, McpSecretSaved, NewMcpInstance, OtApiClient, Page,
     PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
     ResolvedItem, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
@@ -392,6 +392,22 @@ pub trait AppClient: Send + Sync + 'static {
         request_id: String,
         answers: Option<QuestionAnswers>,
     ) -> impl Future<Output = Fallible<()>> + Send;
+    /// The MCP App a tool call shows (`chat.app.resolve`, plan 01a2344c); `None` when it has none.
+    fn chat_app_resolve(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        call_id: String,
+    ) -> impl Future<Output = Fallible<Option<ChatAppResource>>> + Send;
+    /// Call a tool on the server of a tool call's app, for the app (`chat.app.callTool`).
+    fn chat_app_call_tool(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        call_id: String,
+        tool: String,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> impl Future<Output = Fallible<serde_json::Value>> + Send;
     fn chat_queue_edit(
         &self,
         turn_id: ChatTurnId,
@@ -972,6 +988,29 @@ impl AppClient for ot_client::Client {
         answers: Option<QuestionAnswers>,
     ) -> Fallible<()> {
         OtApiClient::chat_question_answer(self, chat_id, turn_id, request_id, answers)
+            .await
+            .map_err(failure)
+    }
+    async fn chat_app_resolve(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        call_id: String,
+    ) -> Fallible<Option<ChatAppResource>> {
+        OtApiClient::chat_app_resolve(self, chat_id, turn_id, call_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_app_call_tool(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        call_id: String,
+        tool: String,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Fallible<serde_json::Value> {
+        OtApiClient::chat_app_call_tool(self, chat_id, turn_id, call_id, tool, Some(arguments))
             .await
             .map_err(failure)
     }

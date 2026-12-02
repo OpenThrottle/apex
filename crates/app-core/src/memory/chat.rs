@@ -48,6 +48,8 @@ pub(super) struct ChatState {
     checkouts: Vec<Checkout>,
     /// The last model call's usage and the model's window, for the chats the demo gives some.
     usage: HashMap<ChatId, (TokenUsage, u64)>,
+    /// MCP Apps by tool call id (`chat.app.resolve`), as tests set them.
+    apps: HashMap<String, ot_client::ChatAppResource>,
 }
 
 fn sort_key(chat: &Chat, archived: bool) -> (Reverse<bool>, Reverse<i64>, Reverse<ChatId>) {
@@ -334,6 +336,15 @@ I changed two things:\n\n- bump the generation before returning the effect\n- ig
 `cargo nextest run -p ot-app-core` passes 50 times in a row now.";
 
 impl MemoryDaemon {
+    /// Make the tool call `call_id` show `app` (`chat.app.resolve`), for tests of MCP Apps.
+    pub fn set_chat_app(&self, call_id: &str, app: ot_client::ChatAppResource) {
+        self.state().chat.apps.insert(call_id.to_owned(), app);
+    }
+
+    pub(super) fn chat_app(&self, call_id: &str) -> Option<ot_client::ChatAppResource> {
+        self.state().chat.apps.get(call_id).cloned()
+    }
+
     pub(super) fn seed_chats(&self) {
         let now = UnixMillis::now().0;
         let (min, hour, day) = (60_000, 3_600_000, 86_400_000);

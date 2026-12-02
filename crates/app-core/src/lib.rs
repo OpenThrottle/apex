@@ -85,6 +85,7 @@ pub mod dictation;
 pub mod dictation_model;
 pub mod dictation_settings;
 pub mod dictation_usage;
+pub mod downloads;
 pub mod drawer;
 pub mod driver;
 pub mod effect;
@@ -99,6 +100,7 @@ pub mod projects;
 pub mod repositories;
 pub mod run_config;
 pub mod run_screen;
+pub mod sandbox;
 pub mod schedule_detail;
 pub mod schedule_editor;
 pub mod scheduled;
@@ -132,8 +134,9 @@ pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{AccessChoiceView, ChoiceView, ComposerView, TargetChoiceView, TargetGroupView};
 pub use conversation::{
-    ChatPhase, ChatView, PermissionOutcome, QuestionOptionView, QuestionOutcome, QuestionReply,
-    QuestionView, QueuedTurnView, ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView,
+    AppAskView, AppDecidedView, AppSurfaceView, ChatPhase, ChatView, OpenLinkView,
+    PermissionOutcome, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView,
+    QueuedTurnView, ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView,
 };
 pub use detail::{
     PlanDetailView, PlanProjectEditView, ProjectChoiceView, ReferenceKind, ReferenceView,

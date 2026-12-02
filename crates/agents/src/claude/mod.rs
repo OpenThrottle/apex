@@ -372,12 +372,19 @@ fn unknown_or_malformed<T: Tagged>(unknown_kind: &str, raw: &Value) -> AgentEven
     }
 }
 
+/// A tool result's content as text: each block's text, and for an MCP resource block (embedded or
+/// linked) its URI, so a result that carries an MCP App's `ui://` resource still names it.
 fn text_of(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
             .iter()
-            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .filter_map(|b| {
+                b.get("text")
+                    .or_else(|| b.pointer("/resource/uri"))
+                    .or_else(|| b.get("uri").filter(|_| b["type"] == "resource_link"))
+                    .and_then(Value::as_str)
+            })
             .collect::<Vec<_>>()
             .join("\n"),
         other => other.to_string(),
@@ -624,6 +631,20 @@ mod tests {
             permission_prompts: true,
             ..RunRequest::new("hi", Uuid::nil())
         })
+    }
+
+    #[test]
+    fn a_resource_in_a_tool_result_is_named_by_its_uri() {
+        let content = json!([
+            {"type": "text", "text": "Sunny"},
+            {"type": "resource", "resource": {"uri": "ui://demo/forecast", "mimeType": "text/html", "text": "<p>"}},
+            {"type": "resource_link", "uri": "ui://demo/link", "name": "l"},
+            {"type": "image", "data": "AAAA", "mimeType": "image/png"},
+        ]);
+        assert_eq!(
+            text_of(&content),
+            "Sunny\nui://demo/forecast\nui://demo/link"
+        );
     }
 
     #[test]

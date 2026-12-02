@@ -1210,6 +1210,40 @@ impl Store {
         Ok(event)
     }
 
+    /// The `toolCall` event of turn `turn_id` whose call id is `call_id`, and its `toolResult` once
+    /// there is one: what an MCP App of the call is resolved from (plan 01a2344c).
+    pub async fn chat_tool_call(
+        &self,
+        turn_id: ChatTurnId,
+        call_id: &str,
+    ) -> Result<Option<(ChatEvent, Option<ChatEvent>)>, StoreError> {
+        let turn_id = turn_id.to_string();
+        let rows = sqlx::query_as!(
+            EventRow,
+            r#"SELECT id AS "id!", chat_id AS "chat_id!", turn_id, kind AS "kind!",
+                      payload AS "payload!", at AS "at!"
+               FROM chat_events
+               WHERE turn_id = ?1 AND kind IN ('toolCall', 'toolResult')
+                 AND json_extract(payload, '$.id') = ?2
+               ORDER BY id"#,
+            turn_id,
+            call_id,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut call = None;
+        let mut result = None;
+        for row in rows {
+            let event = ChatEvent::try_from(row)?;
+            match event.kind.as_str() {
+                "toolCall" if call.is_none() => call = Some(event),
+                "toolResult" => result = Some(event),
+                _ => {}
+            }
+        }
+        Ok(call.map(|call| (call, result)))
+    }
+
     /// Up to `limit` events of a chat with an id above `after`, oldest first. Pass 0 for all.
     pub async fn chat_events_after(
         &self,

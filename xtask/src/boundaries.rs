@@ -62,7 +62,14 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-client", &["ot-api"]),
     (
         "ot-app-core",
-        &["ot-client", "ot-commander", "ot-markdown", "ot-charts"],
+        &[
+            "ot-client",
+            "ot-commander",
+            "ot-markdown",
+            "ot-charts",
+            // The sandboxed HTML surface injects the tokens as CSS (plan 01a2344c).
+            "ot-design-tokens",
+        ],
     ),
     ("ot-design-tokens", &[]),
     ("ot-ui", &["ot-app-core", "ot-design-tokens"]),
