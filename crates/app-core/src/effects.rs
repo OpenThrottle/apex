@@ -4,6 +4,8 @@ use std::time::Instant;
 
 use ot_client::domain::{Patch, PlanId, PlanPatch, ProjectPatch, Repository, SettingsScope};
 use ot_client::{McpInstanceRef, ProjectSummary, WakeSettingUpdate};
+
+use crate::mcp_import::McpImportEvent;
 use tokio::sync::mpsc::UnboundedSender;
 
 use ot_client::domain::TurnEdit;
@@ -766,6 +768,42 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
+        }
+        Effect::ScanMcpImport { repository } => {
+            let event = match client.mcp_import_scan(repository).await {
+                Ok(scan) => McpImportEvent::Scanned {
+                    repository_id: repository,
+                    scan,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    McpImportEvent::ScanFailed {
+                        repository_id: repository,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(mcp::Event::Import(
+                event,
+            ))));
+        }
+        Effect::ImportMcpServers { repository, picks } => {
+            let event = match client.mcp_import_servers(repository, picks).await {
+                Ok(imported) => McpImportEvent::Imported {
+                    repository_id: repository,
+                    imported,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    McpImportEvent::ImportFailed {
+                        repository_id: repository,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(mcp::Event::Import(
+                event,
+            ))));
         }
         Effect::LoadChats {
             after,

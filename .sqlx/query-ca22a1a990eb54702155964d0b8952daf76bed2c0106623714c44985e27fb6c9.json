@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT source_path, sha256, imported_at, instance_names_json\n               FROM mcp_imports AS i\n               WHERE repository_id = ?1\n                 AND id = (SELECT id FROM mcp_imports\n                           WHERE repository_id = i.repository_id\n                             AND source_path = i.source_path\n                           ORDER BY imported_at DESC, id DESC LIMIT 1)\n               ORDER BY source_path",
+  "describe": {
+    "columns": [
+      {
+        "name": "source_path",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_imports",
+            "name": "source_path"
+          }
+        }
+      },
+      {
+        "name": "sha256",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_imports",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "name": "imported_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "mcp_imports",
+            "name": "imported_at"
+          }
+        }
+      },
+      {
+        "name": "instance_names_json",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_imports",
+            "name": "instance_names_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ca22a1a990eb54702155964d0b8952daf76bed2c0106623714c44985e27fb6c9"
+}

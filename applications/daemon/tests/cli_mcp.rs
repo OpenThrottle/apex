@@ -540,3 +540,140 @@ async fn oauth_servers_take_a_client_from_stdin_and_list_their_sign_in_state() -
     fx.ot(&["logout", "linear"]).await?;
     Ok(())
 }
+
+/// A repository's `.mcp.json` for the import tests: a stdio server with a literal (placeholder)
+/// token, an HTTP one reading `${VAR}`, and one named like the GitHub preset.
+fn import_fixture() -> String {
+    format!(
+        r#"{{"mcpServers": {{
+  "tools": {{"command": "sh", "env": {{"GITHUB_TOKEN": "{TOKEN}", "MODE": "ro"}}}},
+  "remote": {{"type": "http", "url": "https://mcp.example.com/mcp",
+              "headers": {{"Authorization": "Bearer ${{EXAMPLE_TOKEN}}"}}}},
+  "github": {{"type": "http", "url": "https://mcp.example.com/gh"}}
+}}}}"#
+    )
+}
+
+#[tokio::test]
+async fn import_lists_candidates_without_importing() -> anyhow::Result<()> {
+    let fixture = Fixture::start().await?;
+    let client = fixture.client().await?;
+    add_github(&client).await?;
+    let (_, path) = fixture.repository(&client, "api").await?;
+    std::fs::write(path.join(".mcp.json"), import_fixture())?;
+    let repo = path.to_string_lossy().into_owned();
+
+    let out = fixture.ot(&["import", "--repo", &repo]).await?;
+    assert!(!out.contains(TOKEN), "{out}");
+    assert!(out.contains(HINT), "{out}");
+    for word in [
+        "FILE",
+        "EXISTS",
+        "CHANGED",
+        ".mcp.json",
+        "tools",
+        "remote",
+        "github",
+    ] {
+        assert!(out.contains(word), "{word}: {out}");
+    }
+    // Listing imports nothing.
+    assert_eq!(client.mcp_list().await?.len(), 2);
+
+    let json = fixture.ot(&["import", "--repo", &repo, "--json"]).await?;
+    let scan: ot_client::McpImportScan = serde_json::from_str(&json)?;
+    assert_eq!(scan.candidates.len(), 3);
+    assert!(!json.contains(TOKEN));
+
+    let help = fixture.ot(&["import", "--help"]).await?;
+    assert!(help.contains("--pick") && help.contains("--rename") && help.contains("--all"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn import_picks_renames_and_shows_only_hints() -> anyhow::Result<()> {
+    let fixture = Fixture::start().await?;
+    let client = fixture.client().await?;
+    add_github(&client).await?;
+    let (repo, path) = fixture.repository(&client, "api").await?;
+    std::fs::write(path.join(".mcp.json"), import_fixture())?;
+    let at = path.to_string_lossy().into_owned();
+
+    let out = fixture
+        .ot(&[
+            "import",
+            "--repo",
+            &at,
+            "--pick",
+            "tools",
+            "--pick",
+            "github",
+            "--rename",
+            "github=gh-repo",
+        ])
+        .await?;
+    assert!(!out.contains(TOKEN), "{out}");
+    assert!(
+        out.contains("Imported tools") && out.contains("Imported gh-repo"),
+        "{out}"
+    );
+    assert!(out.contains(HINT), "{out}");
+    let tools = state_of(&client, "tools").await?;
+    assert!(!tools.enabled_globally);
+    assert_eq!(tools.repository_overrides.len(), 1);
+    assert_eq!(tools.repository_overrides[0].repository_id, repo.id);
+
+    // A pick that is not there, and a rename that is not a slug, fail without importing.
+    let err = fixture
+        .ot_fails(&["import", "--repo", &at, "--pick", "nope"], "")
+        .await?;
+    assert!(err.contains("nope"), "{err}");
+    let err = fixture
+        .ot_fails(
+            &[
+                "import",
+                "--repo",
+                &at,
+                "--pick",
+                "remote",
+                "--rename",
+                "remote=Bad Name",
+            ],
+            "",
+        )
+        .await?;
+    assert!(err.contains("not a valid server name"), "{err}");
+    assert!(state_of(&client, "remote").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn import_all_suffixes_a_clash() -> anyhow::Result<()> {
+    let fixture = Fixture::start().await?;
+    let client = fixture.client().await?;
+    add_github(&client).await?;
+    let (_, path) = fixture.repository(&client, "api").await?;
+    std::fs::write(path.join(".mcp.json"), import_fixture())?;
+    let at = path.to_string_lossy().into_owned();
+
+    let out = fixture.ot(&["import", "--repo", &at, "--all"]).await?;
+    assert!(!out.contains(TOKEN), "{out}");
+    assert!(out.contains("Imported github-2"), "{out}");
+    assert!(out.contains("EXAMPLE_TOKEN"), "{out}");
+    let github = state_of(&client, "github-2").await?;
+    let McpTransport::Http { url, .. } = &github.instance.transport else {
+        anyhow::bail!("github-2 is an HTTP server");
+    };
+    assert_eq!(url, "https://mcp.example.com/gh");
+
+    // The file is now imported: a change to it shows on the next listing.
+    let listed = fixture.ot(&["import", "--repo", &at]).await?;
+    assert!(!listed.contains(" yes"), "{listed}");
+    std::fs::write(
+        path.join(".mcp.json"),
+        import_fixture().replace("\"ro\"", "\"rw\""),
+    )?;
+    let listed = fixture.ot(&["import", "--repo", &at]).await?;
+    assert!(listed.contains(" yes"), "{listed}");
+    Ok(())
+}

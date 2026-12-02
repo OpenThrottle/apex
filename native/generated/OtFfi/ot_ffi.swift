@@ -6398,6 +6398,256 @@ public func FfiConverterTypeMcpEntryForm_lift(_ buf: RustBuffer) throws -> McpEn
 }
 
 
+public struct McpImportRenameView: Equatable, Hashable {
+    public var text: String
+    public var placeholder: String
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(text: String, placeholder: String, error: String?) {
+        self.text = text
+        self.placeholder = placeholder
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpImportRenameView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpImportRenameView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpImportRenameView {
+        return
+            try McpImportRenameView(
+                text: FfiConverterString.read(from: &buf), 
+                placeholder: FfiConverterString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpImportRenameView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterString.write(value.placeholder, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpImportRenameView_lift(_ buf: RustBuffer) throws -> McpImportRenameView {
+    return try FfiConverterTypeMcpImportRenameView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpImportRenameView_lower(_ value: McpImportRenameView) -> RustBuffer {
+    return FfiConverterTypeMcpImportRenameView.lower(value)
+}
+
+
+public struct McpImportRowView: Equatable, Hashable {
+    public var rowId: String
+    public var source: String
+    public var key: String
+    public var title: String
+    public var transport: String
+    public var secrets: [String]
+    public var envNote: String?
+    public var existing: String?
+    public var picked: Bool
+    public var rename: McpImportRenameView?
+    public var warnings: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rowId: String, source: String, key: String, title: String, transport: String, secrets: [String], envNote: String?, existing: String?, picked: Bool, rename: McpImportRenameView?, warnings: [String]) {
+        self.rowId = rowId
+        self.source = source
+        self.key = key
+        self.title = title
+        self.transport = transport
+        self.secrets = secrets
+        self.envNote = envNote
+        self.existing = existing
+        self.picked = picked
+        self.rename = rename
+        self.warnings = warnings
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpImportRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpImportRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpImportRowView {
+        return
+            try McpImportRowView(
+                rowId: FfiConverterString.read(from: &buf), 
+                source: FfiConverterString.read(from: &buf), 
+                key: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                transport: FfiConverterString.read(from: &buf), 
+                secrets: FfiConverterSequenceString.read(from: &buf), 
+                envNote: FfiConverterOptionString.read(from: &buf), 
+                existing: FfiConverterOptionString.read(from: &buf), 
+                picked: FfiConverterBool.read(from: &buf), 
+                rename: FfiConverterOptionTypeMcpImportRenameView.read(from: &buf), 
+                warnings: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpImportRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.rowId, into: &buf)
+        FfiConverterString.write(value.source, into: &buf)
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.transport, into: &buf)
+        FfiConverterSequenceString.write(value.secrets, into: &buf)
+        FfiConverterOptionString.write(value.envNote, into: &buf)
+        FfiConverterOptionString.write(value.existing, into: &buf)
+        FfiConverterBool.write(value.picked, into: &buf)
+        FfiConverterOptionTypeMcpImportRenameView.write(value.rename, into: &buf)
+        FfiConverterSequenceString.write(value.warnings, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpImportRowView_lift(_ buf: RustBuffer) throws -> McpImportRowView {
+    return try FfiConverterTypeMcpImportRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpImportRowView_lower(_ value: McpImportRowView) -> RustBuffer {
+    return FfiConverterTypeMcpImportRowView.lower(value)
+}
+
+
+public struct McpImportView: Equatable, Hashable {
+    public var repositoryId: String
+    public var available: Bool
+    public var actionLabel: String
+    public var summary: String?
+    public var changedBadge: String?
+    public var `open`: Bool
+    public var loading: Bool
+    public var rows: [McpImportRowView]
+    public var problems: [String]
+    public var importLabel: String
+    public var canImport: Bool
+    public var importing: Bool
+    public var error: String?
+    public var notice: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(repositoryId: String, available: Bool, actionLabel: String, summary: String?, changedBadge: String?, `open`: Bool, loading: Bool, rows: [McpImportRowView], problems: [String], importLabel: String, canImport: Bool, importing: Bool, error: String?, notice: String?) {
+        self.repositoryId = repositoryId
+        self.available = available
+        self.actionLabel = actionLabel
+        self.summary = summary
+        self.changedBadge = changedBadge
+        self.`open` = `open`
+        self.loading = loading
+        self.rows = rows
+        self.problems = problems
+        self.importLabel = importLabel
+        self.canImport = canImport
+        self.importing = importing
+        self.error = error
+        self.notice = notice
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpImportView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpImportView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpImportView {
+        return
+            try McpImportView(
+                repositoryId: FfiConverterString.read(from: &buf), 
+                available: FfiConverterBool.read(from: &buf), 
+                actionLabel: FfiConverterString.read(from: &buf), 
+                summary: FfiConverterOptionString.read(from: &buf), 
+                changedBadge: FfiConverterOptionString.read(from: &buf), 
+                open: FfiConverterBool.read(from: &buf), 
+                loading: FfiConverterBool.read(from: &buf), 
+                rows: FfiConverterSequenceTypeMcpImportRowView.read(from: &buf), 
+                problems: FfiConverterSequenceString.read(from: &buf), 
+                importLabel: FfiConverterString.read(from: &buf), 
+                canImport: FfiConverterBool.read(from: &buf), 
+                importing: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                notice: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpImportView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.repositoryId, into: &buf)
+        FfiConverterBool.write(value.available, into: &buf)
+        FfiConverterString.write(value.actionLabel, into: &buf)
+        FfiConverterOptionString.write(value.summary, into: &buf)
+        FfiConverterOptionString.write(value.changedBadge, into: &buf)
+        FfiConverterBool.write(value.`open`, into: &buf)
+        FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterSequenceTypeMcpImportRowView.write(value.rows, into: &buf)
+        FfiConverterSequenceString.write(value.problems, into: &buf)
+        FfiConverterString.write(value.importLabel, into: &buf)
+        FfiConverterBool.write(value.canImport, into: &buf)
+        FfiConverterBool.write(value.importing, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterOptionString.write(value.notice, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpImportView_lift(_ buf: RustBuffer) throws -> McpImportView {
+    return try FfiConverterTypeMcpImportView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpImportView_lower(_ value: McpImportView) -> RustBuffer {
+    return FfiConverterTypeMcpImportView.lower(value)
+}
+
+
 public struct McpManageView: Equatable, Hashable {
     public var instanceId: String
     public var name: String
@@ -6919,10 +7169,11 @@ public struct McpRepositoryView: Equatable, Hashable {
     public var canChange: Bool
     public var disabledReason: String?
     public var error: String?
+    public var `import`: McpImportView
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(heading: String, note: String, rows: [McpOverrideRowView], loaded: Bool, emptyMessage: String?, canChange: Bool, disabledReason: String?, error: String?) {
+    public init(heading: String, note: String, rows: [McpOverrideRowView], loaded: Bool, emptyMessage: String?, canChange: Bool, disabledReason: String?, error: String?, `import`: McpImportView) {
         self.heading = heading
         self.note = note
         self.rows = rows
@@ -6931,6 +7182,7 @@ public struct McpRepositoryView: Equatable, Hashable {
         self.canChange = canChange
         self.disabledReason = disabledReason
         self.error = error
+        self.`import` = `import`
     }
 
     
@@ -6956,7 +7208,8 @@ public struct FfiConverterTypeMcpRepositoryView: FfiConverterRustBuffer {
                 emptyMessage: FfiConverterOptionString.read(from: &buf), 
                 canChange: FfiConverterBool.read(from: &buf), 
                 disabledReason: FfiConverterOptionString.read(from: &buf), 
-                error: FfiConverterOptionString.read(from: &buf)
+                error: FfiConverterOptionString.read(from: &buf), 
+                import: FfiConverterTypeMcpImportView.read(from: &buf)
         )
     }
 
@@ -6969,6 +7222,7 @@ public struct FfiConverterTypeMcpRepositoryView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.canChange, into: &buf)
         FfiConverterOptionString.write(value.disabledReason, into: &buf)
         FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterTypeMcpImportView.write(value.`import`, into: &buf)
     }
 }
 
@@ -18854,6 +19108,104 @@ public func FfiConverterTypeKeyOutcome_lift(_ buf: RustBuffer) throws -> KeyOutc
 
 
 
+public enum McpImportInput: Equatable, Hashable {
+    
+    case `open`(repositoryId: String
+    )
+    case close
+    case pick(rowId: String, picked: Bool
+    )
+    case rename(rowId: String, name: String
+    )
+    case `import`
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension McpImportInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpImportInput: FfiConverterRustBuffer {
+    typealias SwiftType = McpImportInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpImportInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .`open`(repositoryId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .close
+        
+        case 3: return .pick(rowId: try FfiConverterString.read(from: &buf), picked: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 4: return .rename(rowId: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .`import`
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: McpImportInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .`open`(repositoryId):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(repositoryId, into: &buf)
+            
+        
+        case .close:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .pick(rowId,picked):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(rowId, into: &buf)
+            FfiConverterBool.write(picked, into: &buf)
+            
+        
+        case let .rename(rowId,name):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(rowId, into: &buf)
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case .`import`:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpImportInput_lift(_ buf: RustBuffer) throws -> McpImportInput {
+    return try FfiConverterTypeMcpImportInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpImportInput_lower(_ value: McpImportInput) -> RustBuffer {
+    return FfiConverterTypeMcpImportInput.lower(value)
+}
+
+
+
+
 public enum McpInput: Equatable, Hashable {
     
     case openConnect(presetKey: String?
@@ -18882,6 +19234,8 @@ public enum McpInput: Equatable, Hashable {
     case signOut(instanceId: String
     )
     case saveOAuthClient(instanceId: String, client: McpOAuthClientEntry
+    )
+    case `import`(McpImportInput
     )
 
 
@@ -18944,6 +19298,9 @@ public struct FfiConverterTypeMcpInput: FfiConverterRustBuffer {
         )
         
         case 15: return .saveOAuthClient(instanceId: try FfiConverterString.read(from: &buf), client: try FfiConverterTypeMcpOAuthClientEntry.read(from: &buf)
+        )
+        
+        case 16: return .`import`(try FfiConverterTypeMcpImportInput.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -19030,6 +19387,11 @@ public struct FfiConverterTypeMcpInput: FfiConverterRustBuffer {
             writeInt(&buf, Int32(15))
             FfiConverterString.write(instanceId, into: &buf)
             FfiConverterTypeMcpOAuthClientEntry.write(client, into: &buf)
+            
+        
+        case let .`import`(v1):
+            writeInt(&buf, Int32(16))
+            FfiConverterTypeMcpImportInput.write(v1, into: &buf)
             
         }
     }
@@ -22884,6 +23246,30 @@ fileprivate struct FfiConverterOptionTypeMcpConnectView: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeMcpImportRenameView: FfiConverterRustBuffer {
+    typealias SwiftType = McpImportRenameView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMcpImportRenameView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMcpImportRenameView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeMcpManageView: FfiConverterRustBuffer {
     typealias SwiftType = McpManageView?
 
@@ -24154,6 +24540,31 @@ fileprivate struct FfiConverterSequenceTypeMcpEntryForm: FfiConverterRustBuffer 
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeMcpEntryForm.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMcpImportRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [McpImportRowView]
+
+    public static func write(_ value: [McpImportRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMcpImportRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [McpImportRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [McpImportRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMcpImportRowView.read(from: &buf))
         }
         return seq
     }

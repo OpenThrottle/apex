@@ -18,11 +18,11 @@ use crate::Service;
 use crate::oauth::{StartError, oauth_auth};
 use crate::rpc::store_error;
 
-fn invalid(why: impl Into<String>) -> jsonrpsee::types::ErrorObjectOwned {
+pub(crate) fn invalid(why: impl Into<String>) -> jsonrpsee::types::ErrorObjectOwned {
     ApiError::Invalid(why.into()).into()
 }
 
-fn secret_error(err: SecretError) -> jsonrpsee::types::ErrorObjectOwned {
+pub(crate) fn secret_error(err: SecretError) -> jsonrpsee::types::ErrorObjectOwned {
     match err {
         SecretError::Unsupported | SecretError::Empty => invalid(err.to_string()),
         SecretError::Store(_) => {

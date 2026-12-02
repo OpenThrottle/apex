@@ -15,7 +15,8 @@ use std::sync::Arc;
 
 use ot_api::domain::{
     McpField, McpInstance, McpOAuthSecret, McpResolution, McpRuntime, McpSkipReason, McpSkipped,
-    McpTransport, McpValue, mcp_preset, oauth_secret_ref, resolve_instance,
+    McpTransport, McpValue, mcp_preset, oauth_secret_ref, resolve_instance, transport_env_refs,
+    transport_required_env,
 };
 
 use crate::secrets::{SecretStore, SecretValue};
@@ -122,6 +123,28 @@ pub fn prepare(
     secrets: &dyn SecretStore,
     has_program: &dyn Fn(&str) -> bool,
 ) -> PreparedMcp {
+    prepare_with_env(instances, secrets, has_program, &|name| {
+        std::env::var(name).ok()
+    })
+}
+
+/// Variables a server's `${VAR}` may never pull from the daemon's environment: a parent Claude
+/// session's state, the platform's own secrets, and other servers' secrets.
+const NEVER_PASSED: &[&str] = &["CLAUDE_CODE_", "OPENTHROTTLE_", "OT_MCP_"];
+
+/// [`prepare`], reading the daemon's environment through `host_env`.
+///
+/// A server that references `${VAR}` (one imported from a repository's `.mcp.json`, OT plan
+/// 01a23052) gets each such variable passed through to the agent when the daemon has it, since
+/// [`crate::child_env`] admits nothing else from the host. One it needs (no `:-default`) that is
+/// unset, or that [`NEVER_PASSED`] holds back, skips the server rather than letting the agent's
+/// config fail to load.
+pub fn prepare_with_env(
+    instances: &[McpInstance],
+    secrets: &dyn SecretStore,
+    has_program: &dyn Fn(&str) -> bool,
+    host_env: &dyn Fn(&str) -> Option<String>,
+) -> PreparedMcp {
     let mut prepared = PreparedMcp::default();
     for instance in instances {
         let spec = match resolve_instance(instance, &runtimes_of(instance), has_program) {
@@ -147,6 +170,20 @@ pub fn prepare(
                         }
                     });
                     break;
+                }
+            }
+        }
+        if missing.is_none() {
+            let required = transport_required_env(&instance.transport);
+            for var in transport_env_refs(&instance.transport) {
+                let allowed = !NEVER_PASSED.iter().any(|prefix| var.starts_with(prefix));
+                match host_env(&var).filter(|_| allowed) {
+                    Some(value) => env.push((var, SecretValue::new(value))),
+                    None if required.contains(&var) => {
+                        missing = Some(McpSkipReason::MissingEnv { var });
+                        break;
+                    }
+                    None => {}
                 }
             }
         }
@@ -449,5 +486,62 @@ mod tests {
         assert!(has_program("sh"));
         assert!(has_program("/bin/sh"));
         assert!(!has_program("definitely-not-a-program-ot"));
+    }
+
+    #[test]
+    fn env_references_pass_through_from_the_host_or_skip_the_server() -> anyhow::Result<()> {
+        let store = MemorySecretStore::new();
+        let custom = |name: &str, value: &str| -> anyhow::Result<McpInstance> {
+            Ok(McpInstance {
+                preset_key: None,
+                transport: McpTransport::Http {
+                    url: "https://mcp.example.com/mcp".to_owned(),
+                    headers: std::collections::BTreeMap::from([(
+                        "Authorization".to_owned(),
+                        McpValue::plain(value),
+                    )]),
+                },
+                ..instance(name, "linear")?
+            })
+        };
+        let servers = [
+            custom("set", "Bearer ${EXAMPLE_TOKEN}")?,
+            custom("unset", "Bearer ${NOT_SET}")?,
+            custom("defaulted", "Bearer ${NOT_SET:-anonymous}")?,
+            custom("platform", "Bearer ${OPENTHROTTLE_TOKEN}")?,
+        ];
+        let host = |name: &str| {
+            ["EXAMPLE_TOKEN", "OPENTHROTTLE_TOKEN"]
+                .contains(&name)
+                .then(|| "placeholder-value".to_owned())
+        };
+        let prepared = prepare_with_env(&servers, &store, &|_| true, &host);
+        let included: Vec<&str> = prepared
+            .resolution
+            .included
+            .iter()
+            .map(|spec| spec.name.as_str())
+            .collect();
+        assert_eq!(included, ["set", "defaulted"]);
+        let vars: Vec<&str> = prepared.env.iter().map(|(var, _)| var.as_str()).collect();
+        assert_eq!(vars, ["EXAMPLE_TOKEN"]);
+        let reasons: Vec<McpSkipReason> = prepared
+            .resolution
+            .skipped
+            .into_iter()
+            .map(|skipped| skipped.reason)
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                McpSkipReason::MissingEnv {
+                    var: "NOT_SET".to_owned()
+                },
+                McpSkipReason::MissingEnv {
+                    var: "OPENTHROTTLE_TOKEN".to_owned()
+                },
+            ]
+        );
+        Ok(())
     }
 }

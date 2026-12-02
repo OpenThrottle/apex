@@ -27,6 +27,9 @@
 //!   download in Settings › Dictation (screenshots; see `SpeechDictationEngine.swift`).
 //! - `OT_APP_SETTINGS_SECTION=mcp` opens Settings on its MCP Servers page (screenshots;
 //!   the demo has the built-in server, GitHub, Postgres and Linear).
+//! - `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen, and `OT_APP_MCP_IMPORT=1` also
+//!   opens its "Import from .mcp.json" list (screenshots; the demo's apex repository is
+//!   `00000000-0000-7000-8000-000000001389`).
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
 
 #[cfg(all(
@@ -137,6 +140,16 @@ fn start_intents() -> Vec<Intent> {
         match section.as_str() {
             "mcp" => intents.push(Intent::OpenMcpSettings),
             other => eprintln!("ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try mcp"),
+        }
+    }
+    if let Some(repository_id) = var("OT_APP_OPEN_REPOSITORY") {
+        intents.push(Intent::OpenRepository {
+            repository_id: repository_id.clone(),
+        });
+        if var("OT_APP_MCP_IMPORT").is_some() {
+            intents.push(Intent::Mcp {
+                input: ot_ui::McpInput::Import(ot_ui::McpImportInput::Open { repository_id }),
+            });
         }
     }
     if let Some(query) = var("OT_APP_QUERY") {

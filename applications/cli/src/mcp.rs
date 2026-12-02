@@ -13,11 +13,12 @@ use std::io::IsTerminal as _;
 use anyhow::{Context, bail};
 use clap::{Args as ClapArgs, Subcommand};
 use ot_client::domain::{
-    McpAuth, McpField, McpInstanceId, McpName, McpOAuthStatus, McpScope, McpTransport, McpValue,
-    RepositoryId, UnixMillis,
+    McpAuth, McpField, McpImportSource, McpInstanceId, McpName, McpOAuthStatus, McpScope,
+    McpTransport, McpValue, RepositoryId, UnixMillis,
 };
 use ot_client::{
-    McpInstancePatch, McpInstanceRef, McpInstanceState, McpResolved, NewMcpInstance, OtApiClient,
+    McpImportCandidateState, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
+    McpInstanceRef, McpInstanceState, McpResolved, NewMcpInstance, OtApiClient,
 };
 
 use crate::daemon::{CALL, Where, connect};
@@ -131,6 +132,33 @@ enum Action {
         #[arg(long)]
         clear: bool,
     },
+    /// Import the servers a repository configures for itself in `.mcp.json`, `.cursor/mcp.json`
+    /// or `.vscode/mcp.json` (its primary checkout). With no `--pick` or `--all`, list them and
+    /// import nothing. Each imported server is on for that repository only. A literal secret in
+    /// the file is moved into the daemon's secret store (only its masked hint is shown); a
+    /// `${VAR}` reference is kept and read from the daemon's environment at run time.
+    Import(ImportArgs),
+}
+
+#[derive(Debug, ClapArgs)]
+struct ImportArgs {
+    /// The repository: its id or a path inside it.
+    #[arg(long, value_name = "PATH|ID", required = true)]
+    repo: String,
+    /// A server to import, by its key in the file or its proposed name; repeat for several. Write
+    /// `<file>:<key>` (`.cursor/mcp.json:github`) when two files have the same key.
+    #[arg(long, value_name = "NAME", conflicts_with = "all")]
+    pick: Vec<String>,
+    /// Import every server found.
+    #[arg(long)]
+    all: bool,
+    /// Import a server under another name, `OLD=NEW` (OLD is its key or proposed name). Without
+    /// it, a name already taken gets a `-2`, `-3`… suffix.
+    #[arg(long, value_name = "OLD=NEW", value_parser = key_value)]
+    rename: Vec<(String, String)>,
+    /// JSON instead of text: the scan, or what was imported.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, ClapArgs)]
@@ -472,9 +500,214 @@ async fn execute(
                 None => format!("{name} has no client of its own now.\n"),
             })
         }
+        Action::Import(import) => import_servers(client, import).await,
         Action::Login { .. } => bail!("login runs on its own"),
         Action::Register(_) => bail!("registration runs on its own"),
     }
+}
+
+/// `ot mcp import`: list a repository's importable servers, or import the picked ones.
+async fn import_servers(client: &impl OtApiClient, args: ImportArgs) -> anyhow::Result<String> {
+    let id = repository_id(client, &args.repo).await?;
+    let scan = client.mcp_import_scan(id).await?;
+    if args.pick.is_empty() && !args.all {
+        if !args.rename.is_empty() {
+            bail!("--rename needs --pick or --all");
+        }
+        if args.json {
+            return Ok(format!("{}\n", serde_json::to_string_pretty(&scan)?));
+        }
+        return Ok(scan_report(&scan));
+    }
+    let wanted: Vec<&McpImportCandidateState> = if args.all {
+        scan.candidates.iter().collect()
+    } else {
+        args.pick
+            .iter()
+            .map(|pick| find_candidate(&scan, pick))
+            .collect::<anyhow::Result<_>>()?
+    };
+    if wanted.is_empty() {
+        bail!("the repository has no MCP servers to import");
+    }
+    let mut picks: Vec<McpImportPick> = wanted
+        .iter()
+        .map(|state| McpImportPick {
+            source: state.candidate.source,
+            key: state.candidate.key.clone(),
+            name: None,
+        })
+        .collect();
+    for (old, new) in &args.rename {
+        let target = find_candidate(&scan, old)?;
+        let name: McpName = new
+            .parse()
+            .with_context(|| format!("--rename {old}={new}: {new:?} is not a valid server name"))?;
+        let Some(pick) = picks
+            .iter_mut()
+            .find(|p| p.source == target.candidate.source && p.key == target.candidate.key)
+        else {
+            bail!("--rename {old}: that server is not picked");
+        };
+        pick.name = Some(name);
+    }
+    let imported = client.mcp_import(id, picks).await?;
+    if args.json {
+        return Ok(format!("{}\n", serde_json::to_string_pretty(&imported)?));
+    }
+    Ok(import_report(&imported))
+}
+
+/// A candidate by `<file>:<key>`, its key or its proposed name; refused when two match.
+fn find_candidate<'a>(
+    scan: &'a McpImportScan,
+    wanted: &str,
+) -> anyhow::Result<&'a McpImportCandidateState> {
+    let (source, key) = match wanted.rsplit_once(':') {
+        Some((path, key)) => match McpImportSource::from_path(path) {
+            Some(source) => (Some(source), key),
+            None => (None, wanted),
+        },
+        None => (None, wanted),
+    };
+    let matches: Vec<&McpImportCandidateState> = scan
+        .candidates
+        .iter()
+        .filter(|state| source.is_none_or(|source| state.candidate.source == source))
+        .filter(|state| state.candidate.key == key || state.candidate.name.as_str() == key)
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok(one),
+        [] => bail!(
+            "no server {wanted:?} in the repository's MCP files: list them with `ot mcp import --repo …`"
+        ),
+        several => bail!(
+            "{wanted:?} is in more than one file ({}): write <file>:<key>",
+            several
+                .iter()
+                .map(|state| state.candidate.source.path())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn yes_no(yes: bool) -> &'static str {
+    if yes { "yes" } else { "no" }
+}
+
+fn scan_report(scan: &McpImportScan) -> String {
+    let mut out = String::new();
+    if scan.candidates.is_empty() {
+        out.push_str("No MCP servers to import.\n");
+    } else {
+        let mut rows = vec![row([
+            "FILE",
+            "KEY",
+            "NAME",
+            "TRANSPORT",
+            "SECRETS",
+            "EXISTS",
+            "CHANGED",
+        ])];
+        for state in &scan.candidates {
+            let candidate = &state.candidate;
+            let changed = scan
+                .files
+                .iter()
+                .any(|f| f.source == candidate.source && f.changed_since_import);
+            let secrets: Vec<String> = candidate
+                .transport
+                .fields()
+                .into_iter()
+                .filter_map(|(field, value)| match value {
+                    McpValue::Secret { hint, .. } => Some(format!(
+                        "{field}={}",
+                        hint.as_deref().unwrap_or("(set after import)")
+                    )),
+                    McpValue::Plain { .. } => None,
+                })
+                .collect();
+            rows.push(vec![
+                candidate.source.path().to_owned(),
+                candidate.key.clone(),
+                candidate.name.to_string(),
+                transport_summary(&candidate.transport),
+                if secrets.is_empty() {
+                    "-".to_owned()
+                } else {
+                    secrets.join(", ")
+                },
+                state
+                    .existing
+                    .as_ref()
+                    .map_or_else(|| "-".to_owned(), ToString::to_string),
+                yes_no(changed).to_owned(),
+            ]);
+        }
+        out.push_str(&table(&rows));
+    }
+    for file in &scan.files {
+        if let Some(error) = &file.error {
+            let _ = writeln!(out, "{}: {error}", file.source);
+        }
+        for problem in &file.problems {
+            let _ = writeln!(
+                out,
+                "{}: {} is skipped: {}",
+                file.source, problem.key, problem.reason
+            );
+        }
+    }
+    for state in &scan.candidates {
+        for warning in &state.candidate.warnings {
+            let _ = writeln!(
+                out,
+                "{}: {}: {warning}",
+                state.candidate.source, state.candidate.key
+            );
+        }
+    }
+    if !scan.candidates.is_empty() {
+        out.push_str("\nImport with `--pick <name>` (repeatable) or `--all`.\n");
+    }
+    out
+}
+
+fn import_report(imported: &[McpImported]) -> String {
+    let mut out = String::new();
+    for entry in imported {
+        let name = &entry.instance.name;
+        let _ = writeln!(
+            out,
+            "Imported {name} from {} ({}), on for this repository.",
+            entry.source,
+            transport_summary(&entry.instance.transport)
+        );
+        for (field, value) in entry.instance.transport.fields() {
+            if let McpValue::Secret { hint, .. } = value {
+                match hint {
+                    Some(hint) => {
+                        let _ = writeln!(out, "  {field} moved to the secret store: {hint}");
+                    }
+                    None => {
+                        let _ = writeln!(
+                            out,
+                            "  Next: pipe {field}'s value in with `ot mcp set-secret {name} {field}`."
+                        );
+                    }
+                }
+            }
+        }
+        if !entry.env_refs.is_empty() {
+            let _ = writeln!(
+                out,
+                "  Reads from the daemon's environment: {}",
+                entry.env_refs.join(", ")
+            );
+        }
+    }
+    out
 }
 
 /// How an instance signs in, for `ot mcp list`.

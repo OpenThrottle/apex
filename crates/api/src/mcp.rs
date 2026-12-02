@@ -5,8 +5,8 @@
 //! [`McpValue::Secret`](ot_domain::McpValue::Secret).
 
 use ot_domain::{
-    McpField, McpInstance, McpInstanceId, McpName, McpPreset, McpResolution, McpRuntime,
-    McpTransport, RepositoryId, UnixMillis,
+    McpField, McpImportCandidate, McpImportProblem, McpImportSource, McpInstance, McpInstanceId,
+    McpName, McpPreset, McpResolution, McpRuntime, McpTransport, RepositoryId, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -129,6 +129,80 @@ pub struct McpResolved {
     pub resolution: McpResolution,
 }
 
+/// One MCP config file of a repository, as `mcp.importScan` found it (OT plan 01a23052).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpImportFileState {
+    pub source: McpImportSource,
+    /// Whether the primary checkout has the file.
+    pub found: bool,
+    /// The file differs from what was last imported from it. `false` for a file never imported.
+    pub changed_since_import: bool,
+    /// When servers were last imported from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_imported_at: Option<UnixMillis>,
+    /// Why the whole file could not be read; it then has no candidates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Servers in it that cannot be imported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<McpImportProblem>,
+}
+
+/// A server that can be imported, and the instance it may already be.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpImportCandidateState {
+    /// Secrets in it are masked hints only.
+    pub candidate: McpImportCandidate,
+    /// An instance with the candidate's name, or one running the same command or URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing: Option<McpName>,
+    /// The proposed name is taken: importing it as is would add a `-2` suffix.
+    #[serde(default)]
+    pub name_taken: bool,
+}
+
+/// What `mcp.importScan` returns: a repository's MCP config files and the servers in them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpImportScan {
+    pub repository_id: RepositoryId,
+    /// One entry per known file, found or not, in [`McpImportSource::ALL`] order.
+    pub files: Vec<McpImportFileState>,
+    pub candidates: Vec<McpImportCandidateState>,
+}
+
+impl McpImportScan {
+    /// Whether any file changed since it was last imported.
+    #[must_use]
+    pub fn any_changed(&self) -> bool {
+        self.files.iter().any(|file| file.changed_since_import)
+    }
+}
+
+/// One server to import: by its file and key, under its proposed name unless `name` is given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpImportPick {
+    pub source: McpImportSource,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<McpName>,
+}
+
+/// An instance `mcp.import` created.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpImported {
+    pub source: McpImportSource,
+    pub key: String,
+    pub instance: McpInstance,
+    /// `${VAR}` references the server needs from the agent's environment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_refs: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +230,34 @@ mod tests {
         let header = &json["preset"]["transport"]["headers"]["Authorization"];
         assert_eq!(header["kind"], "secret");
         assert!(header.get("value").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_scan_carries_only_masked_secrets() -> Result<(), Box<dyn std::error::Error>> {
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123";
+        let text = format!(
+            r#"{{"mcpServers": {{"gh": {{"command": "gh-mcp", "env": {{"GITHUB_TOKEN": "{token}"}}}}}}}}"#
+        );
+        let parsed = ot_domain::parse_mcp_file(McpImportSource::ClaudeCode, &text)?;
+        let scan = McpImportScan {
+            repository_id: RepositoryId::new_v7(),
+            files: Vec::new(),
+            candidates: parsed
+                .servers
+                .into_iter()
+                .map(|server| McpImportCandidateState {
+                    candidate: server.candidate,
+                    existing: None,
+                    name_taken: false,
+                })
+                .collect(),
+        };
+        let json = serde_json::to_string(&scan)?;
+        assert!(!json.contains(token), "{json}");
+        assert!(json.contains(&ot_domain::mask_secret(token)));
+        let pick: McpImportPick = serde_json::from_str(r#"{"source":"claudeCode","key":"gh"}"#)?;
+        assert_eq!(pick.name, None);
         Ok(())
     }
 }

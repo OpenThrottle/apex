@@ -57,6 +57,28 @@ pub struct McpRowPatch {
     pub allowed_tools: Option<Vec<String>>,
 }
 
+/// One import from a repository's MCP config file (OT plan 01a23052).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpImportRecord {
+    pub repository_id: RepositoryId,
+    /// Relative to the checkout's root, e.g. `.mcp.json`.
+    pub source_path: String,
+    /// Lower-case hex sha256 of the file as it was imported.
+    pub sha256: String,
+    pub imported_at: UnixMillis,
+    /// The instances the import created.
+    pub instance_names: Vec<String>,
+}
+
+/// An instance to create by import: its id is chosen beforehand, so its secrets can be saved
+/// under it before the row exists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpImportRow {
+    pub id: McpInstanceId,
+    pub source_path: String,
+    pub row: NewMcpRow,
+}
+
 /// An `mcp_instances` row as SQLite returns it.
 struct InstanceRow {
     id: String,
@@ -261,28 +283,8 @@ impl Store {
             created_at: now,
             updated_at: now,
         };
-        let id = instance.id.to_string();
-        let name = instance.name.as_str();
-        let transport = serde_json::to_string(&instance.transport).map_err(StoreError::corrupt)?;
-        let tools = serde_json::to_string(&instance.allowed_tools).map_err(StoreError::corrupt)?;
-        let auth = serde_json::to_string(&instance.auth).map_err(StoreError::corrupt)?;
         let mut tx = self.begin().await?;
-        sqlx::query!(
-            "INSERT INTO mcp_instances
-                 (id, name, preset_key, transport_json, allowed_tools_json, builtin,
-                  created_at, updated_at, auth_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6, ?7)",
-            id,
-            name,
-            instance.preset_key,
-            transport,
-            tools,
-            now.0,
-            auth,
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(|err| or_name_taken(err, &instance.name))?;
+        insert_in(&mut tx, &instance).await?;
         if enable_globally {
             set_enabled_in(&mut tx, instance.id, McpScope::Global, Some(true), now).await?;
         }
@@ -290,6 +292,119 @@ impl Store {
         tx.commit().await?;
         self.publish_changes([event]);
         Ok(instance)
+    }
+
+    /// Create imported instances, each enabled for `repository_id` only (never globally), and
+    /// record one import per file in `files` (path and sha256), in one transaction with one change
+    /// event. A taken name or a missing repository fails the whole import.
+    pub async fn import_mcp_instances(
+        &self,
+        repository_id: RepositoryId,
+        rows: Vec<McpImportRow>,
+        files: &[(String, String)],
+    ) -> Result<Vec<McpInstance>, StoreError> {
+        let now = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        let mut created = Vec::with_capacity(rows.len());
+        for import in rows {
+            let new = import.row;
+            check(&new.transport, &new.auth, &new.allowed_tools)?;
+            let instance = McpInstance {
+                id: import.id,
+                name: new.name,
+                preset_key: new.preset_key,
+                transport: new.transport,
+                auth: new.auth,
+                allowed_tools: new.allowed_tools,
+                builtin: false,
+                created_at: now,
+                updated_at: now,
+            };
+            insert_in(&mut tx, &instance).await?;
+            set_enabled_in(
+                &mut tx,
+                instance.id,
+                McpScope::Repository(repository_id),
+                Some(true),
+                now,
+            )
+            .await?;
+            created.push((import.source_path, instance));
+        }
+        for (path, sha256) in files {
+            let names: Vec<&str> = created
+                .iter()
+                .filter(|(source, _)| source == path)
+                .map(|(_, instance)| instance.name.as_str())
+                .collect();
+            record_import_in(&mut tx, repository_id, path, sha256, &names, now).await?;
+        }
+        let event = record_change(&mut tx, Change::McpServersChanged, now).await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok(created.into_iter().map(|(_, instance)| instance).collect())
+    }
+
+    /// Record that `instance_names` were imported from a repository's file with this digest.
+    pub async fn record_mcp_import(
+        &self,
+        repository_id: RepositoryId,
+        source_path: &str,
+        sha256: &str,
+        instance_names: &[&str],
+    ) -> Result<McpImportRecord, StoreError> {
+        let now = UnixMillis::now();
+        let mut conn = self.pool.acquire().await?;
+        record_import_in(
+            &mut conn,
+            repository_id,
+            source_path,
+            sha256,
+            instance_names,
+            now,
+        )
+        .await?;
+        Ok(McpImportRecord {
+            repository_id,
+            source_path: source_path.to_owned(),
+            sha256: sha256.to_owned(),
+            imported_at: now,
+            instance_names: instance_names.iter().map(|n| (*n).to_owned()).collect(),
+        })
+    }
+
+    /// The latest import from each of a repository's files, by path.
+    pub async fn latest_mcp_imports(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Result<Vec<McpImportRecord>, StoreError> {
+        let repository = repository_id.to_string();
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query!(
+            r#"SELECT source_path, sha256, imported_at, instance_names_json
+               FROM mcp_imports AS i
+               WHERE repository_id = ?1
+                 AND id = (SELECT id FROM mcp_imports
+                           WHERE repository_id = i.repository_id
+                             AND source_path = i.source_path
+                           ORDER BY imported_at DESC, id DESC LIMIT 1)
+               ORDER BY source_path"#,
+            repository,
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(McpImportRecord {
+                repository_id,
+                source_path: row.source_path,
+                sha256: row.sha256,
+                imported_at: UnixMillis(row.imported_at),
+                instance_names: serde_json::from_str(&row.instance_names_json)
+                    .map_err(StoreError::corrupt)?,
+            })
+        })
+        .collect()
     }
 
     /// Apply a patch and record a change event. Returns the instance before and after, so the
@@ -503,6 +618,62 @@ impl Store {
         })
         .collect())
     }
+}
+
+async fn insert_in(conn: &mut SqliteConnection, instance: &McpInstance) -> Result<(), StoreError> {
+    let id = instance.id.to_string();
+    let name = instance.name.as_str();
+    let transport = serde_json::to_string(&instance.transport).map_err(StoreError::corrupt)?;
+    let tools = serde_json::to_string(&instance.allowed_tools).map_err(StoreError::corrupt)?;
+    let auth = serde_json::to_string(&instance.auth).map_err(StoreError::corrupt)?;
+    sqlx::query!(
+        "INSERT INTO mcp_instances
+             (id, name, preset_key, transport_json, allowed_tools_json, builtin,
+              created_at, updated_at, auth_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6, ?7)",
+        id,
+        name,
+        instance.preset_key,
+        transport,
+        tools,
+        instance.created_at.0,
+        auth,
+    )
+    .execute(conn)
+    .await
+    .map_err(|err| or_name_taken(err, &instance.name))?;
+    Ok(())
+}
+
+async fn record_import_in(
+    conn: &mut SqliteConnection,
+    repository_id: RepositoryId,
+    source_path: &str,
+    sha256: &str,
+    instance_names: &[&str],
+    now: UnixMillis,
+) -> Result<(), StoreError> {
+    if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(StoreError::Invalid(format!(
+            "{sha256:?} is not a sha256 digest"
+        )));
+    }
+    let repository = repository_id.to_string();
+    let names = serde_json::to_string(instance_names).map_err(StoreError::corrupt)?;
+    sqlx::query!(
+        "INSERT INTO mcp_imports
+             (repository_id, source_path, sha256, imported_at, instance_names_json)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        repository,
+        source_path,
+        sha256,
+        now.0,
+        names,
+    )
+    .execute(conn)
+    .await
+    .map_err(|err| StoreError::or_missing(err, "repository"))?;
+    Ok(())
 }
 
 async fn set_enabled_in(

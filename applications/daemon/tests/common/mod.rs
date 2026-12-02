@@ -99,8 +99,9 @@ impl Daemon {
             .arg("--mcp-bin")
             .arg(fake_ot_mcp()?)
             .args(extra)
-            .envs(env.iter().copied())
+            // Quiet by default; a test's own `RUST_LOG` wins.
             .env("RUST_LOG", "warn")
+            .envs(env.iter().copied())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()

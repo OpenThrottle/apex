@@ -76,6 +76,7 @@ use ot_app_core::{
     McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind,
     mcp_name_problem as core_mcp_name_problem,
 };
+use ot_app_core::{McpImportInput, McpImportRenameView, McpImportRowView, McpImportView};
 use ot_app_core::{Notification as CoreNotification, NotificationsView, Notifier as CoreNotifier};
 
 uniffi::setup_scaffolding!();
@@ -3556,6 +3557,56 @@ pub enum McpInput {
         instance_id: String,
         client: McpOAuthClientEntry,
     },
+    Import(McpImportInput),
+}
+
+#[uniffi::remote(Enum)]
+pub enum McpImportInput {
+    Open { repository_id: String },
+    Close,
+    Pick { row_id: String, picked: bool },
+    Rename { row_id: String, name: String },
+    Import,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpImportRenameView {
+    pub text: String,
+    pub placeholder: String,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpImportRowView {
+    pub row_id: String,
+    pub source: String,
+    pub key: String,
+    pub title: String,
+    pub transport: String,
+    pub secrets: Vec<String>,
+    pub env_note: Option<String>,
+    pub existing: Option<String>,
+    pub picked: bool,
+    pub rename: Option<McpImportRenameView>,
+    pub warnings: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpImportView {
+    pub repository_id: String,
+    pub available: bool,
+    pub action_label: String,
+    pub summary: Option<String>,
+    pub changed_badge: Option<String>,
+    pub open: bool,
+    pub loading: bool,
+    pub rows: Vec<McpImportRowView>,
+    pub problems: Vec<String>,
+    pub import_label: String,
+    pub can_import: bool,
+    pub importing: bool,
+    pub error: Option<String>,
+    pub notice: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -3752,4 +3803,5 @@ pub struct McpRepositoryView {
     pub can_change: bool,
     pub disabled_reason: Option<String>,
     pub error: Option<String>,
+    pub import: McpImportView,
 }

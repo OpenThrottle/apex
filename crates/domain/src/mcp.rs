@@ -1032,6 +1032,9 @@ pub enum McpSkipReason {
     NeedsSignIn,
     /// The command it runs, or a runtime it needs, is not on `PATH`.
     MissingRuntime { program: String },
+    /// It references `${VAR}` (with no default) and the daemon's environment has no such
+    /// variable (OT plan 01a23052).
+    MissingEnv { var: String },
 }
 
 impl fmt::Display for McpSkipReason {
@@ -1040,6 +1043,7 @@ impl fmt::Display for McpSkipReason {
             Self::MissingSecret { field } => write!(f, "no value is saved for {field}"),
             Self::NeedsSignIn => f.write_str("it needs you to sign in"),
             Self::MissingRuntime { program } => write!(f, "`{program}` is not installed"),
+            Self::MissingEnv { var } => write!(f, "`{var}` is not set in the daemon's environment"),
         }
     }
 }

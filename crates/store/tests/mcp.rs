@@ -336,3 +336,132 @@ async fn oauth_state_round_trips_and_only_http_may_sign_in() -> anyhow::Result<(
     );
     Ok(())
 }
+
+fn imported(instance: &str, path: &str) -> anyhow::Result<ot_store::McpImportRow> {
+    Ok(ot_store::McpImportRow {
+        id: ot_api::domain::McpInstanceId::new_v7(),
+        source_path: path.to_owned(),
+        row: NewMcpRow {
+            name: name(instance)?,
+            preset_key: None,
+            transport: McpTransport::Stdio {
+                command: "run-server".to_owned(),
+                args: Vec::new(),
+                env: BTreeMap::from([(
+                    "API_TOKEN".to_owned(),
+                    McpValue::Secret {
+                        prefix: None,
+                        hint: Some("…23".to_owned()),
+                    },
+                )]),
+            },
+            auth: McpAuth::Static,
+            allowed_tools: default_allowed_tools(),
+        },
+    })
+}
+
+const DIGEST_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const DIGEST_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+#[tokio::test]
+async fn an_import_is_enabled_for_its_repository_only_and_remembered() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let api = repository(&store, "api").await?;
+    let web = repository(&store, "web").await?;
+    let mut changes = store.subscribe_changes();
+    let created = store
+        .import_mcp_instances(
+            api.id,
+            vec![
+                imported("tools", ".mcp.json")?,
+                imported("docs", ".mcp.json")?,
+            ],
+            &[(".mcp.json".to_owned(), DIGEST_A.to_owned())],
+        )
+        .await?;
+    assert_eq!(created.len(), 2);
+    assert!(matches!(changes.try_recv(), Ok(change) if change.change == Change::McpServersChanged));
+    assert_eq!(
+        effective(&store, Some(&api)).await?,
+        [BUILTIN_MCP_NAME, "docs", "tools"]
+    );
+    assert_eq!(effective(&store, Some(&web)).await?, [BUILTIN_MCP_NAME]);
+    assert_eq!(effective(&store, None).await?, [BUILTIN_MCP_NAME]);
+
+    let latest = store.latest_mcp_imports(api.id).await?;
+    assert_eq!(latest.len(), 1);
+    assert_eq!(latest[0].source_path, ".mcp.json");
+    assert_eq!(latest[0].sha256, DIGEST_A);
+    assert_eq!(latest[0].instance_names, ["tools", "docs"]);
+    assert!(store.latest_mcp_imports(web.id).await?.is_empty());
+
+    // A later import of the same file is the one read back.
+    store
+        .record_mcp_import(api.id, ".mcp.json", DIGEST_B, &[])
+        .await?;
+    store
+        .record_mcp_import(api.id, ".cursor/mcp.json", DIGEST_A, &["x"])
+        .await?;
+    let latest = store.latest_mcp_imports(api.id).await?;
+    let paths: Vec<(&str, &str)> = latest
+        .iter()
+        .map(|r| (r.source_path.as_str(), r.sha256.as_str()))
+        .collect();
+    assert_eq!(
+        paths,
+        [(".cursor/mcp.json", DIGEST_A), (".mcp.json", DIGEST_B)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_clashing_import_creates_nothing() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let api = repository(&store, "api").await?;
+    add(&store, "github", "github", false).await?;
+    let err = store
+        .import_mcp_instances(
+            api.id,
+            vec![
+                imported("fresh", ".mcp.json")?,
+                imported("github", ".mcp.json")?,
+            ],
+            &[(".mcp.json".to_owned(), DIGEST_A.to_owned())],
+        )
+        .await;
+    assert!(matches!(err, Err(StoreError::Invalid(_))), "{err:?}");
+    assert!(
+        store
+            .get_mcp_instance(&McpLookup::Name(name("fresh")?))
+            .await?
+            .is_none()
+    );
+    assert!(store.latest_mcp_imports(api.id).await?.is_empty());
+    assert!(
+        store
+            .record_mcp_import(api.id, ".mcp.json", "not-a-digest", &[])
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn imports_go_with_their_repository() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let api = repository(&store, "api").await?;
+    store
+        .record_mcp_import(api.id, ".mcp.json", DIGEST_A, &["tools"])
+        .await?;
+    store.delete_repository(api.id).await?;
+    assert!(store.latest_mcp_imports(api.id).await?.is_empty());
+    let missing = store
+        .record_mcp_import(api.id, ".mcp.json", DIGEST_A, &[])
+        .await;
+    assert!(
+        matches!(missing, Err(StoreError::NotFound(_))),
+        "{missing:?}"
+    );
+    Ok(())
+}

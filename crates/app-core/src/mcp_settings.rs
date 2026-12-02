@@ -52,6 +52,7 @@ use crate::catalog::Catalog;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
+use crate::mcp_import::{McpImport, McpImportEvent, McpImportInput, McpImportView};
 
 /// The id of the section, for the UIs' scroll targets (`SettingsView::reveal`).
 pub const ANCHOR: &str = "settings-mcp-servers";
@@ -231,6 +232,8 @@ pub enum McpInput {
         instance_id: String,
         client: McpOAuthClientEntry,
     },
+    /// The import list on a repository's screen (OT plan 01a23052).
+    Import(McpImportInput),
 }
 
 /// A secret the daemon refused to save after its instance was added.
@@ -294,6 +297,8 @@ pub enum Event {
         instance_id: McpInstanceId,
         failure: ClientFailure,
     },
+    /// A repository's MCP config files were scanned, or servers imported from them.
+    Import(McpImportEvent),
 }
 
 // ----- views -----
@@ -574,6 +579,8 @@ pub struct McpRepositoryView {
     pub can_change: bool,
     pub disabled_reason: Option<String>,
     pub error: Option<String>,
+    /// Importing the repository's own `.mcp.json` servers.
+    pub import: McpImportView,
 }
 
 // ----- pure helpers -----
@@ -772,6 +779,8 @@ pub struct McpSettings {
     sign_in_errors: BTreeMap<McpInstanceId, String>,
     /// The last URL to open, and how many have been asked for.
     open_url: Option<McpOpenUrlView>,
+    /// A repository's `.mcp.json` import list.
+    import: McpImport,
 }
 
 impl Default for McpSettings {
@@ -803,6 +812,7 @@ impl McpSettings {
             signing_in: BTreeMap::new(),
             sign_in_errors: BTreeMap::new(),
             open_url: None,
+            import: McpImport::default(),
         }
     }
 
@@ -846,12 +856,13 @@ impl McpSettings {
                 Vec::new()
             }
             Event::Changed => {
-                if self.opened {
-                    self.load()
-                } else {
-                    Vec::new()
+                let mut effects = if self.opened { self.load() } else { Vec::new() };
+                if self.import_allowed() {
+                    effects.extend(self.import.changed());
                 }
+                effects
             }
+            Event::Import(event) => self.import.update(event),
             Event::Written { state } => {
                 self.finish_write();
                 self.error = None;
@@ -990,9 +1001,18 @@ impl McpSettings {
     }
 
     /// The repository screen opened: make sure the servers are known.
-    pub(crate) fn opened_for_repository(&mut self) -> Vec<Effect> {
+    pub(crate) fn opened_for_repository(&mut self, repository: RepositoryId) -> Vec<Effect> {
         self.opened = true;
-        self.load()
+        let mut effects = self.load();
+        if self.import_allowed() {
+            effects.extend(self.import.opened(repository));
+        }
+        effects
+    }
+
+    /// Scanning reads the Mac's files: never from a phone, never offline.
+    fn import_allowed(&self) -> bool {
+        self.online && self.read_only.is_none()
     }
 
     fn finish_write(&mut self) {
@@ -1110,6 +1130,10 @@ impl McpSettings {
 
     fn input(&mut self, input: McpInput) -> Vec<Effect> {
         match input {
+            McpInput::Import(input) => {
+                let blocked = !self.import_allowed();
+                return self.import.input(input, blocked);
+            }
             McpInput::CloseConnect => {
                 self.connect = None;
                 return Vec::new();
@@ -1272,6 +1296,8 @@ impl McpSettings {
                 self.begin_write();
                 vec![Effect::SignOutMcp { instance }]
             }
+            // Handled before the block check: it has its own.
+            McpInput::Import(_) => Vec::new(),
             McpInput::SaveOAuthClient {
                 instance_id,
                 client,
@@ -1835,6 +1861,9 @@ impl McpSettings {
             None => Vec::new(),
         };
         McpRepositoryView {
+            import: self
+                .import
+                .view(repository, !self.import_allowed()),
             heading: "MCP servers".to_owned(),
             note: "Which servers a run in this repository can use. Inherit follows the setting in Settings.".to_owned(),
             empty_message: rows.is_empty().then(|| "No MCP servers yet.".to_owned()),
@@ -2899,7 +2928,12 @@ mod tests {
         let mut model = McpSettings::new();
         model.set_online(true);
         assert!(model.update(Event::Changed).is_empty());
-        assert_eq!(model.opened_for_repository(), [Effect::LoadMcpServers]);
+        let repository = RepositoryId::new_v7();
+        // A repository's screen also scans its `.mcp.json`, once at a time.
+        assert_eq!(
+            model.opened_for_repository(repository),
+            [Effect::LoadMcpServers, Effect::ScanMcpImport { repository }]
+        );
         assert_eq!(model.update(Event::Changed), [Effect::LoadMcpServers]);
         assert_eq!(model.update(Event::Opened), [Effect::LoadMcpServers]);
         model.set_online(false);

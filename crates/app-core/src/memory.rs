@@ -19,12 +19,12 @@ use ot_client::domain::{
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict,
-    Cursor, EntityChanged, IdMatch, McpCatalogEntry, McpInstancePatch, McpInstanceRef,
-    McpInstanceState, McpOAuthStarted, McpSecretSaved, NewMcpInstance, Page, PhoneAccess,
-    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem, ResolvedKind,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings,
-    UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeSettingsState,
-    id_resolve_limit, plan_page_limit,
+    Cursor, EntityChanged, IdMatch, McpCatalogEntry, McpImportPick, McpImportScan, McpImported,
+    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved,
+    NewMcpInstance, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
+    ResolvedItem, ResolvedKind, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -1620,6 +1620,20 @@ impl AppClient for MemoryDaemon {
     ) -> Fallible<McpInstanceState> {
         self.reach()?;
         self.mcp_oauth_client_now(instance, client_id, client_secret.as_deref())
+    }
+
+    async fn mcp_import_scan(&self, repository: RepositoryId) -> Fallible<McpImportScan> {
+        self.reach()?;
+        self.mcp_import_scan_now(repository)
+    }
+
+    async fn mcp_import_servers(
+        &self,
+        repository: RepositoryId,
+        picks: Vec<McpImportPick>,
+    ) -> Fallible<Vec<McpImported>> {
+        self.reach()?;
+        self.mcp_import_now(repository, picks)
     }
 
     async fn phone_access(&self) -> Fallible<PhoneAccess> {

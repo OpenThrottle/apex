@@ -23,13 +23,13 @@ use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
     ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, Conflict,
     Cursor, DaemonInfo, DelegateTarget, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch,
-    McpCatalogEntry, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
-    McpResolved, McpSecretSaved, ModelCacheInfo, NewMcpInstance, NewWorktree, OtApiServer, Page,
-    PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess,
-    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch, ResolvedItem,
-    RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext,
-    SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
+    McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, NewMcpInstance,
+    NewWorktree, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo,
+    PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
+    PrunedBranch, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
     SourceControlStatus, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
     WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
     chat_turns_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
@@ -2711,6 +2711,18 @@ impl OtApiServer for Service {
         repository_id: Option<RepositoryId>,
     ) -> RpcResult<McpResolved> {
         Self::mcp_resolve(self, path, repository_id).await
+    }
+
+    async fn mcp_import_scan(&self, repository_id: RepositoryId) -> RpcResult<McpImportScan> {
+        Self::mcp_import_scan(self, repository_id).await
+    }
+
+    async fn mcp_import(
+        &self,
+        repository_id: RepositoryId,
+        picks: Vec<McpImportPick>,
+    ) -> RpcResult<Vec<McpImported>> {
+        Self::mcp_import(self, repository_id, picks).await
     }
 
     async fn run_mcp_servers(&self, id: RunId) -> RpcResult<Vec<RunMcpServer>> {

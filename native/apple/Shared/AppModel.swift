@@ -71,6 +71,15 @@ final class AppModel: ObservableObject {
                 NSLog("OT_APP_SETTINGS_SECTION: unknown section \(section); try mcp")
             }
         }
+        // `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen and `OT_APP_MCP_IMPORT=1` its
+        // "Import from .mcp.json" list, as the Dioxus app does (screenshots).
+        let env = ProcessInfo.processInfo.environment
+        if let repositoryId = env["OT_APP_OPEN_REPOSITORY"] {
+            send(.openRepository(repositoryId: repositoryId))
+            if env["OT_APP_MCP_IMPORT"] != nil {
+                send(.mcp(input: .import(.open(repositoryId: repositoryId))))
+            }
+        }
     }
 
     private var timeZoneObserver: NSObjectProtocol?

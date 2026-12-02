@@ -13,6 +13,7 @@ mod id_query;
 mod ids;
 mod ledger;
 mod mcp;
+mod mcp_import;
 mod message;
 mod note;
 mod output;
@@ -70,6 +71,12 @@ pub use mcp::{
     OAUTH_HEADER, OAUTH_REFRESH_MARGIN_MS, POSTGRES_MCP_PACKAGE, check_allowed_tools, check_auth,
     check_url, default_allowed_tools, effective_enabled, mask_secret, mcp_preset, mcp_presets,
     oauth_needs_refresh, oauth_secret_ref, resolve_instance, secret_ref, secret_var,
+};
+pub use mcp_import::{
+    McpImportCandidate, McpImportError, McpImportField, McpImportProblem, McpImportSource,
+    McpImportValueKind, McpParsedFile, McpParsedServer, classify_value, env_refs, has_env_ref,
+    looks_like_token, parse_mcp_file, same_server, slug_name, transport_env_refs,
+    transport_required_env, unique_name,
 };
 pub use message::{MessageKind, MessageStatus, PlanMessage};
 pub use note::{NewNote, Note, NotePatch};

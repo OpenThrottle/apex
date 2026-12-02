@@ -8,6 +8,7 @@ mod agent;
 mod dispatch;
 mod forge;
 mod mcp;
+mod mcp_import;
 mod oauth;
 mod pairing;
 pub mod path_env;

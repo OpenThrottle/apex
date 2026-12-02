@@ -23,7 +23,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ot_client::domain::{AgentStatus, Device, DeviceId, SearchMode};
+use ot_client::domain::{AgentStatus, Device, DeviceId, RepositoryId, SearchMode};
 use ot_client::{PairingInvite, PhoneAccess, PhoneAccessUpdate, WakeSetting};
 
 use crate::agents::{self, AgentRowView};
@@ -580,8 +580,8 @@ impl SettingsScreen {
     }
 
     /// A repository's screen opened: it shows its MCP servers, so read them.
-    pub(crate) fn mcp_opened_for_repository(&mut self) -> Vec<Effect> {
-        self.mcp.opened_for_repository()
+    pub(crate) fn mcp_opened_for_repository(&mut self, repository: RepositoryId) -> Vec<Effect> {
+        self.mcp.opened_for_repository(repository)
     }
 
     /// The MCP block of a repository's screen.
