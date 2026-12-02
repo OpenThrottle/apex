@@ -9,6 +9,7 @@ struct ScheduleEditorSheet: View {
     let view: ScheduleEditorView
     let send: (Intent) -> Void
     var online = true
+    @State private var advancedOpen = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -176,6 +177,15 @@ struct ScheduleEditorSheet: View {
                 }
                 FieldError(text: view.accessError)
             }
+            if view.allowedCommandsSupported {
+                field("Allowed commands") {
+                    ModelTextField(
+                        title: "pnpm run social:x-post *", value: view.allowedCommands, multiline: true
+                    ) { send(.setScheduleAllowedCommands(text: $0)) }
+                    caption(view.allowedCommandsDescription)
+                    FieldError(text: view.allowedCommandsError)
+                }
+            }
         }
     }
 
@@ -244,6 +254,8 @@ struct ScheduleEditorSheet: View {
                         .pickerStyle(.menu).labelsHidden().fixedSize()
                     }
                 }
+            case .cron:
+                EmptyView() // Its expression is in Advanced, below the preview.
             }
             FieldError(text: view.specError)
             field("Time zone") {
@@ -254,8 +266,49 @@ struct ScheduleEditorSheet: View {
                 }
                 FieldError(text: view.timezoneError)
             }
+            // The preview comes before Advanced, so it stays above the fold of the sheet.
             preview
+            advanced
         }
+    }
+
+    /// The cron kind, for patterns the three above cannot say: open whenever it is in use.
+    private var advanced: some View {
+        DisclosureGroup("Advanced", isExpanded: Binding(
+            get: { advancedOpen || view.kind == .cron }, set: { advancedOpen = $0 }
+        )) {
+            OTVStack(alignment: .leading, spacing: .sm) {
+                Toggle("Use a cron expression", isOn: Binding(
+                    get: { view.kind == .cron },
+                    set: { send(.setScheduleKind(kind: $0 ? .cron : .atTime)) }
+                ))
+                .toggleStyle(.switch).otFont(.body)
+                if view.kind == .cron {
+                    ModelTextField(title: "Cron expression", value: view.cron, prompt: "0 9 * * 1-5") { send(.setScheduleCron(expression: $0)) }
+                    caption(view.cronHint)
+                }
+                if view.keepApplies {
+                    field("Worktrees kept") {
+                        ModelTextField(title: "Worktrees kept", value: view.keepWorktrees) {
+                            send(.setScheduleKeepWorktrees(text: $0))
+                        }
+                        .frame(maxWidth: 100)
+                        caption(view.keepDescription)
+                        FieldError(text: view.keepWorktreesError)
+                    }
+                    field("Remove after (days)") {
+                        ModelTextField(title: "Never", value: view.keepDays) {
+                            send(.setScheduleKeepDays(text: $0))
+                        }
+                        .frame(maxWidth: 100)
+                        caption(view.keepDaysDescription)
+                        FieldError(text: view.keepDaysError)
+                    }
+                }
+            }
+            .otPadding(.top, .sm)
+        }
+        .otFont(.body)
     }
 
     private var preview: some View {
@@ -298,10 +351,18 @@ struct ScheduleEditorSheet: View {
                     .frame(maxWidth: 100)
                 FieldError(text: view.timeoutError)
             }
+            Toggle("Notify when a run completes", isOn: Binding(
+                get: { view.notifyOnSuccess },
+                set: { send(.setScheduleNotifyOnSuccess(enabled: $0)) }
+            ))
+            .toggleStyle(.switch).otFont(.body)
+            caption(view.notifyOnSuccessDescription)
             Toggle("Enabled", isOn: Binding(
                 get: { view.enabled }, set: { send(.setScheduleDraftEnabled(enabled: $0)) }
             ))
             .toggleStyle(.switch).otFont(.body)
+            .disabled(view.enabledLockedReason != nil)
+            if let reason = view.enabledLockedReason { caption(reason) }
             caption(view.runsOn)
         }
     }

@@ -371,6 +371,7 @@ fn other_capabilities(id: &str, name: &str, models: &[(&str, &str)]) -> DriverCa
         fork: false,
         permission_prompts: false,
         native_compact: false,
+        allowed_commands: false,
     }
 }
 
@@ -408,6 +409,7 @@ fn capabilities() -> DriverCapabilities {
         fork: true,
         permission_prompts: false,
         native_compact: true,
+        allowed_commands: false,
     }
 }
 

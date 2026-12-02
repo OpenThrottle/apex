@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT allowed_commands FROM chat_turns WHERE id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "allowed_commands",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "allowed_commands"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "2339048c9d0ee248cd2af8b6f0b57d4d898c6d9be50f06a92299d19616be8250"
+}

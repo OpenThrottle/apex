@@ -23,7 +23,8 @@ use ot_client::{
     McpInstanceState, McpOAuthStarted, McpSecretSaved, NewMcpInstance, Page, PhoneAccess,
     PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem, ResolvedKind,
     ScheduleListItem, SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings,
-    UsageSummary, WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit, plan_page_limit,
+    UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeSettingsState,
+    id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -103,6 +104,9 @@ struct State {
     phone: PhoneAccess,
     /// Why the next change to phone access is refused, when it is (a phone, or `--tcp`).
     phone_refusal: Option<String>,
+    /// The wake setting, as the daemon would report it, and what refuses a wake (no admin rights).
+    wake: WakeSetting,
+    wake_refusal: Option<String>,
     pairing_codes: u32,
     /// The global worktree settings row, and each repository's overrides (OT plan 4ae66d2c).
     worktree_global: WorktreeOverrides,
@@ -354,6 +358,11 @@ impl MemoryDaemon {
                         ..PhoneAccess::default()
                     },
                     phone_refusal: None,
+                    wake: WakeSetting {
+                        supported: true,
+                        ..WakeSetting::default()
+                    },
+                    wake_refusal: None,
                     pairing_codes: 0,
                     worktree_global: WorktreeOverrides::default(),
                     worktree_repositories: Vec::new(),
@@ -649,6 +658,17 @@ impl MemoryDaemon {
     /// run), as the daemon would; `None` allows changes again.
     pub fn refuse_phone_access_changes(&self, reason: Option<String>) {
         self.state().phone_refusal = reason;
+    }
+
+    /// Make the next "wake" the user turns on come back with this error, as a non-root `otd` does.
+    pub fn refuse_wake(&self, reason: Option<String>) {
+        self.state().wake_refusal = reason;
+    }
+
+    /// The wake setting as the daemon holds it now.
+    #[must_use]
+    pub fn wake_now(&self) -> WakeSetting {
+        self.state().wake.clone()
     }
 
     /// Phone access as the daemon reports it now.
@@ -1472,6 +1492,41 @@ impl AppClient for MemoryDaemon {
         self.clear_forge_credential_now(kind, host, repository_id)
     }
 
+    async fn scheduled_worktrees(&self) -> Fallible<Vec<ot_client::ScheduledWorktree>> {
+        self.reach()?;
+        Ok(self.scheduled_worktrees_now())
+    }
+
+    async fn scheduled_worktree_sizes(
+        &self,
+        ids: Vec<ot_client::domain::CheckoutId>,
+    ) -> Fallible<Vec<ot_client::ScheduledWorktreeSize>> {
+        self.reach()?;
+        Ok(self.scheduled_worktree_sizes_now(&ids))
+    }
+
+    async fn remove_scheduled_worktrees(
+        &self,
+        ids: Vec<ot_client::domain::CheckoutId>,
+        force: bool,
+    ) -> Fallible<ot_client::WorktreeRemoval> {
+        self.reach()?;
+        Ok(self.remove_scheduled_worktrees_now(&ids, force))
+    }
+
+    async fn remove_clean_scheduled_worktrees(
+        &self,
+        _schedule: Option<ot_client::domain::ScheduleId>,
+    ) -> Fallible<ot_client::WorktreeRemoval> {
+        self.reach()?;
+        Ok(self.remove_clean_scheduled_worktrees_now())
+    }
+
+    async fn prune_schedule_branches(&self) -> Fallible<Vec<ot_client::PrunedBranch>> {
+        self.reach()?;
+        Ok(self.prune_schedule_branches_now())
+    }
+
     async fn mcp_list_servers(&self) -> Fallible<Vec<McpInstanceState>> {
         self.reach()?;
         Ok(self.mcp_list_now())
@@ -1554,6 +1609,21 @@ impl AppClient for MemoryDaemon {
         }
         apply_phone_access(&mut state.phone, &update);
         Ok(state.phone.clone())
+    }
+
+    async fn wake_setting(&self) -> Fallible<WakeSetting> {
+        self.reach()?;
+        Ok(self.state().wake.clone())
+    }
+
+    async fn set_wake_setting(&self, update: WakeSettingUpdate) -> Fallible<WakeSetting> {
+        self.reach()?;
+        let mut state = self.state();
+        if let Some(enabled) = update.enabled {
+            state.wake.enabled = enabled;
+            state.wake.error = state.wake_refusal.clone().filter(|_| enabled);
+        }
+        Ok(state.wake.clone())
     }
 
     async fn device_revoke(&self, id: DeviceId) -> Fallible<()> {
@@ -2217,6 +2287,11 @@ impl AppClient for MemoryDaemon {
     ) -> Fallible<ScheduleListItem> {
         self.reach()?;
         self.schedule_set_enabled_now(id, enabled)
+    }
+
+    async fn scheduling_approve(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {
+        self.reach()?;
+        self.schedule_approve_now(id)
     }
 
     async fn scheduling_delete(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {

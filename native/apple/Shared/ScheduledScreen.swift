@@ -57,6 +57,7 @@ private struct ScheduleRow: View {
                         .otFont(.body, weight: .semibold)
                         .foregroundStyle(Tokens.Colors.text)
                         .lineLimit(1)
+                    if row.approvalPending { SoftPill(text: "Needs approval", tone: .warning) }
                     Text(row.scheduleLabel)
                         .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                         .lineLimit(2).multilineTextAlignment(.leading)

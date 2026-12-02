@@ -8,17 +8,26 @@
 //! policy about misfires or overlap: it writes what the scheduler decides and answers its queries.
 
 use ot_api::domain::{
-    Chat, ChatRunOutcome, ChatTurn, ChatTurnId, CheckoutId, Destination, NewChat, NewChatTurn,
-    Schedule, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger,
-    TurnStatus, UnixMillis, Workspace, WorktreeRequest,
+    ApprovalState, Chat, ChatRunOutcome, ChatTurn, ChatTurnId, CheckoutId, Destination, NewChat,
+    NewChatTurn, Schedule, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunStatus,
+    ScheduleRunTrigger, TurnStatus, UnixMillis, Workspace, WorktreeRequest,
 };
-use ot_schedule::{ScheduleError, check_access, run_title, worktree_branch};
+use ot_schedule::{
+    ChatState, Decision, Limited, ScheduleError, ScheduleState, check_access, decide, run_title,
+    worktree_branch,
+};
 use sqlx::SqliteConnection;
 
 use crate::chat_hub::KIND_TURN_ADDED;
-use crate::chats::{append_turn_in, chat_running_in, get_chat_in, insert_chat_in, turn_event_in};
+use crate::chats::{
+    JobWhen, append_turn_in, append_turn_with_job_in, chat_running_in, get_chat_in, get_turn_in,
+    insert_chat_in, turn_event_in,
+};
 use crate::events::record_change;
-use crate::schedules::{live_schedule_in, next_fire_for, set_schedule_chat_in};
+use crate::schedules::{
+    Writer, check_agent_owned, get_schedule_in, live_schedule_in, next_fire_for,
+    set_schedule_chat_in,
+};
 use crate::{Change, EntityChanged, Store, StoreError};
 
 /// The key of a run in a schedule's history: `(created_at, id)`, both descending.
@@ -32,6 +41,20 @@ pub struct ScheduleRunsPage {
     /// The key to pass as `after` for the next page. `None` on the last page.
     pub next: Option<ScheduleRunPageKey>,
 }
+
+/// What [`Store::resolve_limited_run`] did with a usage-limited run.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LimitResolution {
+    /// A continuation was scheduled: the new `QUEUED` `resume` run.
+    Resumed(Box<ScheduleRun>),
+    /// The policy held the run; its `held_reason` says why.
+    Held(Box<ScheduleRun>),
+}
+
+/// What a continuation asks the agent.
+const RESUME_PROMPT: &str = "The usage limit has reset. Continue the previous run from where it stopped, and finish the task.";
+/// How far back a chain of continuations is followed; far past the policy's limit.
+const MAX_CHAIN_WALK: u32 = 16;
 
 /// What [`Store::fire_schedule`] wrote.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +82,9 @@ struct RunRow {
     created_at: i64,
     started_at: Option<i64>,
     finished_at: Option<i64>,
+    resume_of_run_id: Option<String>,
+    held_reason: Option<String>,
+    permission_denials: i64,
 }
 
 impl TryFrom<RunRow> for ScheduleRun {
@@ -93,6 +119,13 @@ impl TryFrom<RunRow> for ScheduleRun {
             created_at: UnixMillis(row.created_at),
             started_at: row.started_at.map(UnixMillis),
             finished_at: row.finished_at.map(UnixMillis),
+            resume_of: row
+                .resume_of_run_id
+                .map(|id| id.parse())
+                .transpose()
+                .map_err(StoreError::corrupt)?,
+            held_reason: row.held_reason,
+            permission_denials: u32::try_from(row.permission_denials).unwrap_or(u32::MAX),
         })
     }
 }
@@ -108,6 +141,8 @@ struct RunFilter<'a> {
     except_schedule: Option<&'a str>,
     /// Only `QUEUED` and `RUNNING` ones.
     open_only: bool,
+    /// Only `USAGE_LIMITED` runs nothing has decided on yet: not held, and not continued.
+    undecided_limited: bool,
     /// Only runs strictly before this key in `(created_at, id)` order.
     before: Option<(i64, String)>,
     limit: Option<i64>,
@@ -121,13 +156,16 @@ async fn runs_in(
     // No key starts before every row: no id sorts above "~".
     let (before_at, before_id) = filter.before.unwrap_or((i64::MAX, "~".to_owned()));
     let open_only = i64::from(filter.open_only);
+    let undecided = i64::from(filter.undecided_limited);
     let limit = filter.limit.unwrap_or(i64::MAX);
     sqlx::query_as!(
         RunRow,
         r#"SELECT id AS "id!", schedule_id AS "schedule_id!", trigger AS "trigger!",
                   status AS "status!", chat_id, turn_id, checkout_id, checkout_path,
                   scheduled_for AS "scheduled_for!", outcome, usage_limit_window,
-                  usage_limit_resets_at, created_at AS "created_at!", started_at, finished_at
+                  usage_limit_resets_at, created_at AS "created_at!", started_at, finished_at,
+                  resume_of_run_id, held_reason,
+                  permission_denials AS "permission_denials!"
            FROM schedule_runs
            WHERE (?1 IS NULL OR id = ?1)
              AND (?2 IS NULL OR schedule_id = ?2)
@@ -136,6 +174,9 @@ async fn runs_in(
              AND (?5 IS NULL OR schedule_id <> ?5)
              AND (?6 = 0 OR status IN ('QUEUED', 'RUNNING'))
              AND (created_at, id) < (?7, ?8)
+             AND (?10 = 0 OR (status = 'USAGE_LIMITED' AND held_reason IS NULL
+                              AND NOT EXISTS (SELECT 1 FROM schedule_runs c
+                                              WHERE c.resume_of_run_id = schedule_runs.id)))
            ORDER BY created_at DESC, id DESC
            LIMIT ?9"#,
         filter.id,
@@ -147,6 +188,7 @@ async fn runs_in(
         before_at,
         before_id,
         limit,
+        undecided,
     )
     .fetch_all(conn)
     .await?
@@ -177,6 +219,8 @@ struct RunInsert<'a> {
     checkout_path: Option<&'a str>,
     scheduled_for: UnixMillis,
     outcome: Option<&'a str>,
+    /// The usage-limited run a `resume` run continues.
+    resume_of: Option<&'a str>,
     now: UnixMillis,
 }
 
@@ -194,8 +238,8 @@ async fn insert_run_in(
     sqlx::query!(
         "INSERT INTO schedule_runs (id, schedule_id, trigger, status, chat_id, turn_id,
                                     checkout_id, checkout_path, scheduled_for, outcome,
-                                    created_at, finished_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                    created_at, finished_at, resume_of_run_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         id,
         run.schedule_id,
         trigger,
@@ -208,6 +252,7 @@ async fn insert_run_in(
         run.outcome,
         now,
         finished_at,
+        run.resume_of,
     )
     .execute(&mut *conn)
     .await?;
@@ -353,12 +398,21 @@ pub(crate) async fn settle_run_in(
         }
     }
     let run_status = run_status.as_str();
+    // The CLI reports success whatever it was refused, so the count is what shows a run that
+    // could not do its work.
+    let denials = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "denials!: i64" FROM chat_events
+           WHERE turn_id = ?1 AND kind = 'permissionDenied'"#,
+        turn_id,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
     let now = UnixMillis::now();
     let at = now.0;
     let schedule = sqlx::query_scalar!(
         r#"UPDATE schedule_runs
            SET status = ?2, outcome = ?3, usage_limit_window = ?4, usage_limit_resets_at = ?5,
-               finished_at = ?6
+               finished_at = ?6, permission_denials = ?7
            WHERE turn_id = ?1 AND status IN ('QUEUED', 'RUNNING')
            RETURNING schedule_id AS "schedule_id!""#,
         turn_id,
@@ -367,6 +421,7 @@ pub(crate) async fn settle_run_in(
         window,
         resets_at,
         at,
+        denials,
     )
     .fetch_optional(&mut *conn)
     .await?;
@@ -386,6 +441,43 @@ async fn changed_in(
     Ok(Some(
         record_change(conn, Change::ScheduleRunChanged(id), at).await?,
     ))
+}
+
+/// Write the commands a scheduled turn's run may use without asking; an empty list writes nothing.
+async fn set_turn_allowed_commands_in(
+    conn: &mut SqliteConnection,
+    turn_id: &str,
+    commands: &[String],
+) -> Result<(), StoreError> {
+    if commands.is_empty() {
+        return Ok(());
+    }
+    let json = serde_json::to_string(commands).map_err(StoreError::corrupt)?;
+    sqlx::query!(
+        "UPDATE chat_turns SET allowed_commands = ?2 WHERE id = ?1",
+        turn_id,
+        json
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn turn_allowed_commands_in(
+    conn: &mut SqliteConnection,
+    turn_id: &str,
+) -> Result<Vec<String>, StoreError> {
+    let json = sqlx::query_scalar!(
+        r#"SELECT allowed_commands FROM chat_turns WHERE id = ?1"#,
+        turn_id
+    )
+    .fetch_optional(conn)
+    .await?
+    .flatten();
+    json.map(|json| serde_json::from_str(&json))
+        .transpose()
+        .map(Option::unwrap_or_default)
+        .map_err(StoreError::corrupt)
 }
 
 impl Store {
@@ -411,9 +503,41 @@ impl Store {
         scheduled_for: UnixMillis,
         now: UnixMillis,
     ) -> Result<FiredRun, StoreError> {
+        self.fire_schedule_for(schedule_id, trigger, scheduled_for, now, Writer::User)
+            .await
+    }
+
+    /// [`Store::fire_schedule`] for an agent ("run now" through `ot-mcp`): only a schedule agents
+    /// created (and a person has approved), never one of the user's own.
+    pub async fn fire_schedule_as_agent(
+        &self,
+        schedule_id: ScheduleId,
+        trigger: ScheduleRunTrigger,
+        scheduled_for: UnixMillis,
+        now: UnixMillis,
+    ) -> Result<FiredRun, StoreError> {
+        self.fire_schedule_for(schedule_id, trigger, scheduled_for, now, Writer::Agent)
+            .await
+    }
+
+    async fn fire_schedule_for(
+        &self,
+        schedule_id: ScheduleId,
+        trigger: ScheduleRunTrigger,
+        scheduled_for: UnixMillis,
+        now: UnixMillis,
+        writer: Writer,
+    ) -> Result<FiredRun, StoreError> {
         let id = schedule_id.to_string();
         let mut tx = self.begin().await?;
         let schedule = live_schedule_in(&mut tx, &id).await?;
+        if writer == Writer::Agent {
+            check_agent_owned(&schedule)?;
+        }
+        // An agent's schedule never runs, by the clock or by "run now", before a person approves it.
+        if schedule.approval_state == ApprovalState::Pending {
+            return Err(crate::error::ScheduleGuard::ApprovalPending.into());
+        }
         let draft = &schedule.draft;
         check_access(&draft.workspace, draft.access)?;
 
@@ -482,6 +606,8 @@ impl Store {
             enqueue: false,
         };
         let turn = append_turn_in(&mut tx, &new_turn, !busy, worktree.as_deref()).await?;
+        set_turn_allowed_commands_in(&mut tx, &turn.id.to_string(), &draft.allowed_commands)
+            .await?;
         let turn_event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
 
         let chat_id = chat.id.to_string();
@@ -500,6 +626,7 @@ impl Store {
                 checkout_path,
                 scheduled_for,
                 outcome: None,
+                resume_of: None,
                 now,
             },
         )
@@ -521,6 +648,172 @@ impl Store {
         self.chat_hub.publish_event(turn_event);
         self.publish_chat_changed(chat.id).await;
         Ok(FiredRun { run, chat, turn })
+    }
+
+    /// The usage-limited runs nothing has decided on yet, oldest first: what the scheduler hands to
+    /// [`Store::resolve_limited_run`]. A run leaves this list once it is held or continued.
+    pub async fn undecided_limited_runs(&self) -> Result<Vec<ScheduleRun>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        let filter = RunFilter {
+            undecided_limited: true,
+            ..RunFilter::default()
+        };
+        let mut runs = runs_in(&mut conn, filter).await?;
+        runs.reverse();
+        Ok(runs)
+    }
+
+    /// Decide what becomes of a usage-limited run (`ot_schedule::decide`) and write it, in one
+    /// transaction: a continuation run (trigger `resume`, linked by `resume_of`) with a new turn
+    /// in the same chat, so the agent resumes its session, whose `chat_turn` job waits until one
+    /// minute after the reset; or the reason the run was held, on the run. `None` when the run is
+    /// not an undecided `USAGE_LIMITED` one. Cancelling the continuation (`chat.cancel`) removes
+    /// its delayed job.
+    pub async fn resolve_limited_run(
+        &self,
+        run_id: ScheduleRunId,
+        now: UnixMillis,
+    ) -> Result<Option<LimitResolution>, StoreError> {
+        let id = run_id.to_string();
+        let mut tx = self.begin().await?;
+        let filter = RunFilter {
+            id: Some(&id),
+            undecided_limited: true,
+            ..RunFilter::default()
+        };
+        let Some(run) = runs_in(&mut tx, filter).await?.into_iter().next() else {
+            return Ok(None);
+        };
+        let schedule = get_schedule_in(&mut tx, &run.schedule_id.to_string()).await?;
+        let chat = match run.chat_id {
+            Some(chat_id) => get_chat_in(&mut tx, &chat_id.to_string())
+                .await?
+                .filter(|chat| chat.deleted_at.is_none()),
+            None => None,
+        };
+        let chat_state = match &chat {
+            None => ChatState::Gone,
+            Some(chat) if chat_running_in(&mut tx, &chat.id.to_string()).await? => ChatState::Busy,
+            Some(_) => ChatState::Free,
+        };
+        // Every run this one continues ended on a limit, or it would not have been continued.
+        let mut limited_in_chain = 1;
+        let mut parent = run.resume_of;
+        while let Some(previous) = parent
+            && limited_in_chain < MAX_CHAIN_WALK
+        {
+            limited_in_chain += 1;
+            parent = get_run_in(&mut tx, &previous.to_string())
+                .await?
+                .and_then(|run| run.resume_of);
+        }
+        let state = schedule.as_ref().map_or(
+            ScheduleState {
+                exists: false,
+                enabled: false,
+                approved: false,
+                next_fire_at: None,
+            },
+            |schedule| ScheduleState {
+                exists: schedule.deleted_at.is_none(),
+                enabled: schedule.enabled,
+                approved: schedule.approval_state == ApprovalState::Approved,
+                next_fire_at: schedule.next_fire_at,
+            },
+        );
+        let decision = decide(&Limited {
+            now,
+            resets_at: run.usage_limit_resets_at,
+            limited_in_chain,
+            schedule: state,
+            chat: chat_state,
+        });
+        let at = match decision {
+            Decision::Hold(hold) => {
+                let reason = hold.describe();
+                sqlx::query!(
+                    "UPDATE schedule_runs SET held_reason = ?2 WHERE id = ?1",
+                    id,
+                    reason
+                )
+                .execute(&mut *tx)
+                .await?;
+                let held = get_run_in(&mut tx, &id)
+                    .await?
+                    .ok_or(StoreError::NotFound("schedule run"))?;
+                let change = changed_in(&mut tx, Some(run.schedule_id.to_string()), now).await?;
+                tx.commit().await?;
+                self.publish_changes(change);
+                return Ok(Some(LimitResolution::Held(Box::new(held))));
+            }
+            Decision::ResumeAt(at) => at,
+        };
+        let Some(chat) = chat else {
+            return Ok(None);
+        };
+
+        // The continuation runs as the limited turn did, in the same chat and session.
+        let limited_turn = match run.turn_id {
+            Some(turn_id) => get_turn_in(&mut tx, &turn_id.to_string()).await?,
+            None => None,
+        };
+        // The continuation may use the same commands the limited turn did.
+        let allowed_commands = match &run.turn_id {
+            Some(turn_id) => turn_allowed_commands_in(&mut tx, &turn_id.to_string()).await?,
+            None => Vec::new(),
+        };
+        let new_turn = match limited_turn {
+            Some(turn) => NewChatTurn {
+                chat_id: chat.id,
+                prompt: RESUME_PROMPT.to_owned(),
+                model: turn.model,
+                effort: turn.effort,
+                access: turn.access,
+                targets: turn.targets,
+                enqueue: false,
+            },
+            None => NewChatTurn {
+                chat_id: chat.id,
+                prompt: RESUME_PROMPT.to_owned(),
+                model: chat.model.clone(),
+                effort: chat.effort.clone(),
+                access: chat.access,
+                targets: chat.targets.clone(),
+                enqueue: false,
+            },
+        };
+        let turn =
+            append_turn_with_job_in(&mut tx, &new_turn, Some(JobWhen::After(at)), None).await?;
+        set_turn_allowed_commands_in(&mut tx, &turn.id.to_string(), &allowed_commands).await?;
+        let turn_event = turn_event_in(&mut tx, KIND_TURN_ADDED, &turn).await?;
+        let schedule_id = run.schedule_id.to_string();
+        let chat_id = chat.id.to_string();
+        let turn_id = turn.id.to_string();
+        let checkout_id = run.checkout_id.map(|id| id.to_string());
+        let continuation = insert_run_in(
+            &mut tx,
+            RunInsert {
+                schedule_id: &schedule_id,
+                trigger: ScheduleRunTrigger::Resume,
+                status: ScheduleRunStatus::from_turn(turn.status),
+                chat_id: Some(&chat_id),
+                turn_id: Some(&turn_id),
+                checkout_id: checkout_id.as_deref(),
+                checkout_path: run.checkout_path.as_deref(),
+                scheduled_for: at,
+                outcome: None,
+                resume_of: Some(&id),
+                now,
+            },
+        )
+        .await?;
+        let changes =
+            [record_change(&mut tx, Change::ScheduleRunChanged(run.schedule_id), now).await?];
+        tx.commit().await?;
+        self.publish_changes(changes);
+        self.chat_hub.publish_event(turn_event);
+        self.publish_chat_changed(chat.id).await;
+        Ok(Some(LimitResolution::Resumed(Box::new(continuation))))
     }
 
     /// Record a fire that did not run as one `SKIPPED` run (`reason` is its outcome line, such as
@@ -548,6 +841,7 @@ impl Store {
                 checkout_path: None,
                 scheduled_for,
                 outcome: Some(reason),
+                resume_of: None,
                 now,
             },
         )
@@ -692,6 +986,40 @@ impl Store {
         runs_in(&mut conn, filter).await
     }
 
+    /// Every checkout a scheduled run worked in that is still registered, each with the newest
+    /// run that did, newest run first. The caller decides which are per-run worktrees.
+    pub async fn scheduled_run_checkouts(
+        &self,
+    ) -> Result<Vec<(ot_api::domain::Checkout, ScheduleRun)>, StoreError> {
+        let rows = sqlx::query!(
+            r#"SELECT checkout_id AS "checkout_id!", id AS "id!"
+               FROM schedule_runs
+               WHERE checkout_id IS NOT NULL
+               ORDER BY created_at DESC, id DESC"#
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for row in rows {
+            if !seen.insert(row.checkout_id.clone()) {
+                continue;
+            }
+            let checkout_id: CheckoutId = row.checkout_id.parse().map_err(StoreError::corrupt)?;
+            let Some(checkout) = self.get_checkout(checkout_id).await? else {
+                continue;
+            };
+            let Some(run) = self
+                .get_schedule_run(row.id.parse().map_err(StoreError::corrupt)?)
+                .await?
+            else {
+                continue;
+            };
+            out.push((checkout, run));
+        }
+        Ok(out)
+    }
+
     /// Record the checkout a run worked in and its path, once known: a new worktree exists only
     /// after the turn starts. Refused (`NotFound`) for an unknown run.
     pub async fn set_schedule_run_checkout(
@@ -724,6 +1052,16 @@ impl Store {
         tx.commit().await?;
         self.publish_changes([change]);
         Ok(run)
+    }
+
+    /// The shell commands a scheduled turn's run may use without asking (the schedule's
+    /// `allowedCommands` when it fired); empty for any other turn.
+    pub async fn chat_turn_allowed_commands(
+        &self,
+        turn_id: ChatTurnId,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        turn_allowed_commands_in(&mut conn, &turn_id.to_string()).await
     }
 
     /// The new-worktree request a scheduled turn carries, if it has one.

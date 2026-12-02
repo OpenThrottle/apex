@@ -1,5 +1,5 @@
-//! Worktrees for scheduled chat turns (plan 9be2c046, D5): creating the one a turn runs in, and
-//! keeping a schedule's old ones in check.
+//! Worktrees for scheduled chat turns (plan 9be2c046, D5): creating the one a turn runs in.
+//! Keeping a schedule's old ones in check is [`crate::scheduled_worktrees`].
 //!
 //! A turn that carries a worktree request (`chat_turns.worktree`) gets a new git worktree when it
 //! starts, before the agent runs: from `origin/<default branch>` after a fetch, or from a named
@@ -8,23 +8,15 @@
 
 use std::path::{Path, PathBuf};
 
-use ot_git::{
-    Git, GitError, Placement, base_ref, branch_of, prepare, resolves, slug, valid_branch,
-};
-use ot_store::domain::{
-    ChatTurnId, Checkout, CheckoutId, CheckoutKind, NewCheckout, ScheduleId, WorktreeRequest,
-};
+use ot_git::{Git, GitError, Placement, base_ref, prepare, resolves, slug, valid_branch};
+use ot_store::domain::{ChatTurnId, Checkout, CheckoutKind, NewCheckout, WorktreeRequest};
 use ot_store::{Store, StoreError};
 use tokio_util::sync::CancellationToken;
 
 /// The remote a new worktree's base comes from.
 const REMOTE: &str = "origin";
-/// The prefix of every per-run worktree branch (see `ot_schedule::worktree_branch`).
-const BRANCH_PREFIX: &str = "schedule/";
 /// How many `-2`, `-3`... suffixes are tried before giving up on a taken branch name.
 const MAX_COLLISIONS: u32 = 99;
-/// Runs read per page while looking for a schedule's worktrees.
-const RUN_PAGE: u32 = 100;
 
 /// Why a turn's worktree could not be made.
 #[derive(Debug)]
@@ -194,7 +186,7 @@ pub async fn create_turn_worktree(
     Ok(checkout)
 }
 
-async fn primary_checkout(
+pub(crate) async fn primary_checkout(
     store: &Store,
     repository: ot_store::domain::RepositoryId,
 ) -> Result<Option<Checkout>, StoreError> {
@@ -203,137 +195,4 @@ async fn primary_checkout(
         .await?
         .into_iter()
         .find(|c| c.kind == CheckoutKind::Primary))
-}
-
-/// A per-run worktree cleanup removed this.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RemovedWorktree {
-    pub checkout_id: CheckoutId,
-    pub path: String,
-    pub branch: String,
-}
-
-/// Keep the newest `keep` per-run worktrees of a schedule and remove the older ones that are safe
-/// to: no uncommitted changes and no commits that are not on a remote-tracking ref. A removed
-/// worktree's folder, branch and checkout registration all go. Anything else stays, for the user.
-///
-/// Per-run worktrees are the schedule's runs' checkouts of kind `worktree` whose branch starts
-/// with `schedule/`, newest run first. A worktree a run is still working in is never removed. A
-/// problem with one worktree is logged and leaves it in place; the rest go on.
-pub async fn cleanup_schedule_worktrees(
-    store: &Store,
-    git: &Git,
-    schedule_id: ScheduleId,
-    keep: usize,
-) -> Result<Vec<RemovedWorktree>, StoreError> {
-    let cancel = CancellationToken::new();
-    let mut seen: Vec<CheckoutId> = Vec::new();
-    let mut worktrees: Vec<Checkout> = Vec::new();
-    let mut after = None;
-    loop {
-        let page = store
-            .page_schedule_runs(schedule_id, after, RUN_PAGE)
-            .await?;
-        for run in &page.items {
-            let Some(id) = run.checkout_id else { continue };
-            if seen.contains(&id) {
-                continue;
-            }
-            seen.push(id);
-            let Some(checkout) = store.get_checkout(id).await? else {
-                continue;
-            };
-            let per_run = checkout.kind == CheckoutKind::Worktree
-                && checkout
-                    .branch
-                    .as_deref()
-                    .is_some_and(|branch| branch.starts_with(BRANCH_PREFIX));
-            if per_run {
-                worktrees.push(checkout);
-            }
-        }
-        match page.next {
-            Some(next) => after = Some(next),
-            None => break,
-        }
-    }
-
-    let mut removed = Vec::new();
-    for checkout in worktrees.into_iter().skip(keep) {
-        if !store
-            .open_runs_on_checkout(checkout.id, None)
-            .await?
-            .is_empty()
-        {
-            continue;
-        }
-        match remove_if_safe(store, git, &checkout, &cancel).await {
-            Ok(Some(gone)) => removed.push(gone),
-            Ok(None) => {}
-            Err(err) => tracing::warn!(
-                %err,
-                path = %checkout.path,
-                "could not clean up a scheduled run's worktree"
-            ),
-        }
-    }
-    Ok(removed)
-}
-
-/// Remove one worktree if nothing would be lost. `Ok(None)` is "kept, on purpose".
-async fn remove_if_safe(
-    store: &Store,
-    git: &Git,
-    checkout: &Checkout,
-    cancel: &CancellationToken,
-) -> Result<Option<RemovedWorktree>, WorktreeError> {
-    let Some(branch) = checkout.branch.clone() else {
-        return Ok(None);
-    };
-    let path = Path::new(&checkout.path);
-    let primary = primary_checkout(store, checkout.repository_id)
-        .await?
-        .map(|c| PathBuf::from(c.path))
-        .ok_or_else(|| WorktreeError::Failed("the repository has no primary checkout".into()))?;
-
-    if path.is_dir() {
-        // Only a worktree still on its own branch is ours to remove.
-        if branch_of(git, path, cancel).await.as_deref() != Some(branch.as_str()) {
-            return Ok(None);
-        }
-        let status = git
-            .run(
-                path,
-                &["status", "--porcelain", "--untracked-files=all"],
-                cancel,
-            )
-            .await?;
-        if !status.trim().is_empty() {
-            return Ok(None);
-        }
-        let unpushed = git
-            .run(
-                path,
-                &["log", "--oneline", "HEAD", "--not", "--remotes"],
-                cancel,
-            )
-            .await?;
-        if !unpushed.trim().is_empty() {
-            return Ok(None);
-        }
-        // No --force: git itself refuses a worktree that turns out dirty or locked.
-        git.run(&primary, &["worktree", "remove", &checkout.path], cancel)
-            .await?;
-    } else {
-        git.run(&primary, &["worktree", "prune"], cancel).await?;
-    }
-    if let Err(err) = git.run(&primary, &["branch", "-D", &branch], cancel).await {
-        tracing::warn!(%err, %branch, "could not delete a scheduled run's branch");
-    }
-    store.deregister_checkout(&checkout.path).await?;
-    Ok(Some(RemovedWorktree {
-        checkout_id: checkout.id,
-        path: checkout.path.clone(),
-        branch,
-    }))
 }

@@ -3,7 +3,7 @@
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, civil};
-use ot_domain::{ScheduleSpec, UnixMillis, Weekday};
+use ot_domain::{CronFields, ScheduleSpec, UnixMillis, Weekday};
 
 use crate::ScheduleError;
 
@@ -76,6 +76,73 @@ fn millis(ts: Timestamp) -> UnixMillis {
     UnixMillis(ts.as_millisecond())
 }
 
+/// How many days ahead a cron search looks: eight years, enough for a leap-day-only pattern
+/// (`0 0 29 2 *`) and bounded for one that names a date that never exists (`0 0 30 2 *`).
+const CRON_SEARCH_DAYS: u32 = 8 * 366;
+
+/// The first fire of `expression` strictly after `after`, read in `tz`, or `None` if it never fires.
+///
+/// The expression is matched against civil (wall-clock) times, day by day, and each match is
+/// placed in time as [`instant`] does, so the daylight-saving rules are `atTime`'s: a match in a
+/// spring-forward gap fires just after the gap, and one in a fall-back overlap fires once, at the
+/// earlier instant (the repeated hour does not fire again).
+fn cron_next(
+    tz: &TimeZone,
+    expression: &str,
+    after: UnixMillis,
+) -> Result<Option<UnixMillis>, ScheduleError> {
+    let fields = CronFields::parse(expression).map_err(ScheduleError::BadCron)?;
+    let minutes = fields.minute_list();
+    let hours = fields.hour_list();
+    // Start a day back: a match in a gap is pushed forward, so one from the day before can still
+    // be ahead of `after`.
+    let mut date: Date = tz
+        .to_datetime(timestamp(after)?)
+        .date()
+        .yesterday()
+        .map_err(|_| ScheduleError::OutOfRange)?;
+    let narrow = |n: i8| u8::try_from(n).map_err(|_| ScheduleError::OutOfRange);
+    let mut best: Option<UnixMillis> = None;
+    for _ in 0..CRON_SEARCH_DAYS {
+        if fields.allows_day(
+            narrow(date.month())?,
+            narrow(date.day())?,
+            narrow(date.weekday().to_sunday_zero_offset())?,
+        ) {
+            for hour in &hours {
+                for minute in &minutes {
+                    let time = Time::new(
+                        i8::try_from(*hour).map_err(|_| ScheduleError::OutOfRange)?,
+                        i8::try_from(*minute).map_err(|_| ScheduleError::OutOfRange)?,
+                        0,
+                        0,
+                    )
+                    .map_err(|_| ScheduleError::OutOfRange)?;
+                    let fire = millis(instant(tz, DateTime::from_parts(date, time))?);
+                    if fire > after && best.is_none_or(|b| fire < b) {
+                        best = Some(fire);
+                    }
+                }
+            }
+        }
+        date = date.tomorrow().map_err(|_| ScheduleError::OutOfRange)?;
+        // A gap pushes a match later, never earlier, so once a day has a fire the next day's
+        // matches (a day after it at the earliest) cannot beat it, except by a gap spilling over
+        // midnight. One more day settles that.
+        if let Some(found) = best {
+            let local_day = tz.to_datetime(timestamp(found)?).date();
+            if date
+                > local_day
+                    .tomorrow()
+                    .map_err(|_| ScheduleError::OutOfRange)?
+            {
+                return Ok(best);
+            }
+        }
+    }
+    Ok(best)
+}
+
 /// The first fire strictly after `after`, or `None` when there is none (a `once` that has passed).
 ///
 /// `anchor` is only used by intervals, which fire at `anchor + k * every` for `k >= 1` and ignore
@@ -128,6 +195,7 @@ pub fn next_fire(
                 .ok_or(ScheduleError::OutOfRange)?;
             Ok(Some(UnixMillis(fire)))
         }
+        ScheduleSpec::Cron { expression } => cron_next(&tz, expression, after),
     }
 }
 
@@ -138,12 +206,15 @@ pub fn run_title(name: &str, tz: &str, at: UnixMillis) -> Result<String, Schedul
     Ok(format!("{name} · {}", local.strftime("%Y-%m-%d %H:%M")))
 }
 
+/// The prefix of every scheduled run's worktree branch.
+pub const WORKTREE_BRANCH_PREFIX: &str = "schedule/";
+
 /// The branch a scheduled run's new worktree uses: `schedule/<slug of name, 40>/<YYYYMMDD-HHMM>`
 /// in the schedule's zone. The runner adds `-2`, `-3`… when the name is taken.
 pub fn worktree_branch(name: &str, tz: &str, at: UnixMillis) -> Result<String, ScheduleError> {
     let local = zone(tz)?.to_datetime(timestamp(at)?);
     Ok(format!(
-        "schedule/{}/{}",
+        "{WORKTREE_BRANCH_PREFIX}{}/{}",
         slug(name, 40),
         local.strftime("%Y%m%d-%H%M")
     ))
@@ -300,6 +371,188 @@ mod tests {
             Some(at("2026-12-05T10:37:00Z")?)
         );
         Ok(())
+    }
+
+    fn cron(expression: &str) -> ScheduleSpec {
+        ScheduleSpec::Cron {
+            expression: expression.to_owned(),
+        }
+    }
+
+    /// Every fire from `after` on, as RFC 3339 instants, `count` of them.
+    fn fires(
+        expression: &str,
+        tz: &str,
+        after: &str,
+        count: usize,
+    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let spec = cron(expression);
+        let mut out = Vec::new();
+        let mut after = at(after)?;
+        while out.len() < count {
+            let Some(next) = next_fire(&spec, tz, UnixMillis(0), after)? else {
+                break;
+            };
+            out.push(Timestamp::from_millisecond(next.0)?.to_string());
+            after = next;
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn cron_fires_on_its_calendar_in_the_zone() -> Test {
+        // Weekdays 09:30 in London (GMT in winter, BST from 2026-03-29).
+        assert_eq!(
+            fires("30 9 * * 1-5", "Europe/London", "2026-03-26T12:00:00Z", 4)?,
+            [
+                "2026-03-27T09:30:00Z", // Friday, GMT
+                "2026-03-30T08:30:00Z", // Monday, BST
+                "2026-03-31T08:30:00Z",
+                "2026-04-01T08:30:00Z",
+            ]
+        );
+        // Strictly after: exactly at a fire moves on.
+        assert_eq!(
+            fires("0 9 * * *", "UTC", "2026-12-02T09:00:00Z", 1)?,
+            ["2026-12-03T09:00:00Z"]
+        );
+        // A step and a list.
+        assert_eq!(
+            fires("*/20 8,9 * * *", "UTC", "2026-12-02T08:30:00Z", 4)?,
+            [
+                "2026-12-02T08:40:00Z",
+                "2026-12-02T09:00:00Z",
+                "2026-12-02T09:20:00Z",
+                "2026-12-02T09:40:00Z",
+            ]
+        );
+        // Day of month OR day of week when both are named: the 13th, or a Friday.
+        assert_eq!(
+            fires("0 0 13 * fri", "UTC", "2026-12-01T00:00:00Z", 3)?,
+            [
+                "2026-12-04T00:00:00Z",
+                "2026-12-11T00:00:00Z",
+                "2026-12-13T00:00:00Z",
+            ]
+        );
+        // Month names, and a leap day eight years out is still found.
+        assert_eq!(
+            fires("0 0 29 feb *", "UTC", "2026-12-01T00:00:00Z", 1)?,
+            ["2028-02-29T00:00:00Z"]
+        );
+        // A date that never exists never fires.
+        assert_eq!(
+            fire(&cron("0 0 30 2 *"), "UTC", "2026-01-01T00:00:00Z")?,
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_cron_spring_forward_gap_fires_just_after_the_gap() -> Test {
+        // 2026-03-08: Los Angeles jumps 02:00 PST to 03:00 PDT, so 02:30 does not exist and, as
+        // for `atTime`, fires after the gap (03:30 PDT).
+        assert_eq!(
+            fires(
+                "30 2 * * *",
+                "America/Los_Angeles",
+                "2026-03-07T00:00:00Z",
+                3
+            )?,
+            [
+                "2026-03-07T10:30:00Z", // 02:30 PST the day before
+                "2026-03-08T10:30:00Z", // 03:30 PDT
+                "2026-03-09T09:30:00Z", // 02:30 PDT
+            ]
+        );
+        // 02:00 sharp lands exactly on the end of the gap.
+        assert_eq!(
+            fires(
+                "0 2 * * *",
+                "America/Los_Angeles",
+                "2026-03-08T00:00:00Z",
+                2
+            )?,
+            ["2026-03-08T10:00:00Z", "2026-03-09T09:00:00Z"]
+        );
+        // Matches inside and just after the gap collapse to one fire each, in order, no repeats.
+        assert_eq!(
+            fires(
+                "*/30 * * * *",
+                "America/Los_Angeles",
+                "2026-03-08T09:00:00Z",
+                5
+            )?,
+            [
+                "2026-03-08T09:30:00Z", // 01:30 PST
+                "2026-03-08T10:00:00Z", // 02:00 -> 03:00 PDT
+                "2026-03-08T10:30:00Z", // 02:30 -> 03:30 PDT
+                "2026-03-08T11:00:00Z", // 04:00 PDT
+                "2026-03-08T11:30:00Z",
+            ]
+        );
+        // A restart between 03:00 and 03:30 still finds the 02:30 fire that is pushed to 03:30.
+        assert_eq!(
+            fires(
+                "30 2 * * *",
+                "America/Los_Angeles",
+                "2026-03-08T10:10:00Z",
+                1
+            )?,
+            ["2026-03-08T10:30:00Z"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_cron_fall_back_overlap_fires_once() -> Test {
+        // 2026-11-01: Los Angeles repeats 01:00-02:00 (PDT, then PST). 01:30 happens twice.
+        assert_eq!(
+            fires(
+                "30 1 * * *",
+                "America/Los_Angeles",
+                "2026-11-01T00:00:00Z",
+                3
+            )?,
+            [
+                "2026-11-01T08:30:00Z", // 01:30 PDT, the earlier one
+                "2026-11-02T09:30:00Z", // not 09:30Z on the 1st
+                "2026-11-03T09:30:00Z",
+            ]
+        );
+        // Every half hour: the repeated hour (09:00Z and 09:30Z) does not fire a second time.
+        assert_eq!(
+            fires(
+                "*/30 * * * *",
+                "America/Los_Angeles",
+                "2026-11-01T07:45:00Z",
+                4
+            )?,
+            [
+                "2026-11-01T08:00:00Z", // 01:00 PDT
+                "2026-11-01T08:30:00Z", // 01:30 PDT
+                "2026-11-01T10:00:00Z", // 02:00 PST
+                "2026-11-01T10:30:00Z",
+            ]
+        );
+        // After the overlap's first 01:30 fires, the next is not the second 01:30.
+        assert_eq!(
+            fire(
+                &cron("30 1 * * *"),
+                "America/Los_Angeles",
+                "2026-11-01T08:30:00Z"
+            )?,
+            Some(at("2026-11-02T09:30:00Z")?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_bad_cron_is_an_error() {
+        assert_eq!(
+            next_fire(&cron("* * * * *"), "UTC", UnixMillis(0), UnixMillis(0)),
+            Err(ScheduleError::BadCron(ot_domain::CronError::EveryMinute))
+        );
     }
 
     #[test]

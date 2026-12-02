@@ -12,7 +12,7 @@ use crate::common::{Banner, Icon, Pill, Wide, send};
 use crate::drawer::{Drawer, DrawerSheet};
 use crate::scheduled::ScheduledLayout;
 use crate::{commander, detail, plans, projects, run, search, settings, task, usage};
-use ot_app_core::{ChatListView, ChatView, ScheduleDetailView, ScheduledView};
+use ot_app_core::{ChatListView, ChatView};
 
 /// Tells the page's width class (the `700px` breakpoint of `app.css`) to Rust.
 const WIDE_LISTENER: &str = r"
@@ -216,27 +216,8 @@ fn ChatsLayout(list: ChatListView, chat: Option<ChatView>, open: bool, online: b
     }
 }
 
-/// The schedule list and detail last seen: the screen is only the top of the navigation stack, but
-/// the editor opens over them and a wide window shows both.
-#[derive(Default)]
-struct ScheduleCache {
-    list: Option<ScheduledView>,
-    detail: Option<ScheduleDetailView>,
-}
-
 #[component]
 pub fn Shell(view: AppView) -> Element {
-    let schedules =
-        use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(ScheduleCache::default())));
-    match &view.screen {
-        ScreenView::Scheduled { view } => {
-            let mut cache = schedules.borrow_mut();
-            cache.list = Some(view.clone());
-            cache.detail = None;
-        }
-        ScreenView::ScheduleDetail { view } => schedules.borrow_mut().detail = Some(view.clone()),
-        _ => {}
-    }
     let on_schedules = matches!(
         view.screen,
         ScreenView::Scheduled { .. }
@@ -259,8 +240,8 @@ pub fn Shell(view: AppView) -> Element {
         ScreenView::ChatList { view, .. } => view.stale,
         ScreenView::Chat { list, .. } => list.stale,
         ScreenView::Scheduled { view } => view.stale,
-        ScreenView::ScheduleDetail { view } => view.stale,
-        ScreenView::ScheduleEditor { view } => view.stale,
+        ScreenView::ScheduleDetail { view, .. } => view.stale,
+        ScreenView::ScheduleEditor { view, .. } => view.stale,
     };
     let mut wide = use_signal(|| true);
     use_context_provider(|| Wide(wide));
@@ -384,22 +365,24 @@ pub fn Shell(view: AppView) -> Element {
                         ScreenView::Chat { view, list } => rsx! {
                             ChatsLayout { list, chat: Some(view), open: true, online }
                         },
-                        ScreenView::Scheduled { .. }
-                        | ScreenView::ScheduleDetail { .. } => rsx! {
+                        ScreenView::Scheduled { view } => rsx! {
                             ScheduledLayout {
-                                list: schedules.borrow().list.clone(),
-                                detail: schedules.borrow().detail.clone(),
+                                list: view,
+                                detail: None,
                                 editor: None,
                                 online,
                             }
                         },
-                        ScreenView::ScheduleEditor { view } => rsx! {
+                        ScreenView::ScheduleDetail { view, list } => rsx! {
                             ScheduledLayout {
-                                list: schedules.borrow().list.clone(),
-                                detail: schedules.borrow().detail.clone(),
-                                editor: Some(view),
+                                list,
+                                detail: Some(view),
+                                editor: None,
                                 online,
                             }
+                        },
+                        ScreenView::ScheduleEditor { view, list, detail } => rsx! {
+                            ScheduledLayout { list, detail, editor: Some(view), online }
                         },
                     }
                 }

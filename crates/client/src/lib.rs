@@ -30,23 +30,25 @@ pub use jsonrpsee::async_client::Client;
 pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
 pub use ot_api::{
-    AgentSessionChange, Base64Bytes, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT,
-    CHAT_TURNS_MAX, Change, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnEvents, ChatTurnsPage, CleanupAction, CleanupPolicy, Conflict, Cursor,
+    AGENT_PATH, AgentSessionChange, Base64Bytes, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX,
+    CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, Change, ChatAppResource, ChatSent, ChatSession,
+    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, CleanupAction, CleanupPolicy, Conflict, Cursor,
     DEFAULT_PHONE_BIND, DaemonInfo, EntityChanged, FieldError, ForgeAuth, ForgeCredentialStatus,
-    ForgeCredentialUpdate, ForgeRow, ITEM_RESOLVE_MAX, IdMatch, McpCatalogEntry, McpInstancePatch,
-    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpRepositoryOverride, McpResolved,
-    McpSecretSaved, ModelCacheInfo, NewMcpInstance, OtApiClient, PAIR_PATH, PLAN_PAGE_DEFAULT,
-    PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices, PairingInvite, PairingPayload, PathInfo,
-    PathSource, PathUpdate, PayloadError, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
-    ProjectSummary, Resolved, ResolvedItem, ResolvedKind, RunTarget, RunTargetSource, STATIC_PATH,
-    ScheduleField, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
-    SettingEntry, SourceControlStatus, TaskStatusChanged, TurnSettings, UsageCostByType,
-    UsageSummary, VcsRow, VcsState, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, check_advertise, codes, domain,
-    fingerprint_of, id_resolve_limit, item_resolve_ids, normalize_fingerprint, parse_bind,
-    plan_page_limit, schedule_runs_limit,
+    ForgeCredentialUpdate, ForgeRow, ITEM_RESOLVE_MAX, IdMatch, KeptWorktree, McpCatalogEntry,
+    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpRepositoryOverride,
+    McpResolved, McpSecretSaved, ModelCacheInfo, NewMcpInstance, OtApiClient, PAIR_PATH,
+    PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices, PairingInvite,
+    PairingPayload, PathInfo, PathSource, PathUpdate, PayloadError, PhoneAccess, PhoneAccessUpdate,
+    PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch, RemovedScheduledWorktree, Resolved,
+    ResolvedItem, ResolvedKind, RunTarget, RunTargetSource, STATIC_PATH, ScheduleField,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, ScheduledWorktreeState, ScheduledWorktreeSummary, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    SourceControlStatus, TaskStatusChanged, TurnSettings, UsageCostByType, UsageSummary, VcsRow,
+    VcsState, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, check_advertise,
+    codes, domain, fingerprint_of, id_resolve_limit, item_resolve_ids, normalize_fingerprint,
+    parse_bind, plan_page_limit, schedule_runs_limit, summarize_scheduled_worktrees,
 };
 
 /// How long reaching a daemon over TCP (connect, TLS, WebSocket upgrade) may take before giving
@@ -88,6 +90,16 @@ pub async fn connect_unix(path: &Path) -> Result<Client, ConnectError> {
         .await
         .map_err(|err| ConnectError::Io(path.display().to_string(), err))?;
     over(stream, "/", None).await
+}
+
+/// Connect over the daemon's local Unix socket as an agent's tool server (`ot-mcp`). The daemon
+/// then holds what the agent creates for the user's approval and refuses what only the user may do
+/// (see [`AGENT_PATH`]).
+pub async fn connect_unix_as_agent(path: &Path) -> Result<Client, ConnectError> {
+    let stream = UnixStream::connect(path)
+        .await
+        .map_err(|err| ConnectError::Io(path.display().to_string(), err))?;
+    over(stream, AGENT_PATH, None).await
 }
 
 /// Connect over TCP+TLS to `address` (`host:port`), pinned to the certificate `fingerprint`, as the

@@ -17,9 +17,9 @@
 use std::collections::HashMap;
 
 use ot_client::domain::{
-    ChatAccess, CheckoutId, CheckoutKind, Destination, DriverCapabilities, IntervalUnit,
-    MisfirePolicy, NewSchedule, ProjectId, RepositoryId, ScheduleDraft, ScheduleId, ScheduleSpec,
-    Weekday, Workspace,
+    ApprovalState, ChatAccess, CheckoutId, CheckoutKind, CronFields, Destination,
+    DriverCapabilities, IntervalUnit, MisfirePolicy, NewSchedule, ProjectId, RepositoryId,
+    ScheduleDraft, ScheduleId, ScheduleSpec, Weekday, Workspace,
 };
 use ot_client::{ScheduleField, ScheduleListItem, SchedulePreview};
 
@@ -36,6 +36,14 @@ use crate::scheduled::{ScheduleSetup, relative_time};
 const DEFAULT_TIME: &str = "09:00";
 const DEFAULT_EVERY: &str = "30";
 const DEFAULT_TIMEOUT: &str = "15";
+const DEFAULT_KEEP_WORKTREES_TEXT: &str = "5";
+
+/// What the "Worktrees kept" fields do.
+const KEEP_DESCRIPTION: &str = "After a run settles, older worktrees of this schedule are removed, keeping this many of the newest. Only clean ones with everything pushed or merged are ever removed; one with uncommitted or unpushed work stays until you remove it in Settings.";
+/// What the age limit does.
+const KEEP_DAYS_DESCRIPTION: &str = "Also remove such worktrees older than this many days, even within the count. Leave empty for no age limit.";
+const DEFAULT_CRON: &str = "0 9 * * 1-5";
+const CRON_HINT: &str = "Five fields: minute hour day-of-month month day-of-week, such as 0 9 1,15 * *. Never every minute.";
 
 /// The device's IANA time zone: the `TZ` variable, else the target of `/etc/localtime`, else
 /// `UTC`. Kept simple on purpose (no tz database here): a shell that knows better sends
@@ -65,6 +73,9 @@ pub enum ScheduleKind {
     Once,
     /// Every N minutes, hours or days.
     Interval,
+    /// A 5-field cron expression, for patterns the others cannot say (the editor's Advanced
+    /// section; the segmented control shows the other three).
+    Cron,
 }
 
 /// The schedule write of a save.
@@ -102,9 +113,17 @@ pub enum Event {
     OnceTimeChanged(String),
     EveryChanged(String),
     UnitSelected(IntervalUnit),
+    CronChanged(String),
     TimezoneChanged(String),
     MisfireSelected(MisfirePolicy),
     TimeoutChanged(String),
+    NotifyOnSuccessChanged(bool),
+    /// The allowed-commands box, one command per line.
+    AllowedCommandsChanged(String),
+    /// "Worktrees kept", as typed.
+    KeepWorktreesChanged(String),
+    /// "Remove after days", as typed; empty is no limit.
+    KeepDaysChanged(String),
     EnabledChanged(bool),
     SaveTapped,
     PreviewLoaded {
@@ -156,6 +175,15 @@ pub struct IntervalUnitChoiceView {
     pub label: String,
     pub selected: bool,
 }
+
+/// What the "Notify when it completes" switch does.
+const NOTIFY_ON_SUCCESS_DESCRIPTION: &str = "A failed run, or one stopped by a usage limit that was not resumed, always notifies while notifications are on in Settings. This adds a notification when a run completes.";
+
+/// What the "Allowed commands" box does.
+const ALLOWED_COMMANDS_DESCRIPTION: &str = "One command per line, such as `pnpm run social:x-post *`: `*` matches any arguments. A run that is not on full access refuses every other shell command, yet still reports success.";
+
+/// Said instead of the box's description when the chosen agent has no such setting.
+const ALLOWED_COMMANDS_UNSUPPORTED: &str = "This agent cannot allow shell commands per run.";
 
 /// One misfire policy.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,6 +279,10 @@ pub struct ScheduleEditorView {
     /// Interval: the number as typed, and the unit.
     pub every: String,
     pub unit_choices: Vec<IntervalUnitChoiceView>,
+    /// Advanced, Cron: the expression as typed.
+    pub cron: String,
+    /// Under the cron field: what the five fields are.
+    pub cron_hint: String,
     pub spec_error: Option<String>,
     /// An IANA name such as `Europe/London`.
     pub timezone: String,
@@ -264,7 +296,31 @@ pub struct ScheduleEditorView {
     /// Minutes, as typed.
     pub timeout: String,
     pub timeout_error: Option<String>,
+    /// Notify when a run of this schedule completes. Failures notify whatever this says.
+    pub notify_on_success: bool,
+    /// What the switch does, in a line.
+    pub notify_on_success_description: String,
+    /// "Worktrees kept": how many of the schedule's per-run worktrees survive cleanup, as typed.
+    pub keep_worktrees: String,
+    pub keep_worktrees_error: Option<String>,
+    /// "Remove after days", as typed; empty means no age limit.
+    pub keep_days: String,
+    pub keep_days_error: Option<String>,
+    /// Whether the two apply: only a schedule that makes a new worktree per run has any.
+    pub keep_applies: bool,
+    pub keep_description: String,
+    pub keep_days_description: String,
+    /// The shell commands the run may use without asking, one per line, as typed.
+    pub allowed_commands: String,
+    /// Whether the chosen agent can take them: when false the field is hidden (or disabled).
+    pub allowed_commands_supported: bool,
+    /// What the field does, or why it is unavailable.
+    pub allowed_commands_description: String,
+    pub allowed_commands_error: Option<String>,
     pub enabled: bool,
+    /// Why the Enabled switch cannot be used: an agent made this schedule and it waits for the
+    /// user's approval, which is the Approve button on its detail.
+    pub enabled_locked_reason: Option<String>,
     /// "Runs on this Mac": read-only.
     pub runs_on: String,
 
@@ -311,9 +367,14 @@ pub struct ScheduleEditorScreen {
     once_time: String,
     every: String,
     unit: IntervalUnit,
+    cron: String,
     timezone: String,
     misfire: MisfirePolicy,
     timeout: String,
+    notify_on_success: bool,
+    allowed_commands: String,
+    keep_worktrees: String,
+    keep_days: String,
     enabled: bool,
     setup: Option<ScheduleSetup>,
     catalog: Catalog,
@@ -425,9 +486,14 @@ impl ScheduleEditorScreen {
             once_time: DEFAULT_TIME.to_owned(),
             every: DEFAULT_EVERY.to_owned(),
             unit: IntervalUnit::Minutes,
+            cron: DEFAULT_CRON.to_owned(),
             timezone,
             misfire: MisfirePolicy::RunOnce,
             timeout: DEFAULT_TIMEOUT.to_owned(),
+            notify_on_success: false,
+            allowed_commands: String::new(),
+            keep_worktrees: DEFAULT_KEEP_WORKTREES_TEXT.to_owned(),
+            keep_days: String::new(),
             enabled: true,
             setup: None,
             catalog: Catalog::default(),
@@ -501,10 +567,18 @@ impl ScheduleEditorScreen {
                 self.every = every.to_string();
                 self.unit = *unit;
             }
+            ScheduleSpec::Cron { expression } => {
+                self.kind = ScheduleKind::Cron;
+                self.cron.clone_from(expression);
+            }
         }
         self.timezone.clone_from(&draft.timezone);
         self.misfire = draft.misfire;
         self.timeout = draft.timeout_minutes.to_string();
+        self.notify_on_success = draft.notify_on_success;
+        self.allowed_commands = draft.allowed_commands.join("\n");
+        self.keep_worktrees = draft.keep_worktrees.to_string();
+        self.keep_days = draft.keep_days.map_or_else(String::new, |d| d.to_string());
         self.enabled = item.schedule.enabled;
         self.original = Some(item.clone());
         self.normalize();
@@ -713,6 +787,12 @@ impl ScheduleEditorScreen {
                 }),
                 _ => Err("Enter a whole number, 1 or more.".to_owned()),
             },
+            ScheduleKind::Cron => match CronFields::parse(self.cron.trim()) {
+                Ok(_) => Ok(ScheduleSpec::Cron {
+                    expression: self.cron.split_whitespace().collect::<Vec<_>>().join(" "),
+                }),
+                Err(err) => Err(err.to_string()),
+            },
         }
     }
 
@@ -857,6 +937,10 @@ impl ScheduleEditorScreen {
                 self.unit = unit;
                 preview = true;
             }
+            Event::CronChanged(cron) => {
+                self.cron = cron;
+                preview = true;
+            }
             Event::TimezoneChanged(timezone) => {
                 self.timezone = timezone;
                 preview = true;
@@ -866,7 +950,24 @@ impl ScheduleEditorScreen {
                 self.timeout = timeout;
                 self.clear(&[ScheduleField::Timeout]);
             }
-            Event::EnabledChanged(enabled) => self.enabled = enabled,
+            Event::NotifyOnSuccessChanged(notify) => self.notify_on_success = notify,
+            Event::KeepWorktreesChanged(text) => {
+                self.keep_worktrees = text;
+                self.clear(&[ScheduleField::KeepWorktrees]);
+            }
+            Event::KeepDaysChanged(text) => {
+                self.keep_days = text;
+                self.clear(&[ScheduleField::KeepDays]);
+            }
+            Event::AllowedCommandsChanged(text) => {
+                self.allowed_commands = text;
+                self.clear(&[ScheduleField::AllowedCommands]);
+            }
+            Event::EnabledChanged(enabled) => {
+                if !self.approval_pending() {
+                    self.enabled = enabled;
+                }
+            }
             Event::SaveTapped => return self.save(),
             Event::PreviewLoaded {
                 generation,
@@ -963,6 +1064,16 @@ impl ScheduleEditorScreen {
         let Ok(timeout_minutes) = self.timeout.trim().parse::<u32>() else {
             return Err("Enter the timeout in minutes".to_owned());
         };
+        let Ok(keep_worktrees) = self.keep_worktrees.trim().parse::<u32>() else {
+            return Err("Enter how many worktrees to keep, 1 to 50".to_owned());
+        };
+        let keep_days = match self.keep_days.trim() {
+            "" => None,
+            text => match text.parse::<u32>() {
+                Ok(days) => Some(days),
+                Err(_) => return Err("Enter the age limit in days, or leave it empty".to_owned()),
+            },
+        };
         Ok(ScheduleDraft {
             name: self.name.trim().to_owned(),
             prompt: self.prompt.trim().to_owned(),
@@ -976,7 +1087,39 @@ impl ScheduleEditorScreen {
             timezone: self.timezone.trim().to_owned(),
             misfire: self.misfire,
             timeout_minutes,
+            notify_on_success: self.notify_on_success,
+            allowed_commands: self.allowed_commands_list(),
+            keep_worktrees,
+            keep_days,
         })
+    }
+
+    /// Whether the chosen agent can take allowed commands.
+    fn allowed_commands_supported(&self) -> bool {
+        self.caps().is_some_and(|caps| caps.allowed_commands)
+    }
+
+    /// The commands typed, one per line, trimmed, blanks and repeats dropped. Empty when the
+    /// chosen agent cannot take them (the daemon would refuse a list for it).
+    fn allowed_commands_list(&self) -> Vec<String> {
+        if !self.allowed_commands_supported() {
+            return Vec::new();
+        }
+        let mut commands: Vec<String> = Vec::new();
+        for line in self.allowed_commands.lines() {
+            let line = line.trim();
+            if !line.is_empty() && !commands.iter().any(|c| c == line) {
+                commands.push(line.to_owned());
+            }
+        }
+        commands
+    }
+
+    /// An agent made the schedule being edited and the user has not approved it yet.
+    fn approval_pending(&self) -> bool {
+        self.original
+            .as_ref()
+            .is_some_and(|item| item.schedule.approval_state == ApprovalState::Pending)
     }
 
     /// The write a save would make, or why there is none.
@@ -996,7 +1139,10 @@ impl ScheduleEditorScreen {
         let draft = self.build()?;
         match (&self.schedule_id, &self.original) {
             (Some(id), Some(original)) => {
-                let enabled = (original.schedule.enabled != self.enabled).then_some(self.enabled);
+                // A schedule waiting for approval is switched on by approving it, never here.
+                let pending = original.schedule.approval_state == ApprovalState::Pending;
+                let enabled =
+                    (!pending && original.schedule.enabled != self.enabled).then_some(self.enabled);
                 if draft == original.schedule.draft && enabled.is_none() {
                     return Err("No changes to save".to_owned());
                 }
@@ -1011,6 +1157,7 @@ impl ScheduleEditorScreen {
                 draft,
                 enabled: self.enabled,
                 imported_cron: None,
+                idempotency_key: None,
             })),
         }
     }
@@ -1238,6 +1385,8 @@ impl ScheduleEditorScreen {
                 selected: self.unit == unit,
             })
             .collect(),
+            cron: self.cron.clone(),
+            cron_hint: CRON_HINT.to_owned(),
             spec_error: self
                 .error_of(ScheduleField::Spec)
                 .or_else(|| self.spec().err()),
@@ -1276,7 +1425,27 @@ impl ScheduleEditorScreen {
             .collect(),
             timeout: self.timeout.clone(),
             timeout_error: self.error_of(ScheduleField::Timeout),
+            notify_on_success: self.notify_on_success,
+            notify_on_success_description: NOTIFY_ON_SUCCESS_DESCRIPTION.to_owned(),
+            keep_worktrees: self.keep_worktrees.clone(),
+            keep_worktrees_error: self.error_of(ScheduleField::KeepWorktrees),
+            keep_days: self.keep_days.clone(),
+            keep_days_error: self.error_of(ScheduleField::KeepDays),
+            keep_applies: self.workspace == WorkspaceDraft::NewWorktree,
+            keep_description: KEEP_DESCRIPTION.to_owned(),
+            keep_days_description: KEEP_DAYS_DESCRIPTION.to_owned(),
+            allowed_commands: self.allowed_commands.clone(),
+            allowed_commands_supported: self.allowed_commands_supported(),
+            allowed_commands_description: if self.allowed_commands_supported() {
+                ALLOWED_COMMANDS_DESCRIPTION.to_owned()
+            } else {
+                ALLOWED_COMMANDS_UNSUPPORTED.to_owned()
+            },
+            allowed_commands_error: self.error_of(ScheduleField::AllowedCommands),
             enabled: self.enabled,
+            enabled_locked_reason: self
+                .approval_pending()
+                .then(|| "Approve this schedule from its page to switch it on".to_owned()),
             runs_on: "Runs on this Mac".to_owned(),
             ready: self.setup.is_some(),
             can_save,
@@ -1360,6 +1529,7 @@ mod tests {
             fork: true,
             permission_prompts: false,
             native_compact: true,
+            allowed_commands: true,
         }
     }
 
@@ -1608,6 +1778,49 @@ mod tests {
     }
 
     #[test]
+    fn cron_is_an_advanced_kind_that_previews_a_valid_expression() {
+        let mut rig = rig();
+        // The segmented control offers the three simple kinds; Cron is chosen in Advanced.
+        assert_eq!(rig.screen.view().kinds.len(), 3);
+        let effects = rig.screen.update(Event::KindSelected(ScheduleKind::Cron));
+        let view = rig.screen.view();
+        assert_eq!(view.kind, ScheduleKind::Cron);
+        assert!(view.kinds.iter().all(|k| !k.selected));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::PreviewSchedule {
+                spec: ScheduleSpec::Cron { expression },
+                ..
+            }] if expression == "0 9 * * 1-5"
+        ));
+        // Invalid input is explained and sends no preview; v1's every-minute rule included.
+        let effects = rig
+            .screen
+            .update(Event::CronChanged("* * * * *".to_owned()));
+        assert!(effects.is_empty());
+        assert_eq!(
+            rig.screen.view().spec_error.as_deref(),
+            Some("a schedule cannot fire every minute: pick the minutes, such as */5 or 0,30")
+        );
+        assert!(rig.screen.view().spec_error.is_some());
+        // Tidied whitespace is what is previewed and saved.
+        let effects = rig
+            .screen
+            .update(Event::CronChanged("  0   9 1,15 * * ".to_owned()));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::PreviewSchedule {
+                spec: ScheduleSpec::Cron { expression },
+                ..
+            }] if expression == "0 9 1,15 * *"
+        ));
+        assert_eq!(rig.screen.view().spec_error, None);
+        // Back to a simple kind.
+        rig.screen.update(Event::KindSelected(ScheduleKind::AtTime));
+        assert_eq!(rig.screen.view().kind, ScheduleKind::AtTime);
+    }
+
+    #[test]
     fn a_complete_draft_saves_a_create_and_a_daemon_field_error_shows_beside_its_field() {
         let mut rig = rig();
         rig.screen
@@ -1667,6 +1880,125 @@ mod tests {
             rig.screen.view().banner.as_deref(),
             Some("the daemon is busy")
         );
+    }
+
+    #[test]
+    fn allowed_commands_are_typed_per_line_and_only_offered_to_a_driver_that_takes_them() {
+        let mut rig = rig();
+        rig.screen.update(Event::NameChanged("Poster".to_owned()));
+        rig.screen.update(Event::PromptChanged("Post".to_owned()));
+        rig.screen
+            .update(Event::BaseBranchChanged("release".to_owned()));
+        let v = rig.screen.view();
+        assert!(v.allowed_commands_supported);
+        assert_eq!(v.allowed_commands, "");
+
+        rig.screen.update(Event::AllowedCommandsChanged(
+            "  pnpm run social:x-post *\n\n git status \npnpm run social:x-post *\n".to_owned(),
+        ));
+        let effects = rig.screen.update(Event::SaveTapped);
+        let [
+            Effect::SaveSchedule {
+                save: ScheduleSave::Create(new),
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("a create: {effects:?}");
+        };
+        // Trimmed, blanks and repeats dropped.
+        assert_eq!(
+            new.draft.allowed_commands,
+            ["pnpm run social:x-post *", "git status"]
+        );
+
+        // The daemon's refusal shows beside the field and typing clears it.
+        rig.screen.update(Event::SaveFailed {
+            failure: ClientFailure::field(FieldError::new(
+                ScheduleField::AllowedCommands,
+                "allowed command \"x)\": its parentheses are unbalanced",
+            )),
+        });
+        assert!(rig.screen.view().allowed_commands_error.is_some());
+        rig.screen
+            .update(Event::AllowedCommandsChanged("git status".to_owned()));
+        assert_eq!(rig.screen.view().allowed_commands_error, None);
+
+        // A driver without the capability: the field is unavailable and nothing is sent.
+        let other = DriverCapabilities {
+            id: "codex".to_owned(),
+            name: "Codex".to_owned(),
+            allowed_commands: false,
+            ..capabilities()
+        };
+        rig.screen.set_setup(&ScheduleSetup {
+            capabilities: vec![capabilities(), other],
+            checkouts: vec![rig.primary.clone()],
+        });
+        rig.screen.update(Event::DriverSelected("codex".to_owned()));
+        let v = rig.screen.view();
+        assert!(!v.allowed_commands_supported);
+        assert_eq!(v.allowed_commands_description, ALLOWED_COMMANDS_UNSUPPORTED);
+        let effects = rig.screen.update(Event::SaveTapped);
+        let [
+            Effect::SaveSchedule {
+                save: ScheduleSave::Create(new),
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("a create: {effects:?}");
+        };
+        assert!(new.draft.allowed_commands.is_empty());
+    }
+
+    #[test]
+    fn the_worktree_limits_default_to_five_and_no_age_and_save_as_typed() {
+        let mut rig = rig();
+        rig.screen.update(Event::NameChanged("Poster".to_owned()));
+        rig.screen.update(Event::PromptChanged("Post".to_owned()));
+        rig.screen
+            .update(Event::BaseBranchChanged("release".to_owned()));
+        let v = rig.screen.view();
+        assert_eq!((v.keep_worktrees.as_str(), v.keep_days.as_str()), ("5", ""));
+        assert!(v.keep_applies);
+
+        rig.screen
+            .update(Event::KeepWorktreesChanged("12".to_owned()));
+        rig.screen.update(Event::KeepDaysChanged(" 30 ".to_owned()));
+        let effects = rig.screen.update(Event::SaveTapped);
+        let [
+            Effect::SaveSchedule {
+                save: ScheduleSave::Create(new),
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("a create: {effects:?}");
+        };
+        assert_eq!(new.draft.keep_worktrees, 12);
+        assert_eq!(new.draft.keep_days, Some(30));
+
+        // The daemon's refusal lands beside the field; typing clears it.
+        rig.screen.update(Event::SaveFailed {
+            failure: ClientFailure::field(FieldError::new(
+                ScheduleField::KeepWorktrees,
+                "keep between 1 and 50 worktrees, not 0",
+            )),
+        });
+        assert!(rig.screen.view().keep_worktrees_error.is_some());
+        rig.screen
+            .update(Event::KeepWorktreesChanged("3".to_owned()));
+        assert_eq!(rig.screen.view().keep_worktrees_error, None);
+
+        // Text that is not a number is explained and sends nothing.
+        rig.screen.update(Event::KeepDaysChanged("soon".to_owned()));
+        assert!(rig.screen.update(Event::SaveTapped).is_empty());
+        // An emptied age limit is no limit.
+        rig.screen.update(Event::KeepDaysChanged(String::new()));
+        let effects = rig.screen.update(Event::SaveTapped);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::SaveSchedule { save: ScheduleSave::Create(new) }]
+                if new.draft.keep_days.is_none() && new.draft.keep_worktrees == 3
+        ));
     }
 
     #[test]

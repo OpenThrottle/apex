@@ -1497,6 +1497,7 @@ pub(crate) mod tests {
             fork: true,
             permission_prompts: false,
             native_compact: true,
+            allowed_commands: false,
         }]);
     }
 

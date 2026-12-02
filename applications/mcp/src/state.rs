@@ -90,7 +90,7 @@ impl Shared {
         {
             return Ok(Arc::clone(client));
         }
-        let client = ot_client::connect_unix(&self.socket).await.map_err(|err| {
+        let client = ot_client::connect_unix_as_agent(&self.socket).await.map_err(|err| {
             ToolError::new(format!(
                 "could not reach otd at {}: {err}. Start the daemon (`otd`), or point ot-mcp at its \
                  socket with --socket or OTD_SOCKET.",

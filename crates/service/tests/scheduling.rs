@@ -260,6 +260,29 @@ async fn a_wrong_field_is_refused_by_name() -> anyhow::Result<()> {
         ScheduleField::Timezone
     );
     assert_eq!(
+        rig.bad_field(json!({"allowedCommands": ["git status)"]}))
+            .await?,
+        ScheduleField::AllowedCommands
+    );
+    assert_eq!(
+        rig.bad_field(json!({"allowedCommands": ["bash -c *"]}))
+            .await?,
+        ScheduleField::AllowedCommands
+    );
+    // Codex cannot take them: refused for it, kept for Claude.
+    assert_eq!(
+        rig.bad_field(json!({"driver": "codex", "allowedCommands": ["git status"]}))
+            .await?,
+        ScheduleField::AllowedCommands
+    );
+    let kept = rig
+        .create(json!({"allowedCommands": ["pnpm run social:x-post *"]}))
+        .await?;
+    assert_eq!(
+        kept.schedule.draft.allowed_commands,
+        ["pnpm run social:x-post *"]
+    );
+    assert_eq!(
         rig.bad_field(json!({"timeoutMinutes": 0})).await?,
         ScheduleField::Timeout
     );
@@ -333,9 +356,9 @@ async fn a_wrong_field_is_refused_by_name() -> anyhow::Result<()> {
         edit["access"] = json!("fullAccess");
         rig.create(edit).await?;
     }
-    // Nothing was saved by the refusals.
+    // Nothing was saved by the refusals: the two worktree schedules and the one with commands.
     let listed: Vec<ScheduleListItem> = rig.call("scheduling.list", json!({})).await?;
-    assert_eq!(listed.len(), 2);
+    assert_eq!(listed.len(), 3);
     Ok(())
 }
 
@@ -371,6 +394,32 @@ async fn preview_lists_five_fires_and_refuses_a_bad_timing() -> anyhow::Result<(
         )
         .await?;
     assert_eq!(once.next_fires.len(), 1);
+
+    let cron: SchedulePreview = rig
+        .call(
+            "scheduling.preview",
+            json!({"spec": {"kind": "cron", "expression": "0 9 1,15 * *"}, "timezone": "Europe/Berlin"}),
+        )
+        .await?;
+    assert_eq!(cron.next_fires.len(), 5);
+    assert!(cron.next_fires.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(
+        cron.description,
+        "On days 1, 15 of the month at 09:00 (Europe/Berlin)"
+    );
+    for bad in ["* * * * *", "0 0 9 * * *", "0 0 30 2 *", "nonsense"] {
+        let err = rig
+            .refused(
+                "scheduling.preview",
+                json!({"spec": {"kind": "cron", "expression": bad}, "timezone": "UTC"}),
+            )
+            .await?;
+        assert_eq!(
+            FieldError::from_error(&err).map(|f| f.field),
+            Some(ScheduleField::Spec),
+            "{bad}"
+        );
+    }
 
     let err = rig
         .refused(

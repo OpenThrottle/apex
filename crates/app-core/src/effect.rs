@@ -4,9 +4,9 @@
 use std::time::Duration;
 
 use ot_client::domain::{
-    ChatId, ChatTurnId, DeviceId, ForgeKind, McpField, McpInstanceId, McpScope, PermissionChoice,
-    PlanId, ProjectId, QuestionAnswers, RepositoryId, RunId, ScheduleId, ScheduleRunId,
-    ScheduleSpec, SettingKey, SettingsScope, UsageRange, WorktreeSettingsPatch,
+    ChatId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, McpField, McpInstanceId, McpScope,
+    PermissionChoice, PlanId, ProjectId, QuestionAnswers, RepositoryId, RunId, ScheduleId,
+    ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope, UsageRange, WorktreeSettingsPatch,
 };
 use ot_client::{
     Cursor, ForgeCredentialUpdate, McpInstancePatch, NewMcpInstance, PhoneAccessUpdate,
@@ -18,6 +18,7 @@ use crate::chat_prefs::ChatPrefs;
 use crate::commander_prefs::CommanderPrefs;
 use crate::dictation_usage::DictationRecord;
 use crate::mcp_settings::SecretText;
+use crate::notifications::NotifyPrefs;
 use crate::plans::PlanFilter;
 use crate::project_editor::{AvatarChange, ProjectSave};
 use crate::projects::ProjectWrite;
@@ -151,6 +152,12 @@ pub enum Effect {
     SetPhoneAccess {
         update: PhoneAccessUpdate,
     },
+    /// Read the "wake this Mac for scheduled runs" setting.
+    LoadWake,
+    /// Turn that setting on or off.
+    SetWake {
+        enabled: bool,
+    },
     /// Read a scope's worktree settings (OT plan 4ae66d2c).
     LoadWorktreeSettings {
         scope: SettingsScope,
@@ -195,6 +202,30 @@ pub enum Effect {
         kind: ForgeKind,
         host: String,
         repository_id: Option<RepositoryId>,
+    },
+    /// Read the per-run worktrees scheduled runs left (`scheduling.worktrees`). `token` is
+    /// echoed back, so an older answer is dropped.
+    LoadScheduledWorktrees {
+        token: u64,
+    },
+    /// Measure some of them (`scheduling.worktreeSizes`).
+    LoadScheduledWorktreeSizes {
+        token: u64,
+        ids: Vec<CheckoutId>,
+    },
+    /// Remove worktrees. `force` is set only for a worktree the user confirmed by name.
+    RemoveScheduledWorktrees {
+        token: u64,
+        ids: Vec<CheckoutId>,
+        force: bool,
+    },
+    /// Remove every clean worktree, never one with uncommitted or unpushed work.
+    RemoveCleanScheduledWorktrees {
+        token: u64,
+    },
+    /// Delete merged or empty `schedule/...` branches nothing uses.
+    PruneScheduleBranches {
+        token: u64,
     },
     /// Read the MCP servers and the preset catalog (OT plan c95247a4).
     LoadMcpServers,
@@ -438,6 +469,21 @@ pub enum Effect {
     },
 
     // ----- scheduled runs (plan 9be2c046) -----
+    /// Tell the user a scheduled run settled: the shell posts a local notification (or the driver
+    /// logs it) and, when it is tapped, sends `Intent::SelectChat` with `chat_id`. `run_id` names
+    /// the notification, so posting it again replaces it.
+    Notify {
+        run_id: ScheduleRunId,
+        title: String,
+        body: String,
+        chat_id: Option<ChatId>,
+    },
+    /// Notifications were turned on: let the platform ask for permission now.
+    PrepareNotifications,
+    /// Write the notification setting (the driver's own: a file beside the chat prefs).
+    SaveNotifyPrefs {
+        prefs: NotifyPrefs,
+    },
     /// `scheduling.list`. `generation` is echoed back so an answer to an older load is dropped.
     LoadSchedules {
         generation: u64,

@@ -44,6 +44,7 @@ impl AgentDriver for Sleeper {
             fork: false,
             permission_prompts: false,
             native_compact: false,
+            allowed_commands: false,
         }
     }
 

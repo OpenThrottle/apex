@@ -63,6 +63,12 @@ struct ScheduleDetailScreen: View {
                     Text(last).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                 }
             }
+            if let createdBy = view.createdByLabel {
+                Text(createdBy).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            if let note = view.approvalNote {
+                Banner(text: note, tone: .warning)
+            }
             if let note = view.importedNote {
                 Banner(text: note, tone: .warning)
             }
@@ -70,6 +76,12 @@ struct ScheduleDetailScreen: View {
                 Text("Original cron: \(cron)").otFont(.mono).foregroundStyle(Tokens.Colors.textMuted)
             }
             OTHStack(alignment: .top, spacing: .lg) {
+                if view.approvalPending {
+                    ReasonButton(
+                        title: "Approve", enabled: view.canApprove, reason: view.approveDisabledReason,
+                        prominent: true
+                    ) { send(.approveSchedule) }
+                }
                 ReasonButton(
                     title: "Run now", enabled: view.canRunNow, reason: view.runNowDisabledReason,
                     prominent: true
@@ -91,22 +103,32 @@ struct ScheduleDetailScreen: View {
         }
     }
 
+    private var configurationRows: [(String, String, String?)] {
+        var rows: [(String, String, String?)] = [
+            ("Where it runs", view.repositoryName, nil),
+            ("Workspace", view.workspaceLabel, view.workspaceDetail),
+            ("Destination", view.destinationLabel, nil),
+            ("Agent", view.driverName, "\(view.modelLabel) · \(view.effortLabel)"),
+            ("Access", view.accessLabel, nil),
+        ]
+        if !view.allowedCommands.isEmpty {
+            rows.append(("Allowed commands", view.allowedCommands.joined(separator: "\n"), nil))
+        }
+        rows += [
+            ("If a run is missed", view.misfireLabel, nil),
+            ("Timeout", view.timeoutLabel, nil),
+            ("Time zone", view.timezone, nil),
+            ("Runs on", view.runsOn, nil),
+        ]
+        return rows
+    }
+
     private var configuration: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
             SectionHeader(text: "Configuration")
             Card {
                 VStack(spacing: 0) {
-                    let rows: [(String, String, String?)] = [
-                        ("Where it runs", view.repositoryName, nil),
-                        ("Workspace", view.workspaceLabel, view.workspaceDetail),
-                        ("Destination", view.destinationLabel, nil),
-                        ("Agent", view.driverName, "\(view.modelLabel) · \(view.effortLabel)"),
-                        ("Access", view.accessLabel, nil),
-                        ("If a run is missed", view.misfireLabel, nil),
-                        ("Timeout", view.timeoutLabel, nil),
-                        ("Time zone", view.timezone, nil),
-                        ("Runs on", view.runsOn, nil),
-                    ]
+                    let rows = configurationRows
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                         if index > 0 { Divider().overlay(Tokens.Colors.border) }
                         OTHStack(alignment: .top, spacing: .md) {

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO schedule_runs (id, schedule_id, trigger, status, chat_id, turn_id,\n                                    checkout_id, checkout_path, scheduled_for, outcome,\n                                    created_at, finished_at, resume_of_run_id)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "9caf7320ab0219b7e5266190a85d09a37c4a6a59931d16a13ac58989c3e226ab"
+}

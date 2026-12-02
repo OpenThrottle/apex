@@ -1501,6 +1501,7 @@ fn schedule_snapshot() -> Snapshot {
     let mut monthly = job(2_004, "Monthly", "0 3 1 * *", Some(910));
     monthly.timezone = Some("Not/AZone".to_owned());
     monthly.enabled = false;
+    let every_minute = job(2_008, "Busy loop", "* * * * *", Some(910));
     let mut cwd_only = job(2_005, "Legacy cwd", "0 1 * * *", None);
     cwd_only.cwd = Some("/somewhere".to_owned());
     let mut deleted = job(2_006, "Gone", "0 1 * * *", Some(910));
@@ -1523,6 +1524,7 @@ fn schedule_snapshot() -> Snapshot {
             every_15,
             hourly,
             monthly,
+            every_minute,
             cwd_only,
             deleted,
             unknown_checkout,
@@ -1557,7 +1559,7 @@ async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_hi
     let jobs = summary
         .table("scheduled_agent_jobs")
         .ok_or(anyhow::anyhow!("no jobs table"))?;
-    assert_eq!((jobs.v1, jobs.imported, jobs.skipped_total()), (8, 5, 3));
+    assert_eq!((jobs.v1, jobs.imported, jobs.skipped_total()), (9, 6, 3));
     assert!(jobs.skipped.keys().any(|r| r.contains("working directory")));
     assert!(jobs.skipped.contains_key("deleted in v1"));
     assert!(jobs.skipped.contains_key("its checkout was not imported"));
@@ -1612,17 +1614,28 @@ async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_hi
         spec(&schedule_row(&store, 2_003).await?),
         serde_json::json!({"kind": "interval", "every": 6, "unit": "hours"})
     );
-    // The fallback: a placeholder spec, the original cron, and UTC for a zone apex cannot read.
+    // A pattern the kinds cannot say imports as a real cron spec (still disabled), and UTC stands
+    // in for a zone apex cannot read.
     let monthly = schedule_row(&store, 2_004).await?;
-    assert_eq!(
-        monthly.get::<Option<String>, _>("imported_cron").as_deref(),
-        Some("0 3 1 * *")
-    );
+    assert_eq!(monthly.get::<Option<String>, _>("imported_cron"), None);
     assert_eq!(
         spec(&monthly),
-        serde_json::json!({"kind": "interval", "every": 1, "unit": "days"})
+        serde_json::json!({"kind": "cron", "expression": "0 3 1 * *"})
     );
     assert_eq!(monthly.get::<String, _>("timezone"), "UTC");
+    assert_eq!(monthly.get::<i64, _>("enabled"), 0);
+    assert_eq!(monthly.get::<Option<i64>, _>("next_fire_at"), None);
+    // The fallback, for a cron apex refuses: a placeholder spec and the original pattern.
+    let busy = schedule_row(&store, 2_008).await?;
+    assert_eq!(
+        busy.get::<Option<String>, _>("imported_cron").as_deref(),
+        Some("* * * * *")
+    );
+    assert_eq!(
+        spec(&busy),
+        serde_json::json!({"kind": "interval", "every": 1, "unit": "days"})
+    );
+    assert_eq!(busy.get::<i64, _>("enabled"), 0);
     for left_out in [2_005, 2_006, 2_007] {
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM schedules WHERE id = ?1")
             .bind(id(left_out))
@@ -1718,7 +1731,7 @@ async fn importing_scheduled_jobs_twice_is_stable_and_v1_rearms_nothing() -> Res
             anyhow::Ok((schedules, runs))
         }
     };
-    assert_eq!(counts(&store).await?, (5, 7));
+    assert_eq!(counts(&store).await?, (6, 7));
 
     // Someone enabled an imported schedule in apex; the next run puts v1's state back.
     sqlx::query("UPDATE schedules SET enabled = 1, next_fire_at = 9_999 WHERE id = ?1")
@@ -1726,7 +1739,7 @@ async fn importing_scheduled_jobs_twice_is_stable_and_v1_rearms_nothing() -> Res
         .execute(store.pool())
         .await?;
     let second = import(&store, &schedule_snapshot()).await?;
-    assert_eq!(counts(&store).await?, (5, 7));
+    assert_eq!(counts(&store).await?, (6, 7));
     assert_accounted(&second);
     let row = schedule_row(&store, 2_000).await?;
     assert_eq!(row.get::<i64, _>("enabled"), 0);
@@ -1738,12 +1751,12 @@ async fn importing_scheduled_jobs_twice_is_stable_and_v1_rearms_nothing() -> Res
             .unwrap_or_default()
     };
     assert!(
-        detail(&first).contains("5 new, 0 updated"),
+        detail(&first).contains("6 new, 0 updated"),
         "{}",
         detail(&first)
     );
     assert!(
-        detail(&second).contains("0 new, 5 updated"),
+        detail(&second).contains("0 new, 6 updated"),
         "{}",
         detail(&second)
     );

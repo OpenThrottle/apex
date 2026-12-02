@@ -8,14 +8,18 @@
 use std::cmp::Reverse;
 use std::time::Duration;
 
+use ot_client::domain::CheckoutId;
 use ot_client::domain::{
-    ChatAccess, ChatId, ChatTurnId, Destination, IntervalUnit, MisfirePolicy, NewSchedule,
-    Schedule, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunStatus,
-    ScheduleRunTrigger, ScheduleSpec, UnixMillis, Weekday, Workspace, describe, describe_in_zone,
+    ApprovalState, ChatAccess, ChatId, ChatTurnId, CronFields, Destination, IntervalUnit,
+    MisfirePolicy, NewSchedule, Schedule, ScheduleCreatedVia, ScheduleDraft, ScheduleId,
+    ScheduleRun, ScheduleRunId, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, UnixMillis,
+    Weekday, Workspace, describe, describe_in_zone,
 };
 use ot_client::{
-    Change, Cursor, FieldError, Page, ScheduleField, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, schedule_runs_limit,
+    Change, Cursor, FieldError, KeptWorktree, Page, PrunedBranch, RemovedScheduledWorktree,
+    ScheduleField, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    ScheduledWorktree, ScheduledWorktreeSize, ScheduledWorktreeState, WorktreeRemoval,
+    schedule_runs_limit,
 };
 use tokio::sync::mpsc;
 
@@ -31,6 +35,8 @@ const DAY: i64 = 86_400_000;
 pub(super) struct ScheduleState {
     schedules: Vec<Schedule>,
     runs: Vec<ScheduleRun>,
+    /// The per-run worktrees Settings lists, and their sizes in bytes.
+    worktrees: Vec<(ScheduledWorktree, u64)>,
     next_event: i64,
     list_watchers: Vec<mpsc::UnboundedSender<ScheduleListChanged>>,
 }
@@ -141,7 +147,34 @@ fn fires(spec: &ScheduleSpec, now: i64) -> Vec<i64> {
             let step = i64::from(*every) * unit.millis();
             (1..=5).map(|k| now + k * step).collect()
         }
+        ScheduleSpec::Cron { expression } => {
+            let Ok(fields) = CronFields::parse(expression) else {
+                return Vec::new();
+            };
+            let first = now.div_euclid(MIN) + 1;
+            (first..first + 60 * 24 * 40)
+                .filter(|minute| {
+                    let day = minute.div_euclid(24 * 60);
+                    let of_day = minute.rem_euclid(24 * 60);
+                    let (month, day_of_month) = month_and_day(day);
+                    let weekday = (day + 4).rem_euclid(7);
+                    fields.allows_day(month, day_of_month, u8::try_from(weekday).unwrap_or(0))
+                        && fields.hours & (1 << (of_day / 60)) != 0
+                        && fields.minutes & (1 << (of_day % 60)) != 0
+                })
+                .map(|minute| minute * MIN)
+                .take(5)
+                .collect()
+        }
     }
+}
+
+/// The month (1 to 12) and day of the month of `days` since 1970-01-01.
+fn month_and_day(days: i64) -> (u8, u8) {
+    let date = date_of(days);
+    let mut parts = date.split('-').skip(1);
+    let mut number = || parts.next().and_then(|p| p.parse().ok()).unwrap_or(1);
+    (number(), number())
 }
 
 /// The checks the daemon's `preview` makes of a timing.
@@ -176,6 +209,16 @@ fn check_spec(spec: &ScheduleSpec, timezone: &str, now: i64) -> Result<(), Clien
             }
             if minutes > 7 * 24 * 60 {
                 return Err(field(ScheduleField::Spec, "an interval is at most 7 days"));
+            }
+        }
+        ScheduleSpec::Cron { expression } => {
+            CronFields::parse(expression)
+                .map_err(|err| field(ScheduleField::Spec, &err.to_string()))?;
+            if fires(spec, now).is_empty() {
+                return Err(field(
+                    ScheduleField::Spec,
+                    "that cron expression never fires",
+                ));
             }
         }
     }
@@ -213,6 +256,10 @@ impl MemoryDaemon {
             timezone: timezone.to_owned(),
             misfire: MisfirePolicy::RunOnce,
             timeout_minutes: 15,
+            notify_on_success: false,
+            allowed_commands: Vec::new(),
+            keep_worktrees: 5,
+            keep_days: None,
         };
         let mut schedules = vec![
             (
@@ -296,6 +343,32 @@ impl MemoryDaemon {
                 false,
                 Some("0 3 1 * *".to_owned()),
             ),
+            // Made by an agent over MCP and waiting for the user's approval.
+            (
+                draft(
+                    "Triage new issues",
+                    "List the issues opened since yesterday and label each one.",
+                    apex_primary.map_or(
+                        Workspace::NewWorktree {
+                            repository_id: apex,
+                            base_branch: None,
+                        },
+                        |checkout_id| Workspace::Checkout {
+                            repository_id: apex,
+                            checkout_id,
+                        },
+                    ),
+                    Destination::NewChat,
+                    ChatAccess::Supervised,
+                    ScheduleSpec::AtTime {
+                        time: "08:30".to_owned(),
+                        weekdays: Weekday::WEEKDAYS.to_vec(),
+                    },
+                    "Europe/London",
+                ),
+                false,
+                None,
+            ),
         ];
         let scheduled_chats: Vec<(ChatId, ChatTurnId)> = state
             .chat
@@ -311,6 +384,7 @@ impl MemoryDaemon {
         for (n, (draft, enabled, imported_cron)) in schedules.drain(..).enumerate() {
             let created = now - (10 - n as i64) * DAY;
             let id = ScheduleId::from(super::id(6_000 + n as u128));
+            let agent_made = n == 4;
             let next = enabled
                 .then(|| fires(&draft.spec, now).first().copied())
                 .flatten();
@@ -323,6 +397,16 @@ impl MemoryDaemon {
                 next_fire_at: next.map(UnixMillis),
                 last_fired_at: None,
                 imported_cron,
+                created_via: if agent_made {
+                    ScheduleCreatedVia::Mcp
+                } else {
+                    ScheduleCreatedVia::App
+                },
+                approval_state: if agent_made {
+                    ApprovalState::Pending
+                } else {
+                    ApprovalState::Approved
+                },
                 deleted_at: None,
                 created_at: UnixMillis(created),
                 updated_at: UnixMillis(created),
@@ -353,6 +437,9 @@ impl MemoryDaemon {
                         created_at: UnixMillis(at),
                         started_at: chat.map(|_| UnixMillis(at + 2_000)),
                         finished_at: chat.map(|_| UnixMillis(at + 2 * MIN + 14_000)),
+                        resume_of: None,
+                        held_reason: None,
+                        permission_denials: 0,
                     }
                 };
                 runs.push(run(
@@ -385,6 +472,46 @@ impl MemoryDaemon {
                 ));
             }
         }
+        // Four worktrees of the first schedule: two clean, one with changes, one with unpushed
+        // commits.
+        let first_schedule = state.schedule.schedules[0].id;
+        let apex_name = "apex".to_owned();
+        let worktrees: Vec<(ScheduledWorktree, u64)> = runs
+            .iter()
+            .filter(|r| r.checkout_path.is_some())
+            .enumerate()
+            .map(|(k, run)| {
+                let (state, dirty, unpushed) = match k {
+                    1 => (ScheduledWorktreeState::Dirty, true, false),
+                    2 => (ScheduledWorktreeState::Unpushed, false, true),
+                    _ => (ScheduledWorktreeState::Clean, false, false),
+                };
+                let checkout_id = CheckoutId::from(super::id(6_200 + k as u128));
+                (
+                    ScheduledWorktree {
+                        checkout_id,
+                        path: format!(
+                            "/Users/demo/.openthrottle/worktrees/apex/schedule/daily-digest-{k}"
+                        ),
+                        branch: Some(format!("schedule/daily-digest/2026120{}-0900", k + 1)),
+                        repository_id: apex,
+                        repository_name: apex_name.clone(),
+                        schedule_id: first_schedule,
+                        schedule_name: Some("Daily digest".to_owned()),
+                        run_id: run.id,
+                        run_status: run.status,
+                        run_at: run.started_at.unwrap_or(run.created_at),
+                        chat_id: run.chat_id,
+                        state,
+                        dirty,
+                        unpushed,
+                        in_use: false,
+                    },
+                    (k as u64 + 1) * 48_000_000,
+                )
+            })
+            .collect();
+        state.schedule.worktrees = worktrees;
         state.schedule.runs = runs;
         // The chats the runs made carry the "Scheduled" marker.
         let first = state.schedule.schedules[0].id;
@@ -411,6 +538,96 @@ impl MemoryDaemon {
                 .retain(|w| w.send(change.clone()).is_ok());
         }
         Self::publish(state, Change::ScheduleChanged(id));
+    }
+
+    pub(super) fn scheduled_worktrees_now(&self) -> Vec<ScheduledWorktree> {
+        let mut rows: Vec<ScheduledWorktree> = self
+            .state()
+            .schedule
+            .worktrees
+            .iter()
+            .map(|(row, _)| row.clone())
+            .collect();
+        rows.sort_by_key(|row| Reverse(row.run_at));
+        rows
+    }
+
+    pub(super) fn scheduled_worktree_sizes_now(
+        &self,
+        ids: &[CheckoutId],
+    ) -> Vec<ScheduledWorktreeSize> {
+        let state = self.state();
+        ids.iter()
+            .filter_map(|id| {
+                let (_, bytes) = state
+                    .schedule
+                    .worktrees
+                    .iter()
+                    .find(|(row, _)| row.checkout_id == *id)?;
+                Some(ScheduledWorktreeSize {
+                    checkout_id: *id,
+                    bytes: Some(*bytes),
+                    capped: false,
+                })
+            })
+            .collect()
+    }
+
+    /// Remove worktrees as the daemon does: one that needs a confirm stays unless `force`.
+    pub(super) fn remove_scheduled_worktrees_now(
+        &self,
+        ids: &[CheckoutId],
+        force: bool,
+    ) -> WorktreeRemoval {
+        let mut state = self.state();
+        let mut report = WorktreeRemoval::default();
+        for id in ids {
+            let Some(at) = state
+                .schedule
+                .worktrees
+                .iter()
+                .position(|(row, _)| row.checkout_id == *id)
+            else {
+                continue;
+            };
+            let row = state.schedule.worktrees[at].0.clone();
+            if row.in_use || (row.state.needs_confirm() && !force) {
+                report.kept.push(KeptWorktree {
+                    checkout_id: row.checkout_id,
+                    path: row.path,
+                    reason: if row.in_use {
+                        "a run is working in it".to_owned()
+                    } else {
+                        "has uncommitted changes".to_owned()
+                    },
+                });
+                continue;
+            }
+            state.schedule.worktrees.remove(at);
+            report.removed.push(RemovedScheduledWorktree {
+                checkout_id: row.checkout_id,
+                path: row.path,
+                branch_deleted: !row.unpushed,
+                branch: row.branch,
+            });
+        }
+        report
+    }
+
+    pub(super) fn remove_clean_scheduled_worktrees_now(&self) -> WorktreeRemoval {
+        let clean: Vec<CheckoutId> = self
+            .state()
+            .schedule
+            .worktrees
+            .iter()
+            .filter(|(row, _)| !row.in_use && !row.state.needs_confirm())
+            .map(|(row, _)| row.checkout_id)
+            .collect();
+        self.remove_scheduled_worktrees_now(&clean, false)
+    }
+
+    pub(super) fn prune_schedule_branches_now(&self) -> Vec<PrunedBranch> {
+        Vec::new()
     }
 
     pub(super) fn schedules_now(&self) -> Vec<ScheduleListItem> {
@@ -550,6 +767,8 @@ impl MemoryDaemon {
             next_fire_at: next.map(UnixMillis),
             last_fired_at: None,
             imported_cron: new.imported_cron,
+            created_via: ScheduleCreatedVia::App,
+            approval_state: ApprovalState::Approved,
             deleted_at: None,
             created_at: UnixMillis(now),
             updated_at: UnixMillis(now),
@@ -596,6 +815,12 @@ impl MemoryDaemon {
             .iter_mut()
             .find(|s| s.id == id && s.deleted_at.is_none())
             .ok_or_else(not_found)?;
+        if enabled && schedule.approval_state == ApprovalState::Pending {
+            return Err(field(
+                ScheduleField::Spec,
+                "approve this schedule to switch it on: an agent made it",
+            ));
+        }
         if enabled && schedule.imported_cron.is_some() {
             return Err(field(
                 ScheduleField::Spec,
@@ -611,6 +836,28 @@ impl MemoryDaemon {
                     .map(UnixMillis)
             })
             .flatten();
+        schedule.updated_at = UnixMillis(now);
+        Self::schedule_changed(&mut state, id);
+        state.schedule.item(id).ok_or_else(not_found)
+    }
+
+    /// The user accepts a schedule an agent made: it is enabled and gets its next fire.
+    pub(super) fn schedule_approve_now(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {
+        let now = UnixMillis::now().0;
+        let mut state = self.state();
+        let schedule = state
+            .schedule
+            .schedules
+            .iter_mut()
+            .find(|s| s.id == id && s.deleted_at.is_none())
+            .ok_or_else(not_found)?;
+        schedule.approval_state = ApprovalState::Approved;
+        schedule.enabled = true;
+        schedule.anchor_at = UnixMillis(now);
+        schedule.next_fire_at = fires(&schedule.draft.spec, now)
+            .first()
+            .copied()
+            .map(UnixMillis);
         schedule.updated_at = UnixMillis(now);
         Self::schedule_changed(&mut state, id);
         state.schedule.item(id).ok_or_else(not_found)
@@ -638,6 +885,8 @@ impl MemoryDaemon {
             next_fire_at: None,
             last_fired_at: None,
             imported_cron: original.imported_cron,
+            created_via: ScheduleCreatedVia::App,
+            approval_state: ApprovalState::Approved,
             deleted_at: None,
             created_at: UnixMillis(now),
             updated_at: UnixMillis(now),
@@ -694,6 +943,9 @@ impl MemoryDaemon {
                 created_at: now,
                 started_at: Some(now),
                 finished_at: None,
+                resume_of: None,
+                held_reason: None,
+                permission_denials: 0,
             });
             Self::schedule_changed(&mut state, id);
             Self::publish(&mut state, Change::ScheduleRunChanged(id));

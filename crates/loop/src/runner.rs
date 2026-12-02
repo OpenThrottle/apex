@@ -1098,6 +1098,7 @@ impl Inner {
             partial: true,
             permission_prompts: false,
             mcp: Some(ctx.mcp.resolution.clone()),
+            allowed_commands: Vec::new(),
         };
         let mut spec = match ctx.driver.command(&request) {
             Ok(spec) => spec,

@@ -177,6 +177,7 @@ impl AgentDriver for CodexDriver {
             fork: false,
             permission_prompts: false,
             native_compact: false,
+            allowed_commands: false,
         }
     }
 

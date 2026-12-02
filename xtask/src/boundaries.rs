@@ -38,6 +38,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-git", &[]),
     // The OAuth client otd signs in to MCP servers with (plan c95247a4): HTTP, no internal deps.
     ("ot-oauth", &[]),
+    // Waking the Mac for a scheduled run and keeping it awake mid-run (plan 9be2c046): a leaf; the
+    // only crate with IOKit FFI.
+    ("ot-power", &[]),
     ("ot-api", &["ot-domain"]),
     ("ot-store", &["ot-api", "ot-schedule"]),
     ("ot-jobs", &["ot-api"]),
@@ -51,12 +54,15 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
         &["ot-store", "ot-jobs", "ot-search", "ot-agents", "ot-git"],
     ),
     // Chat turns (ADR-24): a sibling of ot-loop, never on it.
-    ("ot-chat", &["ot-store", "ot-jobs", "ot-agents", "ot-git"]),
+    (
+        "ot-chat",
+        &["ot-store", "ot-jobs", "ot-agents", "ot-git", "ot-schedule"],
+    ),
     // Agent usage from local transcripts (plan ed3dae8b): a sibling of ot-loop and ot-chat.
     ("ot-usage", &["ot-store", "ot-jobs", "ot-agents"]),
     (
         "ot-service",
-        &["ot-loop", "ot-chat", "ot-usage", "ot-oauth"],
+        &["ot-loop", "ot-chat", "ot-usage", "ot-oauth", "ot-power"],
     ),
     ("otd", &["ot-service"]),
     ("ot-client", &["ot-api"]),

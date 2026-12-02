@@ -84,10 +84,33 @@ In scope, all implemented: `create_plan`, `create_plans`, `get_plan`, `list_plan
 `list_repositories`. `create_plan`, `create_plans`, `update_plan` and `list_plans_by_status` take `projectId`.
 Avatars are a UI job and stay out of MCP.
 
-Out of scope (ADR-06): the admin toolset (tags, skill availability, tag-action rules), agents, blog and
-scheduling toolsets, `reorder_project_plans` and project favorites (ADR-25 leaves them out; the task tools
+Out of scope (ADR-06): the admin toolset (tags, skill availability, tag-action rules), agents and blog
+toolsets, `reorder_project_plans` and project favorites (ADR-25 leaves them out; the task tools
 still accept and ignore `project` / `projectId`), `get_document` and `list_sources` (apex indexes
 whole entities, not addressable chunks), `code_search`, `draft_git_text` and `promote_task`.
+
+## Opt-in toolsets
+
+A toolset is off until the launcher asks for it: `--toolsets scheduling` or
+`OPENTHROTTLE_MCP_TOOLSETS=scheduling` (a comma-separated list, or `all`; an unknown name fails the start).
+
+**`scheduling`** (plan 9be2c046): `create_scheduled_job`, `list_scheduled_jobs`, `update_scheduled_job`,
+`delete_scheduled_job`, `run_scheduled_job_now`, each a call on `scheduling.*`. The guardrails are `otd`'s, not
+this binary's: `ot-mcp` connects on the daemon's agent path (`/agent` on the Unix socket), and `otd` then
+
+- requires an `idempotencyKey` on create (a retry returns the first schedule);
+- holds what an agent creates **disabled** with `approvalState: pending` (`createdVia: mcp`) until the user
+  approves it in an app; a pending schedule cannot be enabled or run, "run now" included, and an agent's edit
+  takes an approved one back to pending;
+- serves an agent only the methods `ot-mcp` calls (an allowlist, `crates/service/src/agent.rs`), so pairing,
+  phone access, wake, worktree cleanup and the like are not reachable from it;
+- lets "run now" start only an approved schedule an agent created, never one of the user's own;
+- refuses full access, and caps agent-made schedules at 10 live ones;
+- lets an agent change, delete or run only schedules it created; `scheduling.approve`, `setEnabled`,
+  `duplicate` and `cancelRun` are not in its method set. There is no approve tool.
+
+The socket's file mode is still the only authentication, so this limits what the MCP can send; it is not a
+sandbox against a process that opens the socket itself and skips the agent path.
 
 ## Where apex differs from v1
 

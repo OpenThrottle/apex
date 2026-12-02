@@ -32,10 +32,12 @@ ot-schedule = { path = "crates/schedule" }
 ot-charts = { path = "crates/charts" }
 ot-usage = { path = "crates/usage" }
 ot-oauth = { path = "crates/oauth" }
+ot-power = { path = "crates/power" }
 
 # Third-party crates. Members take them with `<name>.workspace = true`; never pin a version in a member.
 anyhow = "1.0.105"
 base64 = "0.22.1"
+core-foundation = "0.10.1"
 cargo_metadata = "0.23.1"
 libsqlite3-sys = "0.40.0"
 nucleo-matcher = "0.3.1"

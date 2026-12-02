@@ -27,7 +27,7 @@ recorded in a plan wins over the ADR it names.
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `schedule`, `api`, `store`, `jobs`, `search`, `git`, `import`, `agents`, `loop`, `chat`, `usage`, `oauth`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `schedule`, `api`, `store`, `jobs`, `search`, `git`, `import`, `agents`, `loop`, `chat`, `usage`, `oauth`, `power`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
 | `tests/` | Cross-crate integration tests |
@@ -49,10 +49,12 @@ domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← ser
 git ← {loop, chat}                 (a leaf: running git and creating worktrees, plan 9be2c046)
 markdown ← {app-core, search}      (a leaf with no internal dependencies, ADR-23)
 oauth ← service                    (the OAuth client otd signs in to MCP servers with, plan c95247a4)
+power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run; macOS IOKit, plan 9be2c046)
 design-tokens ← app-core           (token CSS for the sandboxed HTML surface, plan 01a2344c)
 charts ← app-core                  (chart geometry both UIs draw, a leaf too: plan ed3dae8b)
 domain ← commander ← app-core      (the ⌘K palette's scoring and ranking, plan e563d222)
 domain ← schedule ← store          (next fire and validation of scheduled runs, plan 9be2c046)
+          schedule ← chat           (the `schedule/` worktree branch prefix, plan 9be2c046)
 ```
 
 A crate may use anything below it, transitively. `app-core` must never reach a UI framework (ADR-08, kept by ADR-22).

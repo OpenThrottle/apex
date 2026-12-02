@@ -23,6 +23,7 @@
 
 pub mod apps;
 mod runner;
+pub mod scheduled_worktrees;
 pub mod worktrees;
 
 pub use ot_store::CHAT_TURN_JOB;

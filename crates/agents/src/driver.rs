@@ -75,6 +75,12 @@ pub struct RunRequest {
     /// [`CommandSpec`]. `Some` means exactly this set: the CLI's own configured servers (the user's
     /// and the repository's) are left out. `None` leaves the CLI's MCP configuration alone.
     pub mcp: Option<McpResolution>,
+    /// Shell commands the run may use without asking, as patterns in the CLI's own wildcard form
+    /// (`pnpm run social:x-post *`). Only a driver whose
+    /// [`DriverCapabilities::allowed_commands`] is true renders them; each is its own argument
+    /// value, never joined into a shell string, and an empty list changes nothing. The caller
+    /// has checked them (`ot_schedule::check_allowed_commands`).
+    pub allowed_commands: Vec<String>,
 }
 
 impl RunRequest {
@@ -112,6 +118,7 @@ impl RunRequest {
             partial: true,
             permission_prompts: false,
             mcp: None,
+            allowed_commands: Vec::new(),
         }
     }
 }

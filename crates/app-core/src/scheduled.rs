@@ -10,14 +10,15 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use ot_client::domain::{
-    Checkout, DriverCapabilities, ScheduleId, ScheduleRun, ScheduleRunStatus, ScheduleRunTrigger,
-    describe,
+    ApprovalState, Checkout, DriverCapabilities, ScheduleId, ScheduleRun, ScheduleRunId,
+    ScheduleRunStatus, ScheduleRunTrigger, describe,
 };
 use ot_client::{ScheduleListChanged, ScheduleListItem};
 
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
+use crate::notifications::{self, NotifyPrefs};
 
 /// What the schedule screens need beyond the schedule itself: the drivers' capabilities (models,
 /// efforts, access) and every registered checkout, loaded once by the app (`chat.capabilities` and
@@ -35,6 +36,8 @@ pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleWrite {
     SetEnabled(bool),
+    /// Accept a schedule an agent made: it is enabled and starts firing.
+    Approve,
     /// A copy, created disabled.
     Duplicate,
     Delete,
@@ -133,6 +136,9 @@ pub struct ScheduleRowView {
     /// The v1 cron expression this schedule was imported from, when it could not be translated
     /// (D14): the schedule was imported disabled with a placeholder timing.
     pub imported_cron: Option<String>,
+    /// An agent made this schedule and it waits for the user's approval (it is off and cannot
+    /// run). Show a marker; the detail has the Approve button.
+    pub approval_pending: bool,
 }
 
 /// The list, ready to draw. Open one with `Intent::OpenSchedule`; start a new one with
@@ -165,6 +171,14 @@ pub struct ScheduledScreen {
     error: Option<String>,
     toggling: HashSet<ScheduleId>,
     clock: Clock,
+    /// Whether the app tells the user when a run settles, and which runs (see
+    /// [`crate::notifications`]); `None` when this app has no notifications.
+    notify: Option<NotifyPrefs>,
+    /// The runs already seen settled, so each notifies once and none that settled before this
+    /// client was watching does.
+    seen: HashSet<ScheduleRunId>,
+    /// The current load has arrived: until it has, a change is not known to be new.
+    baselined: bool,
 }
 
 fn sort_key(item: &ScheduleListItem) -> (Reverse<i64>, Reverse<ScheduleId>) {
@@ -189,7 +203,59 @@ impl ScheduledScreen {
             error: None,
             toggling: HashSet::new(),
             clock,
+            notify: None,
+            seen: HashSet::new(),
+            baselined: false,
         }
+    }
+
+    /// Tell the user when a run settles, by `prefs` (`None`: never, and no need to follow the list
+    /// unless it is open).
+    pub(crate) fn set_notify(&mut self, prefs: Option<NotifyPrefs>) {
+        self.notify = prefs;
+    }
+
+    /// Whether the list must be followed although it is not on screen: notifications are on.
+    pub(crate) fn is_watching(&self) -> bool {
+        self.notify.is_some_and(|prefs| prefs.enabled)
+    }
+
+    /// Start following the list if it is not live yet: what turning notifications on, or
+    /// connecting with them on, needs.
+    pub(crate) fn watch(&mut self) -> Vec<Effect> {
+        if self.loaded && self.live {
+            Vec::new()
+        } else {
+            self.refresh(Duration::ZERO)
+        }
+    }
+
+    /// Load and follow the list again after a reconnect, if it is on screen or watched.
+    pub(crate) fn reconnect(&mut self) -> Vec<Effect> {
+        if self.opened || self.is_watching() {
+            self.refresh(Duration::ZERO)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The notification a change calls for, if any, and note that its run has been seen.
+    fn observe(&mut self, item: &ScheduleListItem) -> Option<Effect> {
+        let notify = self.notify?;
+        if !self.baselined || item.schedule.deleted_at.is_some() {
+            return None;
+        }
+        let run = item.last_run.as_ref()?;
+        if !notifications::is_decided(run) || !self.seen.insert(run.id) {
+            return None;
+        }
+        let notice = notifications::notice(&notify, &item.schedule, run)?;
+        Some(Effect::Notify {
+            run_id: notice.run_id,
+            title: notice.title,
+            body: notice.body,
+            chat_id: notice.chat_id,
+        })
     }
 
     pub(crate) fn set_online(&mut self, online: bool) {
@@ -237,8 +303,6 @@ impl ScheduledScreen {
     }
 
     fn refresh(&mut self, delay: Duration) -> Vec<Effect> {
-        // Opened offline: the reconnect loads it.
-        self.opened = true;
         if !self.online {
             return Vec::new();
         }
@@ -246,6 +310,7 @@ impl ScheduledScreen {
         self.sub_generation += 1;
         self.loading = true;
         self.live = false;
+        self.baselined = false;
         vec![
             Effect::SubscribeScheduleList {
                 generation: self.sub_generation,
@@ -260,13 +325,18 @@ impl ScheduledScreen {
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Opened => {
-                if self.opened && self.loaded && self.live {
+                // Opened offline: the reconnect loads it.
+                self.opened = true;
+                if self.loaded && self.live {
                     Vec::new()
                 } else {
                     self.refresh(Duration::ZERO)
                 }
             }
-            Event::Refresh => self.refresh(Duration::ZERO),
+            Event::Refresh => {
+                self.opened = true;
+                self.refresh(Duration::ZERO)
+            }
             Event::Loaded { generation, items } => {
                 if generation == self.generation {
                     self.loading = false;
@@ -277,6 +347,17 @@ impl ScheduledScreen {
                         .filter(|item| item.schedule.deleted_at.is_none())
                         .collect();
                     self.rows.sort_by_key(sort_key);
+                    // What had settled by now is not news, whatever it was: no flood at launch or
+                    // after a reconnect.
+                    let settled: Vec<ScheduleRunId> = self
+                        .rows
+                        .iter()
+                        .filter_map(|row| row.last_run.as_ref())
+                        .filter(|run| notifications::is_decided(run))
+                        .map(|run| run.id)
+                        .collect();
+                    self.seen.extend(settled);
+                    self.baselined = true;
                 }
                 Vec::new()
             }
@@ -307,13 +388,18 @@ impl ScheduledScreen {
                 Vec::new()
             }
             Event::Changed { generation, change } => {
-                if generation == self.sub_generation {
-                    self.upsert(change.item);
+                if generation != self.sub_generation {
+                    return Vec::new();
                 }
-                Vec::new()
+                let notify = self.observe(&change.item);
+                self.upsert(change.item);
+                notify.into_iter().collect()
             }
             Event::StreamEnded { generation } => {
-                if generation == self.sub_generation && self.online && self.opened {
+                if generation == self.sub_generation
+                    && self.online
+                    && (self.opened || self.is_watching())
+                {
                     self.refresh(RESUBSCRIBE_DELAY)
                 } else {
                     Vec::new()
@@ -323,9 +409,14 @@ impl ScheduledScreen {
                 schedule_id,
                 enabled,
             } => {
+                // A schedule an agent made is switched on by approving it, not by the toggle.
+                let pending = self
+                    .item(schedule_id)
+                    .is_some_and(|item| item.schedule.approval_state == ApprovalState::Pending);
                 if !self.online
                     || self.item(schedule_id).is_none()
                     || self.toggling.contains(&schedule_id)
+                    || (pending && enabled)
                 {
                     return Vec::new();
                 }
@@ -403,11 +494,17 @@ fn row_view(
     disabled_reason: Option<String>,
 ) -> ScheduleRowView {
     let schedule = &item.schedule;
+    let pending = schedule.approval_state == ApprovalState::Pending;
+    let disabled_reason = disabled_reason.or_else(|| pending.then(|| APPROVE_FIRST.to_owned()));
     ScheduleRowView {
         id: schedule.id.to_string(),
         name: schedule.draft.name.clone(),
         schedule_label: describe(&schedule.draft.spec),
-        next_run_label: next_run_label(schedule.enabled, schedule.next_fire_at.map(|t| t.0), now),
+        next_run_label: if pending {
+            AWAITING_APPROVAL.to_owned()
+        } else {
+            next_run_label(schedule.enabled, schedule.next_fire_at.map(|t| t.0), now)
+        },
         next_run_ms: schedule
             .next_fire_at
             .filter(|_| schedule.enabled)
@@ -418,8 +515,14 @@ fn row_view(
         toggle_disabled_reason: disabled_reason,
         toggling,
         imported_cron: schedule.imported_cron.clone(),
+        approval_pending: pending,
     }
 }
+
+/// What a schedule an agent made says where its next run would be, until it is approved.
+pub(crate) const AWAITING_APPROVAL: &str = "Waiting for your approval";
+/// Why a schedule an agent made cannot be switched on or run yet.
+pub(crate) const APPROVE_FIRST: &str = "Approve it first: an agent made this schedule";
 
 /// "Next run in 3 h", "Disabled", "No more runs".
 pub(crate) fn next_run_label(enabled: bool, next_fire_ms: Option<i64>, now: i64) -> String {
@@ -437,7 +540,7 @@ pub(crate) fn last_run_view(run: &ScheduleRun, now: i64) -> LastRunView {
         .map_or(run.created_at.0, |t| t.0);
     LastRunView {
         status_label: run_status_label(run.status).to_owned(),
-        tone: run_status_tone(run.status),
+        tone: run_tone(run),
         when_label: relative_time(now, at),
         reason: run_reason(run),
     }
@@ -447,14 +550,44 @@ pub(crate) fn last_run_view(run: &ScheduleRun, now: i64) -> LastRunView {
 pub(crate) fn run_reason(run: &ScheduleRun) -> Option<String> {
     match run.status {
         ScheduleRunStatus::Skipped | ScheduleRunStatus::Failed => run.outcome.clone(),
+        ScheduleRunStatus::Completed => run_warning(run),
         ScheduleRunStatus::UsageLimited => {
-            Some(match (&run.usage_limit_window, run.outcome.as_ref()) {
+            let limit = match (&run.usage_limit_window, run.outcome.as_ref()) {
                 (Some(window), _) => format!("Usage limit reached ({window})"),
                 (None, Some(outcome)) => outcome.clone(),
                 (None, None) => "Usage limit reached".to_owned(),
+            };
+            Some(match &run.held_reason {
+                Some(held) => format!("{limit}; {held}"),
+                None => limit,
             })
         }
         _ => None,
+    }
+}
+
+/// What a `COMPLETED` run that was refused tool calls says: the agent reports success whatever it
+/// could not do, so this is the only sign the work did not happen. `None` for every other run.
+pub(crate) fn run_warning(run: &ScheduleRun) -> Option<String> {
+    if run.status != ScheduleRunStatus::Completed || run.permission_denials == 0 {
+        return None;
+    }
+    let calls = match run.permission_denials {
+        1 => "1 tool call was".to_owned(),
+        n => format!("{n} tool calls were"),
+    };
+    Some(format!(
+        "Reported success, but {calls} blocked by permissions. Add the command to the schedule's allowed commands, or give it more access."
+    ))
+}
+
+/// The tone a run is drawn in: its status's, except a completed run that was blocked, which is a
+/// warning.
+pub(crate) fn run_tone(run: &ScheduleRun) -> Tone {
+    if run_warning(run).is_some() {
+        Tone::Warning
+    } else {
+        run_status_tone(run.status)
     }
 }
 
@@ -488,19 +621,22 @@ pub(crate) const fn trigger_label(trigger: ScheduleRunTrigger) -> &'static str {
         ScheduleRunTrigger::Schedule => "Scheduled",
         ScheduleRunTrigger::CatchUp => "Catch-up",
         ScheduleRunTrigger::RunNow => "Run now",
+        ScheduleRunTrigger::Resume => "Resumed after usage limit",
     }
 }
 
-/// `at` relative to `now`, both Unix milliseconds: "in 3 h", "2 min ago", "just now".
+/// `at` relative to `now`, both Unix milliseconds: "in 3 h", "2 min ago", "just now". The amount
+/// rounds to the nearest unit, and a value that would round up to the next unit moves to it
+/// ("6 d 23 h" reads "in 7 d", never "in 6 d").
 #[must_use]
 pub fn relative_time(now: i64, at: i64) -> String {
     let delta = at.saturating_sub(now);
     let secs = delta.unsigned_abs() / 1000;
     let amount = match secs {
         0..=59 => None,
-        60..=3599 => Some(format!("{} min", secs / 60)),
-        3600..=86_399 => Some(format!("{} h", secs / 3600)),
-        _ => Some(format!("{} d", secs / 86_400)),
+        60..=3569 => Some(format!("{} min", (secs + 30) / 60)),
+        3570..=84_599 => Some(format!("{} h", (secs + 1800) / 3600)),
+        _ => Some(format!("{} d", (secs + 43_200) / 86_400)),
     };
     match (amount, delta >= 0) {
         (None, true) => "in under a minute".to_owned(),
@@ -513,8 +649,9 @@ pub fn relative_time(now: i64, at: i64) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use ot_client::domain::{
-        ChatAccess, Destination, MisfirePolicy, NewSchedule, Schedule, ScheduleDraft,
-        ScheduleRunId, ScheduleSpec, UnixMillis, Weekday, Workspace,
+        ApprovalState, ChatAccess, Destination, MisfirePolicy, NewSchedule, Schedule,
+        ScheduleCreatedVia, ScheduleDraft, ScheduleRunId, ScheduleSpec, UnixMillis, Weekday,
+        Workspace,
     };
     use ot_client::domain::{CheckoutId, RepositoryId};
 
@@ -544,6 +681,10 @@ pub(crate) mod tests {
             timezone: "Europe/London".to_owned(),
             misfire: MisfirePolicy::RunOnce,
             timeout_minutes: 15,
+            notify_on_success: false,
+            allowed_commands: Vec::new(),
+            keep_worktrees: 5,
+            keep_days: None,
         }
     }
 
@@ -554,6 +695,7 @@ pub(crate) mod tests {
             draft: draft.clone(),
             enabled,
             imported_cron: None,
+            idempotency_key: None,
         };
         ScheduleListItem {
             description: format!("{} ({})", describe(&new.draft.spec), draft.timezone),
@@ -566,6 +708,8 @@ pub(crate) mod tests {
                 next_fire_at: enabled.then_some(UnixMillis(NOW + 3 * HOUR)),
                 last_fired_at: None,
                 imported_cron: None,
+                created_via: ScheduleCreatedVia::App,
+                approval_state: ApprovalState::Approved,
                 deleted_at: None,
                 created_at: UnixMillis(created),
                 updated_at: UnixMillis(created),
@@ -595,6 +739,9 @@ pub(crate) mod tests {
             created_at: UnixMillis(NOW - 2 * HOUR),
             started_at: Some(UnixMillis(NOW - 2 * HOUR)),
             finished_at: Some(UnixMillis(NOW - 2 * HOUR + 90_000)),
+            resume_of: None,
+            held_reason: None,
+            permission_denials: 0,
         }
     }
 
@@ -605,6 +752,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_resumed_run_says_so_and_a_held_limit_says_why() {
+        assert_eq!(
+            trigger_label(ScheduleRunTrigger::Resume),
+            "Resumed after usage limit"
+        );
+        let schedule = ScheduleId::new_v7();
+        let mut limited = run(schedule, ScheduleRunStatus::UsageLimited, None);
+        limited.usage_limit_window = Some("five_hour".to_owned());
+        assert_eq!(
+            run_reason(&limited).as_deref(),
+            Some("Usage limit reached (five_hour)")
+        );
+        limited.held_reason = Some("not resumed: the reset time is unknown".to_owned());
+        assert_eq!(
+            run_reason(&limited).as_deref(),
+            Some("Usage limit reached (five_hour); not resumed: the reset time is unknown")
+        );
+    }
+
+    #[test]
     fn relative_times_read_as_a_few_words() {
         assert_eq!(relative_time(NOW, NOW + 3 * HOUR), "in 3 h");
         assert_eq!(relative_time(NOW, NOW - 120_000), "2 min ago");
@@ -612,6 +779,27 @@ pub(crate) mod tests {
         assert_eq!(relative_time(NOW, NOW - 10_000), "just now");
         assert_eq!(relative_time(NOW, NOW + 50 * HOUR), "in 2 d");
         assert_eq!(relative_time(NOW, NOW - 26 * HOUR), "1 d ago");
+    }
+
+    #[test]
+    fn relative_times_round_to_the_nearest_unit_and_promote_at_the_edges() {
+        const MIN: i64 = 60_000;
+        let at = |delta: i64| relative_time(NOW, NOW + delta);
+        assert_eq!(at(59_999), "in under a minute");
+        assert_eq!(at(MIN), "in 1 min");
+        assert_eq!(at(89 * 1000), "in 1 min");
+        assert_eq!(at(90 * 1000), "in 2 min");
+        assert_eq!(at(59 * MIN + 29_000), "in 59 min");
+        assert_eq!(at(59 * MIN + 30_000), "in 1 h", "never 60 min");
+        assert_eq!(at(90 * MIN - 1000), "in 1 h");
+        assert_eq!(at(90 * MIN), "in 2 h");
+        assert_eq!(at(23 * HOUR + 29 * MIN), "in 23 h");
+        assert_eq!(at(23 * HOUR + 30 * MIN), "in 1 d", "never 24 h");
+        assert_eq!(at(35 * HOUR), "in 1 d");
+        assert_eq!(at(36 * HOUR), "in 2 d");
+        assert_eq!(at(6 * 24 * HOUR + 23 * HOUR), "in 7 d");
+        assert_eq!(at(6 * 24 * HOUR + 11 * HOUR), "in 6 d");
+        assert_eq!(relative_time(NOW, NOW - (6 * 24 + 23) * HOUR), "7 d ago");
     }
 
     #[test]
@@ -661,7 +849,7 @@ pub(crate) mod tests {
                 last.tone,
                 last.when_label.as_str()
             ),
-            ("Completed", Tone::Success, "1 h ago")
+            ("Completed", Tone::Success, "2 h ago")
         );
         assert_eq!(second.next_run_label, "Disabled");
         let skipped = second.last_run.as_ref().expect("last run");
@@ -795,6 +983,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_pending_agent_schedule_is_marked_and_cannot_be_toggled() {
+        let mut screen = screen();
+        screen.update(Event::Opened);
+        let mut waiting = item("Agent's", NOW - HOUR, false);
+        waiting.schedule.created_via = ScheduleCreatedVia::Mcp;
+        waiting.schedule.approval_state = ApprovalState::Pending;
+        let id = waiting.schedule.id;
+        screen.update(Event::Loaded {
+            generation: 1,
+            items: vec![waiting, item("Mine", NOW - 2 * HOUR, true)],
+        });
+        let view = screen.view();
+        let row = view
+            .rows
+            .iter()
+            .find(|r| r.name == "Agent's")
+            .unwrap_or_else(|| panic!("row"));
+        assert!(row.approval_pending);
+        assert_eq!(row.next_run_label, "Waiting for your approval");
+        assert!(!row.can_toggle);
+        assert!(row.toggle_disabled_reason.is_some());
+        assert!(
+            view.rows
+                .iter()
+                .any(|r| r.name == "Mine" && !r.approval_pending)
+        );
+        assert_eq!(
+            screen.update(Event::ToggleTapped {
+                schedule_id: id,
+                enabled: true
+            }),
+            [],
+            "the daemon would refuse it; the list does not ask"
+        );
+    }
+
+    #[test]
     fn an_imported_schedule_shows_its_cron() {
         let mut screen = screen();
         screen.update(Event::Opened);
@@ -808,5 +1033,214 @@ pub(crate) mod tests {
             screen.view().rows[0].imported_cron.as_deref(),
             Some("0 3 1 * *")
         );
+    }
+
+    fn watching() -> ScheduledScreen {
+        let mut screen = screen();
+        screen.set_notify(Some(NotifyPrefs::default()));
+        assert!(screen.is_watching());
+        screen
+    }
+
+    fn changed(screen: &mut ScheduledScreen, item: ScheduleListItem) -> Vec<Effect> {
+        let generation = screen.sub_generation;
+        screen.update(Event::Changed {
+            generation,
+            change: ScheduleListChanged { event_id: 1, item },
+        })
+    }
+
+    fn with_run(
+        mut row: ScheduleListItem,
+        status: ScheduleRunStatus,
+        chat: Option<ot_client::domain::ChatId>,
+    ) -> ScheduleListItem {
+        let mut run = run(row.schedule.id, status, Some("exit code 2"));
+        run.chat_id = chat;
+        row.last_run = Some(run);
+        row
+    }
+
+    #[test]
+    fn a_run_settling_after_the_load_notifies_once_and_points_at_its_chat() {
+        let mut screen = watching();
+        screen.update(Event::Opened);
+        let row = item("Nightly", NOW - HOUR, true);
+        screen.update(Event::Loaded {
+            generation: 1,
+            items: vec![row.clone()],
+        });
+        let chat = ot_client::domain::ChatId::new_v7();
+        let running = with_run(row.clone(), ScheduleRunStatus::Running, Some(chat));
+        assert_eq!(changed(&mut screen, running.clone()), []);
+        let mut failed = running;
+        if let Some(run) = failed.last_run.as_mut() {
+            run.status = ScheduleRunStatus::Failed;
+        }
+        let run_id = failed.last_run.as_ref().map(|r| r.id).expect("run");
+        assert_eq!(
+            changed(&mut screen, failed.clone()),
+            [Effect::Notify {
+                run_id,
+                title: "Nightly failed".to_owned(),
+                body: "exit code 2".to_owned(),
+                chat_id: Some(chat),
+            }]
+        );
+        assert_eq!(
+            changed(&mut screen, failed),
+            [],
+            "an unrelated change that carries the same last run is not news"
+        );
+    }
+
+    #[test]
+    fn runs_settled_before_the_load_do_not_notify() {
+        let mut screen = watching();
+        screen.update(Event::Opened);
+        let old = with_run(
+            item("Nightly", NOW - HOUR, true),
+            ScheduleRunStatus::Failed,
+            None,
+        );
+        // A change that beats the load is not known to be new either.
+        assert_eq!(changed(&mut screen, old.clone()), []);
+        screen.update(Event::Loaded {
+            generation: 1,
+            items: vec![old.clone()],
+        });
+        assert_eq!(changed(&mut screen, old.clone()), []);
+        // After a reconnect the new load is the baseline again: nothing floods.
+        screen.set_online(false);
+        screen.set_online(true);
+        screen.update(Event::Refresh);
+        let missed = with_run(old, ScheduleRunStatus::Failed, None);
+        screen.update(Event::Loaded {
+            generation: 2,
+            items: vec![missed.clone()],
+        });
+        assert_eq!(changed(&mut screen, missed), []);
+    }
+
+    #[test]
+    fn a_success_notifies_only_by_opt_in_and_a_limit_only_once_held() {
+        let mut screen = watching();
+        screen.update(Event::Opened);
+        let quiet = item("Quiet", NOW - HOUR, true);
+        let mut loud = item("Loud", NOW - 2 * HOUR, true);
+        loud.schedule.draft.notify_on_success = true;
+        screen.update(Event::Loaded {
+            generation: 1,
+            items: vec![quiet.clone(), loud.clone()],
+        });
+        assert_eq!(
+            changed(
+                &mut screen,
+                with_run(quiet.clone(), ScheduleRunStatus::Completed, None)
+            ),
+            []
+        );
+        let effects = changed(
+            &mut screen,
+            with_run(loud, ScheduleRunStatus::Completed, None),
+        );
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Notify { title, .. }] if title == "Loud finished"
+        ));
+
+        let mut limited = with_run(
+            item("Limited", NOW - 3 * HOUR, true),
+            ScheduleRunStatus::UsageLimited,
+            None,
+        );
+        assert_eq!(
+            changed(&mut screen, limited.clone()),
+            [],
+            "the daemon may still resume it"
+        );
+        if let Some(run) = limited.last_run.as_mut() {
+            run.held_reason = Some("not resumed: the reset is a day away".to_owned());
+        }
+        assert!(matches!(
+            changed(&mut screen, limited).as_slice(),
+            [Effect::Notify { title, body, .. }]
+                if title == "Limited hit a usage limit" && body.contains("a day away")
+        ));
+    }
+
+    #[test]
+    fn nothing_notifies_while_off_but_runs_are_still_counted_as_seen() {
+        let mut screen = watching();
+        screen.update(Event::Opened);
+        let row = item("Nightly", NOW - HOUR, true);
+        screen.update(Event::Loaded {
+            generation: 1,
+            items: vec![row.clone()],
+        });
+        screen.set_notify(Some(NotifyPrefs {
+            enabled: false,
+            ..NotifyPrefs::default()
+        }));
+        assert!(!screen.is_watching());
+        let failed = with_run(row, ScheduleRunStatus::Failed, None);
+        assert_eq!(changed(&mut screen, failed.clone()), []);
+        screen.set_notify(Some(NotifyPrefs::default()));
+        assert_eq!(
+            changed(&mut screen, failed),
+            [],
+            "turning it on later does not announce the past"
+        );
+        screen.set_notify(None);
+        assert!(!screen.is_watching());
+    }
+
+    #[test]
+    fn watching_follows_the_list_without_it_being_on_screen() {
+        let mut screen = watching();
+        assert_eq!(
+            screen.watch(),
+            [
+                Effect::SubscribeScheduleList {
+                    generation: 1,
+                    delay: Duration::ZERO
+                },
+                Effect::LoadSchedules { generation: 1 }
+            ]
+        );
+        screen.update(Event::Loaded {
+            generation: 1,
+            items: Vec::new(),
+        });
+        screen.update(Event::Subscribed { generation: 1 });
+        assert_eq!(screen.watch(), [], "already live");
+    }
+
+    #[test]
+    fn a_completed_run_the_cli_blocked_is_a_warning_in_the_history_and_the_list() {
+        let id = ScheduleId::new_v7();
+        let mut blocked = run(id, ScheduleRunStatus::Completed, None);
+        // Nothing blocked: a plain success.
+        assert_eq!(run_warning(&blocked), None);
+        assert_eq!(run_tone(&blocked), Tone::Success);
+        assert_eq!(run_reason(&blocked), None);
+
+        blocked.permission_denials = 2;
+        let warning = run_warning(&blocked).expect("warns");
+        assert!(warning.contains("2 tool calls were blocked"), "{warning}");
+        assert_eq!(run_tone(&blocked), Tone::Warning);
+        assert_eq!(run_reason(&blocked), Some(warning.clone()));
+        let last = last_run_view(&blocked, NOW);
+        assert_eq!(last.status_label, "Completed");
+        assert_eq!(last.tone, Tone::Warning);
+        assert_eq!(last.reason, Some(warning));
+
+        blocked.permission_denials = 1;
+        assert!(run_warning(&blocked).is_some_and(|w| w.contains("1 tool call was blocked")));
+        // A failure already says so; the count adds nothing.
+        let mut failed = run(id, ScheduleRunStatus::Failed, Some("boom"));
+        failed.permission_denials = 3;
+        assert_eq!(run_warning(&failed), None);
+        assert_eq!(run_tone(&failed), Tone::Danger);
     }
 }

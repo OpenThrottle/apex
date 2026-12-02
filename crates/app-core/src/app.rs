@@ -38,6 +38,7 @@ use crate::dictation_settings;
 use crate::dictation_usage::{DictationRecord, DictationUsage};
 use crate::effect::Effect;
 use crate::mcp_settings::{self, McpInput};
+use crate::notifications::NotifyPrefs;
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
 use crate::project_editor::{self, ProjectEditorScreen, ProjectEditorView};
 use crate::projects::{self, ProjectDetailScreen, ProjectDetailView, ProjectsView};
@@ -49,6 +50,7 @@ use crate::run_screen::{self, POLL_INTERVAL, RunScreen, RunView};
 use crate::schedule_detail::{self, ScheduleDetailScreen, ScheduleDetailView};
 use crate::schedule_editor::{self, ScheduleEditorScreen, ScheduleEditorView, ScheduleKind};
 use crate::scheduled::{self, ScheduleSetup, ScheduleWritten, ScheduledScreen, ScheduledView};
+use crate::scheduled_worktrees;
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::session_commands::SessionCommand;
 use crate::settings::{self, SettingsPage, SettingsPageEntry, SettingsScreen, SettingsView};
@@ -251,6 +253,18 @@ pub enum Intent {
     SetPhoneAccess {
         enabled: bool,
     },
+    /// On settings: turn "Wake this Mac for scheduled runs" on or off.
+    SetWakeForSchedules {
+        enabled: bool,
+    },
+    /// On settings: turn notifications about scheduled runs on or off (this device only).
+    SetNotificationsEnabled {
+        enabled: bool,
+    },
+    /// On settings: notify about every run that completes (true) or about failures only.
+    SetNotifyEveryRun {
+        every_run: bool,
+    },
     /// On settings: save the address phone access listens on and the addresses a pairing code
     /// carries (comma-separated). An empty `bind` leaves it as it is.
     SetPhoneAddresses {
@@ -266,6 +280,12 @@ pub enum Intent {
     /// Advanced group, a reset or the cleanup preview.
     Worktrees {
         input: WorktreeInput,
+    },
+    /// On settings → Worktrees: something in the scheduled-run worktrees list (plan 9be2c046):
+    /// remove one (the second tap, with its confirmation, for work that is not pushed), remove
+    /// the clean ones, prune branches.
+    ScheduledWorktrees {
+        input: crate::scheduled_worktrees::ScheduledWorktreeInput,
     },
     /// On settings, or a repository's screen: something in the MCP servers section (OT plan c95247a4):
     /// the catalog, the connect form, a server's manage panel, a switch or a repository override.
@@ -489,6 +509,9 @@ pub enum Intent {
         schedule_id: String,
         enabled: bool,
     },
+    /// On a schedule's detail: approve a schedule an agent made. It is enabled and starts firing.
+    /// There is no such action over MCP; the daemon refuses it for an agent's connection.
+    ApproveSchedule,
     /// On a schedule's detail: fire it now (trigger `runNow`).
     RunScheduleNow,
     /// On a schedule's detail: make a disabled copy, named `<name> (copy)`, and open it.
@@ -565,6 +588,10 @@ pub enum Intent {
     SetScheduleIntervalUnit {
         unit: IntervalUnit,
     },
+    /// Advanced, Cron: the 5-field expression as typed.
+    SetScheduleCron {
+        expression: String,
+    },
     SetScheduleTimezone {
         timezone: String,
     },
@@ -574,6 +601,22 @@ pub enum Intent {
     /// Minutes, as typed.
     SetScheduleTimeout {
         minutes: String,
+    },
+    /// The editor's "notify when a run completes" switch (saved with the rest).
+    SetScheduleNotifyOnSuccess {
+        enabled: bool,
+    },
+    /// The editor's allowed commands, one per line, as typed (saved with the rest).
+    SetScheduleAllowedCommands {
+        text: String,
+    },
+    /// The editor's "worktrees kept" count, as typed (saved with the rest).
+    SetScheduleKeepWorktrees {
+        text: String,
+    },
+    /// The editor's worktree age limit in days, as typed; empty is none (saved with the rest).
+    SetScheduleKeepDays {
+        text: String,
     },
     /// The editor's enabled switch (saved with the rest).
     SetScheduleDraftEnabled {
@@ -704,6 +747,13 @@ pub struct AppConfig {
     pub commander_prefs: CommanderPrefs,
     /// This machine's home folder, which the session drawer shows as `~`. From `$HOME`.
     pub home: Option<String>,
+    /// This device's notification setting, read by the driver at startup.
+    pub notify_prefs: NotifyPrefs,
+    /// The app notifies about scheduled runs (the driver sets it): it follows the schedule list
+    /// even when the list is not on screen.
+    pub notifications_available: bool,
+    /// Notifications only reach the log: the shell has no system delivery (the driver sets it).
+    pub notifications_log_only: bool,
     /// The device's IANA time zone, the default of a new schedule (`TZ`, else `/etc/localtime`,
     /// else UTC). `Intent::SetDeviceTimezone` replaces it.
     pub timezone: String,
@@ -727,6 +777,9 @@ impl Default for AppConfig {
             commander_debounce: commander::DEBOUNCE,
             commander_prefs: CommanderPrefs::default(),
             home: std::env::var("HOME").ok().filter(|h| !h.is_empty()),
+            notify_prefs: NotifyPrefs::default(),
+            notifications_available: false,
+            notifications_log_only: false,
             timezone: schedule_editor::device_timezone(),
             dictation_available: false,
             dictation_usage: DictationUsage::default(),
@@ -869,11 +922,18 @@ pub enum ScreenView {
     Scheduled {
         view: ScheduledView,
     },
+    /// One schedule; `list` is the schedules list for a wide layout to keep beside it, live like
+    /// the sidebar beside a chat.
     ScheduleDetail {
         view: ScheduleDetailView,
+        list: ScheduledView,
     },
+    /// The editor, opened over the list and (when it came from one) a schedule's detail, which a
+    /// wide layout keeps drawn beneath it.
     ScheduleEditor {
         view: ScheduleEditorView,
+        list: ScheduledView,
+        detail: Option<ScheduleDetailView>,
     },
 }
 
@@ -1035,6 +1095,12 @@ impl App {
         let dictation_usage = config.dictation_usage.clone();
         let mut dictation_model = DictationModel::new();
         dictation_model.set_available(config.dictation_available);
+        settings.set_notifications(
+            config
+                .notifications_available
+                .then_some(config.notify_prefs),
+            config.notifications_log_only,
+        );
         settings.set_dictation(config.dictation_available, dictation_model.view());
         settings.set_dictation_usage(dictation_usage_text(
             config.dictation_available,
@@ -1052,7 +1118,15 @@ impl App {
                 config.commander_debounce,
                 config.commander_prefs.clone(),
             ),
-            scheduled: ScheduledScreen::new(config.clock.clone()),
+            scheduled: {
+                let mut scheduled = ScheduledScreen::new(config.clock.clone());
+                scheduled.set_notify(
+                    config
+                        .notifications_available
+                        .then_some(config.notify_prefs),
+                );
+                scheduled
+            },
             schedule: None,
             schedule_editor: None,
             schedule_setup: None,
@@ -1428,6 +1502,17 @@ impl App {
         effects
     }
 
+    /// A change to this device's notification setting: saved, handed to the schedule list, and,
+    /// when it just turned on, the list is followed from now on.
+    fn change_notifications(&mut self, event: settings::Event) -> Vec<Effect> {
+        let mut effects = self.settings.update(event);
+        self.scheduled.set_notify(self.settings.notify_prefs());
+        if self.scheduled.is_watching() && matches!(self.link, Link::Online) {
+            effects.extend(self.scheduled.watch());
+        }
+        effects
+    }
+
     fn lost(&mut self, reason: String) -> Vec<Effect> {
         let was_offline = matches!(self.link, Link::Offline(_));
         self.link = Link::Offline(reason);
@@ -1477,9 +1562,8 @@ impl App {
             let exists = self.catalog.project(project.project_id()).is_some();
             effects.extend(project.update(projects::Event::Refresh, exists));
         }
-        if self.scheduled.is_open() {
-            effects.extend(self.scheduled.update(scheduled::Event::Refresh));
-        }
+        // Followed while it is on screen, and for notifications whether or not it is.
+        effects.extend(self.scheduled.reconnect());
         if let Some(schedule) = self.schedule.as_mut().filter(|s| {
             in_stack(
                 &self.stack,
@@ -2261,6 +2345,15 @@ impl App {
             Intent::SetPhoneAccess { enabled } => self
                 .settings
                 .update(settings::Event::PhoneAccessTapped { enabled }),
+            Intent::SetWakeForSchedules { enabled } => self
+                .settings
+                .update(settings::Event::WakeTapped { enabled }),
+            Intent::SetNotificationsEnabled { enabled } => {
+                self.change_notifications(settings::Event::NotifyEnabledTapped { enabled })
+            }
+            Intent::SetNotifyEveryRun { every_run } => {
+                self.change_notifications(settings::Event::NotifyScopeTapped { every_run })
+            }
             Intent::SetPhoneAddresses { bind, advertise } => self
                 .settings
                 .update(settings::Event::PhoneAddressesTapped { bind, advertise }),
@@ -2272,6 +2365,9 @@ impl App {
             }
             Intent::SourceControl { input } => self.settings.update(
                 settings::Event::SourceControl(source_control::Event::Input(input)),
+            ),
+            Intent::ScheduledWorktrees { input } => self.settings.update(
+                settings::Event::ScheduledWorktrees(scheduled_worktrees::Event::Input(input)),
             ),
             Intent::Mcp { input } => self
                 .settings
@@ -2916,6 +3012,8 @@ impl App {
             }
             Some(Route::Scheduled) => self.scheduled.update(scheduled::Event::Opened),
             Some(Route::Schedule(id)) => {
+                // The list is drawn beside the detail on a wide layout, so it is followed too.
+                let mut effects = self.scheduled.update(scheduled::Event::Opened);
                 if self
                     .schedule
                     .as_ref()
@@ -2927,7 +3025,7 @@ impl App {
                     screen.set_online(self.online());
                     self.schedule = Some(screen);
                 }
-                let mut effects = self.load_catalog();
+                effects.extend(self.load_catalog());
                 if self.online() {
                     effects.push(Effect::LoadScheduleSetup);
                 }
@@ -3201,17 +3299,10 @@ impl App {
                 "Scheduled".to_owned(),
             ),
             Route::Schedule(id) => {
-                let cx = schedule_detail::Context {
-                    catalog: &self.catalog,
-                    setup: self.schedule_setup.as_ref(),
-                    clock: &self.config.clock,
-                };
-                let view = match self.schedule.as_ref().filter(|s| s.schedule_id() == *id) {
-                    Some(screen) => screen.view(&cx),
-                    None => ScheduleDetailScreen::new(*id, None).view(&cx),
-                };
+                let view = self.schedule_detail_view(*id);
                 let title = view.name.clone();
-                (ScreenView::ScheduleDetail { view }, title)
+                let list = self.scheduled.view();
+                (ScreenView::ScheduleDetail { view, list }, title)
             }
             Route::ScheduleEditor => {
                 let (view, title) = match &self.schedule_editor {
@@ -3225,7 +3316,17 @@ impl App {
                         "New schedule".to_owned(),
                     ),
                 };
-                (ScreenView::ScheduleEditor { view }, title)
+                let below = self
+                    .stack
+                    .len()
+                    .checked_sub(2)
+                    .and_then(|i| self.stack.get(i));
+                let detail = match below {
+                    Some(Route::Schedule(id)) => Some(self.schedule_detail_view(*id)),
+                    _ => None,
+                };
+                let list = self.scheduled.view();
+                (ScreenView::ScheduleEditor { view, list, detail }, title)
             }
             Route::Chat => {
                 let view = self.conversation_view().unwrap_or_else(|| {
@@ -3586,6 +3687,46 @@ mod tests {
     }
 
     #[test]
+    fn with_notifications_on_the_schedule_list_is_followed_from_the_first_connection() {
+        let config = AppConfig {
+            notifications_available: true,
+            ..AppConfig::default()
+        };
+        let mut app = App::new(config, None, 0);
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        let effects = app.update(Event::StatusSubscribed);
+        assert!(
+            effects.contains(&Effect::LoadSchedules { generation: 1 }),
+            "{effects:?}"
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::SubscribeScheduleList { .. }))
+        );
+
+        // Off, the list is no longer followed after the next reconnect (it is not on screen).
+        let saved = intent(&mut app, Intent::SetNotificationsEnabled { enabled: false });
+        assert!(matches!(saved.as_slice(), [Effect::SaveNotifyPrefs { prefs }] if !prefs.enabled));
+        app.update(Event::Connection(ConnectionEvent::Lost {
+            reason: "gone".to_owned(),
+        }));
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        let again = app.update(Event::StatusSubscribed);
+        assert!(
+            !again
+                .iter()
+                .any(|e| matches!(e, Effect::LoadSchedules { .. })),
+            "{again:?}"
+        );
+
+        // Turning it on again starts following at once.
+        let on = intent(&mut app, Intent::SetNotificationsEnabled { enabled: true });
+        assert!(on.contains(&Effect::PrepareNotifications));
+        assert!(on.iter().any(|e| matches!(e, Effect::LoadSchedules { .. })));
+    }
+
+    #[test]
     fn navigation_pushes_pops_and_switches_tabs() {
         let mut app = app();
         let plan_id = PlanId::new_v7();
@@ -3635,8 +3776,8 @@ mod tests {
         assert_eq!(screen_name(&app), "search");
         assert_eq!(
             intent(&mut app, Intent::OpenTab { tab: Tab::Settings }),
-            [Effect::Ping],
-            "Settings opens on General, which needs only the round trip"
+            [Effect::Ping, Effect::LoadWake],
+            "Settings opens on General: the round trip and the wake setting"
         );
         assert!(
             intent(
@@ -4467,6 +4608,7 @@ mod tests {
                 fork: false,
                 permission_prompts: false,
                 native_compact: true,
+                allowed_commands: false,
             }],
             checkouts,
             repositories: Vec::new(),

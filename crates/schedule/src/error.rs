@@ -1,6 +1,6 @@
 //! Why a schedule cannot be saved or computed.
 
-use ot_domain::{CheckoutId, RepositoryId};
+use ot_domain::{CheckoutId, CronError, RepositoryId};
 
 /// A rule a schedule broke. Each is its own variant so the API layer maps it by type, never by
 /// reading the message. The last few are only found with the database (the store raises them).
@@ -20,6 +20,10 @@ pub enum ScheduleError {
     IntervalTooShort { min: i64 },
     #[error("an interval must be at most {max} minutes (7 days)")]
     IntervalTooLong { max: i64 },
+    #[error("not a cron expression: {0}")]
+    BadCron(CronError),
+    #[error("that cron expression never fires (no such date)")]
+    CronNeverFires,
     #[error("the schedule's time is out of range")]
     OutOfRange,
     #[error("a schedule needs a name")]
@@ -28,6 +32,14 @@ pub enum ScheduleError {
     EmptyPrompt,
     #[error("the timeout must be 1 to {max} minutes, not {got}")]
     BadTimeout { got: u32, max: u32 },
+    #[error("keep between 1 and {max} worktrees, not {got}")]
+    BadKeepWorktrees { got: u32, max: u32 },
+    #[error("the age limit must be 1 to {max} days, not {got}")]
+    BadKeepDays { got: u32, max: u32 },
+    #[error("at most {max} allowed commands, not {got}")]
+    TooManyAllowedCommands { got: usize, max: usize },
+    #[error("allowed command {command:?}: {reason}")]
+    BadAllowedCommand { command: String, reason: String },
     #[error("continuing one chat needs an existing checkout, not a new worktree per run")]
     ChatNeedsCheckout,
     #[error(

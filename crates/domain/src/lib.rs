@@ -6,6 +6,7 @@
 mod activity;
 mod agent;
 mod chat;
+mod cron;
 mod device;
 mod forge;
 mod id_query;
@@ -48,6 +49,7 @@ pub use chat::{
     PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers, QuestionOption, TokenUsage,
     TurnEdit, TurnStatus, derive_title,
 };
+pub use cron::{CronError, CronFields};
 pub use device::Device;
 pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
@@ -87,7 +89,8 @@ pub use repository::{
 };
 pub use run::{PlanRun, RunMcpServer, RunSkill, RunStatus};
 pub use schedule::{
-    Destination, IntervalUnit, MisfirePolicy, NewSchedule, Schedule, ScheduleDraft,
+    ApprovalState, DEFAULT_KEEP_WORKTREES, Destination, IntervalUnit, MAX_KEEP_DAYS,
+    MAX_KEEP_WORKTREES, MisfirePolicy, NewSchedule, Schedule, ScheduleCreatedVia, ScheduleDraft,
     ScheduleParseError, ScheduleRun, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, Weekday,
     Workspace, WorktreeRequest, describe, describe_in_zone,
 };

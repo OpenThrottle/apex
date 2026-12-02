@@ -13,7 +13,6 @@
 //! closes every open phone connection when it stops, and writes the file.
 
 use std::net::SocketAddr;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use jsonrpsee::server::{ServerHandle, StopHandle};
@@ -26,6 +25,7 @@ use tokio::task::JoinHandle;
 
 use crate::Service;
 use crate::serve::{ServeError, TcpListen, advertised, start_tcp};
+use crate::settings_file::{load_json, save_json};
 
 /// The file's name, in the data folder.
 pub(crate) const FILE: &str = "phone-access.json";
@@ -54,33 +54,12 @@ impl Default for Saved {
 impl Saved {
     /// The saved setting, or the default (off) when there is no file or it cannot be read.
     pub(crate) fn load(path: &Path) -> Self {
-        match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|err| {
-                tracing::warn!(path = %path.display(), %err, "ignoring an unreadable phone access file");
-                Self::default()
-            }),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(err) => {
-                tracing::warn!(path = %path.display(), %err, "cannot read the phone access file");
-                Self::default()
-            }
-        }
+        load_json(path, "phone access file")
     }
 
     /// Write it atomically (a temporary file, then a rename), readable by the owner only.
     fn save(&self, path: &Path) -> std::io::Result<()> {
-        use std::io::Write as _;
-        let tmp = path.with_extension("json.tmp");
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        file.write_all(&serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, path)
+        save_json(path, self)
     }
 }
 

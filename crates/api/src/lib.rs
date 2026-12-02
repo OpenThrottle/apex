@@ -14,11 +14,13 @@ mod pairing;
 mod path;
 mod phone;
 mod project;
+mod scheduled_worktrees;
 mod scheduling;
 mod settings;
 mod source_control;
 mod system;
 mod usage;
+mod wake;
 
 use jsonrpsee::core::SubscriptionResult;
 use jsonrpsee::proc_macros::rpc;
@@ -56,12 +58,17 @@ pub use mcp::{
 };
 pub use page::{Cursor, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PlanPage, plan_page_limit};
 pub use pairing::{
-    PAIR_PATH, PairedDevice, PairingInvite, PairingPayload, PayloadError, fingerprint_of,
-    normalize_fingerprint, to_hex,
+    AGENT_PATH, PAIR_PATH, PairedDevice, PairingInvite, PairingPayload, PayloadError,
+    fingerprint_of, normalize_fingerprint, to_hex,
 };
 pub use path::{PathInfo, PathSource, PathUpdate, STATIC_PATH, check_extra_path};
 pub use phone::{DEFAULT_PHONE_BIND, PhoneAccess, PhoneAccessUpdate, check_advertise, parse_bind};
 pub use project::{Base64Bytes, ProjectAvatar, ProjectSummary, RunTarget, RunTargetSource};
+pub use scheduled_worktrees::{
+    KeptWorktree, PrunedBranch, RemovedScheduledWorktree, ScheduledWorktree, ScheduledWorktreeSize,
+    ScheduledWorktreeState, ScheduledWorktreeSummary, WorktreeRemoval,
+    summarize_scheduled_worktrees,
+};
 pub use scheduling::{
     SCHEDULE_RUNS_DEFAULT, SCHEDULE_RUNS_MAX, ScheduleListChanged, ScheduleListItem,
     SchedulePreview, ScheduleRunStarted, schedule_runs_limit,
@@ -73,6 +80,7 @@ pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, Vcs
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
 pub use usage::{UsageCostByType, UsageSummary};
 pub use uuid::Uuid;
+pub use wake::{WakeSetting, WakeSettingUpdate};
 
 /// The result every method returns over the wire.
 pub type RpcResult<T> = Result<T, ErrorObjectOwned>;
@@ -119,6 +127,16 @@ pub trait OtApi {
     /// applies when the daemon next starts. Local clients only.
     #[method(name = "path.set", param_kind = map)]
     async fn path_set(&self, update: PathUpdate) -> RpcResult<PathInfo>;
+
+    /// The "wake this Mac for scheduled runs" setting and the wake registered for it.
+    #[method(name = "wake.get")]
+    async fn wake_get(&self) -> RpcResult<WakeSetting>;
+
+    /// Turn the wake on or off. On, `otd` registers one wake a minute before the earliest enabled,
+    /// approved schedule fires (macOS: needs administrator rights, reported in
+    /// [`WakeSetting::error`]); off cancels it. Local clients only.
+    #[method(name = "wake.set", param_kind = map)]
+    async fn wake_set(&self, update: WakeSettingUpdate) -> RpcResult<WakeSetting>;
 
     /// Paired devices, oldest first. A phone sees only itself.
     #[method(name = "device.list")]
@@ -1132,6 +1150,10 @@ pub trait OtApi {
 
     /// Create a schedule (enabled unless `enabled` is false). Checked whole before it is saved
     /// (plan 9be2c046, D13); a wrong field is an [`ApiError::Field`] naming it.
+    ///
+    /// On a connection that identified itself as an agent (`ot-mcp`) the schedule is
+    /// `createdVia: mcp`, disabled and `approvalState: pending` whatever the request says; it needs
+    /// an `idempotencyKey`, may not have full access, and is counted against a cap.
     #[method(name = "scheduling.create", param_kind = map)]
     async fn scheduling_create(&self, schedule: NewSchedule) -> RpcResult<ScheduleListItem>;
 
@@ -1155,6 +1177,12 @@ pub trait OtApi {
         id: ScheduleId,
         enabled: bool,
     ) -> RpcResult<ScheduleListItem>;
+
+    /// Approve a schedule an agent made (`approvalState: pending`): it is enabled and fires from
+    /// now on. Refused on a connection that identified itself as an agent (`ot-mcp`), which has
+    /// no way to approve its own schedules; approving one already approved changes nothing.
+    #[method(name = "scheduling.approve", param_kind = map)]
+    async fn scheduling_approve(&self, id: ScheduleId) -> RpcResult<ScheduleListItem>;
 
     /// Soft-delete a schedule: it stops firing and leaves the list; its runs and chats stay.
     #[method(name = "scheduling.delete", param_kind = map)]
@@ -1190,6 +1218,48 @@ pub trait OtApi {
         spec: ScheduleSpec,
         timezone: String,
     ) -> RpcResult<SchedulePreview>;
+
+    /// The per-run worktrees scheduled runs made, newest run first, each with its schedule, run,
+    /// and whether it is dirty or has unpushed commits. `scheduleId` narrows to one schedule. It
+    /// asks git about each folder (no sizes: see `scheduling.worktreeSizes`).
+    #[method(name = "scheduling.worktrees", param_kind = map)]
+    async fn scheduling_worktrees(
+        &self,
+        schedule_id: Option<ScheduleId>,
+    ) -> RpcResult<Vec<ScheduledWorktree>>;
+
+    /// The disk size of some of those worktrees, one entry per id, computed off the request
+    /// thread with a capped walk (`capped` says it stopped early). An unknown id is left out.
+    #[method(name = "scheduling.worktreeSizes", param_kind = map)]
+    async fn scheduling_worktree_sizes(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+    ) -> RpcResult<Vec<ScheduledWorktreeSize>>;
+
+    /// Remove the named per-run worktrees. Without `force` one with uncommitted or unpushed work
+    /// is kept and reported in `kept`; with `force` (the user confirmed that very worktree) it is
+    /// removed anyway. A worktree a run is working in is never removed. A removed worktree's
+    /// branch is deleted only when it is merged or was never pushed and has nothing beyond its
+    /// base; an unpushed or unmerged one stays.
+    #[method(name = "scheduling.removeWorktrees", param_kind = map)]
+    async fn scheduling_remove_worktrees(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        force: bool,
+    ) -> RpcResult<WorktreeRemoval>;
+
+    /// Remove every clean worktree (one schedule's with `scheduleId`), never touching one with
+    /// uncommitted or unpushed work. Takes no `force`.
+    #[method(name = "scheduling.removeCleanWorktrees", param_kind = map)]
+    async fn scheduling_remove_clean_worktrees(
+        &self,
+        schedule_id: Option<ScheduleId>,
+    ) -> RpcResult<WorktreeRemoval>;
+
+    /// Delete `schedule/...` branches left behind in every repository whose worktree is gone:
+    /// only those merged into their base, or never pushed with no commits beyond it.
+    #[method(name = "scheduling.pruneBranches")]
+    async fn scheduling_prune_branches(&self) -> RpcResult<Vec<PrunedBranch>>;
 
     /// Follow the schedules list: a [`ScheduleListChanged`] each time a schedule is created,
     /// edited, enabled, disabled, deleted, fires (its next fire moves), or one of its runs starts

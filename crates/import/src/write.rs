@@ -1315,8 +1315,9 @@ async fn chats(
 /// - A job keeps its v1 id. Name, prompt, driver, model, timestamps and the timezone (UTC when v1
 ///   has none or v2 cannot read it) are copied; `misfire_policy` `skip` stays `skip` and
 ///   `catch_up_once` becomes `runOnce`; `timeout_ms` becomes minutes, rounded up into 1 to 240
-///   (15 when unset). The cron pattern is mapped by [`schedule`]; what does not fit gets a
-///   placeholder spec and the original pattern in `imported_cron`.
+///   (15 when unset). The cron pattern is mapped by [`schedule`]: to a structured kind when one
+///   fits, else to a `cron` spec; only what apex refuses (every minute, seconds, a bad field)
+///   gets a placeholder spec and the original pattern in `imported_cron`.
 /// - **Every schedule imports disabled** (`enabled = 0`, `next_fire_at` NULL) so v1's server and
 ///   `otd` never both fire a job, and the anchor is the job's v1 creation time. The destination is
 ///   `newChat` and access is `supervised` (v1 has no access setting), which D4 allows anywhere.
@@ -1548,7 +1549,7 @@ async fn scheduled_jobs(
     }
     if unmapped > 0 {
         jobs.warnings.push(format!(
-            "{unmapped} schedules have a cron pattern apex has no kind for; they imported with a placeholder spec and the original pattern as imported_cron"
+            "{unmapped} schedules have a schedule apex cannot express (a once job, an odd interval, or a cron it refuses: every minute, seconds, malformed); they imported with a placeholder spec and the original pattern as imported_cron"
         ));
     }
     if webhooks > 0 {

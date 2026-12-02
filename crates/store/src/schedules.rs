@@ -6,11 +6,13 @@
 //! fire is computed against the clock the scheduler is using and tests need no real time.
 
 use ot_api::domain::{
-    ChatId, NewSchedule, Schedule, ScheduleDraft, ScheduleId, ScheduleSpec, UnixMillis, Workspace,
+    ApprovalState, ChatAccess, ChatId, NewSchedule, Schedule, ScheduleCreatedVia, ScheduleDraft,
+    ScheduleId, ScheduleSpec, UnixMillis, Workspace,
 };
 use ot_schedule::{ScheduleError, next_fire, validate, validate_draft};
 use sqlx::SqliteConnection;
 
+use crate::error::ScheduleGuard;
 use crate::events::record_change;
 use crate::{Change, Store, StoreError};
 
@@ -33,10 +35,16 @@ struct ScheduleRow {
     anchor_at: i64,
     misfire: String,
     timeout_minutes: i64,
+    notify_on_success: bool,
+    allowed_commands: String,
+    keep_worktrees: i64,
+    keep_days: Option<i64>,
     enabled: bool,
     next_fire_at: Option<i64>,
     last_fired_at: Option<i64>,
     imported_cron: Option<String>,
+    created_via: String,
+    approval_state: String,
     deleted_at: Option<i64>,
     created_at: i64,
     updated_at: i64,
@@ -73,6 +81,15 @@ impl TryFrom<ScheduleRow> for Schedule {
                 timezone: row.timezone,
                 misfire: row.misfire.parse().map_err(StoreError::corrupt)?,
                 timeout_minutes: u32::try_from(row.timeout_minutes).map_err(StoreError::corrupt)?,
+                notify_on_success: row.notify_on_success,
+                allowed_commands: serde_json::from_str(&row.allowed_commands)
+                    .map_err(StoreError::corrupt)?,
+                keep_worktrees: u32::try_from(row.keep_worktrees).map_err(StoreError::corrupt)?,
+                keep_days: row
+                    .keep_days
+                    .map(u32::try_from)
+                    .transpose()
+                    .map_err(StoreError::corrupt)?,
             },
             chat_id: row
                 .chat_id
@@ -84,6 +101,8 @@ impl TryFrom<ScheduleRow> for Schedule {
             next_fire_at: row.next_fire_at.map(UnixMillis),
             last_fired_at: row.last_fired_at.map(UnixMillis),
             imported_cron: row.imported_cron,
+            created_via: row.created_via.parse().map_err(StoreError::corrupt)?,
+            approval_state: row.approval_state.parse().map_err(StoreError::corrupt)?,
             deleted_at: row.deleted_at.map(UnixMillis),
             created_at: UnixMillis(row.created_at),
             updated_at: UnixMillis(row.updated_at),
@@ -106,8 +125,12 @@ async fn schedules_in(
                   repository_id AS "repository_id!", checkout_id,
                   new_worktree AS "new_worktree!: bool", base_branch, spec AS "spec!",
                   timezone AS "timezone!", anchor_at AS "anchor_at!", misfire AS "misfire!",
-                  timeout_minutes AS "timeout_minutes!", enabled AS "enabled!: bool",
+                  timeout_minutes AS "timeout_minutes!",
+                  notify_on_success AS "notify_on_success!: bool",
+                  allowed_commands AS "allowed_commands!",
+                  keep_worktrees AS "keep_worktrees!", keep_days, enabled AS "enabled!: bool",
                   next_fire_at, last_fired_at, imported_cron, deleted_at,
+                  created_via AS "created_via!", approval_state AS "approval_state!",
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM schedules
            WHERE ((?1 IS NULL AND deleted_at IS NULL) OR id = ?1)
@@ -214,8 +237,37 @@ pub(crate) fn next_fire_for(
     Ok(next_fire(spec, timezone, anchor, after)?)
 }
 
+/// Agents may not make a schedule that runs with full access.
+fn check_agent_access(access: ChatAccess) -> Result<(), StoreError> {
+    if access == ChatAccess::FullAccess {
+        return Err(ScheduleGuard::FullAccess.into());
+    }
+    Ok(())
+}
+
+/// Agents may change or delete only the schedules agents created.
+pub(crate) fn check_agent_owned(schedule: &Schedule) -> Result<(), StoreError> {
+    if schedule.created_via == ScheduleCreatedVia::Mcp {
+        Ok(())
+    } else {
+        Err(ScheduleGuard::NotAgentOwned.into())
+    }
+}
+
 fn spec_json(spec: &ScheduleSpec) -> Result<String, StoreError> {
     serde_json::to_string(spec).map_err(StoreError::corrupt)
+}
+
+/// How many live schedules agents may have made at once.
+pub const AGENT_SCHEDULE_CAP: u32 = 10;
+
+/// Who a write is for, which decides the guardrails it runs under.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Writer {
+    /// A person, in an app or `ot`.
+    User,
+    /// An agent, through `ot-mcp`.
+    Agent,
 }
 
 impl Store {
@@ -227,8 +279,60 @@ impl Store {
         now: UnixMillis,
     ) -> Result<Schedule, StoreError> {
         validate_draft(&new.draft, now)?;
+        self.insert_schedule(new, now, Writer::User).await
+    }
+
+    /// Create a schedule for an agent. Whatever the request says, the schedule is `createdVia:
+    /// mcp`, **disabled** and `approvalState: pending` until a person approves it
+    /// ([`Store::approve_schedule`]). It needs an idempotency key (a retry with the same key
+    /// returns the schedule the first try made), it may not have full access, and agents may have
+    /// at most [`AGENT_SCHEDULE_CAP`] live schedules. An id or an imported cron in the request is
+    /// ignored.
+    pub async fn create_schedule_as_agent(
+        &self,
+        new: NewSchedule,
+        now: UnixMillis,
+    ) -> Result<Schedule, StoreError> {
+        let key = new
+            .idempotency_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .ok_or(ScheduleGuard::KeyRequired)?
+            .to_owned();
+        check_agent_access(new.draft.access)?;
+        validate_draft(&new.draft, now)?;
+        let new = NewSchedule {
+            id: None,
+            enabled: false,
+            imported_cron: None,
+            idempotency_key: Some(key),
+            ..new
+        };
+        self.insert_schedule(new, now, Writer::Agent).await
+    }
+
+    async fn insert_schedule(
+        &self,
+        new: NewSchedule,
+        now: UnixMillis,
+        writer: Writer,
+    ) -> Result<Schedule, StoreError> {
         let draft = &new.draft;
         let id = new.id.unwrap_or_else(ScheduleId::new_v7).to_string();
+        let agent = writer == Writer::Agent;
+        let (created_via, approval) = if agent {
+            (ScheduleCreatedVia::Mcp, ApprovalState::Pending)
+        } else {
+            (ScheduleCreatedVia::App, ApprovalState::Approved)
+        };
+        let (created_via, approval) = (created_via.as_str(), approval.as_str());
+        // Only an agent's retries are deduplicated: the key means nothing to a person's client.
+        let key = if agent {
+            new.idempotency_key.clone()
+        } else {
+            None
+        };
         let next = if new.enabled {
             next_fire_for(&draft.spec, &draft.timezone, now, now)?
         } else {
@@ -240,16 +344,46 @@ impl Store {
         let destination = draft.destination.as_str();
         let misfire = draft.misfire.as_str();
         let spec = spec_json(&draft.spec)?;
+        let allowed_commands =
+            serde_json::to_string(&draft.allowed_commands).map_err(StoreError::corrupt)?;
         let (next, now_millis) = (next.map(|at| at.0), now.0);
         let mut tx = self.begin().await?;
+        if let Some(key) = &key {
+            let existing = sqlx::query_scalar!(
+                r#"SELECT id AS "id!" FROM schedules
+                   WHERE idempotency_key = ?1 AND deleted_at IS NULL"#,
+                key,
+            )
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(existing) = existing {
+                return live_schedule_in(&mut tx, &existing).await;
+            }
+        }
+        if agent {
+            let live = sqlx::query_scalar!(
+                r#"SELECT COUNT(*) AS "live!: i64" FROM schedules
+                   WHERE created_via = 'mcp' AND deleted_at IS NULL"#,
+            )
+            .fetch_one(&mut *tx)
+            .await?;
+            if live >= i64::from(AGENT_SCHEDULE_CAP) {
+                return Err(ScheduleGuard::CapReached {
+                    max: AGENT_SCHEDULE_CAP,
+                }
+                .into());
+            }
+        }
         check_workspace_in(&mut tx, &draft.workspace).await?;
         sqlx::query!(
             "INSERT INTO schedules (id, name, prompt, driver, model, effort, access, destination,
                                     repository_id, checkout_id, new_worktree, base_branch, spec,
                                     timezone, anchor_at, misfire, timeout_minutes, enabled,
-                                    next_fire_at, imported_cron, created_at, updated_at)
+                                    next_fire_at, imported_cron, created_via, approval_state,
+                                    idempotency_key, notify_on_success, allowed_commands,
+                                    keep_worktrees, keep_days, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19, ?20, ?15, ?15)",
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?15, ?15)",
             id,
             draft.name,
             draft.prompt,
@@ -270,6 +404,13 @@ impl Store {
             new.enabled,
             next,
             new.imported_cron,
+            created_via,
+            approval,
+            key,
+            draft.notify_on_success,
+            allowed_commands,
+            draft.keep_worktrees,
+            draft.keep_days,
         )
         .execute(&mut *tx)
         .await?;
@@ -289,6 +430,30 @@ impl Store {
         draft: ScheduleDraft,
         now: UnixMillis,
     ) -> Result<Schedule, StoreError> {
+        self.update_schedule_for(id, draft, now, Writer::User).await
+    }
+
+    /// [`Store::update_schedule`] for an agent: only a schedule agents created, never with full
+    /// access, and the change puts it back to **disabled** and `pending`, so what the user approved
+    /// is what runs.
+    pub async fn update_schedule_as_agent(
+        &self,
+        id: ScheduleId,
+        draft: ScheduleDraft,
+        now: UnixMillis,
+    ) -> Result<Schedule, StoreError> {
+        check_agent_access(draft.access)?;
+        self.update_schedule_for(id, draft, now, Writer::Agent)
+            .await
+    }
+
+    async fn update_schedule_for(
+        &self,
+        id: ScheduleId,
+        draft: ScheduleDraft,
+        now: UnixMillis,
+        writer: Writer,
+    ) -> Result<Schedule, StoreError> {
         validate_draft(&draft, now)?;
         let id = id.to_string();
         let (repository_id, checkout_id, new_worktree, base_branch) =
@@ -297,11 +462,23 @@ impl Store {
         let destination = draft.destination.as_str();
         let misfire = draft.misfire.as_str();
         let spec = spec_json(&draft.spec)?;
+        let allowed_commands =
+            serde_json::to_string(&draft.allowed_commands).map_err(StoreError::corrupt)?;
         let now_millis = now.0;
         let mut tx = self.begin().await?;
         let current = live_schedule_in(&mut tx, &id).await?;
+        let agent = writer == Writer::Agent;
+        if agent {
+            check_agent_owned(&current)?;
+        }
         check_workspace_in(&mut tx, &draft.workspace).await?;
-        let next = if current.enabled {
+        // An agent's edit takes the schedule back to waiting for approval.
+        let (enabled, approval) = if agent {
+            (false, ApprovalState::Pending.as_str())
+        } else {
+            (current.enabled, current.approval_state.as_str())
+        };
+        let next = if enabled {
             next_fire_for(&draft.spec, &draft.timezone, now, now)?.map(|at| at.0)
         } else {
             None
@@ -311,7 +488,9 @@ impl Store {
              SET name = ?2, prompt = ?3, driver = ?4, model = ?5, effort = ?6, access = ?7,
                  destination = ?8, repository_id = ?9, checkout_id = ?10, new_worktree = ?11,
                  base_branch = ?12, spec = ?13, timezone = ?14, misfire = ?15,
-                 timeout_minutes = ?16, anchor_at = ?17, next_fire_at = ?18, updated_at = ?17
+                 timeout_minutes = ?16, anchor_at = ?17, next_fire_at = ?18, updated_at = ?17,
+                 enabled = ?19, approval_state = ?20, notify_on_success = ?21,
+                 allowed_commands = ?22, keep_worktrees = ?23, keep_days = ?24
              WHERE id = ?1",
             id,
             draft.name,
@@ -331,6 +510,12 @@ impl Store {
             draft.timeout_minutes,
             now_millis,
             next,
+            enabled,
+            approval,
+            draft.notify_on_success,
+            allowed_commands,
+            draft.keep_worktrees,
+            draft.keep_days,
         )
         .execute(&mut *tx)
         .await?;
@@ -354,6 +539,9 @@ impl Store {
         let now_millis = now.0;
         let mut tx = self.begin().await?;
         let current = live_schedule_in(&mut tx, &id).await?;
+        if enabled && current.approval_state == ApprovalState::Pending {
+            return Err(ScheduleGuard::ApprovalPending.into());
+        }
         let draft = &current.draft;
         let next = if enabled {
             validate(&draft.spec, &draft.timezone, now)?;
@@ -397,10 +585,12 @@ impl Store {
             "INSERT INTO schedules (id, name, prompt, driver, model, effort, access, destination,
                                     repository_id, checkout_id, new_worktree, base_branch, spec,
                                     timezone, anchor_at, misfire, timeout_minutes, enabled,
-                                    imported_cron, created_at, updated_at)
+                                    imported_cron, notify_on_success, allowed_commands,
+                                    keep_worktrees, keep_days, created_at, updated_at)
              SELECT ?2, name || ' (copy)', prompt, driver, model, effort, access, destination,
                     repository_id, checkout_id, new_worktree, base_branch, spec, timezone, ?3,
-                    misfire, timeout_minutes, 0, imported_cron, ?3, ?3
+                    misfire, timeout_minutes, 0, imported_cron, notify_on_success, allowed_commands,
+                    keep_worktrees, keep_days, ?3, ?3
              FROM schedules WHERE id = ?1",
             source,
             new_id,
@@ -421,10 +611,31 @@ impl Store {
         id: ScheduleId,
         now: UnixMillis,
     ) -> Result<Schedule, StoreError> {
+        self.delete_schedule_for(id, now, Writer::User).await
+    }
+
+    /// [`Store::delete_schedule`] for an agent: only a schedule agents created.
+    pub async fn delete_schedule_as_agent(
+        &self,
+        id: ScheduleId,
+        now: UnixMillis,
+    ) -> Result<Schedule, StoreError> {
+        self.delete_schedule_for(id, now, Writer::Agent).await
+    }
+
+    async fn delete_schedule_for(
+        &self,
+        id: ScheduleId,
+        now: UnixMillis,
+        writer: Writer,
+    ) -> Result<Schedule, StoreError> {
         let id = id.to_string();
         let now_millis = now.0;
         let mut tx = self.begin().await?;
-        live_schedule_in(&mut tx, &id).await?;
+        let current = live_schedule_in(&mut tx, &id).await?;
+        if writer == Writer::Agent {
+            check_agent_owned(&current)?;
+        }
         sqlx::query!(
             "UPDATE schedules SET deleted_at = ?2, enabled = 0, next_fire_at = NULL, updated_at = ?2
              WHERE id = ?1",
@@ -437,6 +648,44 @@ impl Store {
             .await?
             .ok_or(StoreError::NotFound("schedule"))?;
         let change = record_change(&mut tx, Change::ScheduleDeleted(schedule.id), now).await?;
+        tx.commit().await?;
+        self.publish_changes([change]);
+        Ok(schedule)
+    }
+
+    /// Approve an agent-made schedule: it leaves `pending`, is enabled and gets its anchor and
+    /// first fire from `now`. This is the person's call (an app's button); the daemon refuses it
+    /// on an agent's connection before it gets here. Approving a schedule that is already
+    /// approved changes nothing. A spec that can no longer fire (a `once` that has passed) is
+    /// refused and the schedule stays pending.
+    pub async fn approve_schedule(
+        &self,
+        id: ScheduleId,
+        now: UnixMillis,
+    ) -> Result<Schedule, StoreError> {
+        let id = id.to_string();
+        let now_millis = now.0;
+        let mut tx = self.begin().await?;
+        let current = live_schedule_in(&mut tx, &id).await?;
+        if current.approval_state == ApprovalState::Approved {
+            return Ok(current);
+        }
+        let draft = &current.draft;
+        validate(&draft.spec, &draft.timezone, now)?;
+        let next = next_fire_for(&draft.spec, &draft.timezone, now, now)?.map(|at| at.0);
+        sqlx::query!(
+            "UPDATE schedules
+             SET approval_state = 'approved', enabled = 1, next_fire_at = ?2, anchor_at = ?3,
+                 updated_at = ?3
+             WHERE id = ?1",
+            id,
+            next,
+            now_millis,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let schedule = live_schedule_in(&mut tx, &id).await?;
+        let change = record_change(&mut tx, Change::ScheduleChanged(schedule.id), now).await?;
         tx.commit().await?;
         self.publish_changes([change]);
         Ok(schedule)
@@ -467,6 +716,32 @@ impl Store {
         Ok(sqlx::query_scalar!(
             r#"SELECT MIN(next_fire_at) AS "at: i64" FROM schedules
                WHERE enabled = 1 AND deleted_at IS NULL AND next_fire_at IS NOT NULL"#,
+        )
+        .fetch_one(&self.pool)
+        .await?
+        .map(UnixMillis))
+    }
+
+    /// The earliest instant after `after` that the Mac should be awake for: the next fire of an
+    /// enabled, approved schedule, or when a queued `resume` run's delayed turn becomes due.
+    /// What the "wake for scheduled runs" setting registers a wake for (a minute earlier).
+    pub async fn earliest_wake_target(
+        &self,
+        after: UnixMillis,
+    ) -> Result<Option<UnixMillis>, StoreError> {
+        let after = after.0;
+        Ok(sqlx::query_scalar!(
+            r#"SELECT MIN(at) AS "at: i64" FROM (
+                   SELECT next_fire_at AS at FROM schedules
+                   WHERE enabled = 1 AND approval_state = 'approved' AND deleted_at IS NULL
+                     AND next_fire_at IS NOT NULL
+                   UNION ALL
+                   SELECT j.run_after AS at FROM schedule_runs r
+                   JOIN jobs j ON j.kind = 'chat_turn' AND j.status = 'QUEUED'
+                              AND json_extract(j.payload, '$.turnId') = r.turn_id
+                   WHERE r.status = 'QUEUED' AND r.trigger = 'resume'
+               ) WHERE at > ?1"#,
+            after,
         )
         .fetch_one(&self.pool)
         .await?

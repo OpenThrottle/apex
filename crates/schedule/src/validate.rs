@@ -1,9 +1,12 @@
 //! Validation at save (D13): a schedule that cannot work fails when it is saved, not at 9am.
 
-use ot_domain::{ChatAccess, Destination, ScheduleDraft, ScheduleSpec, UnixMillis, Workspace};
+use ot_domain::{
+    ChatAccess, CronFields, Destination, MAX_KEEP_DAYS, MAX_KEEP_WORKTREES, ScheduleDraft,
+    ScheduleSpec, UnixMillis, Workspace,
+};
 
 use crate::ScheduleError;
-use crate::next::{parse_date_time, parse_time, timestamp, zone};
+use crate::next::{next_fire, parse_date_time, parse_time, timestamp, zone};
 
 /// The shortest interval, in minutes.
 pub const MIN_INTERVAL_MINUTES: i64 = 5;
@@ -13,9 +16,14 @@ pub const MAX_INTERVAL_MINUTES: i64 = 7 * 24 * 60;
 pub const MAX_TIMEOUT_MINUTES: u32 = 240;
 
 /// Whether `spec` can fire in `tz`: a known zone, a well-formed time or date, at least one weekday,
-/// a `once` still ahead of `now`, and an interval of 5 minutes to 7 days.
-pub fn validate(spec: &ScheduleSpec, tz: &str, now: UnixMillis) -> Result<(), ScheduleError> {
-    let tz = zone(tz)?;
+/// a `once` still ahead of `now`, an interval of 5 minutes to 7 days, and a cron expression that
+/// is well formed, not every minute, and does fire.
+pub fn validate(
+    spec: &ScheduleSpec,
+    zone_name: &str,
+    now: UnixMillis,
+) -> Result<(), ScheduleError> {
+    let tz = zone(zone_name)?;
     match spec {
         ScheduleSpec::AtTime { time, weekdays } => {
             parse_time(time)?;
@@ -46,6 +54,14 @@ pub fn validate(spec: &ScheduleSpec, tz: &str, now: UnixMillis) -> Result<(), Sc
                 });
             }
         }
+        ScheduleSpec::Cron { expression } => {
+            // Parsing refuses a malformed pattern and an every-minute one (as v1 did); a search
+            // refuses one that names a date that never comes.
+            CronFields::parse(expression).map_err(ScheduleError::BadCron)?;
+            if next_fire(spec, zone_name, now, now)?.is_none() {
+                return Err(ScheduleError::CronNeverFires);
+            }
+        }
     }
     Ok(())
 }
@@ -59,6 +75,204 @@ pub const fn check_access(workspace: &Workspace, access: ChatAccess) -> Result<(
         }
         _ => Ok(()),
     }
+}
+
+/// The most allowed commands one schedule may name.
+pub const MAX_ALLOWED_COMMANDS: usize = 20;
+/// The longest one allowed command, in characters.
+pub const MAX_ALLOWED_COMMAND_CHARS: usize = 200;
+
+/// Programs that run whatever they are handed next, so allowing one with any arguments allows every
+/// command and defeats the access cap (D4). Refused as the first word of a pattern.
+const LAUNCHERS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "dash",
+    "fish",
+    "ksh",
+    "csh",
+    "tcsh",
+    "eval",
+    "exec",
+    "env",
+    "sudo",
+    "su",
+    "doas",
+    "xargs",
+    "nohup",
+    "time",
+    "command",
+    "builtin",
+    "source",
+    ".",
+    "timeout",
+    "nice",
+    "ionice",
+    "stdbuf",
+    "unbuffer",
+    "chroot",
+    "watch",
+    "ssh",
+    "script",
+    "caffeinate",
+    "setsid",
+    "flock",
+    "osascript",
+    "arch",
+    "xcrun",
+    "sandbox-exec",
+];
+
+/// Interpreters that run code handed to them as an argument (`python3 -c …`, `node -e …`). One is
+/// allowed only with a literal script or subcommand as its second word, so the rule cannot reach
+/// an inline program: `node scripts/post.js *` is fine, `node *` and `python3 -c *` are not.
+const INTERPRETERS: &[&str] = &[
+    "python",
+    "node",
+    "nodejs",
+    "perl",
+    "ruby",
+    "php",
+    "lua",
+    "luajit",
+    "tclsh",
+    "wish",
+    "awk",
+    "gawk",
+    "mawk",
+    "nawk",
+    "deno",
+    "bun",
+    "npx",
+    "bunx",
+    "pnpx",
+    "uvx",
+    "pipx",
+    "swift",
+    "jshell",
+    "irb",
+    "rscript",
+    "r",
+    "julia",
+    "pwsh",
+    "powershell",
+];
+
+/// Tools whose options or subcommands can run an arbitrary program (`git -c alias.x='!sh …'`,
+/// `pnpm dlx`, `uv run`). One is allowed only with a literal subcommand as its second word, and
+/// never with a subcommand that runs whatever follows it.
+const SUBCOMMAND_TOOLS: &[(&str, &[&str])] = &[
+    ("git", &[]),
+    ("npm", &["exec", "x"]),
+    ("pnpm", &["exec", "dlx", "x"]),
+    ("yarn", &["exec", "dlx", "x"]),
+    ("uv", &["run", "tool"]),
+    ("poetry", &["run"]),
+    ("bundle", &["exec"]),
+    ("cargo", &[]),
+    ("make", &[]),
+];
+
+/// The name a pattern's first word runs: its last path segment, without a version suffix, so
+/// `/bin/sh`, `/usr/bin/env` and `python3.12` are judged as `sh`, `env` and `python`.
+fn program_name(first: &str) -> &str {
+    let base = first.rsplit('/').next().unwrap_or(first);
+    let trimmed = base.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
+    if trimmed.is_empty() { base } else { trimmed }
+}
+
+/// Whether `commands` are safe to hand a driver as shell-command allow rules: at most
+/// [`MAX_ALLOWED_COMMANDS`], each non-empty, trimmed, one line of at most
+/// [`MAX_ALLOWED_COMMAND_CHARS`] characters, with no control characters or commas (a CLI may split
+/// a list at them), balanced parentheses (one that closes early would end the `Bash(...)` rule),
+/// and a literal first word that is not a shell or launcher: `*` or `bash *` would allow
+/// everything, which is what full access is for.
+pub fn check_allowed_commands(commands: &[String]) -> Result<(), ScheduleError> {
+    if commands.len() > MAX_ALLOWED_COMMANDS {
+        return Err(ScheduleError::TooManyAllowedCommands {
+            got: commands.len(),
+            max: MAX_ALLOWED_COMMANDS,
+        });
+    }
+    for command in commands {
+        check_allowed_command(command).map_err(|reason| ScheduleError::BadAllowedCommand {
+            command: command.clone(),
+            reason: reason.to_owned(),
+        })?;
+    }
+    Ok(())
+}
+
+fn check_allowed_command(command: &str) -> Result<(), &'static str> {
+    if command.trim().is_empty() {
+        return Err("it is empty");
+    }
+    if command.trim() != command {
+        return Err("it has spaces at its start or end");
+    }
+    if command.chars().count() > MAX_ALLOWED_COMMAND_CHARS {
+        return Err("it is too long");
+    }
+    if command.chars().any(char::is_control) {
+        return Err("it has a line break or other control character");
+    }
+    if command.contains(',') {
+        return Err("it has a comma");
+    }
+    let mut depth = 0usize;
+    for ch in command.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or("its parentheses are unbalanced")?
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return Err("its parentheses are unbalanced");
+    }
+    let mut words = command.split_whitespace();
+    let first = words.next().unwrap_or_default().trim_end_matches(":*");
+    if first.is_empty() || first.contains(['*', '?', '[']) {
+        return Err("it must start with the command's own name, not a wildcard");
+    }
+    // Quotes, `\`, `$` and `=` would let a shell read the first word as another program
+    // (`"sh"`, `\sh`, `$SHELL`, `FOO=1 sh`).
+    if !first
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '/' | '-'))
+    {
+        return Err("its command name may hold only letters, digits and . _ + / -");
+    }
+    // macOS file systems ignore case, so `SH` runs `sh`.
+    let program = program_name(first).to_ascii_lowercase();
+    let program = program.as_str();
+    let second = words.next().unwrap_or_default().trim_end_matches(":*");
+    let literal =
+        !second.is_empty() && !second.starts_with('-') && !second.contains(['*', '?', '[']);
+    if program == "." || LAUNCHERS.contains(&program) {
+        return Err("a shell or launcher would allow every command");
+    }
+    if INTERPRETERS.contains(&program) && !literal {
+        return Err("an interpreter needs a literal script after it, or it would run any code");
+    }
+    if let Some((_, runners)) = SUBCOMMAND_TOOLS.iter().find(|(tool, _)| *tool == program) {
+        if !literal {
+            return Err(
+                "this tool needs a literal subcommand after it, or it could run any program",
+            );
+        }
+        if runners.contains(&second.to_ascii_lowercase().as_str()) {
+            return Err(
+                "this subcommand runs whatever follows it, which would allow every command",
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Every check that needs no database: the name and prompt, the timeout, the spec, the access
@@ -83,13 +297,28 @@ pub fn validate_draft(draft: &ScheduleDraft, now: UnixMillis) -> Result<(), Sche
     {
         return Err(ScheduleError::ChatNeedsCheckout);
     }
+    if !(1..=MAX_KEEP_WORKTREES).contains(&draft.keep_worktrees) {
+        return Err(ScheduleError::BadKeepWorktrees {
+            got: draft.keep_worktrees,
+            max: MAX_KEEP_WORKTREES,
+        });
+    }
+    if let Some(days) = draft.keep_days
+        && !(1..=MAX_KEEP_DAYS).contains(&days)
+    {
+        return Err(ScheduleError::BadKeepDays {
+            got: days,
+            max: MAX_KEEP_DAYS,
+        });
+    }
     check_access(&draft.workspace, draft.access)?;
+    check_allowed_commands(&draft.allowed_commands)?;
     validate(&draft.spec, &draft.timezone, now)
 }
 
 #[cfg(test)]
 mod tests {
-    use ot_domain::{CheckoutId, IntervalUnit, MisfirePolicy, RepositoryId, Weekday};
+    use ot_domain::{CheckoutId, CronError, IntervalUnit, MisfirePolicy, RepositoryId, Weekday};
 
     use super::*;
 
@@ -152,6 +381,45 @@ mod tests {
     }
 
     #[test]
+    fn cron_is_checked_like_v1() {
+        let now = UnixMillis(0);
+        let cron = |expression: &str| ScheduleSpec::Cron {
+            expression: expression.to_owned(),
+        };
+        for ok in ["0 9 * * 1-5", "*/5 * * * *", "0,30 * * * *", "0 0 29 2 *"] {
+            assert_eq!(validate(&cron(ok), "UTC", now), Ok(()), "{ok}");
+        }
+        for every_minute in ["* * * * *", "*/1 * * * *", "* 9 * * *", "0-59 * * * *"] {
+            assert_eq!(
+                validate(&cron(every_minute), "UTC", now),
+                Err(ScheduleError::BadCron(CronError::EveryMinute)),
+                "{every_minute}"
+            );
+        }
+        // Seconds (6 fields) and macros are not 5-field cron.
+        assert_eq!(
+            validate(&cron("0 0 9 * * *"), "UTC", now),
+            Err(ScheduleError::BadCron(CronError::FieldCount(6)))
+        );
+        assert!(matches!(
+            validate(&cron("@daily"), "UTC", now),
+            Err(ScheduleError::BadCron(_))
+        ));
+        assert!(matches!(
+            validate(&cron("61 * * * *"), "UTC", now),
+            Err(ScheduleError::BadCron(CronError::BadField { .. }))
+        ));
+        assert_eq!(
+            validate(&cron("0 0 31 2 *"), "UTC", now),
+            Err(ScheduleError::CronNeverFires)
+        );
+        assert_eq!(
+            validate(&cron("0 9 * * *"), "Nowhere/Land", now),
+            Err(ScheduleError::BadTimezone("Nowhere/Land".to_owned()))
+        );
+    }
+
+    #[test]
     fn once_must_be_ahead() {
         let spec = ScheduleSpec::Once {
             at: "1970-01-02T00:00".to_owned(),
@@ -187,6 +455,10 @@ mod tests {
             timezone: "UTC".to_owned(),
             misfire: MisfirePolicy::RunOnce,
             timeout_minutes: 15,
+            notify_on_success: false,
+            allowed_commands: Vec::new(),
+            keep_worktrees: 5,
+            keep_days: None,
         }
     }
 
@@ -202,6 +474,31 @@ mod tests {
             repository_id: RepositoryId::new_v7(),
             base_branch: None,
         }
+    }
+
+    #[test]
+    fn the_worktree_limits_are_bounded() {
+        let now = UnixMillis(0);
+        for got in [0, 51] {
+            let mut bad = draft(worktree());
+            bad.keep_worktrees = got;
+            assert_eq!(
+                validate_draft(&bad, now),
+                Err(ScheduleError::BadKeepWorktrees { got, max: 50 })
+            );
+        }
+        for got in [0, 3651] {
+            let mut bad = draft(worktree());
+            bad.keep_days = Some(got);
+            assert_eq!(
+                validate_draft(&bad, now),
+                Err(ScheduleError::BadKeepDays { got, max: 3650 })
+            );
+        }
+        let mut edge = draft(worktree());
+        edge.keep_worktrees = 50;
+        edge.keep_days = Some(1);
+        assert_eq!(validate_draft(&edge, now), Ok(()));
     }
 
     #[test]
@@ -248,5 +545,112 @@ mod tests {
         // Supervised is allowed anywhere.
         on_checkout.access = ChatAccess::Supervised;
         assert_eq!(validate_draft(&on_checkout, now), Ok(()));
+    }
+
+    #[test]
+    fn allowed_commands_are_checked() {
+        let ok = |commands: &[&str]| {
+            let list: Vec<String> = commands.iter().map(|c| (*c).to_owned()).collect();
+            check_allowed_commands(&list)
+        };
+        assert_eq!(ok(&[]), Ok(()));
+        assert_eq!(
+            ok(&[
+                "pnpm run social:x-post *",
+                "git status",
+                "git diff:*",
+                "echo (a)",
+                "node scripts/post.js *",
+                "python3.12 tools/report.py --since *",
+                "npx prettier --check *",
+                "/usr/local/bin/pnpm run build",
+                "git log *",
+                "cargo test *",
+                "make build",
+                "uv sync",
+            ]),
+            Ok(())
+        );
+        // A path or a version suffix does not hide a launcher or an interpreter.
+        for bad in [
+            "/bin/sh -c *",
+            "/usr/bin/env *",
+            "/usr/bin/sudo rm *",
+            "timeout 60 *",
+            "nice -n 10 *",
+            "ssh host *",
+            "osascript *",
+            "python3 *",
+            "python3.12 -c *",
+            "/usr/bin/python3 -",
+            "node",
+            "node -e *",
+            "perl *",
+            "ruby -e *",
+            "npx *",
+            "awk *",
+            "deno *",
+            "bun -e *",
+            "php -r *",
+            "SH -c *",
+            "/BIN/BASH -c *",
+            "$SHELL -c *",
+            "${SHELL} -c *",
+            "\"sh\" -c *",
+            "\\sh -c *",
+            "FOO=1 sh -c *",
+            "bash-5.2 -c *",
+            "arch -arm64 *",
+            "xcrun *",
+            "git *",
+            "git -c *",
+            "pnpm *",
+            "pnpm dlx *",
+            "npm exec *",
+            "yarn x *",
+            "uv run *",
+            "poetry run *",
+            "bundle exec *",
+            "cargo *",
+            "make *",
+        ] {
+            assert!(
+                matches!(ok(&[bad]), Err(ScheduleError::BadAllowedCommand { .. })),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(program_name("/opt/homebrew/bin/python3.12"), "python");
+        assert_eq!(program_name("7z"), "7z");
+        for bad in [
+            "",
+            "   ",
+            " pnpm run x",
+            "pnpm run x ",
+            "pnpm\nrm -rf /",
+            "pnpm run x)",
+            "pnpm (run x",
+            "pnpm )(",
+            "pnpm a,Bash(rm *)",
+            "*",
+            ":*",
+            "* run",
+            "bash -c *",
+            "sudo rm *",
+            "env FOO=1 pnpm",
+        ] {
+            assert!(
+                matches!(ok(&[bad]), Err(ScheduleError::BadAllowedCommand { .. })),
+                "{bad:?}"
+            );
+        }
+        assert!(matches!(
+            ok(&[&"a".repeat(MAX_ALLOWED_COMMAND_CHARS + 1)]),
+            Err(ScheduleError::BadAllowedCommand { .. })
+        ));
+        let many = vec!["git status".to_owned(); MAX_ALLOWED_COMMANDS + 1];
+        assert!(matches!(
+            check_allowed_commands(&many),
+            Err(ScheduleError::TooManyAllowedCommands { .. })
+        ));
     }
 }

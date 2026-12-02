@@ -1,9 +1,10 @@
 //! The scheduler (plan 9be2c046, D7 to D11): the loop that fires schedules on time, and the
 //! `tick` step that does all the work due at one instant.
 //!
-//! [`Service::scheduler_tick`] is the whole policy: it times out runs that ran too long, fires
-//! each due schedule (on time, or as one catch-up, or recorded `SKIPPED`), and cleans up the
-//! per-run worktrees of runs that settled. It takes the instant as an argument so tests drive it
+//! [`Service::scheduler_tick`] is the whole policy: it times out runs that ran too long, resumes
+//! or holds usage-limited ones, fires each due schedule (on time, or as one catch-up, or recorded
+//! `SKIPPED`), cleans up the per-run worktrees of runs that settled, and brings the Mac's wake and
+//! hold in line (`power`). It takes the instant as an argument so tests drive it
 //! with an injected [`Clock`] and never wait. The loop around it only decides how long to sleep.
 
 use std::collections::HashSet;
@@ -11,11 +12,12 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use ot_api::domain::{
-    MisfirePolicy, Schedule, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunStatus,
-    ScheduleRunTrigger, UnixMillis, Workspace,
+    DEFAULT_KEEP_WORKTREES, MisfirePolicy, Schedule, ScheduleId, ScheduleRun, ScheduleRunId,
+    ScheduleRunStatus, ScheduleRunTrigger, UnixMillis, Workspace,
 };
+use ot_chat::scheduled_worktrees::KeepPolicy;
 use ot_git::Git;
-use ot_store::StoreError;
+use ot_store::{LimitResolution, StoreError};
 use tokio::sync::watch;
 
 use crate::Service;
@@ -28,8 +30,6 @@ const MIN_SLEEP: Duration = Duration::from_millis(100);
 const ON_TIME_MS: i64 = 60_000;
 /// A missed fire up to this late may run once as a catch-up (D8).
 const CATCH_UP_MS: i64 = 60 * 60_000;
-/// Per-run worktrees kept per schedule (D5).
-const KEEP_WORKTREES: usize = 5;
 /// The timeout when a run's schedule is gone.
 const DEFAULT_TIMEOUT_MINUTES: u32 = 15;
 
@@ -86,6 +86,10 @@ pub struct TickReport {
     pub timed_out: Vec<ScheduleRunId>,
     /// Schedules whose per-run worktrees were cleaned up.
     pub cleaned: Vec<ScheduleId>,
+    /// Continuations scheduled for usage-limited runs (`QUEUED`, with a delayed job).
+    pub resumed: Vec<ScheduleRun>,
+    /// Usage-limited runs the policy held, with their reason recorded.
+    pub held: Vec<ScheduleRun>,
 }
 
 /// What the scheduler remembers between ticks.
@@ -106,11 +110,43 @@ impl Service {
     pub async fn scheduler_tick(&self, now: UnixMillis) -> Result<TickReport, StoreError> {
         let mut report = TickReport::default();
         self.time_out_runs(now, &mut report).await?;
+        self.resolve_limited_runs(now, &mut report).await?;
         for schedule in self.store.due_schedules(now).await? {
             self.handle_due(&schedule, now, &mut report).await;
         }
-        self.clean_up_settled(&mut report).await?;
+        self.clean_up_settled(now, &mut report).await?;
+        // Last, so it sees the runs this tick started and the schedules it advanced.
+        if let Err(err) = self.sync_power(now).await {
+            tracing::warn!(%err, "could not update the wake for scheduled runs");
+        }
         Ok(report)
+    }
+
+    /// A usage-limited run resumes by itself after the reset, or is held with the reason on the
+    /// run (`ot_schedule::decide`). Runs here once per limited run, within a tick of settling, and
+    /// again after a restart for one `otd` never got to.
+    async fn resolve_limited_runs(
+        &self,
+        now: UnixMillis,
+        report: &mut TickReport,
+    ) -> Result<(), StoreError> {
+        for run in self.store.undecided_limited_runs().await? {
+            match self.store.resolve_limited_run(run.id, now).await {
+                Ok(Some(LimitResolution::Resumed(resumed))) => {
+                    tracing::info!(run = %run.id, resume = %resumed.id, "a usage-limited run will resume");
+                    report.resumed.push(*resumed);
+                }
+                Ok(Some(LimitResolution::Held(held))) => {
+                    tracing::info!(run = %run.id, reason = ?held.held_reason, "a usage-limited run was held");
+                    report.held.push(*held);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::warn!(%err, run = %run.id, "could not resolve a usage-limited run")
+                }
+            }
+        }
+        Ok(())
     }
 
     /// D10: cancel the turn of a `RUNNING` run that has run past its schedule's timeout.
@@ -227,9 +263,14 @@ impl Service {
         Ok(None)
     }
 
-    /// D5: after a run settles, keep the newest per-run worktrees of its schedule and remove the
-    /// older safe ones. A failure is logged and never stops the scheduler.
-    async fn clean_up_settled(&self, report: &mut TickReport) -> Result<(), StoreError> {
+    /// D5: after a run settles, keep the newest per-run worktrees of its schedule (its
+    /// `keep_worktrees`, and none older than its `keep_days`) and remove the older safe ones. A
+    /// failure is logged and never stops the scheduler.
+    async fn clean_up_settled(
+        &self,
+        now: UnixMillis,
+        report: &mut TickReport,
+    ) -> Result<(), StoreError> {
         let open_runs = self.store.open_schedule_runs().await?;
         let open: HashSet<ScheduleRunId> = open_runs.iter().map(|run| run.id).collect();
         let (first, previous) = {
@@ -260,13 +301,22 @@ impl Service {
         }
         let git = Git::new("git");
         for id in schedules {
-            match ot_chat::worktrees::cleanup_schedule_worktrees(
-                &self.store,
-                &git,
-                id,
-                KEEP_WORKTREES,
-            )
-            .await
+            // A deleted schedule still has worktrees; they keep the default count.
+            let (keep, keep_days) = match self.store.get_schedule(id).await {
+                Ok(Some(schedule)) => (schedule.draft.keep_worktrees, schedule.draft.keep_days),
+                Ok(None) => (DEFAULT_KEEP_WORKTREES, None),
+                Err(err) => {
+                    tracing::warn!(%err, schedule = %id, "could not read a schedule's worktree limits");
+                    continue;
+                }
+            };
+            let policy = KeepPolicy {
+                keep: usize::try_from(keep).unwrap_or(usize::MAX),
+                keep_days,
+                now,
+            };
+            match ot_chat::scheduled_worktrees::cleanup_schedule(&self.store, &git, id, policy)
+                .await
             {
                 Ok(removed) => {
                     if !removed.is_empty() {

@@ -297,17 +297,20 @@ async fn insert_turn_job(
     conn: &mut SqliteConnection,
     chat_id: &str,
     turn_id: &str,
+    run_after: Option<UnixMillis>,
 ) -> Result<JobId, StoreError> {
     let job_id = JobId::new_v7();
     let id = job_id.to_string();
     let payload = serde_json::json!({ "chatId": chat_id, "turnId": turn_id }).to_string();
     let now = UnixMillis::now().0;
+    let run_after = run_after.map_or(now, |at| at.0);
     sqlx::query!(
         "INSERT INTO jobs (id, kind, payload, run_after, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?4, ?4)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
         id,
         CHAT_TURN_JOB,
         payload,
+        run_after,
         now,
     )
     .execute(conn)
@@ -323,15 +326,43 @@ pub(crate) async fn append_turn_in(
     enqueue: bool,
     worktree: Option<&str>,
 ) -> Result<ChatTurn, StoreError> {
+    let job = enqueue.then_some(JobWhen::Now);
+    append_turn_with_job_in(conn, new, job, worktree).await
+}
+
+/// When a turn's `chat_turn` job may be claimed.
+#[derive(Clone, Copy)]
+pub(crate) enum JobWhen {
+    Now,
+    /// Not before this time (a continuation after a usage limit lifts).
+    After(UnixMillis),
+}
+
+/// [`append_turn_in`] with a job that may be delayed.
+pub(crate) async fn append_turn_with_job_in(
+    conn: &mut SqliteConnection,
+    new: &NewChatTurn,
+    job: Option<JobWhen>,
+    worktree: Option<&str>,
+) -> Result<ChatTurn, StoreError> {
     let id = ChatTurnId::new_v7().to_string();
     let chat_id = new.chat_id.to_string();
     let access = new.access.as_str();
     let targets = targets_json(&new.targets)?;
     let now = UnixMillis::now().0;
-    let job_id = if enqueue {
-        Some(insert_turn_job(conn, &chat_id, &id).await?.to_string())
-    } else {
-        None
+    let job_id = match job {
+        Some(when) => {
+            let run_after = match when {
+                JobWhen::Now => None,
+                JobWhen::After(at) => Some(at),
+            };
+            Some(
+                insert_turn_job(conn, &chat_id, &id, run_after)
+                    .await?
+                    .to_string(),
+            )
+        }
+        None => None,
     };
     sqlx::query!(
         "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,
@@ -934,7 +965,7 @@ impl Store {
                 "only a queued turn without a job can be enqueued".to_owned(),
             ));
         }
-        let job_id = insert_turn_job(&mut tx, &turn.chat_id.to_string(), &id)
+        let job_id = insert_turn_job(&mut tx, &turn.chat_id.to_string(), &id, None)
             .await?
             .to_string();
         sqlx::query!(
@@ -1337,6 +1368,13 @@ impl Store {
             )
             .await?;
             run_change = change;
+            // A delayed job (a run resuming after a usage limit) must not be left to fire later.
+            if let Some(job) = turn.job_id {
+                let job = job.to_string();
+                sqlx::query!("DELETE FROM jobs WHERE id = ?1 AND status = 'QUEUED'", job)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             turn
         };
         let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;

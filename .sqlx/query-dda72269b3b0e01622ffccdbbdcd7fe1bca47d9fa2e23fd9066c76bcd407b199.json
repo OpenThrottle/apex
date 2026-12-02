@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"denials!: i64\" FROM chat_events\n           WHERE turn_id = ?1 AND kind = 'permissionDenied'",
+  "describe": {
+    "columns": [
+      {
+        "name": "denials!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dda72269b3b0e01622ffccdbbdcd7fe1bca47d9fa2e23fd9066c76bcd407b199"
+}
