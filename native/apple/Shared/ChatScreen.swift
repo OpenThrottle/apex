@@ -369,15 +369,15 @@ private struct ItemView: View {
         case let .permissionPrompt(requestId, tool, summary, input, reason, blockedPath, inFlight, canRespond):
             PermissionCard(
                 tool: tool, summary: summary, input: input, reason: reason, blockedPath: blockedPath,
-                inFlight: inFlight, canRespond: canRespond
-            ) { choice in
-                send(.answerPermission(turnId: turnId, requestId: requestId, choice: choice, message: nil))
+                inFlight: inFlight, canRespond: canRespond, denyReason: true
+            ) { choice, message in
+                send(.answerPermission(turnId: turnId, requestId: requestId, choice: choice, message: message))
             }
         case let .appAsk(callId, ask, canRespond):
             PermissionCard(
                 tool: ask.action, summary: ask.summary, input: ask.input, reason: ask.asker,
-                blockedPath: nil, inFlight: false, canRespond: canRespond
-            ) { choice in
+                blockedPath: nil, inFlight: false, canRespond: canRespond, denyReason: false
+            ) { choice, _ in
                 send(.answerAppAsk(callId: callId, askId: ask.askId, choice: choice))
             }
         case let .appAskDecided(decided):
@@ -544,9 +544,10 @@ private struct AppSurface: View {
     }
 }
 
-/// A tool call the agent is waiting on. Deny sends no message; there is no allow-always. No default or
-/// cancel shortcut: Esc is the chat's Stop key and Return sends the composer, so the card is tap/click
-/// only on both platforms.
+/// A tool call the agent is waiting on; there is no allow-always. With `denyReason`, an optional
+/// one-line reason field goes to the agent with a deny (blank sends none): Return in it denies, and Esc
+/// in it is swallowed so it never stops the chat. Otherwise no default or cancel shortcut: Esc is the
+/// chat's Stop key and Return sends the composer, so the buttons are tap/click only on both platforms.
 private struct PermissionCard: View {
     let tool: String
     let summary: String
@@ -555,8 +556,11 @@ private struct PermissionCard: View {
     let blockedPath: String?
     let inFlight: Bool
     let canRespond: Bool
-    let answer: (PermissionChoice) -> Void
+    let denyReason: Bool
+    /// The choice, and the reason to send with a deny (nil when blank or allowing).
+    let answer: (PermissionChoice, String?) -> Void
     @State private var expanded = false
+    @State private var message = ""
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
@@ -598,6 +602,15 @@ private struct PermissionCard: View {
                 }
                 .background(Tokens.Colors.codeBackground, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
             }
+            if denyReason {
+                TextField("Reason, if you deny (optional)", text: $message)
+                    .textFieldStyle(.roundedBorder)
+                    .submitLabel(.send)
+                    .onSubmit { if canRespond { respond(.deny) } }
+                    .onKeyPress(.escape) { .handled }
+                    .disabled(!canRespond)
+                    .accessibilityLabel("Reason for denying \(tool), optional")
+            }
             OTHStack(spacing: .sm) {
                 if inFlight {
                     Text("Sending\u{2026}").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
@@ -621,8 +634,13 @@ private struct PermissionCard: View {
         .accessibilityLabel("Permission request for \(tool)")
     }
 
+    private func respond(_ choice: PermissionChoice) {
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        answer(choice, choice == .deny && !text.isEmpty ? text : nil)
+    }
+
     private func button(_ title: String, _ choice: PermissionChoice) -> some View {
-        Button { answer(choice) } label: {
+        Button { respond(choice) } label: {
             Text(title)
                 #if os(iOS)
                 .frame(maxWidth: .infinity, minHeight: 36)

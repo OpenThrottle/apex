@@ -273,6 +273,8 @@ impl Decoder for StubDecoder {
 struct PromptDriver {
     /// How many requests a prompting run makes, one after another.
     asks: usize,
+    /// Exit right after the first request, without waiting for its answer or saying `done`.
+    exits_on_ask: bool,
     requests: Mutex<Vec<RunRequest>>,
 }
 
@@ -280,6 +282,16 @@ impl PromptDriver {
     fn new(asks: usize) -> Arc<Self> {
         Arc::new(Self {
             asks,
+            exits_on_ask: false,
+            requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// A CLI that asks once and then exits, as one that crashes mid-prompt does.
+    fn exiting() -> Arc<Self> {
+        Arc::new(Self {
+            asks: 1,
+            exits_on_ask: true,
             requests: Mutex::new(Vec::new()),
         })
     }
@@ -325,6 +337,9 @@ impl AgentDriver for PromptDriver {
             } else {
                 "ask"
             };
+            if self.exits_on_ask {
+                script.push_str(&format!("echo '{ask} req-1 Bash'; exit 0;"));
+            }
             for n in 1..=self.asks {
                 script.push_str(&format!(
                     "echo '{ask} req-{n} Bash'; IFS= read -r a; echo \"answer $a\";"
@@ -1568,6 +1583,96 @@ async fn a_restart_with_a_request_pending_interrupts_the_turn_and_the_request() 
     assert_eq!(request.decided_by, Some(PermissionResolvedBy::Interrupted));
     assert!(h.prompt.requests().is_empty(), "the prompt is never re-run");
     h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_lost_lease_with_a_request_pending_interrupts_the_turn_and_the_request()
+-> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_millis(300)).await?;
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::Supervised).await?;
+    let one = h.send(&chat, "list").await?;
+    h.wait_pending(one.id).await?;
+
+    // Another otd takes the job over while this worker is still alive: its next heartbeat fails.
+    let stolen = sqlx::query(
+        "UPDATE jobs SET lease_owner = 'another-otd' WHERE kind = ?1 AND status = 'RUNNING'",
+    )
+    .bind(ot_chat::CHAT_TURN_JOB)
+    .execute(h.store.pool())
+    .await?;
+    assert_eq!(stolen.rows_affected(), 1);
+
+    let done = h.wait_status(one.id, TurnStatus::Interrupted).await?;
+    assert_eq!(
+        done.outcome.as_deref(),
+        Some("the job's lease was lost while this turn was running")
+    );
+    let request = h
+        .store
+        .get_permission_request(one.id, "req-1")
+        .await?
+        .context("the request")?;
+    assert_eq!(request.decided_by, Some(PermissionResolvedBy::Interrupted));
+    assert_eq!(
+        request.answer,
+        Some(PermissionAnswer::Deny { message: None })
+    );
+    assert!(h.store.pending_permission_request(one.id).await?.is_none());
+    assert!(
+        h.texts(chat.id).await?.is_empty(),
+        "nothing was sent to the agent"
+    );
+
+    // The stolen lease expires and this worker claims the job again: the settled turn stays put.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.jobs.has_queued(ot_chat::CHAT_TURN_JOB).await? || running_jobs(&h.store).await? > 0 {
+        ensure!(Instant::now() < deadline, "the job was never reclaimed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(h.status(one.id).await?, TurnStatus::Interrupted);
+    assert_eq!(h.prompt.requests().len(), 1, "the prompt is never re-run");
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_child_that_exits_with_a_request_pending_interrupts_the_request() -> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.prompt = PromptDriver::exiting();
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::Supervised).await?;
+    let one = h.send(&chat, "list").await?;
+
+    // The agent stopped before finishing, so the turn fails: nothing outside it stopped it, which
+    // is what an interrupted turn means. Only the request it left open is interrupted.
+    let done = h.wait_status(one.id, TurnStatus::Failed).await?;
+    let outcome = done.outcome.unwrap_or_default();
+    assert!(
+        outcome.starts_with("exited with 0 before finishing"),
+        "{outcome}"
+    );
+    let request = h
+        .store
+        .get_permission_request(one.id, "req-1")
+        .await?
+        .context("the request was recorded")?;
+    assert_eq!(request.decided_by, Some(PermissionResolvedBy::Interrupted));
+    assert_eq!(
+        request.answer,
+        Some(PermissionAnswer::Deny { message: None })
+    );
+    assert!(h.store.pending_permission_request(one.id).await?.is_none());
+    assert_eq!(h.prompt.requests().len(), 1, "the prompt is never re-run");
+    h.stop(worker).await
+}
+
+/// How many jobs are leased right now.
+async fn running_jobs(store: &Store) -> anyhow::Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status = 'RUNNING'")
+            .fetch_one(store.pool())
+            .await?,
+    )
 }
 
 /// `tool-use` with its `Read` turned into `gh pr create`, whose output is the pull request.

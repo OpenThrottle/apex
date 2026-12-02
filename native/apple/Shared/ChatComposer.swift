@@ -140,48 +140,74 @@ struct ChatComposer: View {
         text = ""
     }
 
+    /// On the Mac one row holds everything. A phone has no room for that, so the settings scroll
+    /// sideways on their own row and Send, which must always be in reach, gets the row below.
     private var toolbar: some View {
-        OTHStack(spacing: .sm) {
-            driverMenu
-            ChoiceMenu(
-                icon: "cpu", title: "Model", choices: composer.models,
-                select: { send(.setChatModel(model: $0)) }
-            )
-            ChoiceMenu(
-                icon: "gauge.with.dots.needle.50percent", title: "Effort", choices: composer.efforts,
-                select: { send(.setChatEffort(effort: $0)) }
-            )
-            accessMenu
-            targetsButton
-            OTSpacer(minLength: .sm)
-            if composer.canRememberAccess {
-                Toggle("Remember", isOn: Binding(
-                    get: { composer.rememberAccess },
-                    set: { send(.setChatRemember(remember: $0)) }
-                ))
-                .otFont(.caption)
-                .fixedSize()
-                .help("Keep this access level for new threads")
+        #if os(iOS)
+        OTVStack(alignment: .leading, spacing: .sm) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                OTHStack(spacing: .md) { settings }
             }
-            DictationButton(dictation: composer.dictation, send: send)
-            Button(action: submit) {
-                Label(composer.sendLabel, systemImage: composer.willQueue ? "text.append" : "arrow.up")
-                    .otFont(.body, weight: .medium)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            OTHStack(spacing: .sm) {
+                OTSpacer(minLength: .sm)
+                actions
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Tokens.Colors.toneActive)
-            .disabled(!composer.canSend)
-            .help(composer.sendDisabledReason ?? composer.sendLabel)
         }
-        #if os(macOS)
+        .fixedSize(horizontal: false, vertical: true)
+        #else
+        OTHStack(spacing: .sm) {
+            settings
+            OTSpacer(minLength: .sm)
+            actions
+        }
         // A borderless-button menu is an AppKit pop-up that draws its label in the fixed system
         // font, so it ignored the user's text size while the targets button and Send followed it.
         // A button-style menu draws the SwiftUI label, so every control here uses the `.body` token.
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        #endif
         .fixedSize(horizontal: false, vertical: true)
+        #endif
+    }
+
+    /// What the next turn runs with: agent, model, effort, access and where it works.
+    @ViewBuilder
+    private var settings: some View {
+        driverMenu
+        ChoiceMenu(
+            icon: "cpu", title: "Model", choices: composer.models,
+            select: { send(.setChatModel(model: $0)) }
+        )
+        ChoiceMenu(
+            icon: "gauge.with.dots.needle.50percent", title: "Effort", choices: composer.efforts,
+            select: { send(.setChatEffort(effort: $0)) }
+        )
+        accessMenu
+        targetsButton
+    }
+
+    /// Remember, dictation and Send.
+    @ViewBuilder
+    private var actions: some View {
+        if composer.canRememberAccess {
+            Toggle("Remember", isOn: Binding(
+                get: { composer.rememberAccess },
+                set: { send(.setChatRemember(remember: $0)) }
+            ))
+            .otFont(.caption)
+            .fixedSize()
+            .help("Keep this access level for new threads")
+        }
+        DictationButton(dictation: composer.dictation, send: send)
+        Button(action: submit) {
+            Label(composer.sendLabel, systemImage: composer.willQueue ? "text.append" : "arrow.up")
+                .otFont(.body, weight: .medium)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(Tokens.Colors.toneActive)
+        .disabled(!composer.canSend)
+        .help(composer.sendDisabledReason ?? composer.sendLabel)
     }
 
     /// The agent driver: a menu on a new chat, a fixed label once the chat has started. A driver

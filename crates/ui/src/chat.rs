@@ -345,11 +345,12 @@ fn Item(turn_id: String, item: TurnItemView) -> Element {
                 blocked_path,
                 in_flight,
                 can_respond,
-                on_answer: move |choice| send(Intent::AnswerPermission {
+                deny_reason: true,
+                on_answer: move |(choice, message)| send(Intent::AnswerPermission {
                     turn_id: turn_id.clone(),
                     request_id: request_id.clone(),
                     choice,
-                    message: None,
+                    message,
                 }),
             }
         },
@@ -442,7 +443,8 @@ fn Item(turn_id: String, item: TurnItemView) -> Element {
                     blocked_path: None,
                     in_flight: false,
                     can_respond,
-                    on_answer: move |choice| send(Intent::AnswerAppAsk {
+                    deny_reason: false,
+                    on_answer: move |(choice, _)| send(Intent::AnswerAppAsk {
                         call_id: call_id.clone(),
                         ask_id,
                         choice,
@@ -714,6 +716,10 @@ fn QuestionCard(
 /// focus is inside it. Esc is also excluded from the shell's global stop key (`KEY_LISTENER`), so
 /// it never stops the turn from here. Enter on a button or the disclosure inside keeps its own
 /// meaning (the keydown stops there). Focus moves to a new card unless the user is typing.
+///
+/// With `deny_reason`, an optional one-line reason sits above the buttons and goes to the agent
+/// with a deny (blank sends none). Enter in it denies; Esc in it does nothing, so typing a reason
+/// never denies or stops the turn by accident.
 #[component]
 fn PermissionCard(
     tool: String,
@@ -723,11 +729,22 @@ fn PermissionCard(
     blocked_path: Option<String>,
     in_flight: bool,
     can_respond: bool,
-    on_answer: EventHandler<PermissionChoice>,
+    deny_reason: bool,
+    on_answer: EventHandler<(PermissionChoice, Option<String>)>,
 ) -> Element {
     let mut expanded = use_signal(|| false);
-    // Copy: each handler below takes its own.
-    let answer = move |choice: PermissionChoice| on_answer.call(choice);
+    let mut message = use_signal(String::new);
+    // Copy: each handler below takes its own. Only a deny carries the reason.
+    let answer = move |choice: PermissionChoice| {
+        let text = match choice {
+            PermissionChoice::Deny => {
+                Some(message.peek().trim().to_owned()).filter(|t| !t.is_empty())
+            }
+            PermissionChoice::Allow => None,
+        };
+        on_answer.call((choice, text));
+    };
+    let deny_field = answer;
     let (allow, deny, allow_btn, deny_btn) = (answer, answer, answer, answer);
     let summary_class = if tool == "Bash" {
         "perm-summary mono"
@@ -792,6 +809,30 @@ fn PermissionCard(
             }
             if expanded() {
                 pre { class: "code", "{input}" }
+            }
+            if deny_reason {
+                input {
+                    class: "input perm-reason",
+                    r#type: "text",
+                    placeholder: "Reason, if you deny (optional)",
+                    aria_label: "Reason for denying {tool}, optional",
+                    disabled: !can_respond,
+                    value: "{message}",
+                    oninput: move |event| message.set(event.value()),
+                    onkeydown: move |event| {
+                        match event.key() {
+                            Key::Enter => {
+                                event.prevent_default();
+                                event.stop_propagation();
+                                if can_respond {
+                                    deny_field(PermissionChoice::Deny);
+                                }
+                            }
+                            Key::Escape => event.stop_propagation(),
+                            _ => {}
+                        }
+                    },
+                }
             }
             div { class: "perm-actions",
                 if in_flight {
