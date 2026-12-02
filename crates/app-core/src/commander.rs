@@ -60,6 +60,7 @@ pub enum CommanderRowKind {
     Plan,
     Task,
     Note,
+    Chat,
     /// "Search for "…"": opens the Search tab with the query.
     SearchFallback,
 }
@@ -524,6 +525,7 @@ impl CommanderScreen {
                     EntityKind::Plan => CommanderRowKind::Plan,
                     EntityKind::Task => CommanderRowKind::Task,
                     EntityKind::Note => CommanderRowKind::Note,
+                    EntityKind::Chat => CommanderRowKind::Chat,
                 },
                 Some(id.as_str()),
             ),
@@ -621,6 +623,7 @@ fn search_hit(hit: &SearchHit) -> ot_commander::SearchHit {
             hit.plan_id.map(|id| id.to_string()),
         ),
         SearchSource::Note => (EntityKind::Note, hit.id.clone(), None),
+        SearchSource::Chat => (EntityKind::Chat, hit.id.clone(), None),
     };
     ot_commander::SearchHit {
         kind,

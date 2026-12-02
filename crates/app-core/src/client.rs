@@ -6,14 +6,15 @@ use std::sync::Arc;
 
 use ot_client::PrunedBranch;
 use ot_client::domain::{
-    AgentStatus, AvatarMime, Chat, ChatChild, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, Device, DeviceId, DriverCapabilities, NewProject, NewSchedule, OutputChunk,
-    PermissionChoice, Plan, PlanId, PlanPatch, PlanRun, ProjectId, ProjectPatch, QuestionAnswers,
-    Repository, RepositoryId, RepositoryPatch, RunId, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleSpec, SearchResults, Task, TaskId, TurnEdit, UsageRange, WorkStatus,
+    AgentStatus, AvatarMime, Chat, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatListItem,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, NewProject,
+    NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanPatch, PlanRun, ProjectId,
+    ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RunId, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TurnEdit, UsageRange,
+    WorkStatus,
 };
 use ot_client::domain::{
-    ForgeKind, McpField, McpScope, SettingKey, SettingsScope, WorktreeSettingsPatch,
+    ForgeKind, McpField, McpScope, SearchSource, SettingKey, SettingsScope, WorktreeSettingsPatch,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
@@ -228,6 +229,8 @@ pub trait AppClient: Send + Sync + 'static {
         limit: i64,
     ) -> impl Future<Output = Fallible<Vec<OutputChunk>>> + Send;
     fn search_query(&self, query: String) -> impl Future<Output = Fallible<SearchResults>> + Send;
+    /// `search.query` over chats only (the sidebar's filter).
+    fn search_chats(&self, query: String) -> impl Future<Output = Fallible<SearchResults>> + Send;
     /// Plans and tasks whose id matches `query` (a full or partial id), plans first. A query
     /// that is not an id gives an empty list. `limit` defaults to 8 (at most 50).
     fn resolve_ids(
@@ -420,6 +423,25 @@ pub trait AppClient: Send + Sync + 'static {
     fn chat_rename(&self, id: ChatId, title: String)
     -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_pin(&self, id: ChatId, pinned: bool) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// The sidebar's groups, in display order (`chat.groups`).
+    fn chat_groups(&self) -> impl Future<Output = Fallible<Vec<ChatGroup>>> + Send;
+    fn chat_group_create(&self, name: String) -> impl Future<Output = Fallible<ChatGroup>> + Send;
+    fn chat_group_rename(
+        &self,
+        id: ChatGroupId,
+        name: String,
+    ) -> impl Future<Output = Fallible<ChatGroup>> + Send;
+    fn chat_group_delete(&self, id: ChatGroupId) -> impl Future<Output = Fallible<()>> + Send;
+    fn chat_group_reorder(
+        &self,
+        ids: Vec<ChatGroupId>,
+    ) -> impl Future<Output = Fallible<Vec<ChatGroup>>> + Send;
+    /// Move a chat into a group, or out of its group with `None` (`chat.setGroup`).
+    fn chat_set_group(
+        &self,
+        id: ChatId,
+        group_id: Option<ChatGroupId>,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_delete(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_restore(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_archive(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
@@ -796,6 +818,12 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn search_chats(&self, query: String) -> Fallible<SearchResults> {
+        OtApiClient::search_query(self, query, Some(50), Some(vec![SearchSource::Chat]))
+            .await
+            .map_err(failure)
+    }
+
     async fn resolve_ids(&self, query: String, limit: Option<u32>) -> Fallible<Vec<IdMatch>> {
         OtApiClient::id_resolve(self, query, limit)
             .await
@@ -1092,6 +1120,40 @@ impl AppClient for ot_client::Client {
 
     async fn chat_pin(&self, id: ChatId, pinned: bool) -> Fallible<Chat> {
         OtApiClient::chat_pin(self, id, pinned)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_groups(&self) -> Fallible<Vec<ChatGroup>> {
+        OtApiClient::chat_groups(self).await.map_err(failure)
+    }
+
+    async fn chat_group_create(&self, name: String) -> Fallible<ChatGroup> {
+        OtApiClient::chat_group_create(self, name)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_group_rename(&self, id: ChatGroupId, name: String) -> Fallible<ChatGroup> {
+        OtApiClient::chat_group_rename(self, id, name)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_group_delete(&self, id: ChatGroupId) -> Fallible<()> {
+        OtApiClient::chat_group_delete(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_group_reorder(&self, ids: Vec<ChatGroupId>) -> Fallible<Vec<ChatGroup>> {
+        OtApiClient::chat_group_reorder(self, ids)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_set_group(&self, id: ChatId, group_id: Option<ChatGroupId>) -> Fallible<Chat> {
+        OtApiClient::chat_set_group(self, id, group_id)
             .await
             .map_err(failure)
     }

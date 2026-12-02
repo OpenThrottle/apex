@@ -1,4 +1,4 @@
-//! Search in the daemon: indexing plans, tasks and notes as they change, and answering queries.
+//! Search in the daemon: indexing plans, tasks, notes and chats as they change, and answering queries.
 //!
 //! Writes mark entities in `search_dirty` (triggers, same transaction as the write). A
 //! `search_index` job drains the marks: for each entity it reads the current text, cuts it into
@@ -10,6 +10,13 @@
 //! The model is loaded on first use and dropped after an idle period ([`LazyEmbedder`]). Without
 //! the model files, entities are indexed for full-text search only and queries are answered
 //! lexically, with the reason in the result.
+//!
+//! A chat is indexed by its title and its turns' text: each prompt and the agent's reply text (the
+//! `text` events of the turn), oldest first, cut to the most recent 50 000 characters. Archived
+//! chats are indexed, soft-deleted ones are not (marking one removes it). Migration 0040 marks a
+//! chat on creation, a new title, a soft delete or restore, a hard delete, and any turn insert,
+//! prompt edit, removal or status change; reply events themselves do not mark, so a running turn
+//! is searchable by its prompt at once and by its reply once it settles.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

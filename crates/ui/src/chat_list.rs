@@ -1,10 +1,18 @@
 //! The chats sidebar (ADR-24): sections, rows with a running indicator and a pin, inline rename,
 //! a row menu, an undo toast and "Load more". Every decision (what can be renamed, when undo
 //! ends) comes from the `ChatListView`; this file draws it and sends intents.
+//!
+//! Groups are sections of kind `Group`: a collapsible header with rename and delete, drawn between
+//! Pinned and the date buckets. Drag a row onto a group to move it there, onto the date area to
+//! take it out, and drag a group header onto another to reorder. The drag itself is UI state (what
+//! is held, what it hovers); the move is an intent and the model updates the list at once.
 
 use dioxus::prelude::*;
-use ot_app_core::{ChatListView, ChatRowView, Intent, UndoView};
-use ot_app_core::{CopyActionView, RowActionView};
+use ot_app_core::{
+    ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, GroupTargetKind, GroupTargetView,
+    Intent, UndoView,
+};
+use ot_app_core::{CopyActionView, RowAction, RowActionView};
 
 use crate::common::{Banner, Dot, Empty, Icon, copy_text, now_ms, relative_time, send};
 use ot_app_core::Tone;
@@ -13,6 +21,24 @@ pub(crate) const ICON_PIN: &str = "M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z";
 const ICON_NEW: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
 const ICON_BACK: &str = "M15 18l-6-6 6-6";
 const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
+const ICON_CHEVRON: &str = "M9 18l6-6-6-6";
+const ICON_NEW_GROUP: &str =
+    "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 11v6M9 14h6";
+const ICON_TRASH: &str = "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14";
+
+/// What the pointer holds while a drag is under way. Ids are the view's string ids.
+#[derive(Clone, Debug, PartialEq)]
+enum Drag {
+    Chat(String),
+    Group(String),
+}
+
+/// The date area's drop key: where a dragged row is taken out of its group.
+const UNGROUPED: &str = "ungrouped";
+
+type DragState = Signal<Option<Drag>>;
+/// The drop target the drag hovers: a group id or [`UNGROUPED`].
+type OverState = Signal<Option<String>>;
 
 /// Opens a conversation: beside the list on a wide window, over it on a narrow one.
 pub(crate) fn open_chat(wide: bool, chat_id: Option<String>) {
@@ -26,9 +52,14 @@ pub(crate) fn open_chat(wide: bool, chat_id: Option<String>) {
 #[component]
 pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
     let menu = use_signal(|| None::<String>);
+    let drag: DragState = use_signal(|| None);
+    let over: OverState = use_signal(|| None);
     let can_write = view.can_write;
     let archived = view.archived;
+    // Rows drag and groups edit only in the chat list, not the archived view.
+    let can_edit = can_write && !archived;
     let renaming_id = view.renaming_id.clone();
+    let renaming_group_id = view.renaming_group_id.clone();
     rsx! {
         div {
             class: "chat-list",
@@ -59,6 +90,9 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                 }
             } else {
                 div { class: "chat-list-top",
+                if view.can_filter {
+                    FilterField { initial: view.filter.clone(), searching: view.filter_searching }
+                }
                 button {
                     class: "btn new-chat",
                     disabled: !can_write,
@@ -66,6 +100,14 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                     onclick: move |_| open_chat(wide, None),
                     Icon { d: ICON_NEW }
                     "New thread"
+                }
+                button {
+                    class: "btn new-group",
+                    disabled: !can_write,
+                    title: "Start a group to organise threads in",
+                    onclick: move |_| send(Intent::StartNewChatGroup { chat_id: None }),
+                    Icon { d: ICON_NEW_GROUP }
+                    "New group"
                 }
                 if !can_write && let Some(reason) = &view.write_disabled_reason {
                     div { class: "caption", "{reason}" }
@@ -76,6 +118,12 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                 div { class: "chat-list-banner", Banner { text: banner.clone(), tone: view.banner_tone } }
             }
             div { class: "chat-list-body",
+                if view.new_group.is_some() {
+                    NewGroupField {}
+                }
+                if let Some(note) = &view.filter_note {
+                    div { class: "caption", "{note}" }
+                }
                 if view.sections.is_empty() {
                     if view.loading {
                         div { class: "empty", "Loading…" }
@@ -83,19 +131,52 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                         Empty { text: view.empty_message.clone().unwrap_or_else(|| "No threads yet.".to_owned()) }
                     }
                 } else {
-                    for section in view.sections.iter() {
-                        section { key: "{section.title}",
-                            h3 { class: "chat-section", "{section.title}" }
-                            ul { class: "chat-rows",
-                                for row in section.rows.iter() {
-                                    ChatRow {
-                                        key: "{row.id}",
-                                        row: row.clone(),
-                                        wide,
-                                        renaming: renaming_id.as_deref() == Some(row.id.as_str()),
-                                        menu,
-                                    }
-                                }
+                    for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Pinned) {
+                        SectionRows {
+                            key: "{section.title}",
+                            section: section.clone(),
+                            wide,
+                            renaming_id: renaming_id.clone(),
+                            can_write: can_edit,
+                            menu,
+                            drag,
+                        }
+                    }
+                    for section in view.sections.iter().filter(|s| s.kind == ChatSectionKind::Group) {
+                        GroupSection {
+                            key: "{section.group_id.clone().unwrap_or_default()}",
+                            section: section.clone(),
+                            wide,
+                            renaming_id: renaming_id.clone(),
+                            renaming: section.group_id.is_some() && section.group_id == renaming_group_id,
+                            can_write: can_edit,
+                            menu,
+                            drag,
+                            over,
+                        }
+                    }
+                    div {
+                        class: if over.read().as_deref() == Some(UNGROUPED) { "chat-ungrouped drop-over" } else { "chat-ungrouped" },
+                        ondragover: move |event| {
+                            if matches!(*drag.read(), Some(Drag::Chat(_))) {
+                                event.prevent_default();
+                                set_over(over, UNGROUPED);
+                            }
+                        },
+                        ondragleave: move |_| clear_over(over, UNGROUPED),
+                        ondrop: move |event| {
+                            event.prevent_default();
+                            drop_on(drag, over, None);
+                        },
+                        for section in view.sections.iter().filter(|s| !matches!(s.kind, ChatSectionKind::Group | ChatSectionKind::Pinned)) {
+                            SectionRows {
+                                key: "{section.title}",
+                                section: section.clone(),
+                                wide,
+                                renaming_id: renaming_id.clone(),
+                                can_write: can_edit,
+                                menu,
+                                drag,
                             }
                         }
                     }
@@ -131,8 +212,221 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
     }
 }
 
+fn set_over(mut over: OverState, key: &str) {
+    if over.peek().as_deref() != Some(key) {
+        over.set(Some(key.to_owned()));
+    }
+}
+
+fn clear_over(mut over: OverState, key: &str) {
+    if over.peek().as_deref() == Some(key) {
+        over.set(None);
+    }
+}
+
+/// A drop: a row lands in `group` (`None`: out of its group), a group header takes the place of
+/// the header it lands on.
+fn drop_on(mut drag: DragState, mut over: OverState, group: Option<&str>) {
+    let held = drag.write().take();
+    over.set(None);
+    match (held, group) {
+        (Some(Drag::Chat(chat_id)), group_id) => send(Intent::MoveChatToGroup {
+            chat_id,
+            group_id: group_id.map(str::to_owned),
+        }),
+        (Some(Drag::Group(group_id)), Some(target)) if group_id != target => {
+            send(Intent::MoveChatGroup {
+                group_id,
+                target_id: target.to_owned(),
+            });
+        }
+        _ => {}
+    }
+}
+
+/// A titled run of rows: Pinned, or a date bucket.
 #[component]
-fn ChatRow(row: ChatRowView, wide: bool, renaming: bool, menu: Signal<Option<String>>) -> Element {
+fn SectionRows(
+    section: ChatSectionView,
+    wide: bool,
+    renaming_id: Option<String>,
+    can_write: bool,
+    menu: Signal<Option<String>>,
+    drag: DragState,
+) -> Element {
+    rsx! {
+        section {
+            h3 { class: "chat-section", "{section.title}" }
+            ul { class: "chat-rows",
+                for row in section.rows.iter() {
+                    ChatRow {
+                        key: "{row.id}",
+                        row: row.clone(),
+                        wide,
+                        renaming: renaming_id.as_deref() == Some(row.id.as_str()),
+                        draggable: can_write,
+                        menu,
+                        drag,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A user group: a header that collapses it, renames it, deletes it and can be dragged, then its
+/// rows. It takes dropped rows (anywhere on it) and dropped group headers.
+#[component]
+fn GroupSection(
+    section: ChatSectionView,
+    wide: bool,
+    renaming_id: Option<String>,
+    renaming: bool,
+    can_write: bool,
+    menu: Signal<Option<String>>,
+    drag: DragState,
+    over: OverState,
+) -> Element {
+    let group_id = section.group_id.clone().unwrap_or_default();
+    let hovered = over.read().as_deref() == Some(group_id.as_str());
+    let mut class = String::from("chat-group");
+    if !section.collapsed {
+        class.push_str(" open");
+    }
+    if hovered {
+        class.push_str(" drop-over");
+    }
+    let count = section.rows.len();
+    rsx! {
+        section {
+            class: "{class}",
+            ondragover: {
+                let group_id = group_id.clone();
+                move |event| {
+                    if drag.read().is_some() {
+                        event.prevent_default();
+                        set_over(over, &group_id);
+                    }
+                }
+            },
+            ondragleave: {
+                let group_id = group_id.clone();
+                move |_| clear_over(over, &group_id)
+            },
+            ondrop: {
+                let group_id = group_id.clone();
+                move |event| {
+                    event.prevent_default();
+                    drop_on(drag, over, Some(&group_id));
+                }
+            },
+            if renaming {
+                div { class: "chat-group-head",
+                    NameField {
+                        initial: section.title.clone(),
+                        label: "Group name",
+                        on_save: {
+                            let group_id = group_id.clone();
+                            move |name| send(Intent::RenameChatGroup { group_id: group_id.clone(), name })
+                        },
+                        on_cancel: move |()| send(Intent::CancelRenameChatGroup),
+                    }
+                }
+            } else {
+                div {
+                    class: "chat-group-head",
+                    draggable: can_write,
+                    ondragstart: {
+                        let group_id = group_id.clone();
+                        move |_| drag.set(Some(Drag::Group(group_id.clone())))
+                    },
+                    ondragend: move |_| {
+                        drag.set(None);
+                        over.set(None);
+                    },
+                    button {
+                        class: "chat-group-toggle",
+                        aria_expanded: "{!section.collapsed}",
+                        title: if section.collapsed { "Show threads" } else { "Hide threads" },
+                        onclick: {
+                            let group_id = group_id.clone();
+                            move |_| send(Intent::ToggleChatGroup { group_id: group_id.clone() })
+                        },
+                        Icon { d: ICON_CHEVRON, class: "chevron" }
+                        h3 { class: "chat-section", "{section.title}" }
+                        span { class: "chat-group-count", "{count}" }
+                    }
+                    button {
+                        class: "icon-btn chat-group-action",
+                        aria_label: "Rename group",
+                        title: "Rename group",
+                        disabled: !can_write,
+                        onclick: {
+                            let group_id = group_id.clone();
+                            move |_| send(Intent::StartRenameChatGroup { group_id: group_id.clone() })
+                        },
+                        Icon { d: ICON_NEW }
+                    }
+                    button {
+                        class: "icon-btn chat-group-action",
+                        aria_label: "Delete group",
+                        title: "Delete group (its threads stay, ungrouped)",
+                        disabled: !can_write,
+                        onclick: {
+                            let group_id = group_id.clone();
+                            move |_| send(Intent::DeleteChatGroup { group_id: group_id.clone() })
+                        },
+                        Icon { d: ICON_TRASH }
+                    }
+                }
+            }
+            if !section.collapsed {
+                if section.rows.is_empty() {
+                    div { class: "caption chat-group-empty", "Drag a thread here" }
+                } else {
+                    ul { class: "chat-rows",
+                        for row in section.rows.iter() {
+                            ChatRow {
+                                key: "{row.id}",
+                                row: row.clone(),
+                                wide,
+                                renaming: renaming_id.as_deref() == Some(row.id.as_str()),
+                                draggable: can_write,
+                                menu,
+                                drag,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The name field of a group about to be made (from "New group" or a row's "New group…").
+#[component]
+fn NewGroupField() -> Element {
+    rsx! {
+        div { class: "chat-group-head",
+            NameField {
+                initial: String::new(),
+                label: "New group name",
+                on_save: move |name| send(Intent::CreateChatGroup { name }),
+                on_cancel: move |()| send(Intent::CancelNewChatGroup),
+            }
+        }
+    }
+}
+
+#[component]
+fn ChatRow(
+    row: ChatRowView,
+    wide: bool,
+    renaming: bool,
+    draggable: bool,
+    menu: Signal<Option<String>>,
+    drag: DragState,
+) -> Element {
     let id = row.id.clone();
     let menu_open = menu.read().as_deref() == Some(row.id.as_str());
     let mut class = String::from("chat-row");
@@ -144,9 +438,24 @@ fn ChatRow(row: ChatRowView, wide: bool, renaming: bool, menu: Signal<Option<Str
     }
     let now = now_ms();
     rsx! {
-        li { class: "{class}",
+        li {
+            class: "{class}",
+            draggable: draggable && !renaming,
+            ondragstart: {
+                let id = id.clone();
+                move |_| drag.set(Some(Drag::Chat(id.clone())))
+            },
+            ondragend: move |_| drag.set(None),
             if renaming {
-                RenameField { row: row.clone() }
+                NameField {
+                    initial: row.title.clone(),
+                    label: "Thread title",
+                    on_save: {
+                        let id = id.clone();
+                        move |title| send(Intent::RenameChat { chat_id: id.clone(), title })
+                    },
+                    on_cancel: move |()| send(Intent::CancelRenameChat),
+                }
             } else {
                 button {
                     class: "chat-row-main",
@@ -170,6 +479,9 @@ fn ChatRow(row: ChatRowView, wide: bool, renaming: bool, menu: Signal<Option<Str
                         }
                         span { class: "chat-row-text", "{row.title}" }
                     }
+                    if let Some(snippet) = &row.snippet {
+                        span { class: "chat-row-snippet", "{snippet}" }
+                    }
                     span { class: "chat-row-sub",
                         if row.running {
                             Dot { tone: Tone::Active, active: true }
@@ -188,7 +500,10 @@ fn ChatRow(row: ChatRowView, wide: bool, renaming: bool, menu: Signal<Option<Str
                             }
                             span { "·" }
                         }
-                        "{relative_time(row.updated_at_ms, now)}"
+                        // 0: a search hit for a chat the list has not loaded, so no time is known.
+                        if row.updated_at_ms > 0 {
+                            "{relative_time(row.updated_at_ms, now)}"
+                        }
                     }
                 }
                 button {
@@ -224,6 +539,27 @@ fn ChatRow(row: ChatRowView, wide: bool, renaming: bool, menu: Signal<Option<Str
 fn MenuItem(chat_id: String, action: RowActionView, menu: Signal<Option<String>>) -> Element {
     let class = if action.destructive { "danger" } else { "" };
     let id = action.id;
+    let mut expanded = use_signal(|| false);
+    if id == RowAction::MoveToGroup {
+        return rsx! {
+            button {
+                role: "menuitem",
+                aria_haspopup: "menu",
+                aria_expanded: "{expanded}",
+                disabled: !action.enabled,
+                onclick: move |_| expanded.toggle(),
+                span { class: "menu-label", "{action.label}" }
+                span { class: "menu-shortcut", if *expanded.read() { "▾" } else { "▸" } }
+            }
+            if *expanded.read() {
+                div { class: "submenu", role: "menu",
+                    for target in action.group_targets.iter().cloned() {
+                        GroupTargetItem { key: "{target.label}", chat_id: chat_id.clone(), target, menu }
+                    }
+                }
+            }
+        };
+    }
     rsx! {
         button {
             class,
@@ -235,6 +571,37 @@ fn MenuItem(chat_id: String, action: RowActionView, menu: Signal<Option<String>>
             },
             span { class: "menu-label", "{action.label}" }
             span { class: "menu-shortcut", "{action.shortcut}" }
+        }
+    }
+}
+
+/// An entry of the "Move to group" submenu.
+#[component]
+fn GroupTargetItem(
+    chat_id: String,
+    target: GroupTargetView,
+    menu: Signal<Option<String>>,
+) -> Element {
+    rsx! {
+        button {
+            role: "menuitem",
+            onclick: move |_| {
+                menu.set(None);
+                match target.kind {
+                    GroupTargetKind::Group => send(Intent::MoveChatToGroup {
+                        chat_id: chat_id.clone(),
+                        group_id: target.group_id.clone(),
+                    }),
+                    GroupTargetKind::NewGroup => send(Intent::StartNewChatGroup {
+                        chat_id: Some(chat_id.clone()),
+                    }),
+                    GroupTargetKind::RemoveFromGroup => send(Intent::MoveChatToGroup {
+                        chat_id: chat_id.clone(),
+                        group_id: None,
+                    }),
+                }
+            },
+            span { class: "menu-label", "{target.label}" }
         }
     }
 }
@@ -254,34 +621,68 @@ fn CopyItem(copy: CopyActionView, menu: Signal<Option<String>>) -> Element {
     }
 }
 
-/// The inline rename input: Enter or leaving it saves, Esc cancels. Its keys never reach the
-/// list's one-letter shortcuts.
+/// The filter above the list: every keystroke is an intent, Escape clears it. Its keys never reach
+/// the list's one-letter shortcuts. Cmd+F / Ctrl+F focuses it (`shortcuts.rs`, by its id).
 #[component]
-fn RenameField(row: ChatRowView) -> Element {
-    let mut draft = use_signal(|| row.title.clone());
+fn FilterField(initial: String, searching: bool) -> Element {
+    // Local text, so the caret stays where it is while the view catches up a frame later.
+    let mut draft = use_signal(|| initial.clone());
+    rsx! {
+        input {
+            id: CHAT_FILTER_ID,
+            class: "input chat-filter",
+            r#type: "search",
+            aria_label: "Filter threads",
+            aria_busy: "{searching}",
+            placeholder: "Filter threads",
+            value: "{draft}",
+            oninput: move |event| {
+                draft.set(event.value());
+                send(Intent::SetChatFilter { query: event.value() });
+            },
+            onkeydown: move |event| {
+                event.stop_propagation();
+                if event.key() == Key::Escape && !draft.peek().is_empty() {
+                    draft.set(String::new());
+                    send(Intent::SetChatFilter { query: String::new() });
+                }
+            },
+        }
+    }
+}
+
+/// The filter field's element id.
+pub(crate) const CHAT_FILTER_ID: &str = "chat-filter";
+
+/// An inline name input (a thread's title, a group's name): Enter or leaving it saves a changed,
+/// non-blank name, anything else or Esc cancels. Its keys never reach the list's one-letter
+/// shortcuts.
+#[component]
+fn NameField(
+    initial: String,
+    label: &'static str,
+    on_save: EventHandler<String>,
+    on_cancel: EventHandler<()>,
+) -> Element {
+    let mut draft = use_signal(|| initial.clone());
     let mut done = use_signal(|| false);
-    let id = row.id.clone();
-    let title = row.title.clone();
     let mut commit = move || {
         // Enter removes the input, which blurs it: only the first call counts.
         if done.replace(true) {
             return;
         }
         let new = draft.peek().trim().to_owned();
-        if !new.is_empty() && new != title {
-            send(Intent::RenameChat {
-                chat_id: id.clone(),
-                title: new,
-            });
+        if !new.is_empty() && new != initial {
+            on_save.call(new);
         } else {
-            send(Intent::CancelRenameChat);
+            on_cancel.call(());
         }
     };
     let mut on_blur = commit.clone();
     rsx! {
         input {
             class: "input rename-input",
-            aria_label: "Thread title",
+            aria_label: label,
             value: "{draft}",
             onmounted: move |event| async move {
                 let _ = event.set_focus(true).await;
@@ -291,7 +692,7 @@ fn RenameField(row: ChatRowView) -> Element {
                 event.stop_propagation();
                 match event.key() {
                     Key::Enter => commit(),
-                    Key::Escape if !done.replace(true) => send(Intent::CancelRenameChat),
+                    Key::Escape if !done.replace(true) => on_cancel.call(()),
                     _ => {}
                 }
             },

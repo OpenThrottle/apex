@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AgentAccount, AgentAccountIdentity, AgentSession, AgentSessionEnd, AgentStatus, Chat,
-    ChatAccess, ChatAttention, ChatChild, ChatEvent, ChatId, ChatListItem, ChatTurn, ChatTurnId,
-    Checkout, CheckoutId, CheckoutKind, ChildState, CredentialKind, DriverCapabilities, JobId,
-    LoginStatus, ModelOption, Repository, RepositoryId, ScheduleId, TokenUsage, TurnEdit,
-    TurnStatus, UnattributedReason, UnixMillis, derive_title,
+    ChatAccess, ChatAttention, ChatChild, ChatEvent, ChatGroup, ChatGroupId, ChatId, ChatListItem,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, ChildState, CredentialKind,
+    DriverCapabilities, JobId, LoginStatus, ModelOption, Repository, RepositoryId, ScheduleId,
+    TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis, derive_title,
 };
 use ot_client::{
     AgentSessionChange, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
@@ -37,6 +37,8 @@ fn id(n: u128) -> Uuid {
 #[derive(Debug, Default)]
 pub(super) struct ChatState {
     chats: Vec<Chat>,
+    /// The sidebar's groups, in display order.
+    groups: Vec<ChatGroup>,
     turns: Vec<ChatTurn>,
     events: Vec<ChatEvent>,
     next_event: i64,
@@ -111,6 +113,7 @@ impl ChatState {
             forked_from_chat_id: None,
             parent_chat_id: None,
             pr_url: None,
+            group_id: None,
             created_at: now,
             updated_at: now,
         };
@@ -502,6 +505,7 @@ impl MemoryDaemon {
                 forked_from_chat_id: None,
                 parent_chat_id: None,
                 pr_url: None,
+                group_id: None,
                 created_at: UnixMillis(now - age),
                 updated_at: UnixMillis(now - age),
             };
@@ -1155,6 +1159,110 @@ impl MemoryDaemon {
     pub(super) fn chat_pin_now(&self, chat_id: ChatId, pinned: bool) -> Fallible<Chat> {
         self.edit_chat(chat_id, |chat, _| {
             chat.pinned = pinned;
+            if pinned {
+                chat.group_id = None;
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn chat_groups_now(&self) -> Vec<ChatGroup> {
+        self.state().chat.groups.clone()
+    }
+
+    pub(super) fn chat_group_create_now(&self, name: String) -> Fallible<ChatGroup> {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return Err(ClientFailure::new(
+                FailureKind::Other,
+                "a group needs a name",
+            ));
+        }
+        let mut state = self.state();
+        let now = UnixMillis::now();
+        let group = ChatGroup {
+            id: ChatGroupId::new_v7(),
+            name,
+            sort_order: i64::try_from(state.chat.groups.len()).unwrap_or(i64::MAX),
+            created_at: now,
+            updated_at: now,
+        };
+        state.chat.groups.push(group.clone());
+        Ok(group)
+    }
+
+    pub(super) fn chat_group_rename_now(
+        &self,
+        id: ChatGroupId,
+        name: String,
+    ) -> Fallible<ChatGroup> {
+        let mut state = self.state();
+        let group = state
+            .chat
+            .groups
+            .iter_mut()
+            .find(|g| g.id == id)
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "group not found"))?;
+        group.name = name.trim().to_owned();
+        group.updated_at = UnixMillis::now();
+        Ok(group.clone())
+    }
+
+    pub(super) fn chat_group_delete_now(&self, id: ChatGroupId) -> Fallible<()> {
+        let mut state = self.state();
+        state.chat.groups.retain(|g| g.id != id);
+        let ungrouped: Vec<ChatId> = state
+            .chat
+            .chats
+            .iter_mut()
+            .filter(|c| c.group_id == Some(id))
+            .map(|c| {
+                c.group_id = None;
+                c.id
+            })
+            .collect();
+        for chat_id in ungrouped {
+            state.chat.publish_chat(chat_id);
+        }
+        Ok(())
+    }
+
+    pub(super) fn chat_group_reorder_now(&self, ids: &[ChatGroupId]) -> Vec<ChatGroup> {
+        let mut state = self.state();
+        let mut ordered: Vec<ChatGroup> = ids
+            .iter()
+            .filter_map(|id| state.chat.groups.iter().find(|g| g.id == *id).cloned())
+            .collect();
+        ordered.extend(
+            state
+                .chat
+                .groups
+                .iter()
+                .filter(|g| !ids.contains(&g.id))
+                .cloned(),
+        );
+        for (n, group) in ordered.iter_mut().enumerate() {
+            group.sort_order = i64::try_from(n).unwrap_or(i64::MAX);
+        }
+        state.chat.groups.clone_from(&ordered);
+        ordered
+    }
+
+    pub(super) fn chat_set_group_now(
+        &self,
+        chat_id: ChatId,
+        group_id: Option<ChatGroupId>,
+    ) -> Fallible<Chat> {
+        if let Some(group) = group_id
+            && !self.state().chat.groups.iter().any(|g| g.id == group)
+        {
+            return Err(ClientFailure::new(FailureKind::NotFound, "group not found"));
+        }
+        self.edit_chat(chat_id, |chat, _| {
+            chat.group_id = group_id;
+            if group_id.is_some() {
+                chat.pinned = false;
+            }
             Ok(())
         })
     }
@@ -1360,6 +1468,7 @@ impl MemoryDaemon {
                         forked_from_chat_id: None,
                         parent_chat_id: None,
                         pr_url: None,
+                        group_id: None,
                         created_at: now,
                         updated_at: now,
                     });

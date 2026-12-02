@@ -381,6 +381,15 @@ impl<K: Connector> Shared<K> {
                     }));
                 });
             }
+            Effect::ChatFilterDebounce { token, delay } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    out.send(Event::ChatList(chat_list::Event::FilterDebounceElapsed {
+                        token,
+                    }));
+                });
+            }
             Effect::SaveCommanderPrefs { prefs } => {
                 if let Some(dir) = self.options.cache_dir.clone() {
                     // Saves come in bursts (one per plan opened): each write takes the newest

@@ -79,7 +79,7 @@ In scope, all implemented: `create_plan`, `create_plans`, `get_plan`, `list_plan
 `get_plan_runs`, `get_activity_by_date`, `get_last_activity`, `begin_task_session`,
 `attach_session_subject`, `end_session`, `get_work_sessions`, `record_artifact`, `append_plan_output`, `get_plan_output`, `delete_plan_output`, `post_plan_message`,
 `claim_plan_messages`, `create_note`, `get_note`, `list_notes`, `update_note`, `delete_note`,
-`semantic_search`, `health`, `auth_status`, and the projects tools (ADR-25): `list_projects`, `get_project`,
+`semantic_search`, `list_chats`, `get_chat`, `health`, `auth_status`, and the projects tools (ADR-25): `list_projects`, `get_project`,
 `create_project`, `update_project`, `add_plan_to_project`, `remove_plan_from_project`, `get_project_plans`,
 `list_repositories`. `create_plan`, `create_plans`, `update_plan` and `list_plans_by_status` take `projectId`.
 Avatars are a UI job and stay out of MCP.

@@ -129,7 +129,8 @@ pub use app::{
 pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};
 pub use chat_list::{
-    ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, RowAction, RowActionView, UndoView,
+    ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, GroupTargetKind, GroupTargetView,
+    NewGroupView, RowAction, RowActionView, UndoView,
 };
 pub use chat_prefs::{ChatPrefs, WidthClass};
 pub use chat_ref::{ChatRefView, CopyActionView};

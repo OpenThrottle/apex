@@ -31,29 +31,30 @@ use ot_app_core::{
     CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, ComposerView,
     ConnectionStatus, ConnectionView, ContextView, CostView, Credentials, DeviceRowView,
     DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
-    DrawerView, DriverChoiceView, EnvironmentRow, FilterChipView, HighlightRange, InFlightView,
-    Intent, IntervalUnitChoiceView, LastRunView, MisfireChoiceView, OpenLinkView, PairView,
-    PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter,
-    PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge, ProjectChoiceView,
-    ProjectDetailView, ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
-    ProjectsView, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView,
-    ReferenceKind, ReferenceView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
-    RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView, RunView,
-    ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
-    ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView,
-    ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView, ScheduledWorktreeInput,
-    ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenView, SearchGroupView, SearchHitView,
-    SearchView, SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView,
-    SessionView, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SlashCommandView,
-    SourceKind, SwatchView, Tab, TargetChoiceView, TargetGroupView, TaskDetailRowView,
-    TaskDetailView, TaskRowView, TextScale, TokenRow, Tone, ToolCallView, ToolCategory,
-    TurnItemView, TurnView, UndoView, UsageBreakdown, UsageBreakdownChoiceView,
-    UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
-    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView, WakeView, WeekdayChipView,
-    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
-    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
-    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
-    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    DrawerView, DriverChoiceView, EnvironmentRow, FilterChipView, GroupTargetKind, GroupTargetView,
+    HighlightRange, InFlightView, Intent, IntervalUnitChoiceView, LastRunView, MisfireChoiceView,
+    NewGroupView, OpenLinkView, PairView, PairingView, PermissionOutcome, PhoneAccessView,
+    PlanDetailView, PlanFilter, PlanProjectEditView, PlanRowView, PlansView, PreviewFireView,
+    ProjectBadge, ProjectChoiceView, ProjectDetailView, ProjectEditorView, ProjectRefView,
+    ProjectRepositoryRowView, ProjectRowView, ProjectsView, QuestionOptionView, QuestionOutcome,
+    QuestionReply, QuestionView, QueuedTurnView, ReferenceKind, ReferenceView, RepositoriesView,
+    RepositoryChoiceView, RepositoryDetailView, RepositoryRowView, RowAction, RowActionView,
+    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
+    ScheduleDetailView, ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView,
+    ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView,
+    ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenView,
+    SearchGroupView, SearchHitView, SearchView, SessionActionView, SessionCommand,
+    SessionDividerKind, SessionDividerView, SessionView, SettingsPage, SettingsPageEntry,
+    SettingsReveal, SettingsView, SlashCommandView, SourceKind, SwatchView, Tab, TargetChoiceView,
+    TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale, TokenRow, Tone,
+    ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown,
+    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView,
+    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView,
+    WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
+    WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
+    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
+    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
+    WorktreeToggleView,
 };
 use ot_app_core::{
     ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
@@ -358,6 +359,7 @@ pub enum SourceKind {
     Plan,
     Task,
     Note,
+    Chat,
 }
 
 #[uniffi::remote(Enum)]
@@ -542,7 +544,39 @@ pub enum Intent {
     ChatShortcut {
         key: String,
     },
+    SetChatFilter {
+        query: String,
+    },
     CancelRenameChat,
+    MoveChatToGroup {
+        chat_id: String,
+        group_id: Option<String>,
+    },
+    StartNewChatGroup {
+        chat_id: Option<String>,
+    },
+    CancelNewChatGroup,
+    CreateChatGroup {
+        name: String,
+    },
+    ToggleChatGroup {
+        group_id: String,
+    },
+    StartRenameChatGroup {
+        group_id: String,
+    },
+    CancelRenameChatGroup,
+    RenameChatGroup {
+        group_id: String,
+        name: String,
+    },
+    DeleteChatGroup {
+        group_id: String,
+    },
+    MoveChatGroup {
+        group_id: String,
+        target_id: String,
+    },
     StopChat,
     LoadEarlierTurns,
     SurfaceMessage {
@@ -1048,15 +1082,18 @@ pub struct ScheduleEditorView {
 #[uniffi::remote(Enum)]
 pub enum ChatSectionKind {
     Pinned,
+    Group,
     Today,
     Previous7Days,
     Older,
+    Matches,
 }
 
 #[uniffi::remote(Enum)]
 pub enum RowAction {
     Pin,
     Unpin,
+    MoveToGroup,
     MarkUnread,
     MarkRead,
     Rename,
@@ -1073,6 +1110,26 @@ pub struct RowActionView {
     pub shortcut: String,
     pub destructive: bool,
     pub enabled: bool,
+    pub group_targets: Vec<GroupTargetView>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum GroupTargetKind {
+    Group,
+    NewGroup,
+    RemoveFromGroup,
+}
+
+#[uniffi::remote(Record)]
+pub struct GroupTargetView {
+    pub kind: GroupTargetKind,
+    pub group_id: Option<String>,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct NewGroupView {
+    pub chat_id: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -1086,6 +1143,7 @@ pub struct ChatRowView {
     pub scheduled: bool,
     pub schedule_id: Option<String>,
     pub schedule_name: Option<String>,
+    pub snippet: Option<String>,
     pub selected: bool,
     pub actions: Vec<RowActionView>,
     pub copy_actions: Vec<CopyActionView>,
@@ -1100,6 +1158,8 @@ pub struct ChatSectionView {
     pub kind: ChatSectionKind,
     pub title: String,
     pub rows: Vec<ChatRowView>,
+    pub group_id: Option<String>,
+    pub collapsed: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -1128,7 +1188,13 @@ pub struct ChatListView {
     pub banner: Option<String>,
     pub banner_tone: Tone,
     pub archived: bool,
+    pub filter: String,
+    pub can_filter: bool,
+    pub filter_searching: bool,
+    pub filter_note: Option<String>,
     pub renaming_id: Option<String>,
+    pub renaming_group_id: Option<String>,
+    pub new_group: Option<NewGroupView>,
 }
 
 #[uniffi::remote(Enum)]
@@ -2017,6 +2083,7 @@ pub struct SearchHitView {
     pub snippet: String,
     pub plan_id: Option<String>,
     pub task_id: Option<String>,
+    pub chat_id: Option<String>,
     pub can_open: bool,
 }
 
@@ -2842,6 +2909,7 @@ pub enum CommanderRowKind {
     Plan,
     Task,
     Note,
+    Chat,
     SearchFallback,
 }
 

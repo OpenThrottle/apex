@@ -60,6 +60,7 @@ struct ChatRow {
     forked_from_chat_id: Option<String>,
     parent_chat_id: Option<String>,
     pr_url: Option<String>,
+    group_id: Option<String>,
     created_at: i64,
     updated_at: i64,
 }
@@ -106,6 +107,11 @@ impl TryFrom<ChatRow> for Chat {
                 .transpose()
                 .map_err(StoreError::corrupt)?,
             pr_url: row.pr_url,
+            group_id: row
+                .group_id
+                .map(|id| id.parse())
+                .transpose()
+                .map_err(StoreError::corrupt)?,
             created_at: UnixMillis(row.created_at),
             updated_at: UnixMillis(row.updated_at),
         })
@@ -251,7 +257,7 @@ pub(crate) async fn get_chat_in(
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                  deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, pr_url,
+                  deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, pr_url, group_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
@@ -732,7 +738,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, pr_url,
+                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, pr_url, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                    WHERE deleted_at IS NULL AND archived_at IS NOT NULL
@@ -755,7 +761,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, pr_url,
+                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, pr_url, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                    WHERE deleted_at IS NULL AND archived_at IS NULL
@@ -823,14 +829,20 @@ impl Store {
         Ok(chat)
     }
 
-    /// Pin or unpin a chat. Leaves `updated_at` alone.
+    /// Pin or unpin a chat. Pinning takes the chat out of its group (a chat is pinned or grouped,
+    /// never both); unpinning leaves it ungrouped. Leaves `updated_at` alone.
     pub async fn pin_chat(&self, id: ChatId, pinned: bool) -> Result<Chat, StoreError> {
         let id = id.to_string();
         let mut conn = self.pool.acquire().await?;
-        let changed = sqlx::query!("UPDATE chats SET pinned = ?2 WHERE id = ?1", id, pinned)
-            .execute(&mut *conn)
-            .await?
-            .rows_affected();
+        let changed = sqlx::query!(
+            "UPDATE chats SET pinned = ?2, group_id = CASE WHEN ?2 THEN NULL ELSE group_id END
+             WHERE id = ?1",
+            id,
+            pinned,
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
         let chat = finish_chat_update(&mut conn, &id, changed).await?;
         drop(conn);
         self.publish_chat_changed(chat.id).await;
@@ -1829,6 +1841,10 @@ impl Store {
     /// Tell sidebar subscribers the chat's row changed. Best effort: the write it follows has
     /// committed, so a failure here is logged, not returned.
     pub(crate) async fn publish_chat_changed(&self, id: ChatId) {
+        // Every chat write ends here, and the triggers of migration 0040 may have marked the chat
+        // for the search index in it; the wake is level-triggered and costs a count when nothing
+        // is marked.
+        self.wake_search();
         match self.get_chat_item(id).await {
             Ok(Some(item)) => self.chat_hub.publish_list(item),
             Ok(None) => {}
@@ -1838,7 +1854,7 @@ impl Store {
 }
 
 /// After an UPDATE of one chat row: the chat, or `NotFound` when nothing matched.
-async fn finish_chat_update(
+pub(crate) async fn finish_chat_update(
     conn: &mut SqliteConnection,
     id: &str,
     changed: u64,

@@ -245,6 +245,7 @@ extension CommanderRowKind {
         case .plan: "list.bullet.rectangle"
         case .task: "checklist"
         case .note: "note.text"
+        case .chat: "bubble.left"
         case .searchFallback: "magnifyingglass"
         }
     }

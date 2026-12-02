@@ -268,6 +268,7 @@ fn snapshot() -> Snapshot {
             created_at: 7,
             updated_at: 8,
         }],
+        conversation_groups: vec![],
         conversations: vec![],
         conversation_messages: vec![],
         agent_accounts: vec![],
@@ -309,6 +310,7 @@ fn conversation(n: u32, title: Option<&str>, status: &str, pinned: bool) -> v1::
         title: title.map(str::to_owned),
         status: status.to_owned(),
         pinned,
+        group_id: None,
         model_provider: Some("openai".to_owned()),
         model_name: Some("opus".to_owned()),
         metadata: Some(r#"{"claudeSessionId":"sess-1"}"#.to_owned()),
@@ -1760,5 +1762,107 @@ async fn importing_scheduled_jobs_twice_is_stable_and_v1_rearms_nothing() -> Res
         "{}",
         detail(&second)
     );
+    Ok(())
+}
+
+fn group(n: u32, name: &str, sort_order: i64) -> v1::ConversationGroup {
+    v1::ConversationGroup {
+        id: id(n),
+        name: name.to_owned(),
+        sort_order,
+        created_at: 10 + i64::from(n),
+        updated_at: 20 + i64::from(n),
+    }
+}
+
+#[tokio::test]
+async fn v1_chat_groups_and_each_chats_group_are_imported() -> Result {
+    let (_dir, store) = open().await?;
+    let mut grouped = conversation(2_001, Some("Grouped"), "active", false);
+    grouped.group_id = Some(id(2_100));
+    let mut both = conversation(2_002, Some("Pinned and grouped"), "active", true);
+    both.group_id = Some(id(2_101));
+    let mut dangling = conversation(2_003, Some("Dangling"), "active", true);
+    dangling.group_id = Some(id(2_999));
+    let mut under_empty = conversation(2_004, Some("Nameless group"), "active", false);
+    under_empty.group_id = Some(id(2_102));
+    let snapshot = Snapshot {
+        conversation_groups: vec![
+            group(2_100, "  Work  ", 2_000),
+            group(2_101, "Home", 1_000),
+            group(2_102, "   ", 3_000),
+        ],
+        conversations: vec![
+            grouped,
+            both,
+            dangling,
+            under_empty,
+            conversation(2_005, Some("Plain"), "active", false),
+        ],
+        ..Snapshot::default()
+    };
+    let summary = import(&store, &snapshot).await?;
+    assert_accounted(&summary);
+    let groups = summary.table("agent_conversation_groups").expect("a row");
+    assert_eq!(
+        (groups.v1, groups.imported, groups.skipped_total()),
+        (3, 2, 1)
+    );
+
+    let rows = sqlx::query(
+        "SELECT id, name, sort_order, created_at, updated_at FROM chat_groups ORDER BY sort_order",
+    )
+    .fetch_all(store.pool())
+    .await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].try_get::<String, _>("id")?, id(2_101));
+    assert_eq!(rows[0].try_get::<String, _>("name")?, "Home");
+    assert_eq!(rows[1].try_get::<String, _>("name")?, "Work", "trimmed");
+    assert_eq!(rows[1].try_get::<i64, _>("sort_order")?, 2_000);
+    assert_eq!(rows[1].try_get::<i64, _>("created_at")?, 10 + 2_100);
+    assert_eq!(rows[1].try_get::<i64, _>("updated_at")?, 20 + 2_100);
+
+    let placement = |chat: u32| {
+        let store = &store;
+        async move {
+            let row = sqlx::query("SELECT group_id, pinned FROM chats WHERE id = ?1")
+                .bind(id(chat))
+                .fetch_one(store.pool())
+                .await?;
+            Ok::<_, anyhow::Error>((
+                row.try_get::<Option<String>, _>("group_id")?,
+                row.try_get::<i64, _>("pinned")?,
+            ))
+        }
+    };
+    assert_eq!(placement(2_001).await?, (Some(id(2_100)), 0));
+    assert_eq!(
+        placement(2_002).await?,
+        (Some(id(2_101)), 0),
+        "the group stays, the pin goes"
+    );
+    assert_eq!(
+        placement(2_003).await?,
+        (None, 1),
+        "a dangling group id imports ungrouped, still pinned"
+    );
+    assert_eq!(placement(2_004).await?, (None, 0), "its group was skipped");
+    assert_eq!(placement(2_005).await?, (None, 0));
+
+    // A re-run is idempotent, and v1's new placement wins.
+    let mut moved = snapshot.clone();
+    moved.conversations[0].group_id = None;
+    moved.conversation_groups[0].name = "Office".to_owned();
+    import(&store, &moved).await?;
+    assert_eq!(placement(2_001).await?, (None, 0));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_groups")
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(count, 2);
+    let name: String = sqlx::query_scalar("SELECT name FROM chat_groups WHERE id = ?1")
+        .bind(id(2_100))
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(name, "Office");
     Ok(())
 }

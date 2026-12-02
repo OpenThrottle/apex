@@ -231,3 +231,89 @@ async fn the_sidebar_stream_carries_each_change() -> anyhow::Result<()> {
     assert!(seen.iter().any(|(title, _, _)| title == "first prompt"));
     Ok(())
 }
+
+#[tokio::test]
+async fn groups_are_managed_over_rpc_and_reach_the_sidebar_stream() -> anyhow::Result<()> {
+    use ot_api::domain::{Chat, ChatGroup, ChatListItem};
+
+    let rig = Rig::start().await?;
+    let sent: ChatSent = rig
+        .call(
+            "chat.send",
+            json!({"prompt": "first prompt", "settings": {"targets": [rig.checkout]}}),
+        )
+        .await?;
+    let id = sent.chat.id;
+
+    let work: ChatGroup = rig
+        .call("chat.groupCreate", json!({"name": "  Work  "}))
+        .await?;
+    let play: ChatGroup = rig
+        .call("chat.groupCreate", json!({"name": "Play"}))
+        .await?;
+    assert_eq!((work.name.as_str(), work.sort_order), ("Work", 1000));
+    assert_eq!(play.sort_order, 2000);
+    // A bad name is a validation error, not a crash.
+    assert!(
+        rig.call::<ChatGroup>("chat.groupCreate", json!({"name": "   "}))
+            .await
+            .is_err()
+    );
+    assert!(
+        rig.call::<ChatGroup>(
+            "chat.groupRename",
+            json!({"id": work.id, "name": "x".repeat(81)})
+        )
+        .await
+        .is_err()
+    );
+    let renamed: ChatGroup = rig
+        .call("chat.groupRename", json!({"id": work.id, "name": "Job"}))
+        .await?;
+    assert_eq!(renamed.name, "Job");
+
+    let reordered: Vec<ChatGroup> = rig
+        .call("chat.groupReorder", json!({"ids": [play.id, work.id]}))
+        .await?;
+    assert_eq!(
+        reordered.iter().map(|g| g.id).collect::<Vec<_>>(),
+        [play.id, work.id]
+    );
+    let listed: Vec<ChatGroup> = rig.call("chat.groups", json!({})).await?;
+    assert_eq!(listed, reordered);
+
+    // Subscribe after the send: only the group changes below arrive.
+    let mut sub = rig.subscribe("chat.subscribeList", json!({})).await?;
+    let grouped: Chat = rig
+        .call("chat.setGroup", json!({"id": id, "groupId": work.id}))
+        .await?;
+    assert_eq!(grouped.group_id, Some(work.id));
+    assert_eq!(grouped.updated_at, sent.chat.updated_at);
+    let item: ChatListItem = next(&mut sub).await?;
+    assert_eq!(item.chat.group_id, Some(work.id));
+
+    // Pinning takes it out of the group.
+    let pinned: Chat = rig
+        .call("chat.pin", json!({"id": id, "pinned": true}))
+        .await?;
+    assert!(pinned.pinned && pinned.group_id.is_none());
+    let item: ChatListItem = next(&mut sub).await?;
+    assert!(item.chat.pinned && item.chat.group_id.is_none());
+
+    // Deleting a group re-sends its chats, ungrouped.
+    let regrouped: Chat = rig
+        .call("chat.setGroup", json!({"id": id, "groupId": work.id}))
+        .await?;
+    assert!(!regrouped.pinned);
+    let _: ChatListItem = next(&mut sub).await?;
+    let _: () = rig.call("chat.groupDelete", json!({"id": work.id})).await?;
+    let item: ChatListItem = next(&mut sub).await?;
+    assert_eq!((item.chat.id, item.chat.group_id), (id, None));
+    assert_eq!(item.chat.updated_at, sent.chat.updated_at);
+    assert!(
+        rig.call::<()>("chat.groupDelete", json!({"id": work.id}))
+            .await
+            .is_err()
+    );
+    Ok(())
+}

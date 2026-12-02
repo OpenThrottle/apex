@@ -462,3 +462,129 @@ async fn descendants_are_every_chat_below_nearest_first() -> anyhow::Result<()> 
     assert!(store.descendant_chats(a1.id).await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn groups_append_rename_reorder_and_validate_names() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let a = store.create_chat_group("  Alpha ").await?;
+    let b = store.create_chat_group("Beta").await?;
+    let c = store.create_chat_group("Gamma").await?;
+    assert_eq!(a.name, "Alpha");
+    assert_eq!(
+        (a.sort_order, b.sort_order, c.sort_order),
+        (1000, 2000, 3000)
+    );
+    for bad in ["", "   ", &"x".repeat(81)] {
+        assert!(matches!(
+            store.create_chat_group(bad).await,
+            Err(StoreError::Invalid(_))
+        ));
+        assert!(matches!(
+            store.rename_chat_group(a.id, bad).await,
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    assert_eq!(
+        store.create_chat_group(&"é".repeat(80)).await?.name.len(),
+        160
+    );
+    assert_eq!(store.rename_chat_group(a.id, " Ay ").await?.name, "Ay");
+    assert!(matches!(
+        store
+            .rename_chat_group(ot_api::domain::ChatGroupId::new_v7(), "x")
+            .await,
+        Err(StoreError::NotFound(_))
+    ));
+
+    // Unknown and repeated ids are skipped; groups left out keep their order after the named ones.
+    let order = store
+        .reorder_chat_groups(&[c.id, ot_api::domain::ChatGroupId::new_v7(), c.id, b.id])
+        .await?;
+    assert_eq!(
+        order.iter().map(|g| g.id).collect::<Vec<_>>()[..3],
+        [c.id, b.id, a.id]
+    );
+    let listed = store.list_chat_groups().await?;
+    assert_eq!(listed[..3], order[..3]);
+    assert_eq!(listed[0].sort_order, 1000);
+    // A group created now still appends at the end.
+    let d = store.create_chat_group("Delta").await?;
+    assert!(d.sort_order > listed.last().map_or(0, |g| g.sort_order));
+    Ok(())
+}
+
+#[tokio::test]
+async fn pinning_and_grouping_are_exclusive_and_leave_updated_at_alone() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat("c")).await?;
+    let group = store.create_chat_group("G").await?;
+    tick().await;
+
+    let grouped = store.set_chat_group(chat.id, Some(group.id)).await?;
+    assert_eq!(grouped.group_id, Some(group.id));
+    assert!(!grouped.pinned);
+
+    let pinned = store.pin_chat(chat.id, true).await?;
+    assert!(pinned.pinned && pinned.group_id.is_none());
+
+    let grouped = store.set_chat_group(chat.id, Some(group.id)).await?;
+    assert!(!grouped.pinned && grouped.group_id == Some(group.id));
+    // Unpinning an already grouped chat keeps the group.
+    assert_eq!(
+        store.pin_chat(chat.id, false).await?.group_id,
+        Some(group.id)
+    );
+
+    let ungrouped = store.set_chat_group(chat.id, None).await?;
+    assert_eq!(ungrouped.group_id, None);
+    assert_eq!(ungrouped.updated_at, chat.updated_at);
+
+    assert!(matches!(
+        store
+            .set_chat_group(chat.id, Some(ot_api::domain::ChatGroupId::new_v7()))
+            .await,
+        Err(StoreError::NotFound(_))
+    ));
+    assert!(matches!(
+        store.set_chat_group(ChatId::new_v7(), None).await,
+        Err(StoreError::NotFound(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_a_group_ungroups_its_chats_without_moving_them() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let inside = store.create_chat(new_chat("in")).await?;
+    let outside = store.create_chat(new_chat("out")).await?;
+    let group = store.create_chat_group("G").await?;
+    let other = store.create_chat_group("H").await?;
+    store.set_chat_group(inside.id, Some(group.id)).await?;
+    store.set_chat_group(outside.id, Some(other.id)).await?;
+    tick().await;
+
+    let mut rx = store.subscribe_chat_list();
+    store.delete_chat_group(group.id).await?;
+
+    let after = store.get_chat(inside.id).await?.expect("exists");
+    assert_eq!(after.group_id, None);
+    assert_eq!(after.updated_at, inside.updated_at);
+    assert_eq!(
+        store.get_chat(outside.id).await?.expect("exists").group_id,
+        Some(other.id)
+    );
+    assert_eq!(store.list_chat_groups().await?, vec![other.clone()]);
+    // The affected chat, and only it, is announced again.
+    match rx.recv().await? {
+        ot_store::ChatStreamItem::ListChanged(item) => {
+            assert_eq!((item.chat.id, item.chat.group_id), (inside.id, None));
+        }
+        other => anyhow::bail!("unexpected {other:?}"),
+    }
+    assert!(rx.try_recv().is_err());
+    assert!(matches!(
+        store.delete_chat_group(group.id).await,
+        Err(StoreError::NotFound(_))
+    ));
+    Ok(())
+}

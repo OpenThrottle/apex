@@ -4,9 +4,10 @@
 use std::time::Duration;
 
 use ot_client::domain::{
-    ChatId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, McpField, McpInstanceId, McpScope,
-    PermissionChoice, PlanId, ProjectId, QuestionAnswers, RepositoryId, RunId, ScheduleId,
-    ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope, UsageRange, WorktreeSettingsPatch,
+    ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, McpField, McpInstanceId,
+    McpScope, PermissionChoice, PlanId, ProjectId, QuestionAnswers, RepositoryId, RunId,
+    ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope, UsageRange,
+    WorktreeSettingsPatch,
 };
 use ot_client::{
     Cursor, ForgeCredentialUpdate, McpInstancePatch, NewMcpInstance, PhoneAccessUpdate,
@@ -314,6 +315,35 @@ pub enum Effect {
         chat_id: ChatId,
         pinned: bool,
     },
+    /// Fetch the sidebar's groups (`chat.groups`): the answer is `chat_list::Event::GroupsLoaded`.
+    LoadChatGroups,
+    /// Create a group; with `then_move` the chat goes into it once it exists. `token` names the
+    /// optimistic change the answer settles or rolls back (`chat_list::Event::GroupFailed`).
+    CreateChatGroup {
+        token: u64,
+        name: String,
+        then_move: Option<ChatId>,
+    },
+    RenameChatGroup {
+        token: u64,
+        group_id: ChatGroupId,
+        name: String,
+    },
+    DeleteChatGroup {
+        token: u64,
+        group_id: ChatGroupId,
+    },
+    /// Put the groups in the order of `ids`.
+    ReorderChatGroups {
+        token: u64,
+        ids: Vec<ChatGroupId>,
+    },
+    /// Move a chat into a group, or out of its group with `None`.
+    SetChatGroup {
+        token: u64,
+        chat_id: ChatId,
+        group_id: Option<ChatGroupId>,
+    },
     DeleteChat {
         chat_id: ChatId,
     },
@@ -472,6 +502,19 @@ pub enum Effect {
     /// Write the palette's recents (the driver's own: a file beside the chat prefs).
     SaveCommanderPrefs {
         prefs: CommanderPrefs,
+    },
+
+    // ----- the chat sidebar's filter -----
+    /// After `delay`, report the filter's `FilterDebounceElapsed { token }`.
+    ChatFilterDebounce {
+        token: u64,
+        delay: Duration,
+    },
+    /// `search.query` over chats only. `generation` and `query` are echoed back so an answer to an
+    /// older query is dropped.
+    SearchChats {
+        query: String,
+        generation: u64,
     },
 
     // ----- scheduled runs (plan 9be2c046) -----

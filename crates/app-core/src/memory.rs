@@ -8,14 +8,14 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, AvatarMime, Chat, ChatChild,
-    ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device,
-    DeviceId, DriverCapabilities, IdQuery, MAX_AVATAR_BYTES, McpField, McpScope, NewProject,
-    NewSchedule, Note, NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanListItem,
-    PlanPatch, PlanRun, Project, ProjectId, ProjectPatch, QuestionAnswers, Repository,
-    RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId,
-    TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus, WorktreeOverrides, WorktreeSettings,
-    WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
+    ChatGroup, ChatGroupId, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
+    CheckoutKind, Device, DeviceId, DriverCapabilities, IdQuery, MAX_AVATAR_BYTES, McpField,
+    McpScope, NewProject, NewSchedule, Note, NoteId, OutputChunk, Patch, PermissionChoice, Plan,
+    PlanId, PlanListItem, PlanPatch, PlanRun, Project, ProjectId, ProjectPatch, QuestionAnswers,
+    Repository, RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId,
+    ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope,
+    Task, TaskId, TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus, WorktreeOverrides,
+    WorktreeSettings, WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict,
@@ -1310,6 +1310,12 @@ impl AppClient for MemoryDaemon {
         Ok(plan_matches.chain(task_matches).take(limit).collect())
     }
 
+    async fn search_chats(&self, query: String) -> Fallible<SearchResults> {
+        let mut results = self.search_query(query).await?;
+        results.hits.retain(|hit| hit.source == SearchSource::Chat);
+        Ok(results)
+    }
+
     async fn search_query(&self, query: String) -> Fallible<SearchResults> {
         self.reach()?;
         let state = self.state();
@@ -1354,6 +1360,26 @@ impl AppClient for MemoryDaemon {
                     None,
                     snippet(&note.content),
                     snippet(&note.content),
+                ));
+            }
+        }
+        for chat in state.chat.chats().iter().filter(|c| c.deleted_at.is_none()) {
+            let prompts = state
+                .chat
+                .turns()
+                .iter()
+                .filter(|t| t.chat_id == chat.id)
+                .map(|t| t.prompt.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if matches(&format!("{} {prompts}", chat.title)) {
+                hits.push((
+                    SearchSource::Chat,
+                    chat.id.to_string(),
+                    None,
+                    None,
+                    chat.title.clone(),
+                    snippet(&prompts),
                 ));
             }
         }
@@ -2102,6 +2128,36 @@ impl AppClient for MemoryDaemon {
     async fn chat_pin(&self, id: ChatId, pinned: bool) -> Fallible<Chat> {
         self.reach()?;
         self.chat_pin_now(id, pinned)
+    }
+
+    async fn chat_groups(&self) -> Fallible<Vec<ChatGroup>> {
+        self.reach()?;
+        Ok(self.chat_groups_now())
+    }
+
+    async fn chat_group_create(&self, name: String) -> Fallible<ChatGroup> {
+        self.reach()?;
+        self.chat_group_create_now(name)
+    }
+
+    async fn chat_group_rename(&self, id: ChatGroupId, name: String) -> Fallible<ChatGroup> {
+        self.reach()?;
+        self.chat_group_rename_now(id, name)
+    }
+
+    async fn chat_group_delete(&self, id: ChatGroupId) -> Fallible<()> {
+        self.reach()?;
+        self.chat_group_delete_now(id)
+    }
+
+    async fn chat_group_reorder(&self, ids: Vec<ChatGroupId>) -> Fallible<Vec<ChatGroup>> {
+        self.reach()?;
+        Ok(self.chat_group_reorder_now(&ids))
+    }
+
+    async fn chat_set_group(&self, id: ChatId, group_id: Option<ChatGroupId>) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_set_group_now(id, group_id)
     }
 
     async fn chat_delete(&self, id: ChatId) -> Fallible<Chat> {

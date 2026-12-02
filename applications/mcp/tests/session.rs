@@ -56,6 +56,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "get_tasks_by_plan_id",
     "get_work_sessions",
     "health",
+    "list_chats",
     "list_notes",
     "list_plans_by_status",
     "list_projects",
@@ -779,6 +780,58 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         .ok("get_chat", json!({ "id": chat.id.to_string(), "turns": 1 }))
         .await?;
     assert_eq!(by_id["chat"]["id"], by_link["chat"]["id"]);
+    let group = direct.chat_group_create("Flaky".to_owned()).await?;
+    direct.chat_set_group(chat.id, Some(group.id)).await?;
+    let second = direct
+        .chat_create(
+            Some("Second thread".to_owned()),
+            None,
+            None,
+            None,
+            None,
+            Some(vec![checkout.id]),
+        )
+        .await?;
+    let listed = s.ok("list_chats", json!({})).await?;
+    let chats = array_at(&listed, "/chats")?;
+    assert_eq!(chats.len(), 2);
+    let ours = chats
+        .iter()
+        .find(|c| c["id"] == chat.id.to_string())
+        .context("list_chats lacks the chat")?;
+    assert_eq!(ours["title"], "Fix flaky test");
+    assert_eq!(ours["link"], format!("openthrottle://chat/{}", chat.id));
+    assert_eq!(ours["group"], "Flaky");
+    assert_eq!(ours["pinned"], false);
+    assert_eq!(ours["archived"], false);
+    assert!(ours["updatedAt"].is_number());
+    assert!(listed["nextCursor"].is_null());
+    let page_one = s.ok("list_chats", json!({ "limit": 1 })).await?;
+    assert_eq!(array_at(&page_one, "/chats")?.len(), 1);
+    let cursor = str_at(&page_one, "/nextCursor")?;
+    let page_two = s
+        .ok("list_chats", json!({ "limit": 1, "cursor": cursor }))
+        .await?;
+    assert_eq!(array_at(&page_two, "/chats")?.len(), 1);
+    assert_ne!(page_one["chats"][0]["id"], page_two["chats"][0]["id"]);
+    s.err("list_chats", json!({ "cursor": "not-a-cursor" }))
+        .await?;
+    direct.chat_archive(second.id, None).await?;
+    let archived = s.ok("list_chats", json!({ "archived": true })).await?;
+    assert_eq!(array_at(&archived, "/chats")?.len(), 1);
+    assert_eq!(archived["chats"][0]["id"], second.id.to_string());
+    assert_eq!(archived["chats"][0]["archived"], true);
+    let mut found = Value::Null;
+    for _ in 0..100 {
+        found = s.ok("list_chats", json!({ "query": "flaky" })).await?;
+        if !array_at(&found, "/chats")?.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(found["chats"][0]["id"], chat.id.to_string());
+    assert_eq!(found["chats"][0]["group"], "Flaky");
+    assert!(found["chats"][0]["snippet"].is_string());
     s.err(
         "get_chat",
         json!({ "id": "openthrottle://chat/not-a-uuid" }),

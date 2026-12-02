@@ -314,6 +314,20 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Commander(event));
         }
+        Effect::SearchChats { query, generation } => {
+            let event = match client.search_chats(query.clone()).await {
+                Ok(results) => chat_list::Event::FilterAnswered {
+                    generation,
+                    query,
+                    results,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    chat_list::Event::FilterFailed { generation, query }
+                }
+            };
+            out.send(Event::ChatList(event));
+        }
         Effect::Ping => {
             let started = Instant::now();
             let event = match client.ping().await {
@@ -787,6 +801,63 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Updated { chat }
             })));
+        }
+        Effect::LoadChatGroups => {
+            let event = match client.chat_groups().await {
+                Ok(groups) => chat_list::Event::GroupsLoaded { groups },
+                Err(failure) => {
+                    out.failed(&failure);
+                    chat_list::Event::GroupsLoadFailed
+                }
+            };
+            out.send(Event::ChatList(event));
+        }
+        Effect::CreateChatGroup {
+            token,
+            name,
+            then_move,
+        } => {
+            let event = match client.chat_group_create(name).await {
+                Ok(group) => chat_list::Event::GroupCreated { group, then_move },
+                Err(failure) => group_failed(out, token, &failure),
+            };
+            out.send(Event::ChatList(event));
+        }
+        Effect::RenameChatGroup {
+            token,
+            group_id,
+            name,
+        } => {
+            let event = match client.chat_group_rename(group_id, name).await {
+                Ok(group) => chat_list::Event::GroupRenamed { token, group },
+                Err(failure) => group_failed(out, token, &failure),
+            };
+            out.send(Event::ChatList(event));
+        }
+        Effect::DeleteChatGroup { token, group_id } => {
+            let event = match client.chat_group_delete(group_id).await {
+                Ok(()) => chat_list::Event::GroupSettled { token },
+                Err(failure) => group_failed(out, token, &failure),
+            };
+            out.send(Event::ChatList(event));
+        }
+        Effect::ReorderChatGroups { token, ids } => {
+            let event = match client.chat_group_reorder(ids).await {
+                Ok(groups) => chat_list::Event::GroupsReordered { token, groups },
+                Err(failure) => group_failed(out, token, &failure),
+            };
+            out.send(Event::ChatList(event));
+        }
+        Effect::SetChatGroup {
+            token,
+            chat_id,
+            group_id,
+        } => {
+            let event = match client.chat_set_group(chat_id, group_id).await {
+                Ok(chat) => chat_list::Event::ChatMoved { token, chat },
+                Err(failure) => group_failed(out, token, &failure),
+            };
+            out.send(Event::ChatList(event));
         }
         Effect::DeleteChat { chat_id } => {
             let result = client.chat_delete(chat_id).await;
@@ -1450,6 +1521,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::Notify { .. }
         | Effect::PrepareNotifications
         | Effect::CommanderDebounce { .. }
+        | Effect::ChatFilterDebounce { .. }
         | Effect::SaveCommanderPrefs { .. }
         | Effect::StartDictation { .. }
         | Effect::StopDictation { .. }
@@ -1474,6 +1546,15 @@ fn chat_action(
                 message: failure.display(),
             }
         }
+    }
+}
+
+/// A group change's failure: its optimistic change rolls back.
+fn group_failed(out: &Out, token: u64, failure: &ClientFailure) -> chat_list::Event {
+    out.failed(failure);
+    chat_list::Event::GroupFailed {
+        token,
+        message: failure.display(),
     }
 }
 

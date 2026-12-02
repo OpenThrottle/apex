@@ -27,16 +27,17 @@ use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
-    Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatChild, ChatId, ChatListItem,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, ForgeKind,
-    JobId, LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewCheckout, NewNote,
-    NewPlan, NewProject, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
-    PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId,
-    ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
-    ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId,
-    ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
-    SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange,
-    WorkArtifact, WorkSession, WorkStatus, WorktreeSettingsPatch,
+    Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatChild, ChatGroup, ChatGroupId,
+    ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device, DeviceId,
+    DriverCapabilities, ForgeKind, JobId, LastActivity, McpField, McpScope, MessageKind,
+    MessageStatus, NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewSchedule, NewTask,
+    Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage,
+    PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, QuestionAnswers, Repository,
+    RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer,
+    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task, TaskDraft, TaskId,
+    TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    WorktreeSettingsPatch,
 };
 
 pub use chat::{
@@ -555,7 +556,7 @@ pub trait OtApi {
     #[method(name = "ledger.harvest", param_kind = map)]
     async fn ledger_harvest(&self, repository_id: RepositoryId) -> RpcResult<JobId>;
 
-    /// Search plans, tasks and notes: vector and full-text rankings fused per entity (reciprocal
+    /// Search plans, tasks, notes and chats: vector and full-text rankings fused per entity (reciprocal
     /// rank fusion, k = 60), the full-text half ANDing the query's words after dropping stopwords.
     /// `sources` limits the kinds searched (default all); `limit` defaults to 10 (at most 100).
     /// When the embedding model is not available the search is full-text only: `mode` is
@@ -690,9 +691,37 @@ pub trait OtApi {
     #[method(name = "chat.rename", param_kind = map)]
     async fn chat_rename(&self, id: ChatId, title: String) -> RpcResult<Chat>;
 
-    /// Pin or unpin a chat. Does not change its `updatedAt`.
+    /// Pin or unpin a chat. Pinning takes it out of its group. Does not change its `updatedAt`.
     #[method(name = "chat.pin", param_kind = map)]
     async fn chat_pin(&self, id: ChatId, pinned: bool) -> RpcResult<Chat>;
+
+    /// The sidebar's groups, in display order (`sortOrder` ascending).
+    #[method(name = "chat.groups")]
+    async fn chat_groups(&self) -> RpcResult<Vec<ChatGroup>>;
+
+    /// Create a group after the last one. The name is trimmed and must be 1 to 80 characters.
+    #[method(name = "chat.groupCreate", param_kind = map)]
+    async fn chat_group_create(&self, name: String) -> RpcResult<ChatGroup>;
+
+    /// Rename a group. The name is trimmed and must be 1 to 80 characters.
+    #[method(name = "chat.groupRename", param_kind = map)]
+    async fn chat_group_rename(&self, id: ChatGroupId, name: String) -> RpcResult<ChatGroup>;
+
+    /// Delete a group. Its chats stay in the sidebar, ungrouped, with their `updatedAt` kept; each
+    /// is sent again on `chat.subscribeList` with `groupId` null.
+    #[method(name = "chat.groupDelete", param_kind = map)]
+    async fn chat_group_delete(&self, id: ChatGroupId) -> RpcResult<()>;
+
+    /// Put the groups in the order of `ids`. Unknown ids are skipped and groups left out follow
+    /// in their existing order. Returns every group in its new order.
+    #[method(name = "chat.groupReorder", param_kind = map)]
+    async fn chat_group_reorder(&self, ids: Vec<ChatGroupId>) -> RpcResult<Vec<ChatGroup>>;
+
+    /// Move a chat into a group, or out of its group with `groupId` null. Moving in unpins the
+    /// chat (pinned and grouped are exclusive; `chat.pin` with `true` likewise ungroups it). Does
+    /// not change its `updatedAt`.
+    #[method(name = "chat.setGroup", param_kind = map)]
+    async fn chat_set_group(&self, id: ChatId, group_id: Option<ChatGroupId>) -> RpcResult<Chat>;
 
     /// Soft-delete a chat (the sidebar drops it; `chat.restore` undoes it). Refused while a turn
     /// of the chat is running, and `CHILDREN_RUNNING` while a chat it delegated is.

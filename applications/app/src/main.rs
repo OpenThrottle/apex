@@ -175,6 +175,10 @@ fn main() {
             .with_title("OpenThrottle")
             .with_inner_size(window_size()),
     );
+    // On Windows the webview's own file-drop handler swallows HTML drag and drop, which the chat
+    // sidebar uses to move threads into groups.
+    #[cfg(all(feature = "desktop", target_os = "windows"))]
+    let config = config.with_disable_drag_drop_handler(true);
     #[cfg(all(
         feature = "desktop",
         any(target_os = "macos", target_os = "windows", target_os = "linux")

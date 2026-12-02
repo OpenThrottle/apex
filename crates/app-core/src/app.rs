@@ -331,8 +331,50 @@ pub enum Intent {
     ChatShortcut {
         key: String,
     },
+    /// The chat sidebar's filter field changed (every keystroke; Escape sends an empty one).
+    /// `ChatListView::filter` is the text to show; ignored in the archived view.
+    SetChatFilter {
+        query: String,
+    },
     /// A row's title field opened or closed without saving (`RenameChat` saves).
     CancelRenameChat,
+    /// Move a chat into a group, or out of its group with no `group_id`. Pinning and grouping are
+    /// exclusive: moving in unpins.
+    MoveChatToGroup {
+        chat_id: String,
+        group_id: Option<String>,
+    },
+    /// Open the new-group name field (`ChatListView::new_group`); a given chat moves into the group
+    /// once it exists.
+    StartNewChatGroup {
+        chat_id: Option<String>,
+    },
+    CancelNewChatGroup,
+    /// Create the group named in the new-group field.
+    CreateChatGroup {
+        name: String,
+    },
+    /// Collapse or expand a group's section.
+    ToggleChatGroup {
+        group_id: String,
+    },
+    StartRenameChatGroup {
+        group_id: String,
+    },
+    CancelRenameChatGroup,
+    RenameChatGroup {
+        group_id: String,
+        name: String,
+    },
+    /// Delete a group; its chats stay in the sidebar, ungrouped.
+    DeleteChatGroup {
+        group_id: String,
+    },
+    /// Drag a group onto another: it takes that group's place in the order.
+    MoveChatGroup {
+        group_id: String,
+        target_id: String,
+    },
     /// Stop the running turn of the conversation on screen.
     StopChat,
     LoadEarlierTurns,
@@ -2421,7 +2463,77 @@ impl App {
                 }),
                 None => Vec::new(),
             },
+            Intent::SetChatFilter { query } => self
+                .chat_list
+                .update(chat_list::Event::FilterChanged(query)),
             Intent::CancelRenameChat => self.chat_list.update(chat_list::Event::RenameCancelled),
+            Intent::MoveChatToGroup { chat_id, group_id } => {
+                let group_id = match group_id.as_deref().map(str::parse) {
+                    None => None,
+                    Some(Ok(id)) => Some(id),
+                    Some(Err(_)) => return Vec::new(),
+                };
+                match chat_id.parse() {
+                    Ok(chat_id) => self
+                        .chat_list
+                        .update(chat_list::Event::ChatMoveTapped { chat_id, group_id }),
+                    Err(_) => Vec::new(),
+                }
+            }
+            Intent::StartNewChatGroup { chat_id } => {
+                let chat_id = match chat_id.as_deref().map(str::parse) {
+                    None => None,
+                    Some(Ok(id)) => Some(id),
+                    Some(Err(_)) => return Vec::new(),
+                };
+                self.chat_list
+                    .update(chat_list::Event::NewGroupStarted { chat_id })
+            }
+            Intent::CancelNewChatGroup => {
+                self.chat_list.update(chat_list::Event::NewGroupCancelled)
+            }
+            Intent::CreateChatGroup { name } => self
+                .chat_list
+                .update(chat_list::Event::NewGroupSubmitted { name }),
+            Intent::ToggleChatGroup { group_id } => match group_id.parse() {
+                Ok(group_id) => self
+                    .chat_list
+                    .update(chat_list::Event::GroupToggled { group_id }),
+                Err(_) => Vec::new(),
+            },
+            Intent::StartRenameChatGroup { group_id } => match group_id.parse() {
+                Ok(group_id) => self
+                    .chat_list
+                    .update(chat_list::Event::GroupRenameStarted { group_id }),
+                Err(_) => Vec::new(),
+            },
+            Intent::CancelRenameChatGroup => self
+                .chat_list
+                .update(chat_list::Event::GroupRenameCancelled),
+            Intent::RenameChatGroup { group_id, name } => match group_id.parse() {
+                Ok(group_id) => self
+                    .chat_list
+                    .update(chat_list::Event::GroupRenameSubmitted { group_id, name }),
+                Err(_) => Vec::new(),
+            },
+            Intent::DeleteChatGroup { group_id } => match group_id.parse() {
+                Ok(group_id) => self
+                    .chat_list
+                    .update(chat_list::Event::GroupDeleteTapped { group_id }),
+                Err(_) => Vec::new(),
+            },
+            Intent::MoveChatGroup {
+                group_id,
+                target_id,
+            } => match (group_id.parse(), target_id.parse()) {
+                (Ok(group_id), Ok(target_id)) => {
+                    self.chat_list.update(chat_list::Event::GroupMoved {
+                        group_id,
+                        target_id,
+                    })
+                }
+                _ => Vec::new(),
+            },
             Intent::LoadMoreChats => self.chat_list.update(chat_list::Event::LoadMore),
             Intent::SetUtcOffset { seconds } => self
                 .chat_list
@@ -2752,6 +2864,12 @@ impl App {
                     task_id: id,
                 }]
             }
+            // A chat hit opens the conversation, as the sidebar does.
+            RowTarget::Entity {
+                kind: EntityKind::Chat,
+                id,
+                ..
+            } => vec![Intent::OpenChat { chat_id: Some(id) }],
             // Notes have no screen (and a task without its plan cannot open): search for them.
             RowTarget::Entity { .. } => commander::search_intents(&query),
             RowTarget::SearchFallback { query } => commander::search_intents(&query),

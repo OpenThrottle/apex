@@ -56,7 +56,7 @@ struct SearchScreen: View {
             .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .searchable(text: $text, prompt: "Search plans, tasks and notes")
+        .searchable(text: $text, prompt: "Search plans, tasks, notes and chats")
         .onChange(of: text) { _, new in
             if new != view.query { send(.setQuery(query: new)) }
         }
@@ -70,7 +70,13 @@ private struct HitRow: View {
 
     var body: some View {
         Button {
-            if hit.canOpen, let planId = hit.planId { send(.openPlan(planId: planId)) }
+            if hit.canOpen {
+                if let planId = hit.planId {
+                    send(.openPlan(planId: planId))
+                } else if let chatId = hit.chatId {
+                    send(.openChat(chatId: chatId))
+                }
+            }
         } label: {
             OTVStack(alignment: .leading, spacing: .sm) {
                 OTHStack(spacing: .sm) {
@@ -105,6 +111,7 @@ private struct HitRow: View {
         case .plan: .active
         case .task: .success
         case .note: .warning
+        case .chat: .neutral
         }
     }
 }

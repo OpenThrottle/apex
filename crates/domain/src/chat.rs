@@ -6,7 +6,9 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentAccountRecord, ChatId, ChatTurnId, CheckoutId, JobId, ScheduleId, UnixMillis};
+use crate::{
+    AgentAccountRecord, ChatGroupId, ChatId, ChatTurnId, CheckoutId, JobId, ScheduleId, UnixMillis,
+};
 
 /// A stored chat value that is not one of the known names.
 #[derive(Debug, thiserror::Error)]
@@ -279,8 +281,27 @@ pub struct Chat {
     /// detected by the daemon when a turn settles. None until one has.
     #[serde(default)]
     pub pr_url: Option<String>,
+    /// The sidebar group the chat sits in. Never set together with `pinned`. Changing it does not
+    /// move `updated_at`.
+    #[serde(default)]
+    pub group_id: Option<ChatGroupId>,
     pub created_at: UnixMillis,
     /// Moves only when a turn starts or ends.
+    pub updated_at: UnixMillis,
+}
+
+/// The longest a chat group's name may be, in characters.
+pub const CHAT_GROUP_NAME_MAX: usize = 80;
+
+/// A user-defined group in the chat sidebar. Groups show in ascending `sort_order`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatGroup {
+    pub id: ChatGroupId,
+    /// Trimmed, 1 to [`CHAT_GROUP_NAME_MAX`] characters.
+    pub name: String,
+    pub sort_order: i64,
+    pub created_at: UnixMillis,
     pub updated_at: UnixMillis,
 }
 
@@ -1004,6 +1025,7 @@ mod tests {
             "updatedAt": 1
         }))?;
         assert_eq!(chat.pr_url, None);
+        assert_eq!(chat.group_id, None);
         Ok(())
     }
 

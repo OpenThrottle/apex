@@ -41,10 +41,10 @@
 //! tag, dimension and source; v1's confidence is dropped), tasks, plan runs, work
 //! sessions, plan output, shipped ledger artifacts (landed commits and merged pull requests),
 //! plan messages, notes, agent accounts (and the account each chat turn was billed to, from v1's
-//! `agent_token_usage`), chat conversations (with their turns and events), the plan and task
+//! `agent_token_usage`), chat groups, chat conversations (with their group, turns and events), the plan and task
 //! embeddings, and scheduled agent jobs with their runs (always **disabled**, so v1 and `otd`
 //! never both fire a job; webhook triggers are not carried). Per-user, project-ordering
-//! (`project_sort_order`), task-tag, tag-vocabulary and tag-rule and hook data, chat groups and
+//! (`project_sort_order`), task-tag, tag-vocabulary and tag-rule and hook data and chat
 //! attachments are out of scope for v2. Each
 //! table's mapping is documented on its
 //! function in `write.rs`; the pure rules are in `rows.rs`.

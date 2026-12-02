@@ -26,17 +26,19 @@ pub enum SourceKind {
     Plan,
     Task,
     Note,
+    Chat,
 }
 
 impl SourceKind {
     /// Groups are shown in this order.
-    const ORDER: [Self; 3] = [Self::Plan, Self::Task, Self::Note];
+    const ORDER: [Self; 4] = [Self::Plan, Self::Task, Self::Note, Self::Chat];
 
     const fn of(source: SearchSource) -> Self {
         match source {
             SearchSource::Plan => Self::Plan,
             SearchSource::Task => Self::Task,
             SearchSource::Note => Self::Note,
+            SearchSource::Chat => Self::Chat,
         }
     }
 
@@ -45,6 +47,7 @@ impl SourceKind {
             Self::Plan => "Plans",
             Self::Task => "Tasks",
             Self::Note => "Notes",
+            Self::Chat => "Chats",
         }
     }
 
@@ -53,6 +56,7 @@ impl SourceKind {
             Self::Plan => "Plan",
             Self::Task => "Task",
             Self::Note => "Note",
+            Self::Chat => "Chat",
         }
     }
 }
@@ -82,14 +86,17 @@ pub enum Event {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchHitView {
     pub source: SourceKind,
-    /// "Plan", "Task" or "Note": the tag to show on the hit.
+    /// "Plan", "Task", "Note" or "Chat": the tag to show on the hit.
     pub source_label: String,
     pub id: String,
     pub title: String,
     pub snippet: String,
-    /// The plan to open (`Intent::OpenPlan`): the plan itself, or a task's plan. Notes have none.
+    /// The plan to open (`Intent::OpenPlan`): the plan itself, or a task's plan. Notes and chats
+    /// have none.
     pub plan_id: Option<String>,
     pub task_id: Option<String>,
+    /// The chat to open (`Intent::OpenChat`), for a chat hit.
+    pub chat_id: Option<String>,
     pub can_open: bool,
 }
 
@@ -97,7 +104,7 @@ pub struct SearchHitView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchGroupView {
     pub source: SourceKind,
-    /// "Plans", "Tasks" or "Notes".
+    /// "Plans", "Tasks", "Notes" or "Chats".
     pub label: String,
     /// Best first.
     pub hits: Vec<SearchHitView>,
@@ -112,7 +119,7 @@ pub struct SearchView {
     pub can_search: bool,
     /// Why searching is unavailable (offline).
     pub offline_reason: Option<String>,
-    /// Non-empty groups in the order plans, tasks, notes.
+    /// Non-empty groups in the order plans, tasks, notes, chats.
     pub groups: Vec<SearchGroupView>,
     pub hit_count: u32,
     /// Set when the answer was full-text only (the embedding model is not available): the
@@ -255,7 +262,8 @@ impl SearchScreen {
                         snippet: h.snippet.clone(),
                         plan_id: h.plan_id.map(|id| id.to_string()),
                         task_id: h.task_id.map(|id| id.to_string()),
-                        can_open: h.plan_id.is_some(),
+                        chat_id: (h.source == SearchSource::Chat).then(|| h.id.clone()),
+                        can_open: h.plan_id.is_some() || h.source == SearchSource::Chat,
                     })
                     .collect();
                 (!hits.is_empty()).then(|| SearchGroupView {
@@ -270,7 +278,7 @@ impl SearchScreen {
             .filter(|r| r.mode == SearchMode::Lexical)
             .map(|r| lexical_notice(r.reason.as_deref()));
         let empty_message = if self.trimmed().is_empty() {
-            Some("Search plans, tasks and notes".to_owned())
+            Some("Search plans, tasks, notes and chats".to_owned())
         } else if results.is_some() && hit_count == 0 {
             Some(format!("No results for “{}”", self.trimmed()))
         } else {
@@ -374,7 +382,7 @@ mod tests {
         assert!(view.groups.is_empty());
         assert_eq!(
             view.empty_message.as_deref(),
-            Some("Search plans, tasks and notes")
+            Some("Search plans, tasks, notes and chats")
         );
         assert_eq!(screen.update(Event::Submit), []);
     }

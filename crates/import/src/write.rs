@@ -13,9 +13,9 @@ use anyhow::Context;
 use ot_search::{Chunk, DIMS, Entity, Index, plain_text};
 use ot_store::Store;
 use ot_store::domain::{
-    AgentAccountId, AgentAccountRecord, ChatAccess, ChatId, ChatTurn, ChatTurnId,
-    ScheduleRunStatus, SearchSource, TagDimension, TagSource, TurnStatus, UnixMillis, check_tag,
-    project_color_for,
+    AgentAccountId, AgentAccountRecord, CHAT_GROUP_NAME_MAX, ChatAccess, ChatGroupId, ChatId,
+    ChatTurn, ChatTurnId, ScheduleRunStatus, SearchSource, TagDimension, TagSource, TurnStatus,
+    UnixMillis, check_tag, project_color_for,
 };
 use sqlx::SqliteConnection;
 
@@ -45,6 +45,8 @@ struct Known {
     runs: HashSet<String>,
     /// v1 agent account id to the v2 account (v1's own id, unless v2 already had that login).
     accounts: HashMap<String, AgentAccountRecord>,
+    /// v1 ids of the chat groups this run wrote (v2 keeps v1's id for them).
+    chat_groups: HashSet<String>,
 }
 
 /// Import `snapshot` into `store`. Phase one (everything but the search index) is one
@@ -101,6 +103,9 @@ pub async fn import(store: &Store, snapshot: &Snapshot) -> anyhow::Result<Summar
     summary
         .tables
         .push(agent_accounts(&mut tx, snapshot, &mut known).await?);
+    summary
+        .tables
+        .push(chat_groups(&mut tx, snapshot, &mut known).await?);
     let (conversations, conversation_messages) = chats(&mut tx, snapshot, &known).await?;
     summary.tables.push(conversations);
     summary.tables.push(conversation_messages);
@@ -1039,6 +1044,57 @@ fn account_record(row: &sqlx::sqlite::SqliteRow) -> anyhow::Result<AgentAccountR
     })
 }
 
+/// v1 chat groups onto `chat_groups`.
+///
+/// A group keeps its v1 id, name, `sort_order` and times, and a re-run overwrites them. The name is
+/// trimmed and cut to apex's 80 characters; a group whose id is not a UUID or whose name is empty
+/// is skipped (its chats come in ungrouped). A group deleted in v1 stays (write rule 4).
+async fn chat_groups(
+    conn: &mut SqliteConnection,
+    snapshot: &Snapshot,
+    known: &mut Known,
+) -> anyhow::Result<TableSummary> {
+    let mut groups = TableSummary::new(
+        "agent_conversation_groups",
+        snapshot.conversation_groups.len(),
+    );
+    for group in &snapshot.conversation_groups {
+        if group.id.parse::<ChatGroupId>().is_err() {
+            groups.skip("id is not a UUID");
+            continue;
+        }
+        let name: String = group
+            .name
+            .trim()
+            .chars()
+            .take(CHAT_GROUP_NAME_MAX)
+            .collect();
+        let name = name.trim();
+        if name.is_empty() {
+            groups.skip("name is empty");
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO chat_groups (id, name, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name,
+                 sort_order = excluded.sort_order, created_at = excluded.created_at,
+                 updated_at = excluded.updated_at",
+        )
+        .bind(&group.id)
+        .bind(name)
+        .bind(group.sort_order)
+        .bind(group.created_at)
+        .bind(group.updated_at)
+        .execute(&mut *conn)
+        .await
+        .with_context(|| format!("chat group {}", group.id))?;
+        groups.imported += 1;
+        known.chat_groups.insert(group.id.clone());
+    }
+    Ok(groups)
+}
+
 /// v1 conversations and their messages onto `chats`, `chat_turns` and `chat_events`.
 ///
 /// - A conversation keeps its v1 id. Title, pin, model and times are copied; `status = deleted`
@@ -1058,7 +1114,12 @@ fn account_record(row: &sqlx::sqlite::SqliteRow) -> anyhow::Result<AgentAccountR
 /// - A re-run replaces the chat's turns and events outright: they are deleted and rewritten, so a
 ///   chat continued in v2 loses those turns, as every imported row loses v2 edits (write rule 1).
 ///
-/// Groups and attachments are not imported.
+/// - A conversation's group is kept when the group was imported; a `group_id` that names no
+///   imported group (dangling, or a skipped group) imports the chat ungrouped. A chat is pinned or
+///   grouped, never both (v1 keeps that too): if v1 holds both, the group stays and the pin is
+///   dropped.
+///
+/// Attachments are not imported.
 async fn chats(
     conn: &mut SqliteConnection,
     snapshot: &Snapshot,
@@ -1121,12 +1182,17 @@ async fn chats(
         let deleted_at = (conversation.status == "deleted")
             .then(|| conversation.deleted_at.unwrap_or(conversation.updated_at));
 
+        let group_id = conversation
+            .group_id
+            .as_deref()
+            .filter(|id| known.chat_groups.contains(*id));
         sqlx::query(
-            "INSERT INTO chats (id, title, title_set_by_user, pinned, driver, model, effort, access,
-                 targets, deleted_at, created_at, updated_at)
-             VALUES (?1, ?2, 1, ?3, ?4, ?5, NULL, 'supervised', '[]', ?6, ?7, ?8)
+            "INSERT INTO chats (id, title, title_set_by_user, pinned, group_id, driver, model, effort,
+                 access, targets, deleted_at, created_at, updated_at)
+             VALUES (?1, ?2, 1, ?3, ?9, ?4, ?5, NULL, 'supervised', '[]', ?6, ?7, ?8)
              ON CONFLICT (id) DO UPDATE SET title = excluded.title,
                  title_set_by_user = excluded.title_set_by_user, pinned = excluded.pinned,
+                 group_id = excluded.group_id,
                  driver = excluded.driver, model = excluded.model, effort = excluded.effort,
                  access = excluded.access, targets = excluded.targets,
                  deleted_at = excluded.deleted_at, created_at = excluded.created_at,
@@ -1134,12 +1200,13 @@ async fn chats(
         )
         .bind(&conversation.id)
         .bind(&title)
-        .bind(i64::from(conversation.pinned))
+        .bind(i64::from(conversation.pinned && group_id.is_none()))
         .bind(&driver)
         .bind(model)
         .bind(deleted_at)
         .bind(conversation.created_at)
         .bind(conversation.updated_at)
+        .bind(group_id)
         .execute(&mut *conn)
         .await
         .with_context(|| format!("chat {}", conversation.id))?;

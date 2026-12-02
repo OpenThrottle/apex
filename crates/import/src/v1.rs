@@ -280,8 +280,19 @@ pub struct Message {
     pub updated_at: i64,
 }
 
-/// A v1 chat conversation (`agent_conversations`). `group_id`, `plan_id` and `project_id` are not
-/// read: groups are out of scope, and v1's links do not map onto v2 checkouts.
+/// A v1 chat group (`agent_conversation_groups`). v1 scopes groups to a user; apex is single user,
+/// so `user_id` is not read.
+#[derive(Clone, Debug)]
+pub struct ConversationGroup {
+    pub id: String,
+    pub name: String,
+    pub sort_order: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// A v1 chat conversation (`agent_conversations`). `plan_id` and `project_id` are not read: v1's
+/// links do not map onto v2 checkouts.
 #[derive(Clone, Debug)]
 pub struct Conversation {
     pub id: String,
@@ -289,6 +300,8 @@ pub struct Conversation {
     /// `active`, `archived` or `deleted`.
     pub status: String,
     pub pinned: bool,
+    /// The group the conversation sits in (`agent_conversation_groups`), if any.
+    pub group_id: Option<String>,
     /// The router LLM's provider snapshot (not necessarily the chat backend).
     pub model_provider: Option<String>,
     pub model_name: Option<String>,
@@ -420,6 +433,7 @@ pub struct Snapshot {
     pub output: Vec<Output>,
     pub notes: Vec<Note>,
     pub messages: Vec<Message>,
+    pub conversation_groups: Vec<ConversationGroup>,
     pub conversations: Vec<Conversation>,
     pub conversation_messages: Vec<ConversationMessage>,
     pub agent_accounts: Vec<AgentAccount>,
@@ -783,7 +797,27 @@ pub async fn read(pool: &PgPool) -> anyhow::Result<Snapshot> {
     }
 
     for row in sqlx::query(concat!(
-        "SELECT id::text AS id, title, status, pinned, model_provider, model_name, ",
+        "SELECT id::text AS id, name, sort_order, ",
+        ms!("created_at"),
+        " AS created_at, ",
+        ms!("updated_at"),
+        " AS updated_at FROM agent_conversation_groups ORDER BY sort_order, created_at, id"
+    ))
+    .fetch_all(pool)
+    .await
+    .context("reading agent_conversation_groups")?
+    {
+        snapshot.conversation_groups.push(ConversationGroup {
+            id: row.try_get("id")?,
+            name: row.try_get("name")?,
+            sort_order: i64::from(row.try_get::<i32, _>("sort_order")?),
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+        });
+    }
+
+    for row in sqlx::query(concat!(
+        "SELECT id::text AS id, title, status, pinned, group_id::text AS group_id, model_provider, model_name, ",
         "metadata::text AS metadata, ",
         ms!("created_at"),
         " AS created_at, ",
@@ -801,6 +835,7 @@ pub async fn read(pool: &PgPool) -> anyhow::Result<Snapshot> {
             title: row.try_get("title")?,
             status: row.try_get("status")?,
             pinned: row.try_get("pinned")?,
+            group_id: row.try_get("group_id")?,
             model_provider: row.try_get("model_provider")?,
             model_name: row.try_get("model_name")?,
             metadata: row.try_get("metadata")?,

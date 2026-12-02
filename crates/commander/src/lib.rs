@@ -83,6 +83,7 @@ pub enum EntityKind {
     Plan,
     Task,
     Note,
+    Chat,
 }
 
 impl EntityKind {
@@ -91,6 +92,7 @@ impl EntityKind {
             EntityKind::Plan => "plan",
             EntityKind::Task => "task",
             EntityKind::Note => "note",
+            EntityKind::Chat => "chat",
         }
     }
 }
