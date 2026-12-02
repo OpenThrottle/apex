@@ -2369,7 +2369,9 @@ mod tests {
         assert!(!agy.can_select);
         assert_eq!(
             agy.disabled_reason.as_deref(),
-            Some("Antigravity is not installed: install Antigravity (`agy`)")
+            Some(
+                "Antigravity is not installed: install Antigravity (`brew install antigravity` or `npm i -g antigravity`)"
+            )
         );
         assert!(v.drivers[0].can_select && v.drivers[1].can_select);
         assert_eq!(

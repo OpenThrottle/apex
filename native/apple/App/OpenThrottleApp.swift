@@ -11,6 +11,7 @@ struct OpenThrottleApp: App {
     @StateObject private var daemon = DaemonService()
     @StateObject private var claudeCode = ClaudeCodeWatch()
     @StateObject private var mcpLaunch = McpFirstLaunch()
+    @StateObject private var cliLaunch = CliFirstLaunch()
     @Environment(\.openWindow) private var openWindow
     /// The text size (⌘+ / ⌘− / ⌘0), as a percentage; app-core's `TextScale` owns the steps.
     @AppStorage("textScalePercent") private var textScalePercent = 100
@@ -27,6 +28,11 @@ struct OpenThrottleApp: App {
                 // Repair a stale MCP registration, then offer to connect Claude Code (once ever).
                 .task { await mcpLaunch.start() }
                 .sheet(isPresented: $mcpLaunch.presenting) { ConnectClaudeCodeSheet(model: mcpLaunch) }
+                // Then offer to put ot and ot-mcp on PATH (once ever), when the daemon is up.
+                .task(id: model.view?.connection.status == .online) {
+                    if model.view?.connection.status == .online { await cliLaunch.start(after: mcpLaunch) }
+                }
+                .sheet(isPresented: $cliLaunch.presenting) { LinkCommandLineToolsSheet(model: cliLaunch) }
                 // Look again whenever the daemon comes up, which a restart or a PATH change causes.
                 .task(id: model.view?.connection.status == .online) {
                     if model.view?.connection.status == .online { await claudeCode.refresh() }

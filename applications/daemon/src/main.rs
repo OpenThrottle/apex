@@ -291,12 +291,23 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| db.with_file_name("logs"));
     let _log_guard = init_logging(&log_dir, args.log_files);
 
-    let path = args.resolve_path.then(|| {
-        let shell = std::env::var_os("SHELL");
-        let resolution = path_env::resolve(shell.as_deref(), &data_dir, path_env::SHELL_TIMEOUT);
+    let home = path_env::home();
+    let path = if args.resolve_path {
+        let shell = path_env::login_shell(std::env::var_os("SHELL").as_deref());
+        let resolution = path_env::resolve(
+            shell.as_deref(),
+            &data_dir,
+            home.as_deref(),
+            path_env::SHELL_TIMEOUT,
+        );
         set_process_path(&resolution.path);
-        resolution
-    });
+        Some(resolution)
+    } else {
+        // Agent CLIs installed into the well-known folders are found here too.
+        let inherited = std::env::var("PATH").unwrap_or_default();
+        set_process_path(&path_env::with_well_known(&inherited, home.as_deref()));
+        None
+    };
     match &path {
         Some(resolution) => tracing::info!(
             path = %resolution.path,
@@ -381,6 +392,7 @@ async fn run(
         .spawn_worker(shutdown)
         .await
         .context("starting the job worker")?;
+    service.spawn_path_retry();
     let serving = ot_service::serve(
         service,
         Listeners {

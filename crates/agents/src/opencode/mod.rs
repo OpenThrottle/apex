@@ -33,15 +33,20 @@ use serde_json::Value;
 use self::events::{ErrorEvent, Event, Line, StepFinish, ToolPart, parse_line};
 use crate::claude::events::{Tagged, shape_error};
 use crate::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, Open, Outcome,
+    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, Install, Open, Outcome,
     PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
 };
 
 /// The `opencode` on PATH, or `$OT_OPENCODE_BIN`.
 pub const BINARY: Binary = Binary {
     name: "opencode",
+    aliases: &[],
     override_env: "OT_OPENCODE_BIN",
     version_args: &["--version"],
+    install: Install {
+        url: "https://opencode.ai/docs/",
+        commands: &["brew install opencode", "npm i -g opencode-ai"],
+    },
 };
 
 /// The variable OpenCode reads inline config from, above every config file.

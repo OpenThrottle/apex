@@ -88,10 +88,14 @@ async fn resolve_path_takes_the_login_shells_path_and_reports_it() -> anyhow::Re
     let client = daemon.unix().await?;
     let info = client.system_info().await?;
     assert_eq!(info.path.source, ot_client::PathSource::LoginShell);
-    assert_eq!(
-        info.path.effective,
-        "/my/extra/bin:/login/shell/bin:/usr/bin"
+    // The well-known install folders follow the shell's PATH.
+    assert!(
+        info.path
+            .effective
+            .starts_with("/my/extra/bin:/login/shell/bin:/usr/bin:"),
+        "{info:?}"
     );
+    assert!(info.path.effective.contains("/usr/local/bin"), "{info:?}");
     assert!(info.path.extra_path_applied);
     assert_eq!(info.path.extra_path, ["/my/extra/bin"]);
     assert_eq!(
@@ -107,6 +111,13 @@ async fn resolve_path_takes_the_login_shells_path_and_reports_it() -> anyhow::Re
         })
         .await?;
     assert_eq!(after.extra_path, ["/another/bin"]);
+    // Live: the new folder leads the PATH now, the removed one is gone.
+    assert!(
+        after.effective.starts_with("/another/bin:/login/shell/bin"),
+        "{after:?}"
+    );
+    assert!(!after.effective.contains("/my/extra/bin"), "{after:?}");
+    assert!(after.extra_path_applied);
     assert_eq!(client.path_get().await?.extra_path, ["/another/bin"]);
     assert!(
         client
@@ -150,7 +161,22 @@ async fn resolve_path_falls_back_to_the_static_path_without_a_usable_shell() -> 
     .await?;
     let info = daemon.unix().await?.system_info().await?;
     assert_eq!(info.path.source, ot_client::PathSource::Static);
-    assert_eq!(info.path.effective, ot_client::STATIC_PATH);
+    // Why, over the API: the "shell" is a folder, which no supported shell is named.
+    assert_eq!(
+        info.path.shell_failure,
+        Some(ot_client::ShellFailure::Unsupported)
+    );
+    assert!(info.path.shell_error.is_some(), "{info:?}");
+    assert!(
+        !info.path.retry_pending,
+        "an unsupported shell is not retried"
+    );
+    assert!(
+        info.path
+            .effective
+            .starts_with(&format!("{}:", ot_client::STATIC_PATH)),
+        "{info:?}"
+    );
     daemon.kill9().await
 }
 

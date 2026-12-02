@@ -73,6 +73,7 @@ pub(crate) const AGENT_ALLOWED: &[&str] = &[
 pub(crate) const AGENT_DENIED: &[&str] = &[
     "activity.byRange",
     "agents.list",
+    "agents.refresh",
     "chat.app.callTool",
     "chat.app.resolve",
     "chat.archive",

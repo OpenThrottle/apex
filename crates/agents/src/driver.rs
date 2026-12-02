@@ -135,11 +135,34 @@ pub fn prefixed_prompt(system: &str, prompt: &str) -> String {
 pub struct Binary {
     /// The name looked up on `PATH` (`claude`).
     pub name: &'static str,
+    /// Other names the same CLI installs under, tried after [`Self::name`] (Cursor's `agent`).
+    /// An alias is accepted only when it resolves, through symlinks, to a file called `name`: a
+    /// generic name such as `agent` may be some other program.
+    pub aliases: &'static [&'static str],
     /// A variable naming the executable to run instead (`OT_CLAUDE_BIN`): a path, or a name to look
     /// up on `PATH`. Tests point it at a fake.
     pub override_env: &'static str,
     /// The arguments that make it print its version (`--version`).
     pub version_args: &'static [&'static str],
+    /// How to install it, for a user whose CLI is missing.
+    pub install: Install,
+}
+
+/// Where and how to install an agent CLI; a driver declares it next to its [`Binary`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Install {
+    /// The vendor's official install or docs page.
+    pub url: &'static str,
+    /// Install commands, each a complete alternative (curl script, brew, npm).
+    pub commands: &'static [&'static str],
+}
+
+impl Install {
+    /// No known way: used by test fakes.
+    pub const NONE: Self = Self {
+        url: "",
+        commands: &[],
+    };
 }
 
 impl Binary {
@@ -152,16 +175,51 @@ impl Binary {
     }
 
     /// Where [`Self::program`] is: itself when it is a path, else the first executable of that
-    /// name on `PATH`. `None` when it is not installed.
+    /// name on `PATH`, else in one of [`ot_api::WELL_KNOWN_DIRS`] (a CLI's own installer puts it
+    /// in `~/.local/bin` whether or not the daemon's PATH names it). With no override, each of
+    /// [`Self::aliases`] is then tried the same way, so an earlier name wins. `None` when it is
+    /// not installed.
     #[must_use]
     pub fn resolve(&self) -> Option<PathBuf> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        self.resolve_in(crate::search_path::current().as_deref(), home.as_deref())
+    }
+
+    /// [`Self::resolve`] against `path` and `home` instead of the process environment.
+    fn resolve_in(&self, path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Option<PathBuf> {
         let program = PathBuf::from(self.program());
         if program.components().count() > 1 {
             return is_executable(&program).then_some(program);
         }
-        std::env::split_paths(&std::env::var_os("PATH")?)
-            .map(|dir| dir.join(&program))
-            .find(|candidate| is_executable(candidate))
+        let dirs: Vec<PathBuf> = path
+            .into_iter()
+            .flat_map(std::env::split_paths)
+            .chain(ot_api::well_known_dirs(home))
+            .collect();
+        let find = |name: &Path| {
+            dirs.iter()
+                .map(|dir| dir.join(name))
+                .find(|candidate| is_executable(candidate))
+        };
+        if let Some(found) = find(&program) {
+            return Some(found);
+        }
+        if program.as_os_str() != self.name {
+            return None;
+        }
+        self.aliases.iter().find_map(|alias| {
+            dirs.iter()
+                .map(|dir| dir.join(alias))
+                .find(|candidate| is_executable(candidate) && self.is_alias_of_name(candidate))
+        })
+    }
+
+    /// Whether `candidate` is, through its symlinks, the file [`Self::name`]: the installer links
+    /// `agent` and `cursor-agent` to one `cursor-agent` file.
+    fn is_alias_of_name(&self, candidate: &Path) -> bool {
+        candidate
+            .canonicalize()
+            .is_ok_and(|real| real.file_name().is_some_and(|file| file == self.name))
     }
 }
 
@@ -502,10 +560,149 @@ mod tests {
     fn an_empty_override_falls_back_to_the_name() {
         let binary = Binary {
             name: "ot-agent-cli",
+            aliases: &[],
             override_env: "OT_SURELY_UNSET_AGENT_BIN",
+            install: Install::NONE,
             version_args: &["--version"],
         };
         assert_eq!(binary.program(), "ot-agent-cli");
         assert_eq!(binary.resolve(), None);
+    }
+
+    /// An executable script at `dir/name`.
+    fn fake_cli(dir: &Path, name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::create_dir_all(dir).expect("mkdir");
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\n").expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    }
+
+    #[test]
+    fn a_cli_off_path_is_found_in_the_well_known_dirs() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let local = fake_cli(&home.path().join(".local/bin"), "ot-agent-local");
+        let opencode = fake_cli(&home.path().join(".opencode/bin"), "ot-agent-opencode");
+        let bare = std::ffi::OsStr::new(ot_api::STATIC_PATH);
+        let binary = |name| Binary {
+            name,
+            aliases: &[],
+            override_env: "OT_SURELY_UNSET_AGENT_BIN",
+            install: Install::NONE,
+            version_args: &["--version"],
+        };
+        assert_eq!(
+            binary("ot-agent-local").resolve_in(Some(bare), Some(home.path())),
+            Some(local)
+        );
+        assert_eq!(
+            binary("ot-agent-opencode").resolve_in(None, Some(home.path())),
+            Some(opencode)
+        );
+        assert_eq!(
+            binary("ot-agent-local").resolve_in(Some(bare), None),
+            None,
+            "no home, no home-relative dirs"
+        );
+    }
+
+    #[test]
+    fn the_path_wins_over_the_well_known_dirs() {
+        let home = tempfile::tempdir().expect("tempdir");
+        fake_cli(&home.path().join(".local/bin"), "ot-agent-both");
+        let on_path = fake_cli(&home.path().join("on-path"), "ot-agent-both");
+        let binary = Binary {
+            name: "ot-agent-both",
+            aliases: &[],
+            override_env: "OT_SURELY_UNSET_AGENT_BIN",
+            install: Install::NONE,
+            version_args: &["--version"],
+        };
+        let path = home.path().join("on-path");
+        assert_eq!(
+            binary.resolve_in(Some(path.as_os_str()), Some(home.path())),
+            Some(on_path)
+        );
+    }
+
+    fn cursor_like(aliases: &'static [&'static str]) -> Binary {
+        Binary {
+            name: "ot-cursor-agent",
+            aliases,
+            override_env: "OT_SURELY_UNSET_AGENT_BIN",
+            install: Install::NONE,
+            version_args: &["--version"],
+        }
+    }
+
+    /// What Cursor's installer lays down: `agent` and `cursor-agent` both link to one file.
+    fn cursor_install(home: &Path, links: &[&str]) -> PathBuf {
+        let real = fake_cli(
+            &home.join(".local/share/cursor-agent/versions/1"),
+            "ot-cursor-agent",
+        );
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).expect("mkdir");
+        for link in links {
+            std::os::unix::fs::symlink(&real, bin.join(link)).expect("symlink");
+        }
+        bin
+    }
+
+    #[test]
+    fn an_alias_is_found_when_the_primary_name_is_missing() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let bin = cursor_install(home.path(), &["ot-agent-alias"]);
+        assert_eq!(
+            cursor_like(&["ot-agent-alias"]).resolve_in(None, Some(home.path())),
+            Some(bin.join("ot-agent-alias"))
+        );
+    }
+
+    #[test]
+    fn the_primary_name_wins_over_an_alias() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let bin = cursor_install(home.path(), &["ot-agent-alias", "ot-cursor-agent-link"]);
+        std::fs::rename(bin.join("ot-agent-alias"), bin.join("zz")).expect("rename");
+        let binary = Binary {
+            name: "ot-cursor-agent-link",
+            ..cursor_like(&["zz"])
+        };
+        assert_eq!(
+            binary.resolve_in(None, Some(home.path())),
+            Some(bin.join("ot-cursor-agent-link"))
+        );
+    }
+
+    #[test]
+    fn an_alias_that_is_another_program_is_not_accepted() {
+        let home = tempfile::tempdir().expect("tempdir");
+        fake_cli(&home.path().join(".local/bin"), "ot-agent-alias");
+        assert_eq!(
+            cursor_like(&["ot-agent-alias"]).resolve_in(None, Some(home.path())),
+            None,
+            "a generic `agent` that is not a link to the primary file is someone else's"
+        );
+    }
+
+    #[test]
+    fn an_earlier_alias_wins_and_the_path_comes_before_well_known_dirs() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let bin = cursor_install(home.path(), &["ot-alias-a", "ot-alias-b"]);
+        assert_eq!(
+            cursor_like(&["ot-alias-b", "ot-alias-a"]).resolve_in(None, Some(home.path())),
+            Some(bin.join("ot-alias-b"))
+        );
+        let other = home.path().join("elsewhere");
+        std::fs::create_dir_all(&other).expect("mkdir");
+        let real = home
+            .path()
+            .join(".local/share/cursor-agent/versions/1/ot-cursor-agent");
+        std::os::unix::fs::symlink(&real, other.join("ot-alias-b")).expect("symlink");
+        assert_eq!(
+            cursor_like(&["ot-alias-b"]).resolve_in(Some(other.as_os_str()), Some(home.path())),
+            Some(other.join("ot-alias-b"))
+        );
     }
 }

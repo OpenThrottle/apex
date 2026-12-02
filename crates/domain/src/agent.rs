@@ -193,20 +193,37 @@ pub struct AgentStatus {
     pub account: AgentAccount,
     /// The variable that names the executable to run instead (`OT_CODEX_BIN`), for a fix line.
     pub override_env: Option<String>,
+    /// How to install the CLI: the vendor's page and the commands. Declared by the driver, so an
+    /// older daemon (or a driver with nothing to say) leaves it `None`.
+    #[serde(default)]
+    pub install: Option<AgentInstall>,
+}
+
+/// How to install an agent CLI, as structured data both UIs and `ot doctor` draw.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentInstall {
+    /// The vendor's official install or docs page (https).
+    pub url: String,
+    /// Shell commands that install it, each a complete alternative (curl script, brew, npm).
+    pub commands: Vec<String>,
 }
 
 impl AgentStatus {
-    /// What to do about an agent that is not installed.
+    /// What to do about an agent that is not installed, derived from [`Self::install`].
     #[must_use]
     pub fn install_fix(&self) -> String {
-        let how = match self.id.as_str() {
-            "claude" => "install Claude Code (https://claude.ai/install.sh)",
-            "codex" => "install Codex (`npm i -g @openai/codex` or `brew install codex`)",
-            "antigravity" => "install Antigravity (`agy`)",
-            "cursor" => "install Cursor's CLI (`curl https://cursor.com/install -fsS | bash`)",
-            "opencode" => "install OpenCode (`brew install opencode` or `npm i -g opencode-ai`)",
-            "copilot" => "install GitHub Copilot CLI (`npm i -g @github/copilot`)",
-            _ => "install it",
+        let how = match &self.install {
+            Some(install) if !install.commands.is_empty() => {
+                let commands: Vec<String> = install
+                    .commands
+                    .iter()
+                    .map(|command| format!("`{command}`"))
+                    .collect();
+                format!("install {} ({})", self.name, commands.join(" or "))
+            }
+            Some(install) => format!("install {} ({})", self.name, install.url),
+            None => "install it".to_owned(),
         };
         match &self.override_env {
             Some(var) => format!("not installed: {how}, or set {var} to its path"),
@@ -316,6 +333,10 @@ mod tests {
             login,
             account: AgentAccount::unattributed(UnattributedReason::ProbeFailed),
             override_env: Some("OT_CODEX_BIN".to_owned()),
+            install: Some(AgentInstall {
+                url: "https://example.com/codex".to_owned(),
+                commands: vec!["npm i -g @openai/codex".to_owned()],
+            }),
         }
     }
 
@@ -325,7 +346,7 @@ mod tests {
             .blocker()
             .unwrap_or_default();
         assert!(
-            missing.starts_with("codex is not installed: install Codex"),
+            missing.starts_with("codex is not installed: install Codex (`npm i -g @openai/codex`)"),
             "{missing}"
         );
         assert!(

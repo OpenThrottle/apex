@@ -25,12 +25,13 @@ pub mod process;
 pub mod record;
 pub mod replay;
 mod resolver;
+pub mod search_path;
 pub mod secrets;
 pub mod testing;
 
 pub use account::AccountSource;
 pub use driver::{
-    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Outcome,
+    AgentDriver, AgentEvent, Binary, CommandSpec, Decoder, DriverTraits, HostEnv, Install, Outcome,
     PermissionDecision, PermissionMode, RunRequest, Session, SessionIds, SystemPrompt, UsageLimit,
     prefixed_prompt,
 };

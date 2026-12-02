@@ -5,12 +5,14 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AgentRowView, DictationModelStatus, DictationSettingsView, Intent, NotificationsView,
-    ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage, SettingsView, Tone, WakeView,
-    WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    AgentRowView, DictationModelStatus, DictationSettingsView, ExtraPathView, Intent,
+    NotificationsView, ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage, SettingsView,
+    Tone, WakeView, WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
-use crate::common::{ActionButton, Banner, Field, Pill, Progress, date_time, send};
+use crate::common::{
+    ActionButton, Banner, Field, Pill, Progress, copy_text, date_time, open_url, send,
+};
 use crate::mcp::McpSection;
 use crate::pairing::DevicesSection;
 use crate::phone::PhoneAccessSection;
@@ -246,6 +248,21 @@ fn AgentsPage(view: SettingsView) -> Element {
             if view.agents_loaded && let Some(error) = &view.agents_error {
                 div { class: "composer-error", "{error}" }
             }
+            if let Some(note) = &view.agents_path_note {
+                div { class: "agent-row",
+                    div { class: "caption", "{note.summary}" }
+                    if let Some(error) = &note.shell_error {
+                        div { class: "caption", "{error}" }
+                    }
+                    div { class: "caption", "{note.hint}" }
+                    if let Some(retry) = &note.retry {
+                        div { class: "caption", "{retry}" }
+                    }
+                }
+            }
+            if let Some(extra) = &view.extra_path {
+                ExtraPathBlock { view: extra.clone() }
+            }
             div { class: "actions",
                 ActionButton {
                     label: if view.agents_refreshing { "Refreshing…" } else { "Refresh" },
@@ -254,6 +271,60 @@ fn AgentsPage(view: SettingsView) -> Element {
                     onclick: move |()| send(Intent::RefreshAgents),
                 }
             }
+        }
+    }
+}
+
+/// Settings › Agents › Extra PATH folders: the saved folders (add by typing a path, remove one) and
+/// the PATH agents run with. app-core's view decides every word and whether editing is allowed.
+#[component]
+fn ExtraPathBlock(view: ExtraPathView) -> Element {
+    let mut draft = use_signal(String::new);
+    rsx! {
+        div { class: "agent-row",
+            div { class: "field-label", "{view.title}" }
+            div { class: "caption", "{view.explanation}" }
+            if view.folders.is_empty() {
+                div { class: "caption", "{view.empty_label}" }
+            }
+            for folder in view.folders.iter() {
+                div { class: "actions", key: "{folder}",
+                    pre { class: "code", "{folder}" }
+                    ActionButton {
+                        label: "Remove".to_owned(),
+                        enabled: view.can_change,
+                        reason: view.change_disabled_reason.clone(),
+                        primary: false,
+                        onclick: {
+                            let folder = folder.clone();
+                            move |()| send(Intent::RemoveExtraPath { folder: folder.clone() })
+                        },
+                    }
+                }
+            }
+            if let Some(error) = &view.error {
+                div { class: "composer-error", role: "alert", "{error}" }
+            }
+            div { class: "actions",
+                input {
+                    class: "input",
+                    value: "{draft}",
+                    disabled: !view.can_change,
+                    placeholder: "/opt/homebrew/bin",
+                    oninput: move |event| draft.set(event.value()),
+                }
+                ActionButton {
+                    label: "Add".to_owned(),
+                    enabled: view.can_change && !draft().trim().is_empty(),
+                    reason: view.change_disabled_reason.clone(),
+                    primary: false,
+                    onclick: move |()| {
+                        send(Intent::AddExtraPath { folder: draft() });
+                        draft.set(String::new());
+                    },
+                }
+            }
+            pre { class: "code", "{view.effective}" }
         }
     }
 }
@@ -601,6 +672,35 @@ fn AgentRow(agent: AgentRowView) -> Element {
             }
             if let Some(fix) = &agent.fix {
                 div { class: "caption warn", "{fix}" }
+            }
+            if let Some(install) = &agent.install {
+                div { class: "install",
+                    button {
+                        class: "link",
+                        r#type: "button",
+                        title: "{install.url}",
+                        onclick: {
+                            let url = install.url.clone();
+                            move |_| open_url(&url)
+                        },
+                        "{install.link_label}"
+                    }
+                    for command in install.commands.iter() {
+                        div { key: "{command}", class: "install-command",
+                            code { class: "mono", "{command}" }
+                            button {
+                                class: "link",
+                                r#type: "button",
+                                onclick: {
+                                    let command = command.clone();
+                                    move |_| copy_text(&command)
+                                },
+                                "{install.copy_label}"
+                            }
+                        }
+                    }
+                    div { class: "caption", "{install.refresh_hint}" }
+                }
             }
         }
     }

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ot_api::domain::{AgentAccount, AgentStatus, DriverCapabilities, UnattributedReason};
 
@@ -20,7 +20,8 @@ use crate::opencode::OpencodeDriver;
 struct Entry {
     driver: Arc<dyn AgentDriver>,
     /// Kept only once found: a CLI installed while `otd` runs is picked up on the next ask.
-    binary: OnceLock<PathBuf>,
+    /// [`Drivers::forget`] clears it.
+    binary: Mutex<Option<PathBuf>>,
 }
 
 /// The agent drivers a plan run or a chat can name, by id. Shared by `ot-loop` and `ot-chat`.
@@ -63,7 +64,7 @@ impl Drivers {
             id.to_owned(),
             Arc::new(Entry {
                 driver,
-                binary: OnceLock::new(),
+                binary: Mutex::new(None),
             }),
         );
         self
@@ -131,11 +132,22 @@ impl Drivers {
     #[must_use]
     pub fn resolve_binary(&self, id: &str) -> Option<PathBuf> {
         let entry = self.drivers.get(id)?;
-        if let Some(found) = entry.binary.get() {
+        let mut binary = entry.binary.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(found) = binary.as_ref() {
             return Some(found.clone());
         }
         let found = entry.driver.binary()?.resolve()?;
-        Some(entry.binary.get_or_init(|| found).clone())
+        *binary = Some(found.clone());
+        Some(found)
+    }
+
+    /// Forget every CLI found and every cached status, so the next ask looks again: after the
+    /// PATH changed ([`crate::search_path::adopt`]) or on an explicit refresh.
+    pub fn forget(&self) {
+        for entry in self.drivers.values() {
+            *entry.binary.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
+        self.statuses.clear();
     }
 
     /// Whether the driver named `id` can run: it exists and its CLI, if it needs one, is installed.
@@ -185,7 +197,9 @@ mod tests {
     fn a_missing_cli_is_unavailable_not_an_error() {
         let drivers = with(Some(Binary {
             name: "ot-no-such-agent-cli",
+            aliases: &[],
             override_env: "OT_NO_SUCH_AGENT_CLI_BIN",
+            install: crate::driver::Install::NONE,
             version_args: &["--version"],
         }));
         assert!(!drivers.available("fake"));
@@ -197,7 +211,9 @@ mod tests {
     fn a_cli_on_path_is_found_and_kept() {
         let drivers = with(Some(Binary {
             name: "sh",
+            aliases: &[],
             override_env: "OT_NO_SUCH_AGENT_CLI_BIN",
+            install: crate::driver::Install::NONE,
             version_args: &[],
         }));
         let found = drivers.resolve_binary("fake").expect("sh is on PATH");

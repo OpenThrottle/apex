@@ -120,6 +120,76 @@ async fn agents_list_reports_every_registered_driver_without_failing() -> anyhow
 }
 
 #[tokio::test]
+async fn refresh_looks_again_where_the_list_keeps_what_it_found() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir()?;
+    // Not there yet when the daemon starts.
+    let codex = dir.path().join("late-codex");
+    let otd =
+        Daemon::start_with_env(dir.path(), FAST, &[], &[("OT_CODEX_BIN", codex.as_path())]).await?;
+    let client = otd.unix().await?;
+    let installed = |agents: &[ot_client::domain::AgentStatus]| {
+        agents
+            .iter()
+            .find(|agent| agent.id == "codex")
+            .is_some_and(|agent| agent.installed)
+    };
+    assert!(!installed(&client.agents_list().await?));
+
+    // Installed after start: found on the next ask.
+    std::fs::write(
+        &codex,
+        format!("#!/bin/sh\n{}exit 0\n", common::FAKE_CLI_PROBE),
+    )?;
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755))?;
+    assert!(installed(&client.agents_list().await?));
+
+    // Removed: the list keeps the CLI it found and its cached status; Refresh looks again.
+    std::fs::remove_file(&codex)?;
+    assert!(installed(&client.agents_list().await?), "cached");
+    assert!(!installed(&client.agents_refresh().await?), "refreshed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_folder_added_to_extra_path_shows_its_agents_at_once() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir()?;
+    let otd = start(dir.path()).await?;
+    let client = otd.unix().await?;
+    let bin = dir.path().join("own-bin");
+    std::fs::create_dir_all(&bin)?;
+    // A CLI no PATH names: `opencode` under a folder of the user's own.
+    let name = "opencode";
+    let installed = |agents: &[ot_client::domain::AgentStatus]| {
+        agents
+            .iter()
+            .find(|agent| agent.id == name)
+            .and_then(|agent| agent.path.clone())
+    };
+    let before = installed(&client.agents_list().await?);
+    std::fs::write(
+        bin.join(name),
+        format!("#!/bin/sh\n{}exit 0\n", common::FAKE_CLI_PROBE),
+    )?;
+    std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+    client
+        .path_set(ot_client::PathUpdate {
+            add: vec![bin.display().to_string()],
+            remove: Vec::new(),
+        })
+        .await?;
+    let after = installed(&client.agents_list().await?);
+    // The added folder leads the PATH, so it wins even over an opencode installed elsewhere.
+    assert_eq!(
+        after.as_deref(),
+        Some(bin.join(name).display().to_string().as_str()),
+        "before: {before:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn send_validates_against_the_driver_and_the_registry() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = start(dir.path()).await?;

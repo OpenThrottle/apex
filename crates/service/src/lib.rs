@@ -535,6 +535,42 @@ impl Service {
         Ok(settled.len())
     }
 
+    /// When the PATH fell back at start (the login shell was too slow or failed), keep asking it
+    /// in the background ([`path_env::RETRY_AFTER`], [`path_env::BACKGROUND_TIMEOUT`] each) until it
+    /// answers; the answer is adopted live and the agents are looked up again, so they appear
+    /// without restarting `otd`. Does nothing when the PATH needs no retry.
+    pub fn spawn_path_retry(&self) {
+        if !self.path.wants_retry() {
+            return;
+        }
+        let path = Arc::clone(&self.path);
+        let drivers = self.drivers.clone();
+        path.set_retrying(true);
+        tokio::spawn(async move {
+            for delay in path_env::RETRY_AFTER {
+                tokio::time::sleep(delay).await;
+                if !path.wants_retry() {
+                    path.set_retrying(false);
+                    return;
+                }
+                let state = Arc::clone(&path);
+                let adopted = tokio::task::spawn_blocking(move || {
+                    state.reresolve(path_env::BACKGROUND_TIMEOUT)
+                })
+                .await;
+                if let Ok(Some(resolution)) = adopted {
+                    drivers.forget();
+                    if resolution.source == ot_api::PathSource::LoginShell {
+                        path.set_retrying(false);
+                        return;
+                    }
+                }
+            }
+            path.set_retrying(false);
+            tracing::warn!("the login shell never answered; keeping the fallback PATH");
+        });
+    }
+
     /// Start the job worker and the stale-run sweep. Both stop, the worker after finishing any
     /// job in hand, once `shutdown` is `true`.
     ///

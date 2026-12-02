@@ -11,6 +11,7 @@ use ot_client::domain::{
     AgentAccount, AgentAccountId, AgentAccountRecord, AgentStatus, DriverCapabilities, LoginStatus,
     UnattributedReason, UnixMillis,
 };
+use ot_client::{PathInfo, PathSource, ShellFailure};
 
 use crate::common::Tone;
 
@@ -21,6 +22,8 @@ pub enum Event {
     Loaded {
         agents: Vec<AgentStatus>,
         capabilities: Vec<DriverCapabilities>,
+        /// `path.get`, read alongside; `None` when it could not be read (the note keeps what it had).
+        path: Option<PathInfo>,
     },
     /// Either call failed; `None` when the daemon is simply unreachable.
     Failed { message: Option<String> },
@@ -58,8 +61,108 @@ pub struct AgentRowView {
     pub email: Option<String>,
     /// Why there is no account, when there is none ("Not logged in", "The CLI did not say").
     pub account_note: Option<String>,
-    /// What to do about it, when the CLI cannot run: the install or login line.
+    /// What to do about it, when the CLI cannot run: the login line, or for a missing CLI whose
+    /// install is in [`Self::install`], only the override hint.
     pub fix: Option<String>,
+    /// How to install the CLI: set only on a "Not installed" row.
+    pub install: Option<AgentInstallView>,
+}
+
+/// Install help for a missing agent CLI. Every string is final copy: both UIs draw it as is, open
+/// `url` in the browser from the link and put a command on the clipboard from its Copy button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentInstallView {
+    /// The link's text: "Install…".
+    pub link_label: String,
+    /// The vendor's install page (https).
+    pub url: String,
+    /// The Copy button's text: "Copy".
+    pub copy_label: String,
+    /// Each install command, one per line, as it is copied.
+    pub commands: Vec<String>,
+    /// What to do after installing: "Installed it? Refresh below."
+    pub refresh_hint: String,
+}
+
+/// The install help for `agent`, when it is missing and its driver says how to install it.
+fn install_view(agent: &AgentStatus) -> Option<AgentInstallView> {
+    let install = agent.install.as_ref().filter(|_| !agent.installed)?;
+    Some(AgentInstallView {
+        link_label: "Install…".to_owned(),
+        url: install.url.clone(),
+        copy_label: "Copy".to_owned(),
+        commands: install.commands.clone(),
+        refresh_hint: "Installed it? Refresh below.".to_owned(),
+    })
+}
+
+/// Why agents may be missing, shown muted in Settings › Agents when the daemon's PATH did not come
+/// from the user's login shell. Every string is final copy: both UIs draw it as is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentPathNoteView {
+    /// Where PATH came from and why: "Agents are looked up on a fallback PATH (static): /bin/zsh
+    /// took 10.0s and was stopped."
+    pub summary: String,
+    /// The shell's own error, when it adds to the summary.
+    pub shell_error: Option<String>,
+    /// What to do about it.
+    pub hint: String,
+    /// "Still asking your shell; agents appear when it answers." while the daemon retries.
+    pub retry: Option<String>,
+}
+
+/// The note for `path`, or `None` when the login shell answered. `inherited` (an `otd` started
+/// without `--resolve-path`, as in dev runs) is treated like the login shell: the PATH is the one
+/// the developer started the daemon with, and there is no lookup that failed.
+#[must_use]
+pub fn path_note(path: &PathInfo) -> Option<AgentPathNoteView> {
+    let source = match path.source {
+        PathSource::Inherited | PathSource::LoginShell => return None,
+        PathSource::LastGood => "the PATH your shell gave last time (last_good)",
+        PathSource::Static => "a fallback PATH (static)",
+    };
+    let shell = path.shell.as_deref().unwrap_or("Your shell");
+    let reason = match path.shell_failure {
+        Some(ShellFailure::TimedOut) => Some(match path.shell_ms {
+            Some(ms) => format!(
+                "{shell} took {}.{}s and was stopped",
+                ms / 1000,
+                ms % 1000 / 100
+            ),
+            None => format!("{shell} did not answer in time"),
+        }),
+        Some(ShellFailure::Failed) => Some(format!("{shell} exited with an error")),
+        Some(ShellFailure::NoPath) => Some(format!("{shell} did not print a PATH")),
+        Some(ShellFailure::NoShell) => Some("no login shell is set".to_owned()),
+        Some(ShellFailure::Unsupported) => Some(format!("{shell} is not zsh, bash or fish")),
+        Some(ShellFailure::Spawn) => Some(format!("{shell} could not be started")),
+        None => None,
+    };
+    let error = path
+        .shell_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty());
+    let summary = match (&reason, error) {
+        (Some(reason), _) => format!("Agents are looked up on {source}: {reason}."),
+        (None, Some(error)) => format!("Agents are looked up on {source}: {error}."),
+        (None, None) => format!("Agents are looked up on {source}."),
+    };
+    // A timeout's log line says what the summary already does.
+    let shell_error = match (&reason, error, path.shell_failure) {
+        (Some(_), Some(error), Some(failure)) if failure != ShellFailure::TimedOut => {
+            Some(error.to_owned())
+        }
+        _ => None,
+    };
+    Some(AgentPathNoteView {
+        summary,
+        shell_error,
+        hint: "Run `ot path add <dir>` with the folder your CLIs are in, or Refresh.".to_owned(),
+        retry: path
+            .retry_pending
+            .then(|| "Still asking your shell; agents appear when it answers.".to_owned()),
+    })
 }
 
 /// The one-line fix for an agent that cannot run: how to install it, or how to log in. `None`
@@ -154,6 +257,15 @@ pub fn rows(agents: &[AgentStatus]) -> Vec<AgentRowView> {
                     .to_owned(),
                 ),
             };
+            let install = install_view(agent);
+            // The install block carries the how; what is left is the override.
+            let fix = match (&install, &agent.override_env) {
+                (Some(_), Some(var)) => {
+                    Some(format!("Installed elsewhere? Set {var} to its path."))
+                }
+                (Some(_), None) => None,
+                (None, _) => fix_line(agent),
+            };
             AgentRowView {
                 id: agent.id.clone(),
                 name: agent.name.clone(),
@@ -170,7 +282,8 @@ pub fn rows(agents: &[AgentStatus]) -> Vec<AgentRowView> {
                     .map(capitalized),
                 email: identity.and_then(|i| i.email.clone()),
                 account_note: account_note.filter(|_| agent.installed),
-                fix: fix_line(agent),
+                fix,
+                install,
             }
         })
         .collect()
@@ -178,9 +291,93 @@ pub fn rows(agents: &[AgentStatus]) -> Vec<AgentRowView> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use ot_client::domain::{AgentAccountIdentity, CredentialKind};
+    use ot_client::domain::{AgentAccountIdentity, AgentInstall, CredentialKind};
 
     use super::*;
+
+    fn path(source: PathSource) -> PathInfo {
+        PathInfo {
+            effective: "/usr/bin:/bin".to_owned(),
+            source,
+            shell: Some("/bin/zsh".to_owned()),
+            ..PathInfo::default()
+        }
+    }
+
+    #[test]
+    fn a_login_shell_or_inherited_path_has_no_note() {
+        assert_eq!(path_note(&path(PathSource::LoginShell)), None);
+        assert_eq!(path_note(&path(PathSource::Inherited)), None);
+    }
+
+    #[test]
+    fn a_static_path_says_why_and_what_to_do() {
+        let note = path_note(&PathInfo {
+            shell_failure: Some(ShellFailure::TimedOut),
+            shell_ms: Some(10_000),
+            shell_error: Some("/bin/zsh did not answer within 10s".to_owned()),
+            retry_pending: true,
+            ..path(PathSource::Static)
+        })
+        .unwrap();
+        assert_eq!(
+            note.summary,
+            "Agents are looked up on a fallback PATH (static): /bin/zsh took 10.0s and was stopped."
+        );
+        assert_eq!(
+            note.shell_error, None,
+            "the timeout is already in the summary"
+        );
+        assert_eq!(
+            note.hint,
+            "Run `ot path add <dir>` with the folder your CLIs are in, or Refresh."
+        );
+        assert_eq!(
+            note.retry.as_deref(),
+            Some("Still asking your shell; agents appear when it answers.")
+        );
+    }
+
+    #[test]
+    fn a_last_good_path_names_the_shell_error() {
+        let note = path_note(&PathInfo {
+            shell_failure: Some(ShellFailure::Failed),
+            shell_error: Some("/bin/zsh exited with status 1".to_owned()),
+            ..path(PathSource::LastGood)
+        })
+        .unwrap();
+        assert_eq!(
+            note.summary,
+            "Agents are looked up on the PATH your shell gave last time (last_good): /bin/zsh exited with an error."
+        );
+        assert_eq!(
+            note.shell_error.as_deref(),
+            Some("/bin/zsh exited with status 1")
+        );
+        assert_eq!(note.retry, None);
+    }
+
+    #[test]
+    fn a_missing_failure_falls_back_to_the_logged_error() {
+        let bare = path_note(&PathInfo {
+            shell: None,
+            ..path(PathSource::Static)
+        })
+        .unwrap();
+        assert_eq!(
+            bare.summary,
+            "Agents are looked up on a fallback PATH (static)."
+        );
+        let logged = path_note(&PathInfo {
+            shell_error: Some("no shell".to_owned()),
+            ..path(PathSource::Static)
+        })
+        .unwrap();
+        assert_eq!(
+            logged.summary,
+            "Agents are looked up on a fallback PATH (static): no shell."
+        );
+    }
 
     pub(crate) fn status(id: &str, installed: bool, login: LoginStatus) -> AgentStatus {
         AgentStatus {
@@ -206,6 +403,10 @@ pub(crate) mod tests {
                 LoginStatus::Unknown => AgentAccount::unattributed(UnattributedReason::ProbeFailed),
             },
             override_env: None,
+            install: Some(AgentInstall {
+                url: format!("https://example.com/{id}"),
+                commands: vec![format!("brew install {id}"), format!("npm i -g {id}")],
+            }),
         }
     }
 
@@ -223,7 +424,7 @@ pub(crate) mod tests {
         assert_eq!(
             unusable_reason(&agents, "codex").as_deref(),
             Some(
-                "Codex is not installed: install Codex (`npm i -g @openai/codex` or `brew install codex`)"
+                "Codex is not installed: install Codex (`brew install codex` or `npm i -g codex`)"
             )
         );
         assert_eq!(
@@ -250,11 +451,18 @@ pub(crate) mod tests {
         assert_eq!(rows[0].email.as_deref(), Some("you@example.com"));
         assert_eq!(rows[0].fix, None);
         assert_eq!(rows[1].status_label, "Not installed");
-        assert!(
-            rows[1]
-                .fix
-                .as_deref()
-                .is_some_and(|f| f.starts_with("not installed"))
+        let install = rows[1].install.as_ref().expect("install help");
+        assert_eq!(install.link_label, "Install…");
+        assert_eq!(install.url, "https://example.com/codex");
+        assert_eq!(
+            install.commands,
+            ["brew install codex", "npm i -g codex"].map(str::to_owned)
+        );
+        assert_eq!(rows[1].fix, None, "no override variable in this fixture");
+        assert_eq!(rows[0].install, None);
+        assert_eq!(
+            rows[2].install, None,
+            "only a missing CLI shows install help"
         );
         assert_eq!(rows[1].account_note, None, "no CLI, no account to explain");
         assert_eq!(rows[2].status_label, "Not logged in");

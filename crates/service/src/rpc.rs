@@ -839,7 +839,10 @@ impl OtApiServer for Service {
 
     async fn path_set(&self, update: PathUpdate) -> RpcResult<PathInfo> {
         self.local_only("change extra_path")?;
-        Ok(self.path.update(&update)?)
+        let info = self.path.update(&update)?;
+        // Agents in a folder just added are looked up again.
+        self.drivers.forget();
+        Ok(info)
     }
 
     async fn phone_access_get(&self) -> RpcResult<PhoneAccess> {
@@ -1628,6 +1631,15 @@ impl OtApiServer for Service {
     }
 
     async fn agents_list(&self) -> RpcResult<Vec<AgentStatus>> {
+        Ok(self.drivers.statuses().await)
+    }
+
+    async fn agents_refresh(&self) -> RpcResult<Vec<AgentStatus>> {
+        let path = std::sync::Arc::clone(&self.path);
+        // The shell can take seconds: off the async runtime.
+        let _ = tokio::task::spawn_blocking(move || path.reresolve(crate::path_env::SHELL_TIMEOUT))
+            .await;
+        self.drivers.forget();
         Ok(self.drivers.statuses().await)
     }
 

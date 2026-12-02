@@ -198,6 +198,8 @@ private struct SettingsPageForm: View {
             if view.agentsLoaded, let error = view.agentsError {
                 Text(error).otFont(.caption).foregroundStyle(Tokens.Colors.toneDanger)
             }
+            if let note = view.agentsPathNote { AgentPathNote(note: note) }
+            if let extra = view.extraPath { ExtraPathSection(extra: extra, send: send) }
             OTHStack(spacing: .sm) {
                 Button("Refresh") { send(.refreshAgents) }
                     .disabled(!view.canRefreshAgents)
@@ -437,6 +439,84 @@ private struct PairingCode: View {
     }
 }
 
+/// Why agents may be missing: where PATH came from, the shell's error, what to do, and the PATH.
+private struct AgentPathNote: View {
+    let note: AgentPathNoteView
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .xxs) {
+            Text(note.summary).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            if let error = note.shellError {
+                Text(error).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            Text(note.hint).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            if let retry = note.retry {
+                Text(retry).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+        }
+        .textSelection(.enabled)
+    }
+}
+
+/// Extra PATH folders: the saved folders (an "Add Folder…" panel and a Remove button per folder on
+/// the Mac; a phone cannot change them, so it only reads) and the PATH agents run with.
+private struct ExtraPathSection: View {
+    let extra: ExtraPathView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .xs) {
+            Text(extra.title).otFont(.body, weight: .medium)
+            Text(extra.explanation).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            if extra.folders.isEmpty {
+                Text(extra.emptyLabel).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            ForEach(extra.folders, id: \.self) { folder in
+                OTHStack(spacing: .sm) {
+                    Text(folder).otFont(.caption, design: .monospaced).textSelection(.enabled)
+                    OTSpacer(minLength: .sm)
+                    #if os(macOS)
+                    Button("Remove", role: .destructive) { send(.removeExtraPath(folder: folder)) }
+                        .disabled(!extra.canChange)
+                        .help(extra.changeDisabledReason ?? "Stop searching this folder")
+                    #endif
+                }
+            }
+            if let error = extra.error {
+                Text(error).otFont(.caption).foregroundStyle(Tokens.Colors.toneDanger)
+            }
+            #if os(macOS)
+            OTHStack(spacing: .sm) {
+                Button("Add Folder…", action: pickFolder)
+                    .disabled(!extra.canChange)
+                    .help(extra.changeDisabledReason ?? "Choose a folder to search for agent CLIs")
+                if extra.busy { ProgressView().controlSize(.small) }
+            }
+            #else
+            if let reason = extra.changeDisabledReason {
+                Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            #endif
+            Text(extra.effective)
+                .otFont(.caption, design: .monospaced)
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .textSelection(.enabled)
+        }
+    }
+
+    #if os(macOS)
+    private func pickFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Add"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        send(.addExtraPath(folder: url.path))
+    }
+    #endif
+}
+
 /// One agent CLI: its version, whether it can run, and the account a run on it would bill.
 private struct AgentRow: View {
     let agent: AgentRowView
@@ -463,7 +543,33 @@ private struct AgentRow: View {
                 Text(fix).otFont(.caption).foregroundStyle(Tokens.Colors.toneWarning)
                     .textSelection(.enabled)
             }
+            if let install = agent.install {
+                OTVStack(alignment: .leading, spacing: .xs) {
+                    if let url = URL(string: install.url) {
+                        Link(install.linkLabel, destination: url).otFont(.caption)
+                    }
+                    ForEach(install.commands, id: \.self) { command in
+                        OTHStack(spacing: .sm) {
+                            Text(command).otFont(.caption, design: .monospaced)
+                                .textSelection(.enabled)
+                            Button(install.copyLabel) { copy(command) }
+                                .buttonStyle(.borderless).otFont(.caption)
+                        }
+                    }
+                    Text(install.refreshHint).otFont(.caption)
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                }
+            }
         }
+    }
+
+    private func copy(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #else
+        UIPasteboard.general.string = text
+        #endif
     }
 }
 

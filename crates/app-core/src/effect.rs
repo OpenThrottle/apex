@@ -108,6 +108,15 @@ pub enum Effect {
     /// Read `agents.list` and `chat.capabilities` (settings' refresh, the plan's run
     /// configuration). Reports `Event::Agents`.
     LoadAgents,
+    /// [`Effect::LoadAgents`] after the daemon looked again: `agents.refresh` (settings' Refresh
+    /// button only). Reports `Event::Agents`.
+    RefreshAgents,
+    /// Add and remove `extra_path` folders (`path.set`). Reports `Event::Settings` with
+    /// `PathChanged` or `PathChangeFailed`.
+    SetExtraPath {
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
     CancelRun {
         plan_id: PlanId,
         run_id: RunId,

@@ -40,8 +40,8 @@ pub use activity::{
     LastTaskUpdate, activity_window,
 };
 pub use agent::{
-    API_KEY_ACCOUNT_ID, AgentAccount, AgentAccountIdentity, AgentAccountRecord, AgentStatus,
-    CredentialKind, LoginStatus, UnattributedReason,
+    API_KEY_ACCOUNT_ID, AgentAccount, AgentAccountIdentity, AgentAccountRecord, AgentInstall,
+    AgentStatus, CredentialKind, LoginStatus, UnattributedReason,
 };
 pub use chat::{
     AgentSession, AgentSessionEnd, CHAT_GROUP_NAME_MAX, CHILD_REQUEST_EVENT, Chat, ChatAccess,

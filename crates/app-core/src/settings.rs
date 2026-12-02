@@ -24,9 +24,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ot_client::domain::{AgentStatus, Device, DeviceId, RepositoryId, SearchMode};
-use ot_client::{PairingInvite, PhoneAccess, PhoneAccessUpdate, WakeSetting};
+use ot_client::{PairingInvite, PathInfo, PhoneAccess, PhoneAccessUpdate, WakeSetting};
 
-use crate::agents::{self, AgentRowView};
+use crate::agents::{self, AgentPathNoteView, AgentRowView};
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::dictation_model::DictationModelView;
 use crate::dictation_settings::{self, DictationSettingsView};
@@ -197,12 +197,49 @@ pub enum Event {
     SourceControl(source_control::Event),
     /// The agent CLIs arrived.
     AgentsLoaded(Vec<AgentStatus>),
+    /// `path.get` arrived with the agents: why they may be missing.
+    PathLoaded(PathInfo),
+    /// A folder was typed or picked to add to `extra_path`.
+    ExtraPathAddTapped {
+        folder: String,
+    },
+    /// "Remove" was tapped on one of the `extra_path` folders.
+    ExtraPathRemoveTapped {
+        folder: String,
+    },
+    /// The daemon saved and applied a change to `extra_path`; the agents are read again.
+    PathChanged(PathInfo),
+    PathChangeFailed {
+        message: Option<String>,
+    },
     /// They could not be read; `None` when the daemon is simply unreachable.
     AgentsFailed {
         message: Option<String>,
     },
     /// "Refresh" was tapped in the Agents section.
     RefreshAgentsTapped,
+}
+
+/// Settings › Agents › Extra PATH folders. Every string is final copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtraPathView {
+    pub title: String,
+    /// "Searched first for agent CLIs and the tools they run. Changes apply at once."
+    pub explanation: String,
+    /// The saved folders, in the order they are searched.
+    pub folders: Vec<String>,
+    /// Drawn when `folders` is empty: "None".
+    pub empty_label: String,
+    /// The PATH agents run with, the folders in front: read-only, selectable and monospaced.
+    pub effective: String,
+    /// Adding and removing work. A paired phone may not (the daemon refuses), nor can an
+    /// unreachable or busy one.
+    pub can_change: bool,
+    pub change_disabled_reason: Option<String>,
+    /// A change is being saved.
+    pub busy: bool,
+    /// The daemon's reason for refusing the last change ("\"x\" is not an absolute directory path").
+    pub error: Option<String>,
 }
 
 /// A paired device.
@@ -348,6 +385,11 @@ pub struct SettingsView {
     pub refresh_agents_disabled_reason: Option<String>,
     /// What went wrong reading the list.
     pub agents_error: Option<String>,
+    /// Why agents may be missing: the daemon's PATH did not come from the login shell. `None` when
+    /// it did (or has not been read).
+    pub agents_path_note: Option<AgentPathNoteView>,
+    /// The `extra_path` folders and the PATH agents run with. `None` until `path.get` has answered.
+    pub extra_path: Option<ExtraPathView>,
     /// Whether "Pair a phone" works now.
     pub can_pair: bool,
     pub pair_disabled_reason: Option<String>,
@@ -443,6 +485,9 @@ pub struct SettingsScreen {
     agents: Option<Vec<AgentStatus>>,
     agents_refreshing: bool,
     agents_error: Option<String>,
+    path: Option<PathInfo>,
+    path_busy: bool,
+    path_error: Option<String>,
     /// A dictation engine is configured.
     dictation_available: bool,
     /// The speech model, as the app's `DictationModel` last reported it.
@@ -492,6 +537,9 @@ impl SettingsScreen {
             agents: None,
             agents_refreshing: false,
             agents_error: None,
+            path_busy: false,
+            path_error: None,
+            path: None,
             dictation_available: false,
             dictation_model: DictationModelView::default(),
             dictation_usage: None,
@@ -848,6 +896,54 @@ impl SettingsScreen {
                 self.agents_error = None;
                 Vec::new()
             }
+            Event::PathLoaded(path) => {
+                self.path = Some(path);
+                Vec::new()
+            }
+            Event::ExtraPathAddTapped { folder } => {
+                let folder = folder.trim().to_owned();
+                if folder.is_empty() || !self.can_change_path() {
+                    return Vec::new();
+                }
+                if self
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| path.extra_path.contains(&folder))
+                {
+                    self.path_error = None;
+                    return Vec::new();
+                }
+                self.path_busy = true;
+                self.path_error = None;
+                vec![Effect::SetExtraPath {
+                    add: vec![folder],
+                    remove: Vec::new(),
+                }]
+            }
+            Event::ExtraPathRemoveTapped { folder } => {
+                if !self.can_change_path() {
+                    return Vec::new();
+                }
+                self.path_busy = true;
+                self.path_error = None;
+                vec![Effect::SetExtraPath {
+                    add: Vec::new(),
+                    remove: vec![folder],
+                }]
+            }
+            Event::PathChanged(path) => {
+                self.path = Some(path);
+                self.path_busy = false;
+                self.path_error = None;
+                // The daemon forgot its cached agent lookups: read them again to show a CLI the
+                // new folder made findable.
+                vec![Effect::LoadAgents]
+            }
+            Event::PathChangeFailed { message } => {
+                self.path_busy = false;
+                self.path_error = message;
+                Vec::new()
+            }
             Event::AgentsFailed { message } => {
                 self.agents_refreshing = false;
                 self.agents_error = message;
@@ -859,7 +955,7 @@ impl SettingsScreen {
                 }
                 self.agents_refreshing = true;
                 self.agents_error = None;
-                vec![Effect::LoadAgents]
+                vec![Effect::RefreshAgents]
             }
         }
     }
@@ -928,6 +1024,36 @@ impl SettingsScreen {
             && self.pairing_unavailable.is_none()
             && !self.phone_busy
             && self.phone.as_ref().is_some_and(|p| p.fixed_by.is_none())
+    }
+
+    fn can_change_path(&self) -> bool {
+        self.online && self.pairing_unavailable.is_none() && !self.path_busy && self.path.is_some()
+    }
+
+    fn extra_path_view(&self) -> Option<ExtraPathView> {
+        let path = self.path.as_ref()?;
+        let change_disabled_reason = if self.pairing_unavailable.is_some() {
+            Some("Only the Mac app can change these folders".to_owned())
+        } else if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.path_busy {
+            Some("Saving…".to_owned())
+        } else {
+            None
+        };
+        Some(ExtraPathView {
+            title: "Extra PATH folders".to_owned(),
+            explanation:
+                "Searched first for agent CLIs and the tools they run. Changes apply at once."
+                    .to_owned(),
+            folders: path.extra_path.clone(),
+            empty_label: "None".to_owned(),
+            effective: path.effective.clone(),
+            can_change: change_disabled_reason.is_none(),
+            change_disabled_reason,
+            busy: self.path_busy,
+            error: self.path_error.clone(),
+        })
     }
 
     fn can_change_wake(&self) -> bool {
@@ -1120,6 +1246,8 @@ impl SettingsScreen {
                 None
             },
             agents_error: self.agents_error.clone(),
+            agents_path_note: self.path.as_ref().and_then(agents::path_note),
+            extra_path: self.extra_path_view(),
             can_pair: self.can_pair() && !self.busy,
             pair_disabled_reason: self
                 .pairing_unavailable
@@ -1803,11 +1931,13 @@ mod tests {
             Some("Claude Max: you@example.com")
         );
         assert_eq!(v.agents[0].version.as_deref(), Some("1.0"));
-        assert!(v.agents[1].fix.is_some());
+        assert!(v.agents[1].install.is_some());
+        assert!(v.agents[0].install.is_none());
 
+        // Only the button asks the daemon to look again (`agents.refresh`).
         assert_eq!(
             screen.update(Event::RefreshAgentsTapped),
-            [Effect::LoadAgents]
+            [Effect::RefreshAgents]
         );
         let v = view(&screen);
         assert!(v.agents_refreshing && !v.can_refresh_agents);
@@ -1824,12 +1954,145 @@ mod tests {
         assert_eq!(v.agents_error.as_deref(), Some("down"));
         assert_eq!(v.agents.len(), 2, "the last list stays");
 
+        // A static PATH shows its note; a refresh that gets the login shell's answer clears it.
+        assert!(v.agents_path_note.is_none());
+        screen.update(Event::PathLoaded(PathInfo {
+            effective: "/bin".to_owned(),
+            source: ot_client::PathSource::Static,
+            ..PathInfo::default()
+        }));
+        assert!(view(&screen).agents_path_note.is_some());
+        screen.update(Event::PathLoaded(PathInfo {
+            source: ot_client::PathSource::LoginShell,
+            ..PathInfo::default()
+        }));
+        assert!(view(&screen).agents_path_note.is_none());
+
         screen.set_online(false);
         let v = view(&screen);
         assert!(!v.can_refresh_agents);
         assert_eq!(
             v.refresh_agents_disabled_reason.as_deref(),
             Some(OFFLINE_REASON)
+        );
+    }
+
+    fn with_path(extra: &[&str]) -> SettingsScreen {
+        let mut screen = online();
+        screen.update(Event::PathLoaded(PathInfo {
+            effective: format!("{}:/usr/bin", extra.join(":")),
+            extra_path: extra.iter().map(|e| (*e).to_owned()).collect(),
+            ..PathInfo::default()
+        }));
+        screen
+    }
+
+    #[test]
+    fn extra_path_is_absent_until_path_get_answers() {
+        assert!(view(&online()).extra_path.is_none());
+        let v = view(&with_path(&[])).extra_path.expect("view");
+        assert_eq!(v.title, "Extra PATH folders");
+        assert_eq!(v.empty_label, "None");
+        assert!(v.folders.is_empty() && v.can_change);
+    }
+
+    #[test]
+    fn adding_a_folder_saves_it_then_reads_the_agents_again() {
+        let mut screen = with_path(&[]);
+        assert_eq!(
+            screen.update(Event::ExtraPathAddTapped {
+                folder: "  /opt/agents/bin ".to_owned()
+            }),
+            [Effect::SetExtraPath {
+                add: vec!["/opt/agents/bin".to_owned()],
+                remove: Vec::new()
+            }]
+        );
+        let v = view(&screen).extra_path.expect("view");
+        assert!(v.busy && !v.can_change);
+        assert_eq!(
+            screen.update(Event::ExtraPathAddTapped {
+                folder: "/other".to_owned()
+            }),
+            [],
+            "once at a time"
+        );
+        let effects = screen.update(Event::PathChanged(PathInfo {
+            effective: "/opt/agents/bin:/usr/bin".to_owned(),
+            extra_path: vec!["/opt/agents/bin".to_owned()],
+            ..PathInfo::default()
+        }));
+        assert_eq!(effects, [Effect::LoadAgents]);
+        let v = view(&screen).extra_path.expect("view");
+        assert_eq!(v.folders, ["/opt/agents/bin"]);
+        assert_eq!(v.effective, "/opt/agents/bin:/usr/bin");
+        assert!(!v.busy && v.can_change && v.error.is_none());
+    }
+
+    #[test]
+    fn removing_a_folder_saves_it_then_reads_the_agents_again() {
+        let mut screen = with_path(&["/a", "/b"]);
+        assert_eq!(
+            screen.update(Event::ExtraPathRemoveTapped {
+                folder: "/a".to_owned()
+            }),
+            [Effect::SetExtraPath {
+                add: Vec::new(),
+                remove: vec!["/a".to_owned()]
+            }]
+        );
+        let effects = screen.update(Event::PathChanged(PathInfo {
+            effective: "/b:/usr/bin".to_owned(),
+            extra_path: vec!["/b".to_owned()],
+            ..PathInfo::default()
+        }));
+        assert_eq!(effects, [Effect::LoadAgents]);
+        assert_eq!(view(&screen).extra_path.expect("view").folders, ["/b"]);
+    }
+
+    #[test]
+    fn a_refused_folder_shows_the_daemons_reason_and_keeps_the_list() {
+        let mut screen = with_path(&["/a"]);
+        screen.update(Event::ExtraPathAddTapped {
+            folder: "nope".to_owned(),
+        });
+        let effects = screen.update(Event::PathChangeFailed {
+            message: Some("\"nope\" is not an absolute directory path".to_owned()),
+        });
+        assert_eq!(effects, []);
+        let v = view(&screen).extra_path.expect("view");
+        assert_eq!(v.folders, ["/a"]);
+        assert!(v.can_change && !v.busy);
+        assert_eq!(
+            v.error.as_deref(),
+            Some("\"nope\" is not an absolute directory path")
+        );
+        // The next try clears it.
+        screen.update(Event::ExtraPathAddTapped {
+            folder: "/b".to_owned(),
+        });
+        assert!(view(&screen).extra_path.expect("view").error.is_none());
+    }
+
+    #[test]
+    fn extra_path_ignores_blank_and_present_folders_and_a_phone_cannot_change_it() {
+        let mut screen = with_path(&["/a"]);
+        for folder in ["", "   ", "/a"] {
+            assert_eq!(
+                screen.update(Event::ExtraPathAddTapped {
+                    folder: folder.to_owned()
+                }),
+                []
+            );
+        }
+        screen.set_pairing_unavailable(Some("phone".to_owned()));
+        let v = view(&screen).extra_path.expect("still shown read-only");
+        assert!(!v.can_change && v.change_disabled_reason.is_some());
+        assert_eq!(
+            screen.update(Event::ExtraPathRemoveTapped {
+                folder: "/a".to_owned()
+            }),
+            []
         );
     }
 }
