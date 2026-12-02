@@ -28,10 +28,11 @@ use ot_domain::{
     McpField, McpScope, MessageKind, MessageStatus, NewCheckout, NewNote, NewPlan, NewProject,
     NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice,
     Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch,
-    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunMcpServer, RunSkill,
-    RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults,
-    SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit,
-    UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorktreeSettingsPatch,
+    QuestionAnswers, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId,
+    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
+    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId,
+    TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    WorktreeSettingsPatch,
 };
 
 pub use chat::{
@@ -743,6 +744,22 @@ pub trait OtApi {
         request_id: String,
         decision: PermissionChoice,
         message: Option<String>,
+    ) -> RpcResult<()>;
+
+    /// Answer a clarifying question of a running turn (the `questionAsked` event it paused on):
+    /// `answers` maps each question's text to its answer (a picked label, labels joined with
+    /// `", "`, or the user's own words), and every question needs one. Leave `answers` out to
+    /// decline: the agent is told the user did not answer. No access mode answers a question for
+    /// the user. Answered once, and refused for a settled turn, as `chat.permission.respond` is;
+    /// a `requestId` that is a tool prompt is invalid. The answer reaches subscribers as a
+    /// `questionAnswered` event.
+    #[method(name = "chat.question.answer", param_kind = map)]
+    async fn chat_question_answer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        answers: Option<QuestionAnswers>,
     ) -> RpcResult<()>;
 
     /// Change a queued follow-up (prompt, model, effort, access, targets), checked as in

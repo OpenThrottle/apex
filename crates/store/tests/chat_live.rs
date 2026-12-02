@@ -167,7 +167,7 @@ async fn a_send_runs_now_only_when_nothing_is_in_flight() -> anyhow::Result<()> 
     let second = store.send_chat_turn(turn(chat_id, "two")).await?;
     assert!(second.job_id.is_none() && second.status == TurnStatus::Queued);
     assert!(store.chat_is_running(chat_id).await?);
-    assert_eq!(store.running_chats(&[chat_id]).await?.len(), 1);
+    assert_eq!(store.chat_attentions(&[chat_id]).await?.len(), 1);
 
     // Once the first turn fails, the chat is idle and the next send runs at once.
     store.start_chat_turn(first.id).await?;

@@ -1,9 +1,11 @@
-//! `chat.permission.respond` in process.
+//! `chat.permission.respond` and `chat.question.answer` in process.
 
 use jsonrpsee::core::params::ObjectParams;
 use jsonrpsee::core::server::Subscription;
 use jsonrpsee::{MethodsError, RpcModule};
-use ot_api::domain::{ChatAccess, ChatId, ChatTurnId, NewChat, NewChatTurn, TurnStatus};
+use ot_api::domain::{
+    ChatAccess, ChatId, ChatTurnId, NewChat, NewChatTurn, Question, QuestionOption, TurnStatus,
+};
 use ot_api::{ChatStreamEvent, Conflict, OtApiServer as _, codes};
 use ot_service::{Config, Service};
 use serde_json::json;
@@ -184,5 +186,77 @@ async fn respond_refuses_a_settled_turn_a_mismatched_chat_and_an_unknown_request
         .await?;
     let err = rig.respond(chat, turn, "r1", "allow").await.err();
     assert_eq!(err.and_then(code_of), Some(codes::PERMISSION_TURN_SETTLED));
+    Ok(())
+}
+
+/// `chat.question.answer` hands the answers to the store, which publishes `questionAnswered`; a
+/// missing answer, a tool prompt and a second answer are refused.
+#[tokio::test]
+async fn a_question_is_answered_once_with_every_answer() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let (chat, turn) = rig.asking().await?;
+    let question = Question {
+        question: "Which color?".to_owned(),
+        header: None,
+        options: vec![QuestionOption {
+            label: "blue".to_owned(),
+            description: None,
+        }],
+        multi_select: false,
+    };
+    rig.service
+        .store()
+        .record_question(turn, "q1", &[question], &json!({"questions": []}))
+        .await?;
+    let answer = |request: &'static str, answers: serde_json::Value| {
+        let module = &rig.module;
+        async move {
+            let object = params(json!({
+                "chatId": chat, "turnId": turn, "requestId": request, "answers": answers,
+            }))
+            .map_err(|e| MethodsError::Parse(serde_json::Error::io(std::io::Error::other(e))))?;
+            module.call::<_, ()>("chat.question.answer", object).await
+        }
+    };
+    let mut sub: Subscription = rig
+        .module
+        .subscribe_unbounded("chat.subscribe", params(json!({"chatId": chat}))?)
+        .await?;
+
+    let invalid = Some(codes::INVALID);
+    assert_eq!(
+        answer("q1", json!({})).await.err().and_then(code_of),
+        invalid
+    );
+    assert_eq!(
+        answer("r1", json!({"Which color?": "blue"}))
+            .await
+            .err()
+            .and_then(code_of),
+        invalid,
+        "a tool prompt is not a question"
+    );
+    answer("q1", json!({"Which color?": "blue"})).await?;
+
+    let mut answered = None;
+    for _ in 0..20 {
+        let item = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            sub.next::<ChatStreamEvent>(),
+        )
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("subscription ended"))??
+        .0;
+        if let ChatStreamEvent::Event { event } = item
+            && event.kind == "questionAnswered"
+        {
+            answered = Some(event.payload);
+            break;
+        }
+    }
+    let answered = answered.ok_or_else(|| anyhow::anyhow!("no questionAnswered was published"))?;
+    assert_eq!(answered["answers"], json!({"Which color?": "blue"}));
+    assert_eq!(answered["by"], "user");
+    assert!(answer("q1", json!({"Which color?": "red"})).await.is_err());
     Ok(())
 }

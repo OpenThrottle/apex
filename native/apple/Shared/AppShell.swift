@@ -265,7 +265,9 @@ private struct ChatDetail: View {
                     .frame(maxHeight: .infinity)
             }
         }
-        .navigationTitle(chat?.title ?? "Threads")
+        // The Mac's window title is this one: what the chat in focus needs and its title
+        // (app-core's `windowTitle`), so a waiting agent shows in the Dock and Mission Control.
+        .navigationTitle(chat == nil ? "Threads" : model.view?.windowTitle ?? "Threads")
         .inspector(isPresented: drawerOpen) {
             if let drawer = chat?.drawer {
                 ChatDrawer(view: drawer)

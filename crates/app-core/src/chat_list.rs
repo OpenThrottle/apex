@@ -12,7 +12,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::time::Duration;
 
-use ot_client::domain::{Chat, ChatId, ChatListItem, DriverCapabilities};
+use ot_client::domain::{Chat, ChatAttention, ChatId, ChatListItem, DriverCapabilities};
 use ot_client::{Cursor, Page};
 use serde::{Deserialize, Serialize};
 
@@ -527,10 +527,11 @@ impl ChatListScreen {
             .undo
             .as_ref()
             .is_some_and(|undo| undo.chat_id == chat.id && undo.restoring);
-        let running = self.chat(chat.id).is_some_and(|row| row.running);
+        let (running, attention) = self.state_of(chat.id);
         self.upsert(ChatListItem {
             chat: chat.clone(),
             running,
+            attention,
         });
         if was_undo {
             self.undo = None;
@@ -561,6 +562,7 @@ impl ChatListScreen {
             .filter(|item| item.chat.deleted_at.is_none() && item.chat.archived_at.is_none())
             .map(|item| ChatListItem {
                 running: false,
+                attention: ChatAttention::Idle,
                 ..item
             })
             .collect();
@@ -576,6 +578,11 @@ impl ChatListScreen {
     }
 
     /// The loaded chat with `id`, if any.
+    /// Every chat the list holds, in its order.
+    pub(crate) fn rows(&self) -> &[ChatListItem] {
+        &self.rows
+    }
+
     pub(crate) fn chat(&self, id: ChatId) -> Option<&ChatListItem> {
         self.rows.iter().find(|row| row.chat.id == id)
     }
@@ -588,8 +595,24 @@ impl ChatListScreen {
     /// Insert or replace a chat (a send created or moved it). `runs_now`: the send started a
     /// turn; a chat already running stays running.
     pub(crate) fn upsert_chat(&mut self, chat: Chat, runs_now: bool) {
-        let running = runs_now || self.chat(chat.id).is_some_and(|row| row.running);
-        self.upsert(ChatListItem { chat, running });
+        let (was_running, attention) = self.state_of(chat.id);
+        let running = runs_now || was_running;
+        let attention = match attention {
+            ChatAttention::Idle if runs_now => ChatAttention::Working,
+            kept => kept,
+        };
+        self.upsert(ChatListItem {
+            chat,
+            running,
+            attention,
+        });
+    }
+
+    /// The running flag and attention a known chat has; idle for one not listed.
+    fn state_of(&self, id: ChatId) -> (bool, ChatAttention) {
+        self.chat(id).map_or((false, ChatAttention::Idle), |row| {
+            (row.running, row.attention)
+        })
     }
 
     fn refresh(&mut self, delay: Duration) -> Vec<Effect> {
@@ -751,6 +774,7 @@ impl ChatListScreen {
                 self.upsert(ChatListItem {
                     chat,
                     running: false,
+                    attention: ChatAttention::Idle,
                 });
                 Vec::new()
             }
@@ -887,8 +911,12 @@ impl ChatListScreen {
             }
             Event::Updated { chat } => {
                 self.error = None;
-                let running = self.chat(chat.id).is_some_and(|row| row.running);
-                self.upsert(ChatListItem { chat, running });
+                let (running, attention) = self.state_of(chat.id);
+                self.upsert(ChatListItem {
+                    chat,
+                    running,
+                    attention,
+                });
                 self.read_open_chat()
             }
             Event::Deleted { chat } => {
@@ -908,6 +936,7 @@ impl ChatListScreen {
                 self.upsert(ChatListItem {
                     chat,
                     running: false,
+                    attention: ChatAttention::Idle,
                 });
                 Vec::new()
             }
@@ -1068,6 +1097,11 @@ pub(crate) mod tests {
         ChatListItem {
             chat: chat(title, updated, pinned),
             running,
+            attention: if running {
+                ChatAttention::Working
+            } else {
+                ChatAttention::Idle
+            },
         }
     }
 
@@ -1669,6 +1703,7 @@ pub(crate) mod tests {
             item: ChatListItem {
                 chat: item("live", NOW, false, false).chat,
                 running: false,
+                attention: ChatAttention::Idle,
             },
         });
         assert_eq!(
@@ -1683,6 +1718,7 @@ pub(crate) mod tests {
             item: ChatListItem {
                 chat: arch,
                 running: false,
+                attention: ChatAttention::Idle,
             },
         });
         assert_eq!(

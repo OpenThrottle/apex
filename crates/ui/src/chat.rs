@@ -5,8 +5,8 @@
 use dioxus::prelude::*;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
-    ChatPhase, ChatView, Intent, PermissionOutcome, QueuedTurnView, Tone, ToolCallView,
-    ToolCategory, TurnItemView, TurnView,
+    ChatPhase, ChatView, Intent, PermissionOutcome, QuestionOutcome, QuestionReply, QuestionView,
+    QueuedTurnView, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView,
 };
 
 use crate::common::{Banner, Dot, Empty, Icon, Pill, send};
@@ -21,6 +21,8 @@ const ICON_CLOCK: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 7v5l3 2";
 const ICON_EDIT: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
 const ICON_NOW: &str = "M12 19V5M5 12l7-7 7 7";
 const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
+const ICON_ASK: &str =
+    "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6M12 17h.01";
 
 const fn category_icon(category: ToolCategory) -> &'static str {
     match category {
@@ -200,6 +202,42 @@ fn Item(turn_id: String, item: TurnItemView) -> Element {
                 can_respond,
             }
         },
+        TurnItemView::QuestionPrompt {
+            request_id,
+            questions,
+            in_flight,
+            can_respond,
+        } => rsx! {
+            QuestionCard {
+                key: "{request_id}",
+                turn_id,
+                request_id: request_id.clone(),
+                questions,
+                in_flight,
+                can_respond,
+            }
+        },
+        TurnItemView::QuestionResolved { replies, outcome } => {
+            let (verb, icon) = match outcome {
+                QuestionOutcome::Answered => ("Answered", ICON_CHECK),
+                QuestionOutcome::Declined => ("Skipped", ICON_REMOVE),
+                QuestionOutcome::Cancelled => ("Cancelled", ICON_STOP),
+                QuestionOutcome::Interrupted => ("Interrupted", ICON_CLOCK),
+            };
+            rsx! {
+                for reply in replies.iter() {
+                    div { class: "perm-done", role: "note",
+                        Icon { d: icon }
+                        span { class: "perm-done-text",
+                            "{verb}: {reply.question}"
+                            if !reply.answer.is_empty() {
+                                " \u{2014} {reply.answer}"
+                            }
+                        }
+                    }
+                }
+            }
+        }
         TurnItemView::PermissionResolved {
             tool,
             summary,
@@ -222,6 +260,228 @@ fn Item(turn_id: String, item: TurnItemView) -> Element {
                             " \u{2014} {message}"
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// One question's state on its card: the picked labels and the user's own words.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Picked {
+    labels: Vec<String>,
+    other: String,
+}
+
+impl Picked {
+    /// The answer to send: the picked labels joined with ", ", then the user's own words.
+    fn answer(&self) -> String {
+        let other = self.other.trim();
+        let mut parts: Vec<&str> = self.labels.iter().map(String::as_str).collect();
+        if !other.is_empty() {
+            parts.push(other);
+        }
+        parts.join(", ")
+    }
+}
+
+/// The replies for `questions`, or `None` while one has no answer yet.
+fn replies(questions: &[QuestionView], picked: &[Picked]) -> Option<Vec<QuestionReply>> {
+    questions
+        .iter()
+        .zip(picked)
+        .map(|(question, picked)| {
+            let answer = picked.answer();
+            (!answer.is_empty()).then(|| QuestionReply {
+                question: question.question.clone(),
+                answer,
+            })
+        })
+        .collect()
+}
+
+/// A clarifying question the agent is waiting on, under any access mode. Options are chips (one
+/// pick, or several for a multi-select question), with a field for the user's own words. Like the
+/// permission card it is focusable: Enter answers once every question has an answer, and Esc
+/// skips the question (the agent is told no answer came). It shares the permission card's class,
+/// so Esc never stops the turn from here.
+#[component]
+fn QuestionCard(
+    turn_id: String,
+    request_id: String,
+    questions: Vec<QuestionView>,
+    in_flight: bool,
+    can_respond: bool,
+) -> Element {
+    let count = questions.len();
+    let mut picked = use_signal(move || vec![Picked::default(); count]);
+    let ready = replies(&questions, &picked()).is_some();
+    let submit = {
+        let (turn_id, request_id) = (turn_id.clone(), request_id.clone());
+        move |answers: Option<Vec<QuestionReply>>| {
+            send(Intent::AnswerQuestion {
+                turn_id: turn_id.clone(),
+                request_id: request_id.clone(),
+                answers,
+            });
+        }
+    };
+    let answer_now = {
+        let (submit, questions) = (submit.clone(), questions.clone());
+        move || {
+            if let Some(answers) = replies(&questions, &picked()) {
+                submit(Some(answers));
+            }
+        }
+    };
+    let (answer_key, answer_btn) = (answer_now.clone(), answer_now);
+    let (skip_key, skip_btn) = (submit.clone(), submit);
+    let label = if count == 1 {
+        "The agent asks".to_owned()
+    } else {
+        format!("The agent asks {count} questions")
+    };
+    rsx! {
+        div {
+            class: "perm-card question-card",
+            role: "group",
+            aria_label: "Question from the agent",
+            tabindex: "0",
+            onmounted: move |_| {
+                document::eval(
+                    "const el = document.activeElement;
+                     if (!el || !el.closest || !el.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])')) {
+                       const cards = document.querySelectorAll('.perm-card');
+                       if (cards.length) cards[cards.length - 1].focus({ preventScroll: true });
+                     }",
+                );
+            },
+            onkeydown: move |event| {
+                if !can_respond {
+                    return;
+                }
+                match event.key() {
+                    Key::Enter => {
+                        event.prevent_default();
+                        answer_key();
+                    }
+                    Key::Escape => {
+                        event.prevent_default();
+                        skip_key(None);
+                    }
+                    _ => {}
+                }
+            },
+            div { class: "perm-title",
+                Icon { d: ICON_ASK }
+                span { "{label}" }
+            }
+            for (index, question) in questions.iter().enumerate() {
+                div { key: "{index}", class: "question",
+                    if let Some(header) = &question.header {
+                        Pill { label: header.clone(), tone: Tone::Active }
+                    }
+                    div { class: "question-text", "{question.question}" }
+                    if !question.options.is_empty() {
+                        div {
+                            class: "chips",
+                            role: if question.multi_select { "group" } else { "radiogroup" },
+                            for (choice, option) in question.options.iter().enumerate() {
+                                {
+                                    let label = option.label.clone();
+                                    let multi = question.multi_select;
+                                    let on = picked()[index].labels.contains(&label);
+                                    rsx! {
+                                        button {
+                                            key: "{choice}",
+                                            class: if on { "chip selected" } else { "chip" },
+                                            role: if multi { "checkbox" } else { "radio" },
+                                            aria_checked: "{on}",
+                                            title: option.description.clone().unwrap_or_default(),
+                                            disabled: !can_respond,
+                                            onkeydown: move |event| {
+                                                if event.key() == Key::Enter {
+                                                    event.stop_propagation();
+                                                }
+                                            },
+                                            onclick: move |_| {
+                                                let mut all = picked.write();
+                                                let entry = &mut all[index];
+                                                if multi {
+                                                    if let Some(at) = entry.labels.iter().position(|l| *l == label) {
+                                                        entry.labels.remove(at);
+                                                    } else {
+                                                        entry.labels.push(label.clone());
+                                                    }
+                                                } else {
+                                                    entry.labels = vec![label.clone()];
+                                                    entry.other.clear();
+                                                }
+                                            },
+                                            "{option.label}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for option in question.options.iter().filter(|o| o.description.is_some()) {
+                            if picked()[index].labels.contains(&option.label) {
+                                div { class: "caption perm-note",
+                                    "{option.label}: {option.description.clone().unwrap_or_default()}"
+                                }
+                            }
+                        }
+                    }
+                    {
+                        let multi = question.multi_select;
+                        rsx! {
+                            input {
+                                class: "input question-other",
+                                r#type: "text",
+                                placeholder: if question.options.is_empty() { "Your answer" } else { "Or answer in your own words" },
+                                aria_label: "Answer to: {question.question}",
+                                disabled: !can_respond,
+                                value: "{picked()[index].other}",
+                                oninput: move |event| {
+                                    let mut all = picked.write();
+                                    let entry = &mut all[index];
+                                    entry.other = event.value();
+                                    // One pick: your own words replace it.
+                                    if !multi && !entry.other.trim().is_empty() {
+                                        entry.labels.clear();
+                                    }
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "perm-actions",
+                if in_flight {
+                    span { class: "caption perm-sending", "Sending\u{2026}" }
+                }
+                button {
+                    class: "btn",
+                    disabled: !can_respond,
+                    title: "Continue without an answer",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Enter {
+                            event.stop_propagation();
+                        }
+                    },
+                    onclick: move |_| skip_btn(None),
+                    "Skip"
+                }
+                button {
+                    class: "btn primary",
+                    disabled: !can_respond || !ready,
+                    onkeydown: move |event| {
+                        if event.key() == Key::Enter {
+                            event.stop_propagation();
+                        }
+                    },
+                    onclick: move |_| answer_btn(),
+                    "Answer"
                 }
             }
         }

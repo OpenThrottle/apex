@@ -89,6 +89,15 @@ final class AppModel: ObservableObject {
         case let .scheduleDetail(detail): scheduleDetail = detail
         default: break
         }
+        #if os(iOS)
+        // iPadOS shows a scene's title in the app switcher and Stage Manager: what the chat in
+        // focus needs, as the Mac's window title does.
+        if self.view?.windowTitle != view.windowTitle {
+            for scene in UIApplication.shared.connectedScenes {
+                scene.title = view.windowTitle
+            }
+        }
+        #endif
         self.view = view
         advanceScript(view)
     }

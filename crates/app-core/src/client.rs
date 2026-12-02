@@ -7,9 +7,9 @@ use std::sync::Arc;
 use ot_client::domain::{
     AgentStatus, AvatarMime, Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, Device,
     DeviceId, DriverCapabilities, NewProject, NewSchedule, OutputChunk, PermissionChoice, Plan,
-    PlanId, PlanPatch, PlanRun, ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch,
-    RunId, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId,
-    TurnEdit, UsageRange, WorkStatus,
+    PlanId, PlanPatch, PlanRun, ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId,
+    RepositoryPatch, RunId, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults,
+    Task, TaskId, TurnEdit, UsageRange, WorkStatus,
 };
 use ot_client::domain::{McpField, McpScope, SettingsScope, WorktreeSettingsPatch};
 use ot_client::{
@@ -383,6 +383,14 @@ pub trait AppClient: Send + Sync + 'static {
         request_id: String,
         decision: PermissionChoice,
         message: Option<String>,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// Answer a clarifying question (`chat.question.answer`); `None` declines it.
+    fn chat_question_answer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        answers: Option<QuestionAnswers>,
     ) -> impl Future<Output = Fallible<()>> + Send;
     fn chat_queue_edit(
         &self,
@@ -952,6 +960,18 @@ impl AppClient for ot_client::Client {
         message: Option<String>,
     ) -> Fallible<()> {
         OtApiClient::chat_permission_respond(self, chat_id, turn_id, request_id, decision, message)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_question_answer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        answers: Option<QuestionAnswers>,
+    ) -> Fallible<()> {
+        OtApiClient::chat_question_answer(self, chat_id, turn_id, request_id, answers)
             .await
             .map_err(failure)
     }

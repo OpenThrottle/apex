@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AgentAccountRecord, Chat, ChatAgentEvent, ChatEvent, ChatId, ChatListItem, ChatRunOutcome,
-    ChatTurn, ChatTurnId, PermissionAnswer, PermissionChoice, PermissionResolvedBy, TurnStatus,
+    ChatTurn, ChatTurnId, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Question,
+    QuestionAnswers, TurnStatus,
 };
 use ot_client::{
     ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, TurnSettings,
@@ -181,6 +182,13 @@ pub enum Event {
         request_id: String,
         message: Option<String>,
     },
+    /// Answer a clarifying question on a running turn: `answers` maps each question to its
+    /// answer, `None` declines it.
+    QuestionAnswerTapped {
+        turn_id: ChatTurnId,
+        request_id: String,
+        answers: Option<QuestionAnswers>,
+    },
     QueueEditTapped {
         turn_id: ChatTurnId,
         prompt: String,
@@ -289,6 +297,60 @@ pub enum TurnItemView {
         /// The deny message the user gave.
         message: Option<String>,
     },
+    /// The agent is waiting for the user to answer `questions`: shown while the turn runs and the
+    /// question is open, under every access mode. Answer it with the `AnswerQuestion` intent.
+    QuestionPrompt {
+        request_id: String,
+        questions: Vec<QuestionView>,
+        /// An answer is on its way: disable the card.
+        in_flight: bool,
+        /// The question can be answered now: the turn runs and the daemon is reachable.
+        can_respond: bool,
+    },
+    /// A question that was answered, declined, or left open when its turn ended. `replies` holds
+    /// each question, with its answer when there is one (empty otherwise).
+    QuestionResolved {
+        replies: Vec<QuestionReply>,
+        outcome: QuestionOutcome,
+    },
+}
+
+/// One choice of a [`QuestionView`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionOptionView {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+/// A clarifying question, ready to draw: pick one option (several when `multi_select`) or answer
+/// in your own words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionView {
+    pub question: String,
+    /// A short label for it, when the agent gave one.
+    pub header: Option<String>,
+    pub options: Vec<QuestionOptionView>,
+    pub multi_select: bool,
+}
+
+/// A question and its answer: what [`crate::Intent::AnswerQuestion`] sends, and what an answered
+/// question shows. `answer` is the picked labels joined with ", ", or the user's own words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionReply {
+    pub question: String,
+    pub answer: String,
+}
+
+/// How a question ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuestionOutcome {
+    Answered,
+    /// The user chose not to answer.
+    Declined,
+    /// The turn was stopped while the question was open.
+    Cancelled,
+    /// The daemon stopped, or the run was lost, while the question was open.
+    Interrupted,
 }
 
 /// How a permission request ended.
@@ -414,6 +476,14 @@ enum Item {
         /// An answer was sent and its `permissionResolved` has not arrived.
         in_flight: bool,
     },
+    Question {
+        event_id: i64,
+        request_id: String,
+        questions: Vec<Question>,
+        answer: Option<Answered>,
+        /// An answer was sent and its `questionAnswered` has not arrived.
+        in_flight: bool,
+    },
     Finished {
         event_id: i64,
         outcome: ChatRunOutcome,
@@ -431,6 +501,7 @@ impl Item {
             | Self::Denied { event_id, .. }
             | Self::Warning { event_id, .. }
             | Self::Permission { event_id, .. }
+            | Self::Question { event_id, .. }
             | Self::Finished { event_id, .. } => *event_id,
         }
     }
@@ -443,6 +514,13 @@ struct Resolution {
     by: PermissionResolvedBy,
 }
 
+/// How a question was settled, from its `questionAnswered` event.
+#[derive(Clone, Debug)]
+struct Answered {
+    answers: Option<QuestionAnswers>,
+    by: PermissionResolvedBy,
+}
+
 #[derive(Debug)]
 struct TurnState {
     turn: ChatTurn,
@@ -450,6 +528,8 @@ struct TurnState {
     /// Resolutions by request id, kept so a request folded after its answer (events can arrive
     /// out of order across a load and the stream) still shows answered.
     resolutions: HashMap<String, Resolution>,
+    /// Question answers by request id, for the same reason.
+    answered: HashMap<String, Answered>,
     /// The running text so far, from deltas no stored `text` event has superseded.
     partial: Option<String>,
     /// The stored agent events folded into `items`, by id: what the offline cache keeps.
@@ -462,6 +542,7 @@ impl TurnState {
             turn,
             items: Vec::new(),
             resolutions: HashMap::new(),
+            answered: HashMap::new(),
             partial: None,
             events: Vec::new(),
         }
@@ -484,6 +565,43 @@ impl TurnState {
     fn push(&mut self, event_id: i64, event: ChatAgentEvent) {
         let at = self.items.partition_point(|i| i.event_id() <= event_id);
         match event {
+            ChatAgentEvent::QuestionAsked {
+                request_id,
+                questions,
+            } => {
+                let answer = self.answered.get(&request_id).cloned();
+                self.items.insert(
+                    at,
+                    Item::Question {
+                        event_id,
+                        request_id,
+                        questions,
+                        answer,
+                        in_flight: false,
+                    },
+                );
+            }
+            ChatAgentEvent::QuestionAnswered {
+                request_id,
+                answers,
+                by,
+            } => {
+                let settled = Answered { answers, by };
+                for item in &mut self.items {
+                    if let Item::Question {
+                        request_id: id,
+                        answer,
+                        in_flight,
+                        ..
+                    } = item
+                        && *id == request_id
+                    {
+                        *answer = Some(settled.clone());
+                        *in_flight = false;
+                    }
+                }
+                self.answered.insert(request_id, settled);
+            }
             ChatAgentEvent::Text { text } => {
                 self.partial = None;
                 self.items.insert(
@@ -620,8 +738,21 @@ impl TurnState {
                 in_flight,
                 ..
             } if id == request_id && !*in_flight => Some(in_flight),
+            Item::Question {
+                request_id: id,
+                answer: None,
+                in_flight,
+                ..
+            } if id == request_id && !*in_flight => Some(in_flight),
             _ => None,
         })
+    }
+
+    /// Whether `request_id` is an open question rather than a tool prompt.
+    fn is_question(&self, request_id: &str) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item, Item::Question { request_id: id, .. } if id == request_id))
     }
 
     fn finished(&self) -> Option<(&ChatRunOutcome, Option<f64>, Option<u32>)> {
@@ -1052,6 +1183,7 @@ impl ConversationScreen {
                     .turns
                     .iter_mut()
                     .find(|t| t.turn.id == turn_id && t.turn.status == TurnStatus::Running)
+                    .filter(|t| !t.is_question(&request_id))
                     .and_then(|t| t.askable(&request_id))
                 else {
                     return Vec::new();
@@ -1071,6 +1203,37 @@ impl ConversationScreen {
                     message,
                 }]
             }
+            Event::QuestionAnswerTapped {
+                turn_id,
+                request_id,
+                answers,
+            } => {
+                let Some(chat_id) = self.chat_id.filter(|_| self.online) else {
+                    return Vec::new();
+                };
+                let answers = match answers.map(clean_answers) {
+                    // An answer with a blank question is not an answer: keep the card open.
+                    Some(None) => return Vec::new(),
+                    Some(Some(answers)) => Some(answers),
+                    None => None,
+                };
+                let Some(in_flight) = self
+                    .turns
+                    .iter_mut()
+                    .find(|t| t.turn.id == turn_id && t.turn.status == TurnStatus::Running)
+                    .filter(|t| t.is_question(&request_id))
+                    .and_then(|t| t.askable(&request_id))
+                else {
+                    return Vec::new();
+                };
+                *in_flight = true;
+                vec![Effect::AnswerQuestion {
+                    chat_id,
+                    turn_id,
+                    request_id,
+                    answers,
+                }]
+            }
             Event::PermissionAnswerFailed {
                 turn_id,
                 request_id,
@@ -1079,6 +1242,11 @@ impl ConversationScreen {
                 if let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id) {
                     for item in &mut turn.items {
                         if let Item::Permission {
+                            request_id: id,
+                            in_flight,
+                            ..
+                        }
+                        | Item::Question {
                             request_id: id,
                             in_flight,
                             ..
@@ -1286,9 +1454,12 @@ impl ConversationScreen {
             Some(Item::Tool {
                 name, result: None, ..
             }) => (ChatPhase::RunningTool, format!("Running {name}…")),
-            Some(Item::Permission {
-                resolution: None, ..
-            }) => (ChatPhase::Thinking, "Waiting for your answer…".to_owned()),
+            Some(
+                Item::Permission {
+                    resolution: None, ..
+                }
+                | Item::Question { answer: None, .. },
+            ) => (ChatPhase::Thinking, "Waiting for your answer…".to_owned()),
             _ => (ChatPhase::Thinking, "Thinking…".to_owned()),
         }
     }
@@ -1400,6 +1571,46 @@ impl ConversationScreen {
                             },
                             reason: description.clone(),
                             blocked_path: blocked_path.clone(),
+                            in_flight: *in_flight,
+                            can_respond: self.online
+                                && turn.status == TurnStatus::Running
+                                && !*in_flight,
+                        },
+                    });
+                }
+                Item::Question {
+                    request_id,
+                    questions,
+                    answer,
+                    in_flight,
+                    ..
+                } => {
+                    let outcome = match (answer, turn.status) {
+                        (Some(a), _) => Some(question_outcome(a)),
+                        (None, TurnStatus::Cancelled) => Some(QuestionOutcome::Cancelled),
+                        (None, status) if status.is_settled() => Some(QuestionOutcome::Interrupted),
+                        (None, _) => None,
+                    };
+                    items.push(match outcome {
+                        Some(outcome) => {
+                            let answers = answer.as_ref().and_then(|a| a.answers.as_ref());
+                            TurnItemView::QuestionResolved {
+                                replies: questions
+                                    .iter()
+                                    .map(|q| QuestionReply {
+                                        question: q.question.clone(),
+                                        answer: answers
+                                            .and_then(|a| a.get(&q.question))
+                                            .cloned()
+                                            .unwrap_or_default(),
+                                    })
+                                    .collect(),
+                                outcome,
+                            }
+                        }
+                        None => TurnItemView::QuestionPrompt {
+                            request_id: request_id.clone(),
+                            questions: questions.iter().map(question_view).collect(),
                             in_flight: *in_flight,
                             can_respond: self.online
                                 && turn.status == TurnStatus::Running
@@ -1549,6 +1760,43 @@ impl ConversationScreen {
             focus_composer: 0,
         }
     }
+}
+
+fn question_outcome(answered: &Answered) -> QuestionOutcome {
+    match (answered.by, &answered.answers) {
+        (PermissionResolvedBy::Cancel, _) => QuestionOutcome::Cancelled,
+        (PermissionResolvedBy::Interrupted, _) => QuestionOutcome::Interrupted,
+        (PermissionResolvedBy::User, Some(_)) => QuestionOutcome::Answered,
+        (PermissionResolvedBy::User, None) => QuestionOutcome::Declined,
+    }
+}
+
+fn question_view(question: &Question) -> QuestionView {
+    QuestionView {
+        question: question.question.clone(),
+        header: question.header.clone(),
+        options: question
+            .options
+            .iter()
+            .map(|o| QuestionOptionView {
+                label: o.label.clone(),
+                description: o.description.clone(),
+            })
+            .collect(),
+        multi_select: question.multi_select,
+    }
+}
+
+/// `answers` trimmed, or `None` when one is blank (every question needs an answer).
+fn clean_answers(answers: QuestionAnswers) -> Option<QuestionAnswers> {
+    answers
+        .into_iter()
+        .map(|(question, answer)| {
+            let answer = answer.trim().to_owned();
+            (!answer.is_empty()).then_some((question, answer))
+        })
+        .collect::<Option<QuestionAnswers>>()
+        .filter(|answers| !answers.is_empty())
 }
 
 fn permission_outcome(resolution: &Resolution) -> PermissionOutcome {
@@ -2382,6 +2630,171 @@ pub(crate) mod tests {
         screen.turns[0].turn.id
     }
 
+    const COLOR: &str = "Which color?";
+
+    fn asked(id: i64, turn: &ChatTurn, request: &str) -> ChatEvent {
+        event(
+            id,
+            turn,
+            "questionAsked",
+            json!({"kind": "questionAsked", "requestId": request, "questions": [{
+                "question": COLOR, "header": "Color", "multiSelect": false,
+                "options": [{"label": "red"}, {"label": "blue", "description": "Calm"}],
+            }]}),
+        )
+    }
+
+    fn answered(id: i64, turn: &ChatTurn, request: &str, answers: Value, by: &str) -> ChatEvent {
+        event(
+            id,
+            turn,
+            "questionAnswered",
+            json!({"kind": "questionAnswered", "requestId": request, "answers": answers, "by": by}),
+        )
+    }
+
+    fn colors(answer: &str) -> QuestionAnswers {
+        QuestionAnswers::from([(COLOR.to_owned(), answer.to_owned())])
+    }
+
+    #[test]
+    fn an_asked_question_is_a_card_until_answered() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        open(
+            &mut screen,
+            page(vec![(t.clone(), vec![asked(1, &t, "q1")])], None, 1),
+        );
+        started(&mut screen);
+        let v = view(&screen);
+        let TurnItemView::QuestionPrompt {
+            request_id,
+            questions,
+            in_flight: false,
+            can_respond: true,
+        } = &v.turns[0].items[0]
+        else {
+            panic!("expected a question card, got {:?}", v.turns[0].items[0]);
+        };
+        assert_eq!(request_id, "q1");
+        assert_eq!(questions[0].question, COLOR);
+        assert_eq!(questions[0].header.as_deref(), Some("Color"));
+        assert_eq!(questions[0].options[1].description.as_deref(), Some("Calm"));
+        assert_eq!(v.phase_label, "Waiting for your answer…");
+
+        stream(
+            &mut screen,
+            ChatStreamEvent::Event {
+                event: answered(2, &t, "q1", json!({COLOR: "blue"}), "user"),
+            },
+        );
+        assert_eq!(
+            view(&screen).turns[0].items[0],
+            TurnItemView::QuestionResolved {
+                replies: vec![QuestionReply {
+                    question: COLOR.to_owned(),
+                    answer: "blue".to_owned(),
+                }],
+                outcome: QuestionOutcome::Answered,
+            }
+        );
+    }
+
+    #[test]
+    fn answering_a_question_asks_the_daemon_once_with_trimmed_answers() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let t = turn(chat.id, 1, TurnStatus::Running, "go");
+        open(
+            &mut screen,
+            page(vec![(t.clone(), vec![asked(1, &t, "q1")])], None, 1),
+        );
+        let tap = |answers: Option<QuestionAnswers>| Event::QuestionAnswerTapped {
+            turn_id: t.id,
+            request_id: "q1".to_owned(),
+            answers,
+        };
+        // A blank answer keeps the card open, and a question is not a permission prompt.
+        assert_eq!(screen.update(tap(Some(colors("  ")))), []);
+        assert_eq!(
+            screen.update(Event::PermissionAnswerTapped {
+                turn_id: t.id,
+                request_id: "q1".to_owned(),
+                choice: PermissionChoice::Allow,
+                message: None,
+            }),
+            []
+        );
+        assert_eq!(
+            screen.update(tap(Some(colors(" blue ")))),
+            [Effect::AnswerQuestion {
+                chat_id: chat.id,
+                turn_id: t.id,
+                request_id: "q1".to_owned(),
+                answers: Some(colors("blue")),
+            }]
+        );
+        assert!(matches!(
+            view(&screen).turns[0].items[0],
+            TurnItemView::QuestionPrompt {
+                in_flight: true,
+                can_respond: false,
+                ..
+            }
+        ));
+        assert_eq!(screen.update(tap(None)), [], "one answer at a time");
+        // A failure frees the card; declining is then an answer of its own.
+        screen.update(Event::PermissionAnswerFailed {
+            turn_id: t.id,
+            request_id: "q1".to_owned(),
+            message: None,
+        });
+        assert!(matches!(
+            screen.update(tap(None)).as_slice(),
+            [Effect::AnswerQuestion { answers: None, .. }]
+        ));
+    }
+
+    #[test]
+    fn a_question_left_open_or_declined_says_how_it_ended() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let mut t = turn(chat.id, 1, TurnStatus::Running, "go");
+        let events = vec![
+            asked(1, &t, "q1"),
+            answered(2, &t, "q1", Value::Null, "user"),
+            asked(3, &t, "q2"),
+            answered(4, &t, "q2", Value::Null, "cancel"),
+            asked(5, &t, "q3"),
+        ];
+        open(&mut screen, page(vec![(t.clone(), events)], None, 5));
+        let outcomes = |screen: &ConversationScreen| -> Vec<Option<QuestionOutcome>> {
+            view(screen).turns[0]
+                .items
+                .iter()
+                .map(|item| match item {
+                    TurnItemView::QuestionResolved { outcome, replies } => {
+                        assert!(replies.iter().all(|r| r.answer.is_empty()));
+                        Some(*outcome)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            outcomes(&screen),
+            [
+                Some(QuestionOutcome::Declined),
+                Some(QuestionOutcome::Cancelled),
+                None
+            ]
+        );
+        t.status = TurnStatus::Interrupted;
+        screen.update(Event::TurnChanged { turn: t });
+        assert_eq!(outcomes(&screen)[2], Some(QuestionOutcome::Interrupted));
+    }
+
     #[test]
     fn permission_summaries_name_what_the_call_does() {
         let sum = |tool: &str, input: Value, desc: Option<&str>, base: Option<&str>| {
@@ -2628,6 +3041,7 @@ pub(crate) mod tests {
         let known = ChatListItem {
             chat: chat.clone(),
             running: false,
+            attention: ot_client::domain::ChatAttention::Idle,
         };
         let mut screen = ConversationScreen::new(Some(chat.id), Some(&known));
         assert_eq!(screen.snapshot(), None, "nothing is cached before a load");
@@ -2688,6 +3102,7 @@ pub(crate) mod tests {
         let known = ChatListItem {
             chat: chat.clone(),
             running: false,
+            attention: ot_client::domain::ChatAttention::Idle,
         };
         let mut screen = ConversationScreen::new(Some(chat.id), Some(&known));
         screen.set_online(true);

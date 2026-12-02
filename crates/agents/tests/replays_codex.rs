@@ -136,6 +136,15 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 session: Session::Resume(SESSION.to_owned()),
                 ..request(&prompt)
             },
+            "question.turn-1" => RunRequest {
+                permission: PermissionMode::Bypass,
+                ..request(&prompt)
+            },
+            "question.turn-2" => RunRequest {
+                permission: PermissionMode::Bypass,
+                session: Session::Resume(SESSION.to_owned()),
+                ..request(&prompt)
+            },
             "system-prompt" => RunRequest {
                 append_system_prompt: Some("You are terse. Always answer in uppercase.".to_owned()),
                 ..request(&prompt)
@@ -363,5 +372,35 @@ async fn a_process_run_ends_with_exactly_one_finished() -> anyhow::Result<()> {
     assert!(
         matches!(finished(&killed), Some((Outcome::Error { message }, None)) if message.contains("143"))
     );
+    Ok(())
+}
+
+/// Codex has no question tool in `exec --json`: under full access the agent asks in its answer
+/// text and ends the turn (nothing answers for the user), and the user's reply, a resumed turn,
+/// reaches the agent.
+#[test]
+fn a_question_under_full_access_ends_the_turn_and_the_reply_resumes_it() -> anyhow::Result<()> {
+    let asked = decode(&recording("question.turn-1")?);
+    let answered = decode(&recording("question.turn-2")?);
+    assert!(
+        !asked.iter().any(|e| matches!(
+            e,
+            AgentEvent::PermissionRequested { .. } | AgentEvent::QuestionAsked { .. }
+        )),
+        "{asked:?}"
+    );
+    let question = asked.iter().rev().find_map(|e| match e {
+        AgentEvent::Text(text) => Some(text.to_lowercase()),
+        _ => None,
+    });
+    assert!(
+        question
+            .as_deref()
+            .is_some_and(|q| q.contains('?') && q.contains("blue")),
+        "{question:?}"
+    );
+    assert_eq!(count_finished(&asked), 1);
+    assert_eq!(asked[0], answered[0], "the reply resumes the same thread");
+    assert_eq!(finished(&answered).and_then(|f| f.1), Some("BLUE"));
     Ok(())
 }

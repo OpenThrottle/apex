@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_permission_requests\n                 (turn_id, request_id, tool, input_json, description, blocked_path, requested_at,\n                  questions_json)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "c92b195085e8bd3ec892b593fe0886c6b3f9c556a6bd0637c5c8d159e3e4380b"
+}

@@ -7,7 +7,7 @@ use std::ffi::OsString;
 
 use ot_api::domain::{
     ChatAccess, DriverCapabilities, McpResolution, McpResolvedTransport, McpResolvedValue,
-    McpServerSpec, ModelOption, TokenUsage,
+    McpServerSpec, ModelOption, QUESTION_TOOL, Question, QuestionAnswers, TokenUsage,
 };
 use serde_json::{Value, json};
 
@@ -192,6 +192,23 @@ impl ClaudeDriver {
         )
     }
 
+    /// The stdin line that answers the `AskUserQuestion` request `request_id`: an allow whose
+    /// `updatedInput` is the request's `input` with `answers` added (question text to answer, as
+    /// the Agent SDK documents it). No trailing newline.
+    #[must_use]
+    pub fn answer_response(request_id: &str, input: &Value, answers: &QuestionAnswers) -> String {
+        let mut updated = input.clone();
+        if let Value::Object(fields) = &mut updated {
+            fields.insert("answers".to_owned(), json!(answers));
+        } else {
+            updated = json!({"answers": answers});
+        }
+        control_response(
+            request_id,
+            json!({"behavior": "allow", "updatedInput": updated}),
+        )
+    }
+
     /// The stdin line that refuses the `can_use_tool` request `request_id`; the model sees
     /// `message` (or [`DEFAULT_DENY_MESSAGE`]) as the tool's error. No trailing newline.
     #[must_use]
@@ -310,6 +327,15 @@ impl AgentDriver for ClaudeDriver {
         })
     }
 
+    fn question_response(
+        &self,
+        request_id: &str,
+        input: &Value,
+        answers: &QuestionAnswers,
+    ) -> Option<String> {
+        Some(Self::answer_response(request_id, input, answers))
+    }
+
     fn decoder(&self) -> Box<dyn Decoder> {
         Box::new(ClaudeDecoder::default())
     }
@@ -356,6 +382,16 @@ fn text_of(content: &Value) -> String {
             .join("\n"),
         other => other.to_string(),
     }
+}
+
+/// The questions of an `AskUserQuestion` input (`{questions: [{question, header, options:
+/// [{label, description}], multiSelect}]}`); `None` when it has none or another shape, or when two
+/// share a text: answers are filed under the question's text, so those could not both be answered.
+fn questions_of(input: &Value) -> Option<Vec<Question>> {
+    let questions: Vec<Question> = serde_json::from_value(input.get("questions")?.clone()).ok()?;
+    let mut texts = std::collections::BTreeSet::new();
+    let distinct = questions.iter().all(|q| texts.insert(q.question.as_str()));
+    (!questions.is_empty() && distinct).then_some(questions)
 }
 
 impl ClaudeDecoder {
@@ -480,6 +516,29 @@ impl ClaudeDecoder {
             StreamJson::ControlRequest(ControlRequest {
                 request_id,
                 request: Open::Known(ControlRequestBody::CanUseTool(can_use)),
+            }) if can_use.tool_name == QUESTION_TOOL => match questions_of(&can_use.input) {
+                Some(questions) => vec![AgentEvent::QuestionAsked {
+                    request_id,
+                    questions,
+                    input: can_use.input,
+                    tool_use_id: can_use.tool_use_id,
+                }],
+                // A question the host cannot show is still something to answer: as a prompt.
+                None => {
+                    tracing::warn!("claude AskUserQuestion with an unexpected input shape");
+                    vec![AgentEvent::PermissionRequested {
+                        request_id,
+                        tool: can_use.tool_name,
+                        input: can_use.input,
+                        tool_use_id: can_use.tool_use_id,
+                        description: can_use.description,
+                        blocked_path: can_use.blocked_path,
+                    }]
+                }
+            },
+            StreamJson::ControlRequest(ControlRequest {
+                request_id,
+                request: Open::Known(ControlRequestBody::CanUseTool(can_use)),
             }) => vec![AgentEvent::PermissionRequested {
                 request_id,
                 tool: can_use.tool_name,
@@ -575,11 +634,15 @@ mod tests {
         assert_eq!(pairs(&args, "--permission-prompt-tool"), ["stdio"]);
         assert_eq!(pairs(&args, "--permission-mode"), ["manual"]);
         assert!(!args.contains(&"--".to_owned()) && !args.contains(&"hi".to_owned()));
-        // The mode that prompts keeps its own flag; full access never asks.
+        // Each mode keeps its own flag. Full access prompts too: it approves every tool, but a
+        // clarifying question (AskUserQuestion) still reaches the host.
         assert_eq!(
             pairs(&prompting(PermissionMode::AcceptEdits), "--permission-mode"),
             ["acceptEdits"]
         );
+        let full = prompting(PermissionMode::Bypass);
+        assert_eq!(pairs(&full, "--permission-mode"), ["bypassPermissions"]);
+        assert_eq!(pairs(&full, "--permission-prompt-tool"), ["stdio"]);
     }
 
     #[test]

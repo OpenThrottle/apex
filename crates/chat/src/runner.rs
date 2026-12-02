@@ -212,13 +212,13 @@ impl ChatRunner {
                 .await;
             return Ok(());
         };
-        // Only the decided access modes prompt, and only on a driver that can be asked.
+        // Every access mode prompts on a driver that can be asked: full access approves tools
+        // unasked, but a clarifying question still reaches the user, and only the user answers it.
+        // The exception is a full-access turn a schedule started: nobody is there to answer, so it
+        // runs without prompts as before, and the CLI refuses a question rather than wait on it.
         let mut request = request;
         request.permission_prompts = driver.capabilities().permission_prompts
-            && matches!(
-                started.access,
-                ChatAccess::Supervised | ChatAccess::AutoAcceptEdits
-            );
+            && !(started.access == ChatAccess::FullAccess && self.unattended(started.id).await);
         let mcp = self.mcp(&started).await;
         request.mcp = Some(mcp.resolution.clone());
         let mut spec = match driver.command(&request) {
@@ -485,6 +485,26 @@ impl ChatRunner {
                 }
                 return;
             }
+            // A question waits for the user's answer exactly as a permission request does.
+            AgentEvent::QuestionAsked {
+                request_id,
+                questions,
+                input,
+                ..
+            } => {
+                match self
+                    .store
+                    .record_question(turn.id, &request_id, &questions, &input)
+                    .await
+                {
+                    Ok(_) => seen.waiting.push(request_id),
+                    Err(err) => {
+                        tracing::warn!(%err, turn = %turn.id, request_id, "could not record a question");
+                        seen.unrecorded.push(request_id);
+                    }
+                }
+                return;
+            }
             AgentEvent::Text(text) => ChatAgentEvent::Text { text },
             AgentEvent::Thinking(text) => ChatAgentEvent::Thinking { text },
             AgentEvent::ToolCall { id, name, input } => {
@@ -557,20 +577,20 @@ impl ChatRunner {
         }
     }
 
-    /// Send the agent the answer to every waiting request that has one, and a refusal for each
+    /// Send the agent the answer to every waiting request (tool prompt or question) that has one, and a refusal for each
     /// request that could not be recorded.
     async fn deliver_answers(
         &self,
         driver: &dyn AgentDriver,
         turn: &ChatTurn,
         seen: &mut Seen,
-        answers: &mpsc::UnboundedSender<String>,
+        answers_tx: &mpsc::UnboundedSender<String>,
     ) {
         let send = |request_id: &str, decision: &PermissionDecision| match driver
             .permission_response(request_id, decision)
         {
             Some(line) => {
-                if answers.send(line).is_err() {
+                if answers_tx.send(line).is_err() {
                     tracing::debug!(request_id, "the agent's input is closed");
                 }
             }
@@ -592,6 +612,26 @@ impl ChatRunner {
                 .await
             {
                 Ok(Some(request)) => match request.answer {
+                    // An answered question goes back with its answers; a driver that cannot carry
+                    // them is told no answer came rather than left waiting.
+                    Some(PermissionAnswer::Allow) if request.is_question() => {
+                        let answers = request.answers.unwrap_or_default();
+                        match driver.question_response(&request_id, &request.input, &answers) {
+                            Some(line) => {
+                                if answers_tx.send(line).is_err() {
+                                    tracing::debug!(request_id, "the agent's input is closed");
+                                }
+                            }
+                            None => send(
+                                &request_id,
+                                &PermissionDecision::Deny {
+                                    message: Some(
+                                        "the host cannot pass answers to this agent".to_owned(),
+                                    ),
+                                },
+                            ),
+                        }
+                    }
                     Some(PermissionAnswer::Allow) => send(
                         &request_id,
                         &PermissionDecision::Allow {
@@ -693,6 +733,18 @@ impl ChatRunner {
         Ok(turns
             .iter()
             .any(|other| other.id != turn.id && other.status == TurnStatus::Running))
+    }
+
+    /// Whether a schedule started the turn, so no one is watching it. A lookup that fails counts as
+    /// unattended: a turn that cannot prompt never waits forever.
+    async fn unattended(&self, id: ChatTurnId) -> bool {
+        match self.store.schedule_run_for_turn(id).await {
+            Ok(run) => run.is_some(),
+            Err(err) => {
+                tracing::warn!(%err, turn = %id, "could not tell whether a schedule started the turn");
+                true
+            }
+        }
     }
 
     async fn cancel_requested(&self, id: ChatTurnId) -> bool {

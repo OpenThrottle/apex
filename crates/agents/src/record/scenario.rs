@@ -22,6 +22,9 @@ pub enum Answer {
     Allow,
     /// Refuse it, with this message.
     Deny(&'static str),
+    /// Answer each clarifying question (`AskUserQuestion`) with this text, and allow any other
+    /// tool the CLI asks about.
+    Question(&'static str),
 }
 
 /// One turn of a scenario.
@@ -120,6 +123,9 @@ impl Scenario {
 /// The prompt of the permission-prompt scenarios: one Bash command that writes a file.
 const PROMPT_BASH: &str =
     "Run the shell command `echo hello > out.txt` with the Bash tool, then reply DONE.";
+
+/// The prompt of the question scenarios: ask before answering, then use the answer.
+const PROMPT_QUESTION: &str = "Before doing anything else, use your AskUserQuestion tool to ask me which color I prefer, offering exactly two options: red and blue. Then reply with only the color I picked, in uppercase.";
 
 /// Every scenario, in v1's order, then the ones apex added.
 #[must_use]
@@ -279,6 +285,48 @@ pub fn scenarios() -> Vec<Scenario> {
             )
         },
         Scenario {
+            drivers: &["claude"],
+            ..Scenario::new(
+                "question-full-access",
+                "Full access in chat still lets the agent ask: the CLI sends its AskUserQuestion call as a `can_use_tool` request and the host answers it with `answers`.",
+                vec![Turn {
+                    permission: PermissionMode::Bypass,
+                    prompts: Some(Answer::Question("blue")),
+                    ..Turn::new(PROMPT_QUESTION)
+                }],
+            )
+        },
+        Scenario {
+            drivers: &["claude"],
+            ..Scenario::new(
+                "question-supervised",
+                "Supervised chat: the agent asks a clarifying question and the host answers it.",
+                vec![Turn {
+                    prompts: Some(Answer::Question("blue")),
+                    ..Turn::new(PROMPT_QUESTION)
+                }],
+            )
+        },
+        Scenario {
+            drivers: &["codex"],
+            ..Scenario::new(
+                "question",
+                "A CLI with no question tool asks in its answer text; the user's reply is the next, resumed turn.",
+                vec![
+                    Turn {
+                        permission: PermissionMode::Bypass,
+                        ..Turn::new(
+                            "Ask me which color I prefer, red or blue, and end your turn there: write only the question, and do nothing else.",
+                        )
+                    },
+                    Turn {
+                        permission: PermissionMode::Bypass,
+                        ..Turn::new("blue. Now reply with only the color I picked, in uppercase.")
+                    },
+                ],
+            )
+        },
+        Scenario {
             seed: &[("notes.md", NOTES)],
             ..Scenario::new(
                 "tool-use",
@@ -301,8 +349,10 @@ mod tests {
             .iter()
             .flat_map(|s| (0..s.turns.len()).map(|i| s.stem(i)))
             .collect();
-        assert_eq!(stems.len(), 18, "{stems:?}");
+        assert_eq!(stems.len(), 22, "{stems:?}");
         assert!(stems.contains(&"mcp-strict".to_owned()));
+        assert!(stems.contains(&"question-full-access".to_owned()));
+        assert!(stems.contains(&"question.turn-2".to_owned()));
         assert!(stems.contains(&"permission-prompt-allow".to_owned()));
         assert!(stems.contains(&"permission-prompt-deny".to_owned()));
         assert!(stems.contains(&"fork.turn-2".to_owned()));

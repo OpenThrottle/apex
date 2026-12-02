@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use ot_client::domain::{
     ChatId, ChatTurnId, DeviceId, McpField, McpInstanceId, McpScope, PermissionChoice, PlanId,
-    ProjectId, RepositoryId, RunId, ScheduleId, ScheduleRunId, ScheduleSpec, SettingsScope,
-    UsageRange, WorktreeSettingsPatch,
+    ProjectId, QuestionAnswers, RepositoryId, RunId, ScheduleId, ScheduleRunId, ScheduleSpec,
+    SettingsScope, UsageRange, WorktreeSettingsPatch,
 };
 use ot_client::{Cursor, McpInstancePatch, NewMcpInstance, PhoneAccessUpdate, TurnSettings};
 use uuid::Uuid;
@@ -322,6 +322,13 @@ pub enum Effect {
         request_id: String,
         choice: PermissionChoice,
         message: Option<String>,
+    },
+    /// Answer a clarifying question (`chat.question.answer`); `answers` `None` declines it.
+    AnswerQuestion {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        answers: Option<QuestionAnswers>,
     },
     EditQueuedTurn {
         turn_id: ChatTurnId,

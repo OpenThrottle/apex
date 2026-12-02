@@ -1,0 +1,35 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT\n               EXISTS (SELECT 1 FROM chat_turns\n                       WHERE chat_id = ?1\n                         AND (status = 'RUNNING'\n                              OR (status = 'QUEUED' AND job_id IS NOT NULL))) AS \"in_flight!: bool\",\n               EXISTS (SELECT 1 FROM chat_permission_requests r\n                       JOIN chat_turns t ON t.id = r.turn_id\n                       WHERE t.chat_id = ?1 AND t.status = 'RUNNING' AND r.decision IS NULL\n                         AND r.questions_json IS NULL) AS \"prompt!: bool\",\n               EXISTS (SELECT 1 FROM chat_permission_requests r\n                       JOIN chat_turns t ON t.id = r.turn_id\n                       WHERE t.chat_id = ?1 AND t.status = 'RUNNING' AND r.decision IS NULL\n                         AND r.questions_json IS NOT NULL) AS \"question!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "in_flight!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "prompt!: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "question!: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "0cd4ce15d47def0f0bc335d874622d2c3c797db9e531e9bb3364205feda01fda"
+}

@@ -3,7 +3,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use ot_api::domain::{ChatAccess, DriverCapabilities, McpResolution, TokenUsage};
+use ot_api::domain::{
+    ChatAccess, DriverCapabilities, McpResolution, Question, QuestionAnswers, TokenUsage,
+};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -304,6 +306,19 @@ pub enum AgentEvent {
         /// The path outside the allowed directories that made it ask, when one did.
         blocked_path: Option<String>,
     },
+    /// The agent asks the user clarifying `questions` and waits for the answers
+    /// ([`AgentDriver::question_response`]). Like [`AgentEvent::PermissionRequested`] it needs a
+    /// run with [`RunRequest::permission_prompts`], and unlike it no access mode answers it: full
+    /// access approves tools, never a question.
+    QuestionAsked {
+        /// The id the answer must carry.
+        request_id: String,
+        questions: Vec<Question>,
+        /// The question tool's input as the CLI sent it; the answer hands it back.
+        input: Value,
+        /// The tool call this question is, once the CLI reports it.
+        tool_use_id: Option<String>,
+    },
     Finished {
         outcome: Outcome,
         /// The final answer text, as a plain non-streaming run would print it.
@@ -380,6 +395,18 @@ pub trait AgentDriver: Send + Sync {
         &self,
         _request_id: &str,
         _decision: &PermissionDecision,
+    ) -> Option<String> {
+        None
+    }
+
+    /// The stdin line (no newline) that answers the question request `request_id`, whose tool
+    /// input was `input`, with `answers`. A declined question is a
+    /// [`Self::permission_response`] deny instead. `None` for a driver that cannot be asked.
+    fn question_response(
+        &self,
+        _request_id: &str,
+        _input: &Value,
+        _answers: &QuestionAnswers,
     ) -> Option<String> {
         None
     }

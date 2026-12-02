@@ -11,11 +11,11 @@ use ot_client::domain::{
     ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities,
     IdQuery, MAX_AVATAR_BYTES, McpField, McpScope, NewProject, NewSchedule, Note, NoteId,
     OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project,
-    ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults,
-    SearchSource, SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry, UsageRange,
-    WorkStatus, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch, project_color_for,
-    resolve_worktree_settings,
+    ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RunId,
+    RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode,
+    SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry,
+    UsageRange, WorkStatus, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
+    project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
     Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict, Cursor, EntityChanged,
@@ -2047,6 +2047,17 @@ impl AppClient for MemoryDaemon {
         _request_id: String,
         _decision: PermissionChoice,
         _message: Option<String>,
+    ) -> Fallible<()> {
+        // The demo agent never asks, so there is nothing to answer.
+        self.reach()
+    }
+
+    async fn chat_question_answer(
+        &self,
+        _chat_id: ChatId,
+        _turn_id: ChatTurnId,
+        _request_id: String,
+        _answers: Option<QuestionAnswers>,
     ) -> Fallible<()> {
         // The demo agent never asks, so there is nothing to answer.
         self.reach()

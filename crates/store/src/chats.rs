@@ -4,11 +4,12 @@
 //! reorder the sidebar. A turn is a `chat_turn` job; a queued follow-up is a `QUEUED` turn
 //! without one. `chat_events` is both the chat's history and its subscription cursor.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use ot_api::domain::{
-    AgentAccountIdentity, Chat, ChatAccess, ChatEvent, ChatId, ChatListItem, ChatTurn, ChatTurnId,
-    CheckoutId, JobId, NewChat, NewChatTurn, TurnEdit, TurnStatus, UnixMillis,
+    AgentAccountIdentity, Chat, ChatAccess, ChatAttention, ChatEvent, ChatId, ChatListItem,
+    ChatTurn, ChatTurnId, CheckoutId, JobId, NewChat, NewChatTurn, TurnEdit, TurnStatus,
+    UnixMillis,
 };
 use sqlx::SqliteConnection;
 
@@ -366,6 +367,37 @@ pub(crate) async fn chat_running_in(
     )
     .fetch_one(conn)
     .await?)
+}
+
+/// What the chat needs from the user ([`ChatAttention::derive`]): whether a turn is in flight,
+/// and whether its running turn waits on an open prompt or question.
+pub(crate) async fn chat_attention_in(
+    conn: &mut SqliteConnection,
+    chat_id: &str,
+) -> Result<ChatAttention, StoreError> {
+    let row = sqlx::query!(
+        r#"SELECT
+               EXISTS (SELECT 1 FROM chat_turns
+                       WHERE chat_id = ?1
+                         AND (status = 'RUNNING'
+                              OR (status = 'QUEUED' AND job_id IS NOT NULL))) AS "in_flight!: bool",
+               EXISTS (SELECT 1 FROM chat_permission_requests r
+                       JOIN chat_turns t ON t.id = r.turn_id
+                       WHERE t.chat_id = ?1 AND t.status = 'RUNNING' AND r.decision IS NULL
+                         AND r.questions_json IS NULL) AS "prompt!: bool",
+               EXISTS (SELECT 1 FROM chat_permission_requests r
+                       JOIN chat_turns t ON t.id = r.turn_id
+                       WHERE t.chat_id = ?1 AND t.status = 'RUNNING' AND r.decision IS NULL
+                         AND r.questions_json IS NOT NULL) AS "question!: bool""#,
+        chat_id,
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(ChatAttention::derive(
+        row.in_flight,
+        row.prompt,
+        row.question,
+    ))
 }
 
 /// Settle an open turn on `conn`, and move the chat's `updated_at`. When a scheduled run wraps the
@@ -1344,20 +1376,32 @@ impl Store {
         chat_running_in(&mut conn, &id.to_string()).await
     }
 
-    /// Which of `ids` have a turn in flight.
-    pub async fn running_chats(&self, ids: &[ChatId]) -> Result<HashSet<ChatId>, StoreError> {
+    /// What each of `ids` that is not idle needs from the user; a chat left out is idle.
+    pub async fn chat_attentions(
+        &self,
+        ids: &[ChatId],
+    ) -> Result<HashMap<ChatId, ChatAttention>, StoreError> {
         let json = serde_json::to_string(ids).map_err(StoreError::corrupt)?;
-        sqlx::query_scalar!(
-            r#"SELECT DISTINCT chat_id AS "chat_id!" FROM chat_turns
-               WHERE chat_id IN (SELECT value FROM json_each(?1))
-                 AND (status = 'RUNNING' OR (status = 'QUEUED' AND job_id IS NOT NULL))"#,
+        let rows = sqlx::query!(
+            r#"SELECT t.chat_id AS "chat_id!",
+                      MAX(r.turn_id IS NOT NULL AND r.questions_json IS NULL) AS "prompt!: bool",
+                      MAX(r.turn_id IS NOT NULL AND r.questions_json IS NOT NULL) AS "question!: bool"
+               FROM chat_turns t
+               LEFT JOIN chat_permission_requests r
+                 ON r.turn_id = t.id AND r.decision IS NULL AND t.status = 'RUNNING'
+               WHERE t.chat_id IN (SELECT value FROM json_each(?1))
+                 AND (t.status = 'RUNNING' OR (t.status = 'QUEUED' AND t.job_id IS NOT NULL))
+               GROUP BY t.chat_id"#,
             json,
         )
         .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(|id| id.parse().map_err(StoreError::corrupt))
-        .collect()
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let id = row.chat_id.parse().map_err(StoreError::corrupt)?;
+                Ok((id, ChatAttention::derive(true, row.prompt, row.question)))
+            })
+            .collect()
     }
 
     /// A chat with its running flag, soft-deleted or not.
@@ -1367,8 +1411,12 @@ impl Store {
         let Some(chat) = get_chat_in(&mut conn, &key).await? else {
             return Ok(None);
         };
-        let running = chat_running_in(&mut conn, &key).await?;
-        Ok(Some(ChatListItem { chat, running }))
+        let attention = chat_attention_in(&mut conn, &key).await?;
+        Ok(Some(ChatListItem {
+            chat,
+            running: attention != ChatAttention::Idle,
+            attention,
+        }))
     }
 
     /// Up to `limit` turns of a chat that come before `before` (a `seq`; none for the newest),

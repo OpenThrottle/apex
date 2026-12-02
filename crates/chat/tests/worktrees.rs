@@ -280,6 +280,8 @@ async fn no_remote_falls_back_to_the_local_default_and_a_taken_branch_gets_a_suf
 #[derive(Debug, Default)]
 struct Probe {
     requests: Mutex<Vec<RunRequest>>,
+    /// Report that it can be asked (permission prompts and questions), as Claude does.
+    prompts: bool,
 }
 
 impl AgentDriver for Probe {
@@ -298,7 +300,7 @@ impl AgentDriver for Probe {
             max_targets: 8,
             target_required: false,
             fork: false,
-            permission_prompts: false,
+            permission_prompts: self.prompts,
         }
     }
 
@@ -354,6 +356,27 @@ async fn run_turn(w: &World, probe: &Arc<Probe>, turn: &ChatTurn) -> anyhow::Res
     shutdown.send(true)?;
     tokio::time::timeout(Duration::from_secs(10), handle).await??;
     Ok(settled)
+}
+
+/// A full-access scheduled turn has nobody to answer a question, so even on a driver that can be
+/// asked it runs without prompts: the CLI refuses a question instead of waiting on it forever.
+#[tokio::test]
+async fn a_scheduled_full_access_turn_runs_without_prompts() -> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let schedule = w.schedule(None).await?;
+    let (turn, _) = w.fire(&schedule, 0).await?;
+    let probe = Arc::new(Probe {
+        prompts: true,
+        ..Probe::default()
+    });
+    run_turn(&w, &probe, &turn).await?;
+    let requests = probe.requests.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+    ensure!(requests.len() == 1, "one run: {requests:?}");
+    ensure!(
+        !requests[0].permission_prompts,
+        "a scheduled full-access turn must not prompt"
+    );
+    Ok(())
 }
 
 #[tokio::test]

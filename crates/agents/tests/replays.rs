@@ -169,7 +169,14 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
             recording.argv.last().cloned().unwrap_or_default()
         };
         let expected = match recording.header.scenario.as_str() {
-            "permission-prompt-allow" | "permission-prompt-deny" => RunRequest {
+            "permission-prompt-allow" | "permission-prompt-deny" | "question-supervised" => {
+                RunRequest {
+                    permission_prompts: true,
+                    ..request(&prompt)
+                }
+            }
+            "question-full-access" => RunRequest {
+                permission: ot_api::domain::ChatAccess::FullAccess.into(),
                 permission_prompts: true,
                 ..request(&prompt)
             },
@@ -339,6 +346,90 @@ fn the_permission_prompt_recordings_hold_a_request_and_its_answer() -> anyhow::R
         assert_eq!(recording.exit_code, Some(0));
     }
     Ok(())
+}
+
+/// The question recordings: under full access and supervised alike, the CLI sends its
+/// `AskUserQuestion` call as a `can_use_tool` request, which decodes to one `QuestionAsked` (never
+/// a tool prompt), and the driver's answer is the recorded stdin line, byte for byte.
+#[test]
+fn a_question_is_asked_under_every_mode_and_its_answer_reaches_the_agent() -> anyhow::Result<()> {
+    for scenario in ["question-full-access", "question-supervised"] {
+        let recording = recording(scenario)?;
+        assert_eq!(
+            recording.stdin.len(),
+            2,
+            "{scenario}: prompt, then the answer"
+        );
+        let events = decode(&recording);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::PermissionRequested { .. })),
+            "{scenario}: a question is not a tool prompt"
+        );
+        let asked: Vec<&AgentEvent> = events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::QuestionAsked { .. }))
+            .collect();
+        let [
+            AgentEvent::QuestionAsked {
+                request_id,
+                questions,
+                input,
+                tool_use_id,
+            },
+        ] = asked.as_slice()
+        else {
+            anyhow::bail!("{scenario}: want one QuestionAsked, got {asked:?}");
+        };
+        let [question] = questions.as_slice() else {
+            anyhow::bail!("{scenario}: want one question, got {questions:?}");
+        };
+        assert!(!question.multi_select);
+        let labels: Vec<&str> = question.options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels.len(), 2, "{scenario}: {labels:?}");
+        assert!(
+            labels.iter().any(|l| l.eq_ignore_ascii_case("blue")),
+            "{scenario}: {labels:?}"
+        );
+        assert!(tool_use_id.is_some());
+        let answers = BTreeMap::from([(question.question.clone(), "blue".to_owned())]);
+        assert_eq!(
+            ClaudeDriver::default().question_response(request_id, input, &answers),
+            Some(recording.stdin[1].clone()),
+            "{scenario}"
+        );
+        let answered = events.iter().any(|e| {
+            matches!(e, AgentEvent::ToolResult { output, is_error: false, .. }
+                if output.contains("blue"))
+        });
+        assert!(answered, "{scenario}: the tool result carries the answer");
+        assert_eq!(
+            finished(&events),
+            Some((&Outcome::Success, Some("BLUE"))),
+            "{scenario}"
+        );
+        assert_eq!(recording.exit_code, Some(0));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_question_in_an_unexpected_shape_is_still_asked_as_a_prompt() {
+    // No questions; and two questions with one text, whose answers would collide.
+    for input in [
+        r#"{"prompt":"which?"}"#,
+        r#"{"questions":[{"question":"Which?","options":[]},{"question":"Which?","options":[]}]}"#,
+    ] {
+        let line = format!(
+            r#"{{"type":"control_request","request_id":"r-9","request":{{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{input}}}}}"#
+        );
+        let events = ClaudeDriver::default().decoder().decode(&line);
+        assert!(
+            matches!(events.as_slice(), [AgentEvent::PermissionRequested { tool, .. }] if tool == "AskUserQuestion"),
+            "{input}: {events:?}"
+        );
+    }
 }
 
 #[test]

@@ -1,0 +1,7 @@
+{"backend":"codex","cliVersion":"codex-cli 0.172.0","model":null,"recordedAt":"2026-12-02T01:47:07.280Z","scenario":"question.turn-2","schemaVersion":1,"surface":"conversation","type":"header"}
+{"argv":["exec","resume","--json","--skip-git-repo-check","--dangerously-bypass-approvals-and-sandbox","--","00000000-0000-4000-8000-000000000001","blue. Now reply with only the color I picked, in uppercase."],"channel":"argv","type":"outbound"}
+{"channel":"stdout","data":"{\"thread_id\":\"00000000-0000-4000-8000-000000000001\",\"type\":\"thread.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"type\":\"turn.started\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"item\":{\"id\":\"item_2\",\"text\":\"BLUE\",\"type\":\"agent_message\"},\"type\":\"item.completed\"}","type":"inbound"}
+{"channel":"stdout","data":"{\"type\":\"turn.completed\",\"usage\":{\"cache_write_input_tokens\":0,\"cached_input_tokens\":24832,\"input_tokens\":28501,\"output_tokens\":19,\"reasoning_output_tokens\":0}}","type":"inbound"}
+{"code":0,"signal":null,"type":"exit"}
