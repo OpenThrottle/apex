@@ -12,7 +12,8 @@ use ot_app_core::domain::{PlanId, RunStatus, WorkStatus};
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::{
-    AppConfig, ConnectionStatus, Intent, OFFLINE_REASON, PlanFilter, ScreenView, Tab, Tone,
+    AppConfig, ConnectionStatus, Intent, OFFLINE_REASON, PlanFilter, ScreenView, SettingsPage, Tab,
+    Tone,
 };
 
 fn quick_demo() -> Demo {
@@ -571,7 +572,9 @@ async fn pairing_a_phone_from_settings_shows_a_code_until_the_phone_appears_then
 -> anyhow::Result<()> {
     let daemon = MemoryDaemon::new(quick_demo());
     let (controller, frames) = start(&daemon, options(None));
-    controller.intent(Intent::OpenTab { tab: Tab::Settings });
+    controller.intent(Intent::OpenSettingsPage {
+        page: SettingsPage::Devices,
+    });
     let view = frames
         .until("settings ready", |v| {
             settings(v).is_some_and(|s| s.online && s.can_pair)
@@ -631,7 +634,9 @@ async fn pairing_needs_phone_access_and_settings_offers_the_switch() -> anyhow::
     let daemon = MemoryDaemon::new(quick_demo());
     daemon.set_pairing_on(false);
     let (controller, frames) = start(&daemon, options(None));
-    controller.intent(Intent::OpenTab { tab: Tab::Settings });
+    controller.intent(Intent::OpenSettingsPage {
+        page: SettingsPage::Devices,
+    });
     let view = frames
         .until("phone access is known to be off", |v| {
             settings(v).is_some_and(|s| s.online && s.pair_needs_phone_access)
@@ -719,7 +724,9 @@ async fn worktree_settings_save_refresh_on_another_clients_change_and_go_read_on
     let daemon = MemoryDaemon::empty();
     let repository = daemon.add_repository("apex", None);
     let (controller, frames) = start(&daemon, options(None));
-    controller.intent(Intent::OpenTab { tab: Tab::Settings });
+    controller.intent(Intent::OpenSettingsPage {
+        page: SettingsPage::Worktrees,
+    });
     let view = frames
         .until("worktree settings loaded", |v| {
             settings(v)
@@ -1520,7 +1527,9 @@ async fn settings_lists_the_agents_and_a_plan_runs_on_the_driver_picked_for_it()
     let daemon = MemoryDaemon::new(quick_demo());
     let (controller, frames) = start(&daemon, options(None));
 
-    controller.intent(Intent::OpenTab { tab: Tab::Settings });
+    controller.intent(Intent::OpenSettingsPage {
+        page: SettingsPage::Agents,
+    });
     let view = frames
         .until("the agents", |v| {
             settings(v).is_some_and(|s| s.agents.len() == 3)

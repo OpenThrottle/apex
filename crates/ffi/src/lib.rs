@@ -43,16 +43,16 @@ use ot_app_core::{
     ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView,
     ScheduleWorkspaceChoiceView, ScheduledView, ScreenView, SearchGroupView, SearchHitView,
     SearchView, SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView,
-    SessionView, SettingsReveal, SettingsView, SlashCommandView, SourceKind, SwatchView, Tab,
-    TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale,
-    TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown,
-    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView,
-    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView,
-    WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
-    WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
-    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
-    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
-    WorktreeToggleView,
+    SessionView, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SlashCommandView,
+    SourceKind, SwatchView, Tab, TargetChoiceView, TargetGroupView, TaskDetailRowView,
+    TaskDetailView, TaskRowView, TextScale, TokenRow, Tone, ToolCallView, ToolCategory,
+    TurnItemView, TurnView, UndoView, UsageBreakdown, UsageBreakdownChoiceView,
+    UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
+    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView, WeekdayChipView, WidthClass,
+    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
+    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
+    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
@@ -601,6 +601,9 @@ pub enum Intent {
     InstallDictationModel,
     OpenDictationSettings,
     OpenMcpSettings,
+    OpenSettingsPage {
+        page: SettingsPage,
+    },
     ToggleChatDrawer,
     ToggleInspector,
     ToggleSidebar,
@@ -2159,8 +2162,28 @@ pub struct PhoneAccessView {
     pub explanation: String,
 }
 
+/// One page of Settings: see `ot_app_core::SettingsPage`.
+#[uniffi::remote(Enum)]
+pub enum SettingsPage {
+    General,
+    Agents,
+    Worktrees,
+    Mcp,
+    Devices,
+}
+
+/// A page of Settings as a list shows it: see `ot_app_core::SettingsPageEntry`.
+#[uniffi::remote(Record)]
+pub struct SettingsPageEntry {
+    pub page: SettingsPage,
+    pub label: String,
+    pub selected: bool,
+}
+
 #[uniffi::remote(Record)]
 pub struct SettingsView {
+    pub page: SettingsPage,
+    pub pages: Vec<SettingsPageEntry>,
     pub socket_path: String,
     pub connection_label: String,
     pub connection_tone: Tone,
@@ -2518,6 +2541,7 @@ pub struct AppView {
     pub can_go_forward: bool,
     pub connection: ConnectionView,
     pub commander: Option<CommanderView>,
+    pub settings_pages: Vec<SettingsPageEntry>,
     pub sidebar_hidden: bool,
     pub window_title: String,
 }

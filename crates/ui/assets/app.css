@@ -53,6 +53,23 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .tab.selected { background: var(--ot-color-border); color: var(--ot-color-text); font-weight: 600; }
 .tab-icon { width: calc(18px * var(--ot-text-scale)); height: calc(18px * var(--ot-text-scale)); flex: none; }
+/* Settings' pages, indented under its tab while it is selected: the indent lines the labels up
+   with the tab labels (padding md + an 18px icon + gap sm = xl + xs + xxs). */
+.tab-subitems { display: flex; flex-direction: column; gap: var(--ot-space-xxs); }
+.tab-sub {
+  border: 0;
+  border-radius: var(--ot-radius-sm);
+  background: none;
+  padding: var(--ot-space-xs) var(--ot-space-md);
+  padding-left: calc(var(--ot-space-xl) + var(--ot-space-xs) + var(--ot-space-xxs));
+  color: var(--ot-color-text-muted);
+  text-align: left;
+  font-size: var(--ot-font-size-caption);
+}
+.tab-sub:hover { color: var(--ot-color-text); }
+.tab-sub.selected { background: var(--ot-color-border); color: var(--ot-color-text); font-weight: 600; }
+/* The narrow window's page picker; the sidebar lists the pages on a wide one. */
+.segmented.settings-pages { display: none; }
 /* Cmd+B hides the sidebar; a narrow window keeps its bottom tab bar. */
 @media (min-width: 701px) { .app.sidebar-hidden .tabs { display: none; } }
 
@@ -93,6 +110,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
   .brand { display: none; }
   .tab { flex: 1; flex-direction: column; gap: var(--ot-space-xxs); text-align: center; background: none !important; font-size: var(--ot-font-size-caption); }
   .tab.selected { color: var(--ot-color-tone-active); }
+  .tab-subitems { display: none; }
+  .segmented.settings-pages { display: flex; flex-wrap: wrap; }
 }
 
 /* Pieces */

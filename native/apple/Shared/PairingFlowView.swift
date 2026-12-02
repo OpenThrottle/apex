@@ -70,7 +70,7 @@ struct PairingFlowView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("On your Mac, open OpenThrottle, go to Settings and choose Pair a phone. Then scan the QR code, or paste the code it shows.")
+                    Text("On your Mac, open OpenThrottle, go to Settings › Devices and choose Pair a phone. Then scan the QR code, or paste the code it shows.")
                         .otFont(.body)
                         .foregroundStyle(Tokens.Colors.textMuted)
                 }
