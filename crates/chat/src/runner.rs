@@ -13,8 +13,8 @@ use ot_agents::{
 use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    AgentAccount, Chat, ChatAccess, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId,
-    PermissionAnswer, PermissionResolvedBy, TurnPrUrl, TurnStatus, UnattributedReason,
+    Chat, ChatAccess, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId,
+    PermissionAnswer, PermissionResolvedBy, TurnPrUrl, TurnStatus,
 };
 use ot_store::{CHAT_TURN_JOB, Refusal, Store, StoreError};
 
@@ -65,7 +65,7 @@ pub struct ChatRunner {
     drivers: Drivers,
     git: Git,
     config: ChatConfig,
-    /// Which account a turn bills, resolved as it starts.
+    /// Which account a turn bills, resolved in the background as it starts.
     accounts: AccountResolver,
 }
 
@@ -115,6 +115,19 @@ impl ChatRunner {
         self
     }
 
+    /// Resolve the account `driver` bills in the background and stamp turn `id` with it.
+    fn attach_account(&self, id: ChatTurnId, driver: String) {
+        let (store, accounts) = (self.store.clone(), self.accounts.clone());
+        tokio::spawn(async move {
+            let account = accounts.resolve(&driver).await;
+            if let Some(identity) = account.identity()
+                && let Err(err) = store.attach_chat_turn_account(id, identity).await
+            {
+                tracing::warn!(turn = %id, error = %err, "could not record the turn's agent account");
+            }
+        });
+    }
+
     async fn run_job(
         &self,
         payload: ChatTurnPayload,
@@ -155,17 +168,22 @@ impl ChatRunner {
             }
         }
 
-        // The account is stamped as the turn starts. A probe that cannot tell leaves it unset: it
-        // never fails the turn.
-        let account = match self.store.get_chat(turn.chat_id).await.map_err(retryable)? {
-            Some(chat) => self.accounts.resolve(&chat.driver).await,
-            None => AgentAccount::unattributed(UnattributedReason::ProbeFailed),
-        };
+        // The turn starts at once; the account it bills is stamped when the probe answers, which
+        // can take its full timeouts on a CLI that hangs. A probe that cannot tell leaves it
+        // unset: it never fails or delays the turn.
         let started = self
             .store
-            .start_chat_turn_with_account(turn.id, account.identity())
+            .start_chat_turn(turn.id)
             .await
             .map_err(retryable)?;
+        if let Some(chat) = self
+            .store
+            .get_chat(started.chat_id)
+            .await
+            .map_err(retryable)?
+        {
+            self.attach_account(started.id, chat.driver);
+        }
 
         let Some(chat) = self
             .store

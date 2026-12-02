@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE work_sessions SET agent_account_id = ?2\n             WHERE id = ?1 AND agent_account_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "7c35dac066f95bf3443d439c2acab1fc0bc3a89e48f8a2a30ec2770d63caf366"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_turns SET agent_account_id = ?2\n             WHERE id = ?1 AND agent_account_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "40700c8a187629cf9c5a309ee8d8e4e74a3f7e777f5d6742ed815959a063d838"
+}

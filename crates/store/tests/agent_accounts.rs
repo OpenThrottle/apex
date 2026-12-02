@@ -176,3 +176,84 @@ async fn a_task_session_carries_its_account_and_the_run_shows_the_latest() -> an
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_account_attached_after_the_start_stamps_the_turn_and_the_session_once()
+-> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store
+        .create_chat(NewChat {
+            id: None,
+            title: "t".to_owned(),
+            title_set_by_user: true,
+            driver: "claude".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: vec![CheckoutId::new_v7()],
+        })
+        .await?;
+    let turn = store
+        .send_chat_turn(NewChatTurn {
+            chat_id: chat.id,
+            prompt: "one".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+            enqueue: false,
+        })
+        .await?;
+    store.start_chat_turn(turn.id).await?;
+    // The probe answers after the turn already settled: the turn still billed that account.
+    store
+        .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
+        .await?;
+    let stamped = store
+        .attach_chat_turn_account(turn.id, &claude("you@org.com", Some("max")))
+        .await?;
+    let account = stamped.agent_account.clone().expect("account");
+    assert_eq!(stamped.status, TurnStatus::Completed);
+    // A second answer never replaces the first.
+    let again = store
+        .attach_chat_turn_account(turn.id, &claude("them@org.com", None))
+        .await?;
+    assert_eq!(again.agent_account.as_ref(), Some(&account));
+    assert_eq!(
+        store
+            .get_chat_turn(turn.id)
+            .await?
+            .and_then(|t| t.agent_account),
+        Some(account)
+    );
+
+    let plan = store
+        .create_plan(NewPlan {
+            title: "p".to_owned(),
+            author: "a".to_owned(),
+            category: "c".to_owned(),
+            ..NewPlan::default()
+        })
+        .await?;
+    let task = store.create_task(NewTask::new(plan.id, "one")).await?;
+    let run = store
+        .register_run(plan.id, "claude".to_owned(), None::<String>, None::<String>)
+        .await?;
+    let session = store.begin_task_session(plan.id, task.id, None).await?;
+    assert_eq!(session.agent_account, None);
+    let stamped = store
+        .attach_session_account(session.id, &claude("you@org.com", Some("max")))
+        .await?;
+    let account = stamped.agent_account.clone().expect("account");
+    let again = store
+        .attach_session_account(session.id, &claude("them@org.com", None))
+        .await?;
+    assert_eq!(again.agent_account.as_ref(), Some(&account));
+    assert_eq!(
+        store.get_run(run.id).await?.and_then(|r| r.agent_account),
+        Some(account)
+    );
+    // The refused second answers were never recorded either.
+    assert_eq!(store.list_agent_accounts().await?.len(), 1);
+    Ok(())
+}

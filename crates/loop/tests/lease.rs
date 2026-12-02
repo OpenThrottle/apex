@@ -85,7 +85,8 @@ fn alive(pid: &str) -> anyhow::Result<bool> {
 }
 
 #[tokio::test]
-async fn a_lost_lease_kills_the_agent() -> anyhow::Result<()> {
+async fn a_lost_lease_kills_the_agent_and_the_task_never_waits_on_the_account_probe()
+-> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let repo = root.join("repo");
@@ -150,6 +151,7 @@ async fn a_lost_lease_kills_the_agent() -> anyhow::Result<()> {
     let lease = jobs.claim("test").await?.context("nothing to claim")?;
 
     let pid_file = root.join("agent.pid");
+    let (release, released) = tokio::sync::watch::channel(false);
     let runner = PlanRunner::new(
         store.clone(),
         RunnerConfig::new(root.join("worktrees")),
@@ -161,17 +163,22 @@ async fn a_lost_lease_kills_the_agent() -> anyhow::Result<()> {
         ),
         Arc::new(ForgeRegistry::fake(store.clone(), None)),
     )
-    .with_account_resolver(AccountResolver::fixed(AgentAccount::Identified(
-        AgentAccountIdentity {
-            provider: "sleeper".to_owned(),
-            external_account_id: "org-1:you@org.com".to_owned(),
-            credential_kind: CredentialKind::Subscription,
-            email: Some("you@org.com".to_owned()),
-            org_id: Some("org-1".to_owned()),
-            org_name: None,
-            plan: Some("max".to_owned()),
-        },
-    )));
+    // A probe that hangs until released: the task must not wait on it.
+    .with_account_resolver(AccountResolver::new(move |_| {
+        let mut released = released.clone();
+        async move {
+            let _ = released.wait_for(|go| *go).await;
+            AgentAccount::Identified(AgentAccountIdentity {
+                provider: "sleeper".to_owned(),
+                external_account_id: "org-1:you@org.com".to_owned(),
+                credential_kind: CredentialKind::Subscription,
+                email: Some("you@org.com".to_owned()),
+                org_id: Some("org-1".to_owned()),
+                org_name: None,
+                plan: Some("max".to_owned()),
+            })
+        }
+    }));
     let cancel = CancellationToken::new();
     let handle = tokio::spawn({
         let cancel = cancel.clone();
@@ -190,10 +197,30 @@ async fn a_lost_lease_kills_the_agent() -> anyhow::Result<()> {
     };
     assert!(alive(&pid)?, "the agent is running");
 
-    // The task session was stamped with the account the driver resolved, and the run shows it.
+    // The agent started while the probe was still out, so the session has no account yet. Once
+    // the probe answers, the session is stamped with it and the run shows it.
     let sessions = store.list_sessions(plan.id).await?;
     let [session] = sessions.as_slice() else {
         anyhow::bail!("expected one session, got {sessions:?}");
+    };
+    assert_eq!(
+        session.agent_account, None,
+        "the probe has not answered yet"
+    );
+    release.send(true)?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let session = loop {
+        let sessions = store.list_sessions(plan.id).await?;
+        if let [session] = sessions.as_slice()
+            && session.agent_account.is_some()
+        {
+            break session.clone();
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "the session never got its account"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     };
     let billed = session
         .agent_account
