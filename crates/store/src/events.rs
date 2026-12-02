@@ -24,6 +24,9 @@ const GLOBAL_SCOPE: &str = "global";
 const SCHEDULE_CHANGED: &str = "schedule.changed";
 const SCHEDULE_DELETED: &str = "schedule.deleted";
 const SCHEDULE_RUN_CHANGED: &str = "schedule.runChanged";
+const MCP_SERVERS_CHANGED: &str = "mcp.serversChanged";
+/// The `entity_id` of a change to the MCP servers, which names no one entity.
+const MCP_ENTITY: &str = "mcp";
 
 fn change_parts(change: Change) -> (&'static str, String) {
     match change {
@@ -41,6 +44,7 @@ fn change_parts(change: Change) -> (&'static str, String) {
         Change::ScheduleChanged(id) => (SCHEDULE_CHANGED, id.to_string()),
         Change::ScheduleDeleted(id) => (SCHEDULE_DELETED, id.to_string()),
         Change::ScheduleRunChanged(id) => (SCHEDULE_RUN_CHANGED, id.to_string()),
+        Change::McpServersChanged => (MCP_SERVERS_CHANGED, MCP_ENTITY.to_owned()),
     }
 }
 
@@ -63,6 +67,7 @@ fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
         SCHEDULE_CHANGED => Change::ScheduleChanged(schedule()?),
         SCHEDULE_DELETED => Change::ScheduleDeleted(schedule()?),
         SCHEDULE_RUN_CHANGED => Change::ScheduleRunChanged(schedule()?),
+        MCP_SERVERS_CHANGED => Change::McpServersChanged,
         other => return Err(StoreError::corrupt(format!("unknown event kind {other}"))),
     })
 }
@@ -160,7 +165,7 @@ impl Store {
         .collect()
     }
 
-    /// Up to `limit` project, repository, schedule and settings change events with an id above `after`, oldest first.
+    /// Up to `limit` project, repository, schedule, MCP server and settings change events with an id above `after`, oldest first.
     pub async fn changes_after(
         &self,
         after: i64,
@@ -169,7 +174,7 @@ impl Store {
         sqlx::query!(
             r#"SELECT id AS "id!", kind AS "kind!", entity_id, at AS "at!"
                FROM events
-               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%')
+               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%' OR kind LIKE 'mcp.%')
                ORDER BY id
                LIMIT ?2"#,
             after,

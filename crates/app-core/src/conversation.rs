@@ -259,6 +259,10 @@ pub enum TurnItemView {
         tool: String,
         message: String,
     },
+    /// A notice from the daemon, not the agent: an MCP server left out of the turn, say.
+    Warning {
+        message: String,
+    },
     /// The agent is waiting for the user to allow or deny `tool`: shown while the turn runs and the
     /// request has no answer. Answer it with the `AnswerPermission` intent.
     PermissionPrompt {
@@ -395,6 +399,10 @@ enum Item {
         tool: String,
         message: String,
     },
+    Warning {
+        event_id: i64,
+        message: String,
+    },
     Permission {
         event_id: i64,
         request_id: String,
@@ -421,6 +429,7 @@ impl Item {
             | Self::Thinking { event_id, .. }
             | Self::Tool { event_id, .. }
             | Self::Denied { event_id, .. }
+            | Self::Warning { event_id, .. }
             | Self::Permission { event_id, .. }
             | Self::Finished { event_id, .. } => *event_id,
         }
@@ -535,6 +544,9 @@ impl TurnState {
                     message,
                 },
             ),
+            ChatAgentEvent::Warning { message } => {
+                self.items.insert(at, Item::Warning { event_id, message });
+            }
             ChatAgentEvent::PermissionRequested {
                 request_id,
                 tool,
@@ -1343,6 +1355,9 @@ impl ConversationScreen {
                 }
                 Item::Denied { tool, message, .. } => items.push(TurnItemView::PermissionDenied {
                     tool: tool.clone(),
+                    message: message.clone(),
+                }),
+                Item::Warning { message, .. } => items.push(TurnItemView::Warning {
                     message: message.clone(),
                 }),
                 Item::Permission {

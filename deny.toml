@@ -27,6 +27,13 @@ confidence-threshold = 0.9
 crate = "libfuzzer-sys"
 allow = ["NCSA"]
 
+# CDLA-Permissive-2.0 (permissive, for data) for the Mozilla root certificates only: reqwest ->
+# rustls-platform-verifier takes it on wasm32 alone, a target apex never builds. The OAuth client
+# (ot-oauth) verifies with the platform's own trust store.
+[[licenses.exceptions]]
+crate = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
+
 [licenses.private]
 # Workspace crates are `publish = false`; their licence is the repo's.
 ignore = true

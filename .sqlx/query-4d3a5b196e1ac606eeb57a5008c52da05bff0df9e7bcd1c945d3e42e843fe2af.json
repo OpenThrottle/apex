@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT instance_id, repository_id, enabled AS \"enabled: bool\"\n           FROM mcp_enablements ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "name": "instance_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_enablements",
+            "name": "instance_id"
+          }
+        }
+      },
+      {
+        "name": "repository_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_enablements",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "enabled: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "mcp_enablements",
+            "name": "enabled"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "4d3a5b196e1ac606eeb57a5008c52da05bff0df9e7bcd1c945d3e42e843fe2af"
+}

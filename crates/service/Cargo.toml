@@ -15,11 +15,13 @@ getrandom.workspace = true
 http.workspace = true
 hyper.workspace = true
 jsonrpsee = { workspace = true, features = ["server"] }
+ot-agents.workspace = true
 ot-api.workspace = true
 ot-chat.workspace = true
 ot-git.workspace = true
 ot-jobs.workspace = true
 ot-loop.workspace = true
+ot-oauth.workspace = true
 ot-schedule.workspace = true
 ot-store.workspace = true
 ot-usage.workspace = true
@@ -38,5 +40,4 @@ tracing.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
-ot-agents.workspace = true
 tempfile.workspace = true

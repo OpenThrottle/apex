@@ -27,7 +27,7 @@ pub fn SettingsSection(title: String, children: Element) -> Element {
 
 /// A small chevron that follows the text colour. `down` false points right.
 #[component]
-fn Chevron(down: bool) -> Element {
+pub(crate) fn Chevron(down: bool) -> Element {
     let d = if down { "M3 5l4 4 4-4" } else { "M5 3l4 4-4 4" };
     rsx! {
         svg {

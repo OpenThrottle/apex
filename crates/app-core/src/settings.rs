@@ -28,6 +28,7 @@ use crate::common::{OFFLINE_REASON, Tone};
 use crate::dictation_model::DictationModelView;
 use crate::dictation_settings::{self, DictationSettingsView};
 use crate::effect::Effect;
+use crate::mcp_settings::{self, McpSettings, McpSettingsView};
 use crate::worktree_settings::{self, WorktreeSettingsView, WorktreesSettings};
 
 /// What can happen to the settings screen.
@@ -88,6 +89,8 @@ pub enum Event {
     },
     /// Something in the Worktrees section.
     Worktrees(worktree_settings::Event),
+    /// Something in the MCP servers section.
+    Mcp(mcp_settings::Event),
     /// The agent CLIs arrived.
     AgentsLoaded(Vec<AgentStatus>),
     /// They could not be read; `None` when the daemon is simply unreachable.
@@ -205,6 +208,8 @@ pub struct SettingsView {
     pub devices_notice: Option<String>,
     /// Where worktrees go, how their branches are named and when they are cleaned up.
     pub worktrees: WorktreeSettingsView,
+    /// The MCP servers agent runs can use: what is on, where, and how to add and manage them.
+    pub mcp: McpSettingsView,
     /// Dictation: the speech model, its download, and how dictation has been used (see
     /// [`crate::dictation_settings`]).
     pub dictation: DictationSettingsView,
@@ -252,6 +257,7 @@ pub struct SettingsScreen {
     phone_error: Option<String>,
     phone_notice: Option<String>,
     worktrees: WorktreesSettings,
+    mcp: McpSettings,
     /// The devices there were when the code was made: a new one means the code was used.
     baseline: BTreeSet<DeviceId>,
     busy: bool,
@@ -291,6 +297,7 @@ impl SettingsScreen {
             phone_error: None,
             phone_notice: None,
             worktrees: WorktreesSettings::new(),
+            mcp: McpSettings::new(),
             baseline: BTreeSet::new(),
             busy: false,
             poll_generation: 0,
@@ -332,6 +339,7 @@ impl SettingsScreen {
 
     /// This app cannot pair phones, for `reason`.
     pub(crate) fn set_pairing_unavailable(&mut self, reason: Option<String>) {
+        self.mcp.set_read_only(reason.clone());
         self.pairing_unavailable = reason;
     }
 
@@ -358,11 +366,26 @@ impl SettingsScreen {
 
     /// The projects and repositories changed: the scope picker lists them.
     pub(crate) fn set_catalog(&mut self, catalog: &crate::catalog::Catalog) -> Vec<Effect> {
+        self.mcp.set_catalog(catalog);
         self.worktrees.set_catalog(catalog)
+    }
+
+    /// A repository's screen opened: it shows its MCP servers, so read them.
+    pub(crate) fn mcp_opened_for_repository(&mut self) -> Vec<Effect> {
+        self.mcp.opened_for_repository()
+    }
+
+    /// The MCP block of a repository's screen.
+    pub(crate) fn mcp_repository_view(
+        &self,
+        repository: ot_client::domain::RepositoryId,
+    ) -> mcp_settings::McpRepositoryView {
+        self.mcp.repository_view(repository)
     }
 
     pub(crate) fn set_online(&mut self, online: bool) {
         self.worktrees.set_online(online);
+        self.mcp.set_online(online);
         self.online = online;
         if !online {
             self.latency = None;
@@ -392,6 +415,7 @@ impl SettingsScreen {
                         effects.push(Effect::LoadPhoneAccess);
                     }
                     effects.extend(self.worktrees.update(worktree_settings::Event::Opened));
+                    effects.extend(self.mcp.update(mcp_settings::Event::Opened));
                     effects
                 } else {
                     Vec::new()
@@ -548,6 +572,7 @@ impl SettingsScreen {
                 ]
             }
             Event::Worktrees(event) => self.worktrees.update(event),
+            Event::Mcp(event) => self.mcp.update(event),
             Event::AgentsLoaded(agents) => {
                 self.agents = Some(agents);
                 self.agents_refreshing = false;
@@ -730,6 +755,7 @@ impl SettingsScreen {
             devices_error: self.error.clone(),
             devices_notice: self.notice.clone(),
             worktrees: self.worktrees.view(),
+            mcp: self.mcp.view(),
             dictation: dictation_settings::view(
                 self.dictation_available,
                 self.dictation_model.clone(),
@@ -761,7 +787,8 @@ mod tests {
                 Effect::LoadPhoneAccess,
                 Effect::LoadWorktreeSettings {
                     scope: ot_client::domain::SettingsScope::Global
-                }
+                },
+                Effect::LoadMcpServers
             ]
         );
     }
@@ -1118,9 +1145,12 @@ mod tests {
                 Effect::LoadAgents,
                 Effect::LoadWorktreeSettings {
                     scope: ot_client::domain::SettingsScope::Global
-                }
+                },
+                Effect::LoadMcpServers
             ]
         );
+        // The section is read-only there: the daemon refuses MCP writes from a phone.
+        assert!(!view(&phone_app).mcp.can_change);
     }
 
     #[test]

@@ -120,6 +120,10 @@ id_type!(
     ScheduleId
 );
 id_type!(
+    /// An MCP server instance's id: a row of `mcp_instances` (OT plan c95247a4).
+    McpInstanceId
+);
+id_type!(
     /// A schedule run's id: a row of `schedule_runs`.
     ScheduleRunId
 );

@@ -5,6 +5,8 @@
 //! tokens (ADR-10, ADR-15), both speaking JSON-RPC over WebSocket so subscriptions work on each.
 
 mod dispatch;
+mod mcp;
+mod oauth;
 mod pairing;
 mod phone;
 mod rpc;
@@ -38,6 +40,9 @@ use crate::pairing::{Pairing, hashes_equal, sha256_hex, split_token};
 use crate::phone::PhoneState;
 use crate::scheduler::SchedulerState;
 
+pub use ot_agents::mcp::BuiltinMcp;
+use ot_agents::mcp::McpContext;
+pub use ot_agents::secrets::{MemorySecretStore, SecretStore};
 pub use ot_loop::{Drivers, HookConfig};
 pub use scheduler::{Clock, ManualClock, SystemClock, TickReport};
 pub use serve::{Listeners, ServeError, Serving, TcpListen, serve};
@@ -123,6 +128,14 @@ pub struct Config {
     pub usage: UsageSources,
     /// How often usage is rescanned, besides once at startup and on `usage.refresh`.
     pub usage_scan_every: Duration,
+    /// Where MCP server secrets are kept (OT plan c95247a4); `None` is the platform's store: the
+    /// macOS Keychain, or on Linux one that refuses to save. Tests pass a memory store.
+    pub secrets: Option<Arc<dyn SecretStore>>,
+    /// How the built-in OpenThrottle MCP instance runs: this daemon's `ot-mcp` on its socket.
+    /// `None` falls back to `ot-mcp` off `PATH` on its default socket.
+    pub builtin_mcp: Option<BuiltinMcp>,
+    /// How long an MCP server's OAuth sign-in waits for the browser to come back.
+    pub oauth_sign_in_timeout: Duration,
 }
 
 /// Which transcripts the usage scan reads.
@@ -185,6 +198,9 @@ impl Default for Config {
             run_scheduler: true,
             usage: UsageSources::default(),
             usage_scan_every: Duration::from_secs(5 * 60),
+            secrets: None,
+            builtin_mcp: None,
+            oauth_sign_in_timeout: Duration::from_secs(10 * 60),
         }
     }
 }
@@ -234,6 +250,11 @@ pub struct Service {
     schedule_changed: Arc<Notify>,
     /// What the scheduler remembers between ticks.
     scheduler: Arc<Mutex<SchedulerState>>,
+    /// Where MCP server secrets live, how the built-in instance runs and who refreshes OAuth
+    /// tokens (OT plan c95247a4).
+    mcp: McpContext,
+    /// MCP servers' OAuth sign-ins and refreshes; also `mcp.oauth`, as the refresher.
+    oauth: Arc<oauth::McpOAuthFlows>,
 }
 
 impl Service {
@@ -252,6 +273,20 @@ impl Service {
         let usage = config.usage.scanner(store.clone());
         let usage_queue = UsageQueue::new(jobs.clone());
         let config_ttl = config.pairing_ttl;
+        let secrets = config
+            .secrets
+            .clone()
+            .unwrap_or_else(ot_agents::secrets::platform_store);
+        let oauth = Arc::new(oauth::McpOAuthFlows::new(
+            store.clone(),
+            Arc::clone(&secrets),
+            config.oauth_sign_in_timeout,
+        ));
+        let mcp = McpContext {
+            secrets,
+            builtin: config.builtin_mcp.clone(),
+            oauth: Some(Arc::clone(&oauth) as Arc<dyn ot_agents::mcp::McpAuthRefresher>),
+        };
         let forge: Arc<dyn Forge> = match &config.forge {
             ForgeChoice::Gh => Arc::new(GhForge::default()),
             ForgeChoice::Fake(log) => Arc::new(FakeForge::new(log.clone())),
@@ -290,6 +325,8 @@ impl Service {
             revoked: broadcast::channel(64).0,
             schedule_changed: Arc::new(Notify::new()),
             scheduler: Arc::new(Mutex::new(SchedulerState::default())),
+            mcp,
+            oauth,
         })
     }
 
@@ -441,7 +478,9 @@ impl Service {
         let forge = Arc::clone(&self.forge);
         // Shutdown stops a usage scan between files, so quitting never waits out a long first one.
         let usage_stop = CancellationToken::new();
+        let mcp = self.mcp.clone();
         let runner_config = RunnerConfig {
+            mcp: mcp.clone(),
             hooks: self.config.hooks.clone(),
             stub_step: self.config.stub_step,
             worktree_defaults: self.worktree_defaults(),
@@ -459,6 +498,7 @@ impl Service {
                 self.drivers.clone(),
                 ChatConfig {
                     worktrees_root: self.config.worktrees_root.clone(),
+                    mcp,
                     ..ChatConfig::default()
                 },
             ),

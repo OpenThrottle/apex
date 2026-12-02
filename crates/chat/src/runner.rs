@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ot_agents::mcp::{McpContext, PreparedMcp};
 use ot_agents::process::{self, Input, RunError};
 use ot_agents::{
     AccountResolver, AgentDriver, AgentEvent, Drivers, Outcome, PermissionDecision, PermissionMode,
@@ -41,6 +42,8 @@ pub struct ChatConfig {
     pub worktrees_root: PathBuf,
     /// The git program.
     pub git: OsString,
+    /// Where the MCP servers' secrets come from (OT plan c95247a4).
+    pub mcp: McpContext,
 }
 
 impl Default for ChatConfig {
@@ -50,6 +53,7 @@ impl Default for ChatConfig {
             busy_poll: Duration::from_millis(250),
             worktrees_root: std::env::temp_dir().join("ot-worktrees"),
             git: "git".into(),
+            mcp: McpContext::default(),
         }
     }
 }
@@ -215,7 +219,9 @@ impl ChatRunner {
                 started.access,
                 ChatAccess::Supervised | ChatAccess::AutoAcceptEdits
             );
-        let spec = match driver.command(&request) {
+        let mcp = self.mcp(&started).await;
+        request.mcp = Some(mcp.resolution.clone());
+        let mut spec = match driver.command(&request) {
             Ok(spec) => spec,
             Err(message) => {
                 self.settle(&started, TurnStatus::Failed, Some(&message), None)
@@ -223,6 +229,7 @@ impl ChatRunner {
                 return Ok(());
             }
         };
+        spec.env.extend(mcp.env_extras());
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         // The sender stays here for the whole run: dropping it would close the agent's stdin.
@@ -383,7 +390,58 @@ impl ChatRunner {
             partial: true,
             // Set by the caller, once the driver is known.
             permission_prompts: false,
+            // Set by the caller, from the turn's repository.
+            mcp: None,
         })
+    }
+
+    /// The MCP servers the turn gets (OT plan c95247a4): its first target's repository's set, or
+    /// the global set when the target is not a registered repository's. A server that cannot be
+    /// set up is left out with a warning in the chat; the turn goes on.
+    async fn mcp(&self, turn: &ChatTurn) -> PreparedMcp {
+        let repository_id = match turn.targets.first() {
+            Some(id) => match self.store.get_checkout(*id).await {
+                Ok(checkout) => checkout.map(|checkout| checkout.repository_id),
+                Err(err) => {
+                    tracing::warn!(%err, turn = %turn.id, "could not read the turn's checkout");
+                    None
+                }
+            },
+            None => None,
+        };
+        let instances = match self.store.resolve_effective_mcp(repository_id).await {
+            Ok(instances) => instances,
+            Err(err) => {
+                tracing::warn!(%err, turn = %turn.id, "could not resolve the turn's MCP servers");
+                self.warn(turn, &format!("MCP servers could not be resolved: {err}"))
+                    .await;
+                return PreparedMcp::default();
+            }
+        };
+        let prepared = self.config.mcp.prepare(&instances).await;
+        for warning in prepared.warnings() {
+            self.warn(turn, &warning).await;
+        }
+        prepared
+    }
+
+    /// Store a warning in the turn's chat events.
+    async fn warn(&self, turn: &ChatTurn, message: &str) {
+        let event = ChatAgentEvent::Warning {
+            message: message.to_owned(),
+        };
+        match serde_json::to_value(&event) {
+            Ok(payload) => {
+                if let Err(err) = self
+                    .store
+                    .append_chat_event(turn.chat_id, Some(turn.id), event.kind(), &payload)
+                    .await
+                {
+                    tracing::warn!(%err, chat = %turn.chat_id, "could not store a warning");
+                }
+            }
+            Err(err) => tracing::error!(%err, "could not encode a warning"),
+        }
     }
 
     /// Deltas go live only; each complete event is stored, then published by the store.

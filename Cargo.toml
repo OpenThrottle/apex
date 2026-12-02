@@ -31,6 +31,7 @@ ot-commander = { path = "crates/commander" }
 ot-schedule = { path = "crates/schedule" }
 ot-charts = { path = "crates/charts" }
 ot-usage = { path = "crates/usage" }
+ot-oauth = { path = "crates/oauth" }
 
 # Third-party crates. Members take them with `<name>.workspace = true`; never pin a version in a member.
 anyhow = "1.0.105"
@@ -51,8 +52,13 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
 regex = "1.13.2"
+# The one HTTP client (OAuth for MCP servers, ot-oauth): rustls with the ring provider ot-oauth
+# installs, the platform's certificate verifier, no HTTP/2, no system proxy lookup.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "form"] }
+rustls-platform-verifier = "0.7"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 rmcp = { version = "3.12.0", default-features = false, features = ["server", "transport-io"] }
+security-framework = "3.7.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
@@ -73,6 +79,7 @@ tract-onnx = "0.23.11"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uniffi = "0.33.0"
+url = "2.5.9"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 
 [workspace.lints.rust]

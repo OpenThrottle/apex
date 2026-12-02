@@ -1,4 +1,4 @@
-// Settings: connection, search, agents, cache, dictation, phone access, worktrees, and phone pairing
+// Settings: connection, search, agents, cache, dictation, phone access, worktrees, MCP servers, and phone pairing
 // with the paired devices, as a grouped Form.
 
 import SwiftUI
@@ -76,6 +76,7 @@ struct SettingsScreen: View {
                 PhoneAccessSection(phone: phone, send: send)
             }
             WorktreesSettingsSection(view: view.worktrees, send: send)
+            McpServersSettingsSection(view: view.mcp, send: send)
             Section("Paired devices") {
                 if let pairing = view.pairing {
                     PairingCode(pairing: pairing) { send(.dismissPairing) }

@@ -55,6 +55,13 @@ use ot_app_core::{
     DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink,
     ModelAvailability as CoreModelAvailability, ModelSink as CoreModelSink,
 };
+use ot_app_core::{
+    McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm, McpInput,
+    McpManageView, McpOAuthClientEntry, McpOAuthView, McpOpenUrlView, McpOverrideRowView,
+    McpPresetView, McpRepositoryView, McpSecretEntry, McpSecretFieldView, McpSecretRowView,
+    McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind,
+    mcp_name_problem as core_mcp_name_problem,
+};
 
 uniffi::setup_scaffolding!();
 
@@ -369,6 +376,9 @@ pub enum Intent {
     Worktrees {
         input: WorktreeInput,
     },
+    Mcp {
+        input: McpInput,
+    },
     OpenChat {
         chat_id: Option<String>,
     },
@@ -456,6 +466,7 @@ pub enum Intent {
     CheckDictationModel,
     InstallDictationModel,
     OpenDictationSettings,
+    OpenMcpSettings,
     ToggleChatDrawer,
     ToggleInspector,
     ToggleSidebar,
@@ -967,6 +978,9 @@ pub enum TurnItemView {
     },
     PermissionDenied {
         tool: String,
+        message: String,
+    },
+    Warning {
         message: String,
     },
     PermissionPrompt {
@@ -1557,6 +1571,7 @@ pub struct RepositoryDetailView {
     pub stale: bool,
     pub banner: Option<String>,
     pub banner_tone: Tone,
+    pub mcp: McpRepositoryView,
 }
 
 #[uniffi::remote(Record)]
@@ -1907,6 +1922,7 @@ pub struct SettingsView {
     pub devices_error: Option<String>,
     pub devices_notice: Option<String>,
     pub worktrees: WorktreeSettingsView,
+    pub mcp: McpSettingsView,
     pub dictation: DictationSettingsView,
     pub reveal: Option<SettingsReveal>,
 }
@@ -2624,6 +2640,13 @@ impl PairFlow {
     }
 }
 
+/// What is wrong with a typed MCP server name, for the connect form's inline error; `taken` are
+/// the names in use (`McpConnectView::taken_names`).
+#[uniffi::export]
+pub fn mcp_name_problem(name: String, taken: Vec<String>) -> Option<String> {
+    core_mcp_name_problem(&name, &taken)
+}
+
 /// The text size the user picked with Cmd+ / Cmd− / Cmd 0: see `ot_app_core::TextScale`.
 #[uniffi::remote(Record)]
 pub struct TextScale {
@@ -2684,4 +2707,291 @@ mod tests {
     fn core_version_is_the_crate_version() {
         assert_eq!(super::core_version(), env!("CARGO_PKG_VERSION"));
     }
+}
+
+// MCP servers (OT plan c95247a4): Settings › MCP servers and a repository's MCP block. A secret
+// typed by the user crosses only as `McpSecretEntry::value` / `McpEntryForm::value`; no view
+// carries one.
+
+#[uniffi::remote(Enum)]
+pub enum McpTransportKind {
+    Stdio,
+    Http,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpSecretEntry {
+    pub field: String,
+    pub value: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpEntryForm {
+    pub key: String,
+    pub value: String,
+    pub secret: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpConnectForm {
+    pub preset_key: Option<String>,
+    pub name: String,
+    pub kind: McpTransportKind,
+    pub command: String,
+    pub args: String,
+    pub url: String,
+    pub entries: Vec<McpEntryForm>,
+    pub secrets: Vec<McpSecretEntry>,
+    pub oauth: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpOAuthClientEntry {
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum McpInput {
+    OpenConnect {
+        preset_key: Option<String>,
+    },
+    CloseConnect,
+    Connect {
+        form: McpConnectForm,
+    },
+    OpenManage {
+        instance_id: String,
+    },
+    CloseManage,
+    SetGlobal {
+        instance_id: String,
+        enabled: bool,
+    },
+    SetRepository {
+        instance_id: String,
+        repository_id: String,
+        enabled: Option<bool>,
+    },
+    SaveSecret {
+        instance_id: String,
+        secret: McpSecretEntry,
+    },
+    SaveAllowedTools {
+        instance_id: String,
+        tools: String,
+    },
+    RemoveAsked {
+        instance_id: String,
+    },
+    RemoveCancelled,
+    RemoveConfirmed {
+        instance_id: String,
+    },
+    SignIn {
+        instance_id: String,
+    },
+    SignOut {
+        instance_id: String,
+    },
+    SaveOAuthClient {
+        instance_id: String,
+        client: McpOAuthClientEntry,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct McpBadgeView {
+    pub label: String,
+    pub tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpServerRowView {
+    pub id: String,
+    pub name: String,
+    pub builtin: bool,
+    pub kind_label: String,
+    pub transport: String,
+    pub enabled: bool,
+    pub status_label: String,
+    pub badges: Vec<McpBadgeView>,
+    pub needs_secret: Option<String>,
+    pub sign_in: Option<McpBadgeView>,
+    pub overrides_label: Option<String>,
+    pub can_toggle: bool,
+    pub toggle_disabled_reason: Option<String>,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpPresetView {
+    pub key: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub auth_labels: Vec<String>,
+    pub badges: Vec<McpBadgeView>,
+    pub docs_url: Option<String>,
+    pub can_add: bool,
+    pub add_disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpSecretFieldView {
+    pub field: String,
+    pub label: String,
+    pub note: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpConnectView {
+    pub title: String,
+    pub preset_key: Option<String>,
+    pub description: String,
+    pub notes: Option<String>,
+    pub docs_url: Option<String>,
+    pub auth_labels: Vec<String>,
+    pub badges: Vec<McpBadgeView>,
+    pub transport: Option<String>,
+    pub default_name: String,
+    pub taken_names: Vec<String>,
+    pub secret_fields: Vec<McpSecretFieldView>,
+    pub oauth_offered: bool,
+    pub oauth_only: bool,
+    pub oauth_default: bool,
+    pub oauth_label: String,
+    pub oauth_note: Option<String>,
+    pub submit_label: String,
+    pub can_submit: bool,
+    pub submit_disabled_reason: Option<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpSecretRowView {
+    pub field: String,
+    pub label: String,
+    pub status: String,
+    pub saved: bool,
+    pub note: Option<String>,
+    pub error: Option<String>,
+    pub can_save: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpToolsView {
+    pub summary: String,
+    pub all: bool,
+    pub text: String,
+    pub placeholder: String,
+    pub help: String,
+    pub error: Option<String>,
+    pub can_save: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpChoiceView {
+    pub enabled: Option<bool>,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpOverrideRowView {
+    pub instance_id: String,
+    pub repository_id: String,
+    pub name: String,
+    pub detail: Option<String>,
+    pub effective_on: bool,
+    pub status_label: String,
+    pub source_label: String,
+    pub badges: Vec<McpBadgeView>,
+    pub options: Vec<McpChoiceView>,
+    pub can_change: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpOAuthView {
+    pub status_label: String,
+    pub tone: Tone,
+    pub detail: Option<String>,
+    pub sign_in_label: String,
+    pub can_sign_in: bool,
+    pub sign_in_disabled_reason: Option<String>,
+    pub waiting_url: Option<String>,
+    pub can_sign_out: bool,
+    pub needs_own_client: bool,
+    pub client_id: String,
+    pub client_secret_hint: Option<String>,
+    pub client_note: String,
+    pub can_save_client: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpOpenUrlView {
+    pub id: u64,
+    pub url: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpManageView {
+    pub instance_id: String,
+    pub name: String,
+    pub builtin: bool,
+    pub kind_label: String,
+    pub transport: String,
+    pub docs_url: Option<String>,
+    pub notes: Option<String>,
+    pub badges: Vec<McpBadgeView>,
+    pub global_label: String,
+    pub enabled: bool,
+    pub can_toggle: bool,
+    pub toggle_disabled_reason: Option<String>,
+    pub oauth: Option<McpOAuthView>,
+    pub secrets_note: Option<String>,
+    pub secrets: Vec<McpSecretRowView>,
+    pub tools: McpToolsView,
+    pub overrides_heading: String,
+    pub overrides_note: String,
+    pub overrides: Vec<McpOverrideRowView>,
+    pub can_remove: bool,
+    pub remove_disabled_reason: Option<String>,
+    pub remove_prompt: Option<String>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpSettingsView {
+    pub title: String,
+    pub anchor: String,
+    pub intro: String,
+    pub loaded: bool,
+    pub stale: bool,
+    pub can_change: bool,
+    pub disabled_reason: Option<String>,
+    pub empty_message: Option<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub notice: Option<String>,
+    pub servers_heading: String,
+    pub servers: Vec<McpServerRowView>,
+    pub add_heading: String,
+    pub presets: Vec<McpPresetView>,
+    pub connect: Option<McpConnectView>,
+    pub manage: Option<McpManageView>,
+    pub open_url: Option<McpOpenUrlView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct McpRepositoryView {
+    pub heading: String,
+    pub note: String,
+    pub rows: Vec<McpOverrideRowView>,
+    pub loaded: bool,
+    pub empty_message: Option<String>,
+    pub can_change: bool,
+    pub disabled_reason: Option<String>,
+    pub error: Option<String>,
 }

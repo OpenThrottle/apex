@@ -41,6 +41,9 @@ pub struct Turn {
     /// written as a user message, each `can_use_tool` request is answered this way, and stdin is
     /// closed when the `result` arrives. The recording gets `outbound` `stdin` frames.
     pub prompts: Option<Answer>,
+    /// Pass an empty, strict MCP set (OT plan c95247a4): `--mcp-config '{"mcpServers":{}}'
+    /// --strict-mcp-config`, as a run whose servers are all off gets it.
+    pub strict_mcp: bool,
 }
 
 impl Turn {
@@ -54,6 +57,7 @@ impl Turn {
             add_dirs: false,
             fork: false,
             prompts: None,
+            strict_mcp: false,
         }
     }
 }
@@ -264,6 +268,17 @@ pub fn scenarios() -> Vec<Scenario> {
             )
         },
         Scenario {
+            drivers: &["claude"],
+            ..Scenario::new(
+                "mcp-strict",
+                "A run given exactly OT's MCP set, here empty: the CLI loads none of the host's own servers.",
+                vec![Turn {
+                    strict_mcp: true,
+                    ..Turn::new("Reply with the single word pong.")
+                }],
+            )
+        },
+        Scenario {
             seed: &[("notes.md", NOTES)],
             ..Scenario::new(
                 "tool-use",
@@ -286,7 +301,8 @@ mod tests {
             .iter()
             .flat_map(|s| (0..s.turns.len()).map(|i| s.stem(i)))
             .collect();
-        assert_eq!(stems.len(), 17, "{stems:?}");
+        assert_eq!(stems.len(), 18, "{stems:?}");
+        assert!(stems.contains(&"mcp-strict".to_owned()));
         assert!(stems.contains(&"permission-prompt-allow".to_owned()));
         assert!(stems.contains(&"permission-prompt-deny".to_owned()));
         assert!(stems.contains(&"fork.turn-2".to_owned()));

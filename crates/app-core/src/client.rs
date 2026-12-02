@@ -11,13 +11,15 @@ use ot_client::domain::{
     RunId, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId,
     TurnEdit, UsageRange, WorkStatus,
 };
-use ot_client::domain::{SettingsScope, WorktreeSettingsPatch};
+use ot_client::domain::{McpField, McpScope, SettingsScope, WorktreeSettingsPatch};
 use ot_client::{
     Base64Bytes, ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict, Cursor,
-    EntityChanged, FieldError, IdMatch, OtApiClient, Page, PairingInvite, PhoneAccess,
-    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem, ScheduleListChanged,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings,
-    UsageSummary, WorktreeCleanupEntry, WorktreeSettingsState, codes,
+    EntityChanged, FieldError, IdMatch, McpCatalogEntry, McpInstancePatch, McpInstanceRef,
+    McpInstanceState, McpOAuthStarted, McpSecretSaved, NewMcpInstance, OtApiClient, Page,
+    PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
+    ResolvedItem, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    TaskStatusChanged, TurnSettings, UsageSummary, WorktreeCleanupEntry, WorktreeSettingsState,
+    codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -261,6 +263,57 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         scope: SettingsScope,
     ) -> impl Future<Output = Fallible<Vec<WorktreeCleanupEntry>>> + Send;
+    /// Every MCP server with where it is enabled (`mcp.list`, OT plan c95247a4).
+    fn mcp_list_servers(&self) -> impl Future<Output = Fallible<Vec<McpInstanceState>>> + Send;
+    /// The built-in MCP presets and which runtimes this machine lacks (`mcp.catalog`).
+    fn mcp_list_catalog(&self) -> impl Future<Output = Fallible<Vec<McpCatalogEntry>>> + Send;
+    /// Add an MCP server (`mcp.add`). Only a local client may.
+    fn mcp_add_server(
+        &self,
+        instance: NewMcpInstance,
+    ) -> impl Future<Output = Fallible<McpInstanceState>> + Send;
+    /// Change an MCP server's name, transport or allowed tools (`mcp.update`).
+    fn mcp_update_server(
+        &self,
+        instance: McpInstanceRef,
+        patch: McpInstancePatch,
+    ) -> impl Future<Output = Fallible<McpInstanceState>> + Send;
+    /// Save a secret field's value (`mcp.setSecret`); the answer is only its masked hint.
+    fn mcp_save_secret(
+        &self,
+        instance: McpInstanceRef,
+        field: McpField,
+        value: String,
+    ) -> impl Future<Output = Fallible<McpSecretSaved>> + Send;
+    fn mcp_remove_server(
+        &self,
+        instance: McpInstanceRef,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// Turn a server on or off globally or for a repository; `None` clears a repository's
+    /// override (`mcp.setEnabled`).
+    fn mcp_set_server_enabled(
+        &self,
+        instance: McpInstanceRef,
+        scope: McpScope,
+        enabled: Option<bool>,
+    ) -> impl Future<Output = Fallible<McpInstanceState>> + Send;
+    /// Start an OAuth sign-in (`mcp.oauthStart`): the URL to open in the default browser.
+    fn mcp_start_sign_in(
+        &self,
+        instance: McpInstanceRef,
+    ) -> impl Future<Output = Fallible<McpOAuthStarted>> + Send;
+    /// Forget an OAuth server's tokens (`mcp.oauthSignOut`).
+    fn mcp_sign_out(
+        &self,
+        instance: McpInstanceRef,
+    ) -> impl Future<Output = Fallible<McpInstanceState>> + Send;
+    /// Set or clear the user's own OAuth client (`mcp.oauthClient`); the secret is write-only.
+    fn mcp_set_oauth_client(
+        &self,
+        instance: McpInstanceRef,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+    ) -> impl Future<Output = Fallible<McpInstanceState>> + Send;
     /// Status changes of every plan, replayed from `since` (an event id) when given.
     fn subscribe_status(
         &self,
@@ -690,6 +743,79 @@ impl AppClient for ot_client::Client {
         scope: SettingsScope,
     ) -> Fallible<Vec<WorktreeCleanupEntry>> {
         OtApiClient::worktrees_cleanup_preview(self, scope)
+            .await
+            .map_err(failure)
+    }
+
+    async fn mcp_list_servers(&self) -> Fallible<Vec<McpInstanceState>> {
+        OtApiClient::mcp_list(self).await.map_err(failure)
+    }
+
+    async fn mcp_list_catalog(&self) -> Fallible<Vec<McpCatalogEntry>> {
+        OtApiClient::mcp_catalog(self).await.map_err(failure)
+    }
+
+    async fn mcp_add_server(&self, instance: NewMcpInstance) -> Fallible<McpInstanceState> {
+        OtApiClient::mcp_add(self, instance).await.map_err(failure)
+    }
+
+    async fn mcp_update_server(
+        &self,
+        instance: McpInstanceRef,
+        patch: McpInstancePatch,
+    ) -> Fallible<McpInstanceState> {
+        OtApiClient::mcp_update(self, instance, patch)
+            .await
+            .map_err(failure)
+    }
+
+    async fn mcp_save_secret(
+        &self,
+        instance: McpInstanceRef,
+        field: McpField,
+        value: String,
+    ) -> Fallible<McpSecretSaved> {
+        OtApiClient::mcp_set_secret(self, instance, field, value)
+            .await
+            .map_err(failure)
+    }
+
+    async fn mcp_remove_server(&self, instance: McpInstanceRef) -> Fallible<()> {
+        OtApiClient::mcp_remove(self, instance)
+            .await
+            .map_err(failure)
+    }
+
+    async fn mcp_set_server_enabled(
+        &self,
+        instance: McpInstanceRef,
+        scope: McpScope,
+        enabled: Option<bool>,
+    ) -> Fallible<McpInstanceState> {
+        OtApiClient::mcp_set_enabled(self, instance, scope, enabled)
+            .await
+            .map_err(failure)
+    }
+
+    async fn mcp_start_sign_in(&self, instance: McpInstanceRef) -> Fallible<McpOAuthStarted> {
+        OtApiClient::mcp_oauth_start(self, instance)
+            .await
+            .map_err(failure)
+    }
+
+    async fn mcp_sign_out(&self, instance: McpInstanceRef) -> Fallible<McpInstanceState> {
+        OtApiClient::mcp_oauth_sign_out(self, instance)
+            .await
+            .map_err(failure)
+    }
+
+    async fn mcp_set_oauth_client(
+        &self,
+        instance: McpInstanceRef,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+    ) -> Fallible<McpInstanceState> {
+        OtApiClient::mcp_oauth_client(self, instance, client_id, client_secret)
             .await
             .map_err(failure)
     }

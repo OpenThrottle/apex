@@ -27,7 +27,7 @@ recorded in a plan wins over the ADR it names.
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `schedule`, `api`, `store`, `jobs`, `search`, `git`, `import`, `agents`, `loop`, `chat`, `usage`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `schedule`, `api`, `store`, `jobs`, `search`, `git`, `import`, `agents`, `loop`, `chat`, `usage`, `oauth`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
 | `tests/` | Cross-crate integration tests |
@@ -48,6 +48,7 @@ domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← ser
       {store, search} ← import ← cli      (the v1 importer, retired at cutover: ADR-18)
 git ← {loop, chat}                 (a leaf: running git and creating worktrees, plan 9be2c046)
 markdown ← app-core                (a leaf with no internal dependencies, ADR-23)
+oauth ← service                    (the OAuth client otd signs in to MCP servers with, plan c95247a4)
 charts ← app-core                  (chart geometry both UIs draw, a leaf too: plan ed3dae8b)
 domain ← commander ← app-core      (the ⌘K palette's scoring and ranking, plan e563d222)
 domain ← schedule ← store          (next fire and validation of scheduled runs, plan 9be2c046)

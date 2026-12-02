@@ -89,6 +89,7 @@ pub mod drawer;
 pub mod driver;
 pub mod effect;
 mod effects;
+pub mod mcp_settings;
 pub mod memory;
 pub mod pairing;
 pub mod plans;
@@ -148,6 +149,13 @@ pub use drawer::{
     TokenRow,
 };
 pub use effect::Effect;
+pub use mcp_settings::{
+    McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm, McpInput,
+    McpManageView, McpOAuthClientEntry, McpOAuthView, McpOpenUrlView, McpOverrideRowView,
+    McpPresetView, McpRepositoryView, McpSecretEntry, McpSecretFieldView, McpSecretRowView,
+    McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind, OAUTH_REDIRECT_URL,
+    name_problem as mcp_name_problem,
+};
 /// The Markdown tree the views carry (`description_doc`), and `is_safe_link` for opening links.
 pub use ot_charts as charts;
 pub use ot_client::domain;

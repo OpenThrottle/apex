@@ -172,6 +172,12 @@ fn Item(turn_id: String, item: TurnItemView) -> Element {
                 span { "{tool}: {message}" }
             }
         },
+        TurnItemView::Warning { message } => rsx! {
+            div { class: "denied", role: "note",
+                Icon { d: ICON_WARN }
+                span { "{message}" }
+            }
+        },
         TurnItemView::PermissionPrompt {
             request_id,
             tool,

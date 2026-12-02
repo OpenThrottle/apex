@@ -519,6 +519,11 @@ int8_t uniffi_ot_ffi_fn_func_markdown_is_safe_link(RustBuffer url, RustCallStatu
 RustBuffer uniffi_ot_ffi_fn_func_markdown_parse(RustBuffer markdown, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_MCP_NAME_PROBLEM
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_MCP_NAME_PROBLEM
+RustBuffer uniffi_ot_ffi_fn_func_mcp_name_problem(RustBuffer name, RustBuffer taken, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_CAN_DECREASE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_CAN_DECREASE
 int8_t uniffi_ot_ffi_fn_func_text_scale_can_decrease(RustBuffer scale, RustCallStatus *_Nonnull out_status
@@ -836,6 +841,12 @@ uint16_t uniffi_ot_ffi_checksum_func_markdown_is_safe_link(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MARKDOWN_PARSE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MARKDOWN_PARSE
 uint16_t uniffi_ot_ffi_checksum_func_markdown_parse(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MCP_NAME_PROBLEM
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MCP_NAME_PROBLEM
+uint16_t uniffi_ot_ffi_checksum_func_mcp_name_problem(void
     
 );
 #endif

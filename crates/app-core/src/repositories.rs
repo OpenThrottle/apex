@@ -11,6 +11,7 @@ use crate::catalog::Catalog;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone, count_of};
 use crate::effect::Effect;
+use crate::mcp_settings::McpRepositoryView;
 
 /// One write to a repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,6 +211,10 @@ pub struct RepositoryDetailView {
     pub stale: bool,
     pub banner: Option<String>,
     pub banner_tone: Tone,
+    /// The MCP servers effective for this repository, each with its override control (OT plan
+    /// c95247a4). The app fills it in from Settings' MCP model; send `Intent::Mcp` with
+    /// `McpInput::SetRepository` to change one. Not drawn until `loaded`.
+    pub mcp: McpRepositoryView,
 }
 
 #[derive(Debug)]
@@ -450,6 +455,7 @@ impl RepositoryDetailScreen {
             } else {
                 self.error.clone()
             },
+            mcp: McpRepositoryView::default(),
         }
     }
 }

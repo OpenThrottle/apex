@@ -64,6 +64,13 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
   and the `compact_tokens` / `usd` formatters. `app-core` builds them; Dioxus draws SVG and SwiftUI
   draws `Path` from the same commands, so the charts match. No chart library on either side.
 
+- `oauth`: the OAuth 2.1 client `otd` signs in to remote MCP servers with (plan c95247a4): discovery
+  (RFC 9728 resource metadata, RFC 8414 / OpenID server metadata), dynamic registration (RFC 7591),
+  PKCE S256 with `resource` (RFC 8707), the one-shot 127.0.0.1 redirect listener, code exchange and
+  refresh, over the workspace's only HTTP client (`reqwest`, rustls with ring and the platform
+  verifier). A leaf with no internal dependencies; only `service` uses it, which keeps tokens and
+  client secrets in the secret store (`mcp/<id>/oauth:*`) and refreshes before each run through
+  `McpContext::oauth` (`ot_agents::mcp::McpAuthRefresher`). Plain `http` only to loopback hosts.
 - `git`: running git (`Git`, a typed argv, never a shell) and creating a worktree (`slug`, `valid_branch`,
   `base_ref`, `prepare`). Shared by `loop` and `chat` (`git ← {loop, chat}`); loop-only git steps (commit footers,
   squash, stash, harvest) stay in `loop`.

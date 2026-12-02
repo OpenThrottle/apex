@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT name, included AS \"included: bool\", skip_reason\n               FROM run_mcp_servers WHERE run_id = ?1 ORDER BY name",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_mcp_servers",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "included: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "run_mcp_servers",
+            "name": "included"
+          }
+        }
+      },
+      {
+        "name": "skip_reason",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_mcp_servers",
+            "name": "skip_reason"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "7d60b5dd11a5add533491afafee983688318eb6e8dae3a9657f7682a766a113c"
+}

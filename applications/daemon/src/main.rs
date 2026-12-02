@@ -3,11 +3,15 @@
 use std::fs::{File, TryLockError};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::Parser;
-use ot_service::{Config, ForgeChoice, HookConfig, Listeners, Service, TcpListen};
+use ot_service::{
+    BuiltinMcp, Config, ForgeChoice, HookConfig, Listeners, MemorySecretStore, SecretStore,
+    Service, TcpListen,
+};
 use tokio::sync::watch;
 
 /// The OpenThrottle daemon.
@@ -86,15 +90,28 @@ struct Args {
     /// With `--forge fake`, append each pull request it "opens" to this file as a JSON line.
     #[arg(long)]
     forge_log: Option<PathBuf>,
+    /// Where MCP server secrets are kept: `platform` (the macOS Keychain; on Linux nothing can be
+    /// saved) or `memory` (this process only, lost on exit; for tests and local checks).
+    #[arg(long, env = "OTD_SECRETS", default_value = "platform", value_parser = ["platform", "memory"])]
+    secrets: String,
+    /// The `ot-mcp` binary the built-in OpenThrottle MCP server runs. Default: the one beside this
+    /// binary, else `ot-mcp` from PATH.
+    #[arg(long, env = "OTD_MCP_BIN")]
+    mcp_bin: Option<PathBuf>,
+}
+
+/// The `name` binary beside this one, if there is one; else `name` from PATH.
+fn sibling_bin(name: &str) -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+        .filter(|bin| bin.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 /// The `ot` binary beside this one, if there is one; else `ot` from PATH.
 fn default_ot_bin() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("ot")))
-        .filter(|ot| ot.is_file())
-        .unwrap_or_else(|| PathBuf::from("ot"))
+    sibling_bin("ot")
 }
 
 fn default_dir() -> anyhow::Result<PathBuf> {
@@ -271,6 +288,12 @@ async fn main() -> anyhow::Result<()> {
         log_dir: Some(log_dir),
         tls_dir: args.tls_dir,
         pairing_ttl: Duration::from_millis(args.pairing_ttl_ms),
+        builtin_mcp: Some(BuiltinMcp {
+            command: args.mcp_bin.unwrap_or_else(|| sibling_bin("ot-mcp")),
+            socket: socket.clone(),
+        }),
+        secrets: (args.secrets == "memory")
+            .then(|| Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>),
         ..Config::default()
     };
     let config = match args.model_dir {

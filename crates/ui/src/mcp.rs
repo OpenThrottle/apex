@@ -1,0 +1,1055 @@
+//! MCP servers (OT plan c95247a4): the Settings section (your servers, the catalog, the connect
+//! form and a manage panel per server) and the block on a repository's screen. Every word, flag
+//! and hint comes from app-core's `McpSettingsView` and `McpRepositoryView`; a box that has not been
+//! sent yet keeps its text here, and a secret box empties itself the moment it is sent: a saved
+//! value never comes back to the screen, only its masked hint does.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use dioxus::prelude::*;
+use ot_app_core::{
+    Intent, McpBadgeView, McpConnectForm, McpConnectView, McpEntryForm, McpInput, McpManageView,
+    McpOAuthClientEntry, McpOAuthView, McpOpenUrlView, McpOverrideRowView, McpPresetView,
+    McpRepositoryView, McpSecretEntry, McpSecretRowView, McpServerRowView, McpSettingsView,
+    McpToolsView, McpTransportKind, Tone, mcp_name_problem,
+};
+
+use crate::common::{Banner, Pill, Segmented, Switch, send};
+use crate::settings_rows::{Chevron, SettingsSection};
+
+fn mcp(input: McpInput) {
+    send(Intent::Mcp { input });
+}
+
+/// The `<option>` values of the tri-state select.
+fn choice_value(enabled: Option<bool>) -> &'static str {
+    match enabled {
+        None => "inherit",
+        Some(true) => "on",
+        Some(false) => "off",
+    }
+}
+
+#[component]
+fn Badges(badges: Vec<McpBadgeView>) -> Element {
+    rsx! {
+        for badge in badges.iter() {
+            Pill { key: "{badge.label}", label: badge.label.clone(), tone: badge.tone }
+        }
+    }
+}
+
+#[component]
+fn DocsLink(url: Option<String>) -> Element {
+    rsx! {
+        if let Some(url) = url {
+            a {
+                class: "mcp-docs",
+                href: "{url}",
+                target: "_blank",
+                rel: "noopener noreferrer",
+                "Docs"
+            }
+        }
+    }
+}
+
+/// The last sign-in URL opened, so drawing the section again never opens one twice.
+static OPENED_URL: AtomicU64 = AtomicU64::new(0);
+
+/// Opens a sign-in URL in the default browser once per `id`: the desktop webview hands any
+/// navigation to an http(s) URL to the system browser and stays where it is.
+#[component]
+fn OpenUrl(open: Option<McpOpenUrlView>) -> Element {
+    use_effect(use_reactive!(|open| {
+        if let Some(open) = open
+            && OPENED_URL.swap(open.id, Ordering::Relaxed) != open.id
+            && let Ok(url) = serde_json::to_string(&open.url)
+        {
+            document::eval(&format!("window.location.assign({url});"));
+        }
+    }));
+    rsx! {}
+}
+
+/// Settings › MCP servers.
+#[component]
+pub fn McpSection(view: McpSettingsView) -> Element {
+    rsx! {
+        OpenUrl { open: view.open_url.clone() }
+        div { id: "{view.anchor}",
+            h3 { class: "section", "{view.title}" }
+            div { class: "ws-page",
+                div { class: "subtitle", "{view.intro}" }
+                if let Some(error) = &view.error {
+                    Banner { text: error.clone(), tone: Tone::Danger }
+                }
+                if let Some(notice) = &view.notice {
+                    div { class: "subtitle", role: "status", "{notice}" }
+                }
+                if let Some(reason) = &view.disabled_reason && view.loaded {
+                    div { class: "subtitle", "{reason}" }
+                }
+                if let Some(message) = &view.empty_message {
+                    div { class: "subtitle", "{message}" }
+                } else {
+                    SettingsSection { title: view.servers_heading.clone(),
+                        for server in view.servers.iter() {
+                            ServerRow { key: "{server.id}", server: server.clone() }
+                            if server.selected && let Some(manage) = view.manage.clone() {
+                                ManagePanel { key: "{manage.instance_id}", view: manage }
+                            }
+                        }
+                    }
+                    if let Some(connect) = view.connect.clone() {
+                        ConnectForm { key: "{connect.preset_key:?}", view: connect }
+                    } else {
+                        SettingsSection { title: view.add_heading.clone(),
+                            for preset in view.presets.iter() {
+                                PresetRow { key: "{preset.key:?}", preset: preset.clone() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One configured server: name, kind, how it is reached, badges, the switch and "Manage".
+#[component]
+fn ServerRow(server: McpServerRowView) -> Element {
+    let id = server.id.clone();
+    let toggle_id = server.id.clone();
+    let selected = server.selected;
+    rsx! {
+        div { class: "ws-row mcp-server", "data-server": "{server.name}",
+            div { class: "ws-row-text",
+                div { class: "title-row",
+                    span { class: "ws-row-title", "{server.name}" }
+                    Pill {
+                        label: server.kind_label.clone(),
+                        tone: if server.builtin { Tone::Active } else { Tone::Neutral },
+                    }
+                    Badges { badges: server.badges.clone() }
+                    if let Some(sign_in) = &server.sign_in {
+                        Pill { label: sign_in.label.clone(), tone: sign_in.tone }
+                    }
+                }
+                div { class: "ws-row-desc mcp-transport", "{server.transport}" }
+                if server.needs_secret.is_some() || server.overrides_label.is_some() {
+                    div { class: "ws-row-meta",
+                        if let Some(text) = &server.needs_secret {
+                            span { class: "mcp-warn", "{text}" }
+                        }
+                        if let Some(text) = &server.overrides_label {
+                            span { "{text}" }
+                        }
+                    }
+                }
+            }
+            div { class: "ws-row-control ws-row-actions",
+                span { class: "ws-unit", "{server.status_label}" }
+                Switch {
+                    label: format!("{} on for all repositories", server.name),
+                    on: server.enabled,
+                    enabled: server.can_toggle,
+                    reason: server.toggle_disabled_reason.clone(),
+                    onchange: move |enabled| mcp(McpInput::SetGlobal {
+                        instance_id: toggle_id.clone(),
+                        enabled,
+                    }),
+                }
+                button {
+                    r#type: "button",
+                    class: "btn",
+                    onclick: move |_| {
+                        if selected {
+                            mcp(McpInput::CloseManage);
+                        } else {
+                            mcp(McpInput::OpenManage { instance_id: id.clone() });
+                        }
+                    },
+                    if selected { "Close" } else { "Manage" }
+                }
+            }
+        }
+    }
+}
+
+/// A catalog entry (or "Custom server") with its "Add" button.
+#[component]
+fn PresetRow(preset: McpPresetView) -> Element {
+    let key = preset.key.clone();
+    rsx! {
+        div { class: "ws-row", "data-preset": "{preset.name}",
+            div { class: "ws-row-text",
+                div { class: "title-row",
+                    span { class: "ws-row-title", "{preset.name}" }
+                    Badges { badges: preset.badges.clone() }
+                }
+                div { class: "ws-row-desc", "{preset.description}" }
+                if !preset.auth_labels.is_empty() || preset.docs_url.is_some() {
+                    div { class: "ws-row-meta",
+                        for label in preset.auth_labels.iter() {
+                            span { key: "{label}", "{label}" }
+                        }
+                        DocsLink { url: preset.docs_url.clone() }
+                    }
+                }
+            }
+            div { class: "ws-row-control",
+                button {
+                    r#type: "button",
+                    class: "btn",
+                    disabled: !preset.can_add,
+                    title: preset.add_disabled_reason.clone().unwrap_or_default(),
+                    onclick: move |_| mcp(McpInput::OpenConnect { preset_key: key.clone() }),
+                    "Add"
+                }
+            }
+        }
+    }
+}
+
+/// One draft env var or header of a custom server.
+#[derive(Clone, PartialEq)]
+struct EntryDraft {
+    key: String,
+    value: String,
+    secret: bool,
+}
+
+/// The connect form: a name, then the preset's secrets or a custom server's transport.
+#[component]
+fn ConnectForm(view: McpConnectView) -> Element {
+    let custom = view.preset_key.is_none();
+    let mut name = use_signal(String::new);
+    let mut kind = use_signal(|| McpTransportKind::Http);
+    let command = use_signal(String::new);
+    let args = use_signal(String::new);
+    let url = use_signal(String::new);
+    let mut entries = use_signal(Vec::<EntryDraft>::new);
+    let field_count = view.secret_fields.len();
+    let mut secrets = use_signal(move || vec![String::new(); field_count]);
+    let oauth_default = view.oauth_default || view.oauth_only;
+    let mut oauth = use_signal(move || oauth_default);
+
+    let typed = name();
+    let problem = if typed.trim().is_empty() {
+        None
+    } else {
+        mcp_name_problem(&typed, &view.taken_names)
+    };
+    let http = kind() == McpTransportKind::Http;
+    let entry_word = if http { "header" } else { "variable" };
+    // OAuth is a choice for a preset that offers it, and for a custom server with a URL.
+    let show_oauth_choice = view.oauth_offered && !view.oauth_only && (!custom || http);
+    let signs_in = view.oauth_only || (show_oauth_choice && oauth());
+
+    let preset_key = view.preset_key.clone();
+    let fields: Vec<String> = view.secret_fields.iter().map(|f| f.field.clone()).collect();
+    let mut submit = move || {
+        mcp(McpInput::Connect {
+            form: McpConnectForm {
+                preset_key: preset_key.clone(),
+                name: name(),
+                kind: kind(),
+                command: command(),
+                args: args(),
+                url: url(),
+                entries: entries()
+                    .into_iter()
+                    .map(|e| McpEntryForm {
+                        key: e.key,
+                        value: e.value,
+                        secret: e.secret,
+                    })
+                    .collect(),
+                secrets: fields
+                    .iter()
+                    .cloned()
+                    .zip(secrets())
+                    .map(|(field, value)| McpSecretEntry { field, value })
+                    .collect(),
+                oauth: signs_in,
+            },
+        });
+        // The values are sent: the boxes empty at once.
+        secrets.set(vec![String::new(); field_count]);
+        for entry in entries.write().iter_mut().filter(|e| e.secret) {
+            entry.value.clear();
+        }
+    };
+
+    rsx! {
+        SettingsSection { title: view.title.clone(),
+            div { class: "ws-row mcp-form",
+                div { class: "ws-row-text",
+                    div { class: "ws-row-desc", "{view.description}" }
+                    div { class: "ws-row-meta",
+                        for label in view.auth_labels.iter() {
+                            span { key: "{label}", "{label}" }
+                        }
+                        Badges { badges: view.badges.clone() }
+                        DocsLink { url: view.docs_url.clone() }
+                    }
+                    if let Some(transport) = &view.transport {
+                        div { class: "ws-row-desc mcp-transport", "Connects to {transport}" }
+                    }
+                    if let Some(notes) = &view.notes {
+                        div { class: "ws-row-desc", "{notes}" }
+                    }
+                }
+            }
+            div { class: "ws-row",
+                div { class: "ws-row-text",
+                    label { class: "ws-row-title", r#for: "mcp-name", "Name" }
+                    div { class: "ws-row-desc",
+                        "Lower-case letters, digits and hyphens. Its tools appear as mcp__name__tool."
+                    }
+                    if let Some(problem) = &problem {
+                        div { class: "ws-error", role: "alert", "{problem}" }
+                    }
+                }
+                div { class: "ws-row-control",
+                    input {
+                        id: "mcp-name",
+                        r#type: "text",
+                        class: "ws-input",
+                        value: "{name}",
+                        placeholder: "{view.default_name}",
+                        spellcheck: false,
+                        autocomplete: "off",
+                        aria_invalid: problem.is_some(),
+                        oninput: move |event| name.set(event.value()),
+                    }
+                }
+            }
+            if custom {
+                div { class: "ws-row",
+                    div { class: "ws-row-text",
+                        div { class: "ws-row-title", "How it connects" }
+                        div { class: "ws-row-desc",
+                            "A URL is a remote server. A command runs on this Mac."
+                        }
+                    }
+                    div { class: "ws-row-control",
+                        Segmented {
+                            label: "Transport",
+                            items: vec![("URL".to_owned(), http), ("Command".to_owned(), !http)],
+                            onpick: move |index| {
+                                kind.set(if index == 0 {
+                                    McpTransportKind::Http
+                                } else {
+                                    McpTransportKind::Stdio
+                                });
+                                entries.set(Vec::new());
+                            },
+                        }
+                    }
+                }
+                if http {
+                    TextBox {
+                        title: "URL",
+                        description: "An http or https address that speaks MCP.",
+                        placeholder: "https://example.com/mcp",
+                        value: url,
+                    }
+                } else {
+                    TextBox {
+                        title: "Command",
+                        description: "The program to run, such as npx or uvx.",
+                        placeholder: "npx",
+                        value: command,
+                    }
+                    TextBox {
+                        title: "Arguments",
+                        description: "Separated by spaces.",
+                        placeholder: "-y @example/server",
+                        value: args,
+                    }
+                }
+                for (index, entry) in entries().into_iter().enumerate() {
+                    div { key: "{index}", class: "ws-row mcp-entry",
+                        div { class: "ws-row-text mcp-entry-fields",
+                            input {
+                                r#type: "text",
+                                class: "ws-input",
+                                aria_label: "Name of {entry_word} {index + 1}",
+                                placeholder: if http { "Authorization" } else { "API_KEY" },
+                                value: "{entry.key}",
+                                spellcheck: false,
+                                autocomplete: "off",
+                                oninput: move |event| {
+                                    if let Some(e) = entries.write().get_mut(index) {
+                                        e.key = event.value();
+                                    }
+                                },
+                            }
+                            input {
+                                r#type: if entry.secret { "password" } else { "text" },
+                                class: "ws-input",
+                                aria_label: "Value of {entry_word} {index + 1}",
+                                placeholder: if entry.secret { "Value, saved in the Keychain" } else { "Value" },
+                                value: "{entry.value}",
+                                spellcheck: false,
+                                autocomplete: "off",
+                                oninput: move |event| {
+                                    if let Some(e) = entries.write().get_mut(index) {
+                                        e.value = event.value();
+                                    }
+                                },
+                            }
+                        }
+                        div { class: "ws-row-control ws-row-actions",
+                            label { class: "mcp-check",
+                                input {
+                                    r#type: "checkbox",
+                                    checked: entry.secret,
+                                    onchange: move |event| {
+                                        if let Some(e) = entries.write().get_mut(index) {
+                                            e.secret = event.checked();
+                                        }
+                                    },
+                                }
+                                "Secret"
+                            }
+                            button {
+                                r#type: "button",
+                                class: "btn",
+                                aria_label: "Remove {entry_word} {index + 1}",
+                                onclick: move |_| {
+                                    let mut list = entries.write();
+                                    if index < list.len() {
+                                        list.remove(index);
+                                    }
+                                },
+                                "Remove"
+                            }
+                        }
+                    }
+                }
+                div { class: "ws-row",
+                    div { class: "ws-row-text",
+                        div { class: "ws-row-desc",
+                            if http {
+                                "Headers sent with every request."
+                            } else {
+                                "Environment variables the command runs with."
+                            }
+                        }
+                    }
+                    div { class: "ws-row-control",
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            onclick: move |_| entries.write().push(EntryDraft {
+                                key: String::new(),
+                                value: String::new(),
+                                secret: false,
+                            }),
+                            if http { "Add header" } else { "Add variable" }
+                        }
+                    }
+                }
+            }
+            if show_oauth_choice {
+                div { class: "ws-row",
+                    div { class: "ws-row-text",
+                        div { class: "ws-row-title", "{view.oauth_label}" }
+                        if let Some(note) = &view.oauth_note {
+                            div { class: "ws-row-desc", "{note}" }
+                        }
+                    }
+                    div { class: "ws-row-control",
+                        Switch {
+                            label: view.oauth_label.clone(),
+                            on: oauth(),
+                            enabled: true,
+                            reason: None,
+                            onchange: move |on| oauth.set(on),
+                        }
+                    }
+                }
+            } else if view.oauth_only && let Some(note) = &view.oauth_note {
+                div { class: "ws-row",
+                    div { class: "ws-row-text",
+                        div { class: "ws-row-title", "{view.oauth_label}" }
+                        div { class: "ws-row-desc", "{note}" }
+                    }
+                }
+            }
+            for (index, field) in view.secret_fields.iter().enumerate().filter(|_| !signs_in) {
+                div { key: "{field.field}", class: "ws-row",
+                    div { class: "ws-row-text",
+                        label {
+                            class: "ws-row-title",
+                            r#for: "mcp-secret-{index}",
+                            "{field.label}"
+                        }
+                        if let Some(note) = &field.note {
+                            div { class: "ws-row-desc", "{note}" }
+                        }
+                        div { class: "ws-row-desc", "Optional now: you can save it later from Manage." }
+                    }
+                    div { class: "ws-row-control",
+                        input {
+                            id: "mcp-secret-{index}",
+                            r#type: "password",
+                            class: "ws-input",
+                            placeholder: "Paste the value",
+                            value: "{secrets().get(index).cloned().unwrap_or_default()}",
+                            spellcheck: false,
+                            autocomplete: "off",
+                            oninput: move |event| {
+                                if let Some(v) = secrets.write().get_mut(index) {
+                                    *v = event.value();
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+            if let Some(error) = &view.error {
+                div { class: "ws-row",
+                    div { class: "ws-error", role: "alert", "{error}" }
+                }
+            }
+            div { class: "ws-row",
+                div { class: "ws-row-text",
+                    if let Some(reason) = &view.submit_disabled_reason {
+                        div { class: "ws-row-desc", "{reason}" }
+                    }
+                }
+                div { class: "ws-row-control ws-row-actions",
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        onclick: move |_| mcp(McpInput::CloseConnect),
+                        "Cancel"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn primary",
+                        disabled: !view.can_submit || problem.is_some(),
+                        onclick: move |_| submit(),
+                        "{view.submit_label}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A labelled text box that keeps what is typed in the parent's signal.
+#[component]
+fn TextBox(
+    title: String,
+    description: String,
+    placeholder: String,
+    mut value: Signal<String>,
+) -> Element {
+    rsx! {
+        div { class: "ws-row",
+            div { class: "ws-row-text",
+                div { class: "ws-row-title", "{title}" }
+                div { class: "ws-row-desc", "{description}" }
+            }
+            div { class: "ws-row-control",
+                input {
+                    r#type: "text",
+                    class: "ws-input",
+                    aria_label: "{title}",
+                    value: "{value}",
+                    placeholder: "{placeholder}",
+                    spellcheck: false,
+                    autocomplete: "off",
+                    oninput: move |event| value.set(event.value()),
+                }
+            }
+        }
+    }
+}
+
+/// The manage panel of one server.
+#[component]
+fn ManagePanel(view: McpManageView) -> Element {
+    let toggle_id = view.instance_id.clone();
+    let remove_id = view.instance_id.clone();
+    let confirm_id = view.instance_id.clone();
+    rsx! {
+        div { class: "mcp-panel", "data-manage": "{view.name}",
+            div { class: "ws-row",
+                div { class: "ws-row-text",
+                    div { class: "title-row",
+                        span { class: "ws-row-title", "Manage {view.name}" }
+                        Badges { badges: view.badges.clone() }
+                        DocsLink { url: view.docs_url.clone() }
+                    }
+                    div { class: "ws-row-desc mcp-transport", "{view.transport}" }
+                    if let Some(notes) = &view.notes {
+                        div { class: "ws-row-desc", "{notes}" }
+                    }
+                    if let Some(error) = &view.error {
+                        div { class: "ws-error", role: "alert", "{error}" }
+                    }
+                }
+            }
+            div { class: "ws-row",
+                div { class: "ws-row-text",
+                    div { class: "ws-row-title", "{view.global_label}" }
+                }
+                div { class: "ws-row-control",
+                    Switch {
+                        label: view.global_label.clone(),
+                        on: view.enabled,
+                        enabled: view.can_toggle,
+                        reason: view.toggle_disabled_reason.clone(),
+                        onchange: move |enabled| mcp(McpInput::SetGlobal {
+                            instance_id: toggle_id.clone(),
+                            enabled,
+                        }),
+                    }
+                }
+            }
+            if let Some(oauth) = view.oauth.clone() {
+                OAuthBlock { instance_id: view.instance_id.clone(), view: oauth }
+            }
+            if let Some(note) = &view.secrets_note {
+                div { class: "ws-note", "{note}" }
+            }
+            for secret in view.secrets.iter() {
+                SecretRow {
+                    key: "{secret.field}",
+                    instance_id: view.instance_id.clone(),
+                    secret: secret.clone(),
+                }
+            }
+            ToolsEditor { instance_id: view.instance_id.clone(), tools: view.tools.clone() }
+            div { class: "ws-note",
+                strong { "{view.overrides_heading}" }
+                " {view.overrides_note}"
+            }
+            if view.overrides.is_empty() {
+                div { class: "ws-note", "No repositories yet." }
+            }
+            for row in view.overrides.iter() {
+                OverrideRow { key: "{row.repository_id}", row: row.clone() }
+            }
+            div { class: "ws-row",
+                div { class: "ws-row-text",
+                    if let Some(prompt) = &view.remove_prompt {
+                        div { class: "ws-row-title", "{prompt}" }
+                    } else if let Some(reason) = &view.remove_disabled_reason {
+                        div { class: "ws-row-desc", "{reason}" }
+                    }
+                }
+                div { class: "ws-row-control ws-row-actions",
+                    if view.remove_prompt.is_some() {
+                        button {
+                            r#type: "button",
+                            class: "btn danger",
+                            onclick: move |_| mcp(McpInput::RemoveConfirmed { instance_id: confirm_id.clone() }),
+                            "Remove"
+                        }
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            onclick: move |_| mcp(McpInput::RemoveCancelled),
+                            "Cancel"
+                        }
+                    } else if !view.builtin {
+                        button {
+                            r#type: "button",
+                            class: "btn danger",
+                            disabled: !view.can_remove,
+                            onclick: move |_| mcp(McpInput::RemoveAsked { instance_id: remove_id.clone() }),
+                            "Remove server"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An OAuth server's sign-in: its state, "Sign in" (the daemon returns the URL, which the section
+/// opens in the browser), "Sign out", and the user's own client (its secret write-only).
+#[component]
+fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
+    let sign_in_id = instance_id.clone();
+    let sign_out_id = instance_id.clone();
+    let base = view.client_id.clone();
+    let mut client_id = use_signal(|| base.clone());
+    let reset = base.clone();
+    use_effect(use_reactive!(|reset| client_id.set(reset)));
+    let mut client_secret = use_signal(String::new);
+    let save_client = move |_| {
+        mcp(McpInput::SaveOAuthClient {
+            instance_id: instance_id.clone(),
+            client: McpOAuthClientEntry {
+                client_id: client_id(),
+                client_secret: client_secret(),
+            },
+        });
+        client_secret.set(String::new());
+    };
+    rsx! {
+        div { class: "ws-row mcp-oauth",
+            div { class: "ws-row-text",
+                div { class: "title-row",
+                    span { class: "ws-row-title", "Sign-in" }
+                    Pill { label: view.status_label.clone(), tone: view.tone }
+                }
+                if let Some(detail) = &view.detail {
+                    div { class: "ws-row-desc", "{detail}" }
+                }
+                if let Some(url) = &view.waiting_url {
+                    a {
+                        class: "mcp-docs",
+                        href: "{url}",
+                        target: "_blank",
+                        rel: "noopener noreferrer",
+                        "Open the sign-in page again"
+                    }
+                }
+                if let Some(reason) = &view.sign_in_disabled_reason {
+                    div { class: "ws-row-desc", "{reason}" }
+                }
+                if let Some(error) = &view.error {
+                    div { class: "ws-error", role: "alert", "{error}" }
+                }
+            }
+            div { class: "ws-row-control ws-row-actions",
+                if view.can_sign_out {
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        onclick: move |_| mcp(McpInput::SignOut { instance_id: sign_out_id.clone() }),
+                        "Sign out"
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "btn primary",
+                    disabled: !view.can_sign_in,
+                    title: view.sign_in_disabled_reason.clone().unwrap_or_default(),
+                    onclick: move |_| mcp(McpInput::SignIn { instance_id: sign_in_id.clone() }),
+                    "{view.sign_in_label}"
+                }
+            }
+        }
+        div { class: "ws-row mcp-oauth-client",
+            div { class: "ws-row-text",
+                div { class: "title-row",
+                    span { class: "ws-row-title",
+                        if view.needs_own_client { "Your OAuth client" } else { "Your own OAuth client" }
+                    }
+                    if let Some(hint) = &view.client_secret_hint {
+                        span { class: "mcp-hint", "{hint}" }
+                    }
+                }
+                div { class: "ws-row-desc", "{view.client_note}" }
+            }
+            div { class: "ws-row-control ws-row-actions",
+                input {
+                    r#type: "text",
+                    class: "ws-input",
+                    aria_label: "Client ID",
+                    placeholder: "Client ID",
+                    value: "{client_id}",
+                    spellcheck: false,
+                    autocomplete: "off",
+                    disabled: !view.can_save_client,
+                    oninput: move |event| client_id.set(event.value()),
+                }
+                input {
+                    r#type: "password",
+                    class: "ws-input",
+                    aria_label: "Client secret",
+                    placeholder: if view.client_secret_hint.is_some() { "New client secret" } else { "Client secret (if it has one)" },
+                    value: "{client_secret}",
+                    spellcheck: false,
+                    autocomplete: "off",
+                    disabled: !view.can_save_client,
+                    oninput: move |event| client_secret.set(event.value()),
+                }
+                button {
+                    r#type: "button",
+                    class: "btn",
+                    disabled: !view.can_save_client,
+                    onclick: save_client,
+                    "Save client"
+                }
+            }
+        }
+    }
+}
+
+/// A write-only secret: the masked hint (or "Not set"), and a box for a new value. The box is
+/// never filled in, and empties the moment the value is sent.
+#[component]
+fn SecretRow(instance_id: String, secret: McpSecretRowView) -> Element {
+    let mut draft = use_signal(String::new);
+    let field = secret.field.clone();
+    let mut save = move || {
+        let value = draft();
+        if value.trim().is_empty() {
+            return;
+        }
+        mcp(McpInput::SaveSecret {
+            instance_id: instance_id.clone(),
+            secret: McpSecretEntry {
+                field: field.clone(),
+                value,
+            },
+        });
+        draft.set(String::new());
+    };
+    let mut save_on_enter = save.clone();
+    rsx! {
+        div { class: "ws-row mcp-secret", "data-field": "{secret.field}",
+            div { class: "ws-row-text",
+                div { class: "title-row",
+                    span { class: "ws-row-title", "{secret.label}" }
+                    span {
+                        class: if secret.saved { "mcp-hint" } else { "mcp-hint unset" },
+                        "{secret.status}"
+                    }
+                }
+                if let Some(note) = &secret.note {
+                    div { class: "ws-row-desc", "{note}" }
+                }
+                if let Some(error) = &secret.error {
+                    div { class: "ws-error", role: "alert", "{error}" }
+                }
+            }
+            div { class: "ws-row-control ws-row-actions",
+                input {
+                    r#type: "password",
+                    class: "ws-input",
+                    aria_label: "New value for {secret.label}",
+                    placeholder: if secret.saved { "Paste a new value" } else { "Paste the value" },
+                    value: "{draft}",
+                    spellcheck: false,
+                    autocomplete: "off",
+                    disabled: !secret.can_save,
+                    oninput: move |event| draft.set(event.value()),
+                    onkeydown: move |event| {
+                        if event.key() == Key::Enter {
+                            save_on_enter();
+                        }
+                    },
+                }
+                button {
+                    r#type: "button",
+                    class: "btn",
+                    disabled: !secret.can_save || draft().trim().is_empty(),
+                    onclick: move |_| save(),
+                    "Save"
+                }
+            }
+        }
+    }
+}
+
+/// The allowed-tools editor: empty is every tool, else one name per line.
+#[component]
+fn ToolsEditor(instance_id: String, tools: McpToolsView) -> Element {
+    let base = tools.text.clone();
+    let mut draft = use_signal(|| base.clone());
+    let reset = base.clone();
+    use_effect(use_reactive!(|reset| draft.set(reset)));
+    let changed = draft() != base;
+    rsx! {
+        div { class: "ws-row mcp-tools",
+            div { class: "ws-row-text",
+                div { class: "title-row",
+                    span { class: "ws-row-title", "Allowed tools" }
+                    span { class: "mcp-hint", "{tools.summary}" }
+                }
+                div { class: "ws-row-desc", "{tools.help}" }
+                if let Some(error) = &tools.error {
+                    div { class: "ws-error", role: "alert", "{error}" }
+                }
+            }
+            div { class: "ws-row-control ws-row-actions",
+                textarea {
+                    class: "ws-input mcp-area",
+                    aria_label: "Allowed tools",
+                    rows: "3",
+                    placeholder: "{tools.placeholder}",
+                    spellcheck: false,
+                    disabled: !tools.can_save,
+                    value: "{draft}",
+                    oninput: move |event| draft.set(event.value()),
+                }
+                button {
+                    r#type: "button",
+                    class: "btn",
+                    disabled: !tools.can_save || !changed,
+                    onclick: move |_| mcp(McpInput::SaveAllowedTools {
+                        instance_id: instance_id.clone(),
+                        tools: draft(),
+                    }),
+                    "Save"
+                }
+            }
+        }
+    }
+}
+
+/// One tri-state row: the name, whether it is on now and where that comes from, and the select.
+#[component]
+fn OverrideRow(row: McpOverrideRowView) -> Element {
+    let options = row.options.clone();
+    let instance_id = row.instance_id.clone();
+    let repository_id = row.repository_id.clone();
+    rsx! {
+        div { class: "ws-row mcp-override", "data-override": "{row.name}",
+            div { class: "ws-row-text",
+                div { class: "title-row",
+                    span { class: "ws-row-title", "{row.name}" }
+                    if let Some(detail) = &row.detail {
+                        Pill { label: detail.clone(), tone: Tone::Neutral }
+                    }
+                    Badges { badges: row.badges.clone() }
+                }
+                div { class: "ws-row-desc",
+                    span { class: if row.effective_on { "mcp-on" } else { "mcp-off" }, "{row.status_label}" }
+                    " · {row.source_label}"
+                }
+            }
+            div { class: "ws-row-control",
+                span { class: "ws-select compact",
+                    select {
+                        aria_label: "{row.name}: inherit, on or off",
+                        disabled: !row.can_change,
+                        onchange: move |event| {
+                            let value = event.value();
+                            if let Some(option) = options.iter().find(|o| choice_value(o.enabled) == value) {
+                                mcp(McpInput::SetRepository {
+                                    instance_id: instance_id.clone(),
+                                    repository_id: repository_id.clone(),
+                                    enabled: option.enabled,
+                                });
+                            }
+                        },
+                        for option in row.options.iter() {
+                            option {
+                                key: "{choice_value(option.enabled)}",
+                                value: "{choice_value(option.enabled)}",
+                                selected: option.selected,
+                                "{option.label}"
+                            }
+                        }
+                    }
+                    Chevron { down: true }
+                }
+            }
+        }
+    }
+}
+
+/// The MCP block of a repository's screen: every server with the same override control as the
+/// manage panel. Draws nothing until the servers have arrived.
+#[component]
+pub fn McpRepositoryBlock(view: McpRepositoryView) -> Element {
+    if !view.loaded && view.error.is_none() {
+        return rsx! {};
+    }
+    rsx! {
+        h3 { class: "section", "{view.heading}" }
+        div { class: "ws-page",
+            div { class: "subtitle", "{view.note}" }
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            if let Some(reason) = &view.disabled_reason {
+                div { class: "subtitle", "{reason}" }
+            }
+            if let Some(message) = &view.empty_message {
+                div { class: "subtitle", "{message}" }
+            }
+            if !view.rows.is_empty() {
+                div { class: "ws-card",
+                    for row in view.rows.iter() {
+                        OverrideRow { key: "{row.instance_id}", row: row.clone() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_app_core::McpChoiceView;
+
+    use super::*;
+
+    fn row() -> McpOverrideRowView {
+        McpOverrideRowView {
+            instance_id: "i".to_owned(),
+            repository_id: "r".to_owned(),
+            name: "linear".to_owned(),
+            detail: Some("Linear".to_owned()),
+            effective_on: true,
+            status_label: "On".to_owned(),
+            source_label: "Follows the global setting".to_owned(),
+            badges: vec![McpBadgeView {
+                label: "needs uv".to_owned(),
+                tone: Tone::Warning,
+            }],
+            options: vec![
+                McpChoiceView {
+                    enabled: None,
+                    label: "Inherit (on)".to_owned(),
+                    selected: true,
+                },
+                McpChoiceView {
+                    enabled: Some(true),
+                    label: "On".to_owned(),
+                    selected: false,
+                },
+            ],
+            can_change: true,
+        }
+    }
+
+    #[test]
+    fn the_tri_state_values_are_distinct() {
+        assert_ne!(choice_value(None), choice_value(Some(true)));
+        assert_ne!(choice_value(Some(true)), choice_value(Some(false)));
+    }
+
+    #[test]
+    fn the_repository_block_and_the_tools_editor_build_without_panicking() {
+        fn page() -> Element {
+            let block = McpRepositoryView {
+                heading: "MCP servers".to_owned(),
+                note: "note".to_owned(),
+                rows: vec![row()],
+                loaded: true,
+                ..McpRepositoryView::default()
+            };
+            let tools = McpToolsView {
+                summary: "All tools".to_owned(),
+                all: true,
+                text: String::new(),
+                placeholder: "All".to_owned(),
+                help: "help".to_owned(),
+                error: None,
+                can_save: true,
+            };
+            rsx! {
+                McpRepositoryBlock { view: block }
+                McpRepositoryBlock { view: McpRepositoryView::default() }
+                ToolsEditor { instance_id: "i".to_owned(), tools }
+            }
+        }
+        let mut dom = VirtualDom::new(page);
+        dom.rebuild_in_place();
+    }
+}

@@ -116,6 +116,18 @@ pub struct RunSkill {
     pub source: String,
 }
 
+/// An MCP server a run was given, or an enabled one it was not (OT plan c95247a4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunMcpServer {
+    pub run_id: RunId,
+    /// The instance's name when the run started.
+    pub name: String,
+    pub included: bool,
+    /// Why it was left out; `None` when included.
+    pub skip_reason: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

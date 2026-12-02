@@ -71,6 +71,7 @@ struct RepositoryDetailScreen: View {
             OTVStack(alignment: .leading, spacing: .lg) {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 header
+                McpRepositoryBlock(view: view.mcp, send: send)
                 projects
                 checkouts
             }

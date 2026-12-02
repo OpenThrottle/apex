@@ -4,15 +4,17 @@
 use std::time::Duration;
 
 use ot_client::domain::{
-    ChatId, ChatTurnId, DeviceId, PermissionChoice, PlanId, ProjectId, RepositoryId, RunId,
-    ScheduleId, ScheduleRunId, ScheduleSpec, SettingsScope, UsageRange, WorktreeSettingsPatch,
+    ChatId, ChatTurnId, DeviceId, McpField, McpInstanceId, McpScope, PermissionChoice, PlanId,
+    ProjectId, RepositoryId, RunId, ScheduleId, ScheduleRunId, ScheduleSpec, SettingsScope,
+    UsageRange, WorktreeSettingsPatch,
 };
-use ot_client::{Cursor, PhoneAccessUpdate, TurnSettings};
+use ot_client::{Cursor, McpInstancePatch, NewMcpInstance, PhoneAccessUpdate, TurnSettings};
 use uuid::Uuid;
 
 use crate::chat_prefs::ChatPrefs;
 use crate::commander_prefs::CommanderPrefs;
 use crate::dictation_usage::DictationRecord;
+use crate::mcp_settings::SecretText;
 use crate::plans::PlanFilter;
 use crate::project_editor::{AvatarChange, ProjectSave};
 use crate::projects::ProjectWrite;
@@ -166,6 +168,49 @@ pub enum Effect {
     PreviewWorktreeCleanup {
         scope: SettingsScope,
         token: u64,
+    },
+    /// Read the MCP servers and the preset catalog (OT plan c95247a4).
+    LoadMcpServers,
+    /// Add an MCP server, then save each secret typed with it.
+    AddMcpServer {
+        new: NewMcpInstance,
+        secrets: Vec<(McpField, SecretText)>,
+    },
+    /// Change an MCP server's allowed tools (or, later, its name or transport).
+    UpdateMcpServer {
+        instance: McpInstanceId,
+        patch: McpInstancePatch,
+    },
+    /// Turn an MCP server on or off globally or for one repository; `None` clears a repository's
+    /// override.
+    SetMcpEnabled {
+        instance: McpInstanceId,
+        scope: McpScope,
+        enabled: Option<bool>,
+    },
+    /// Save one secret field's value. The value is write-only: the answer is a masked hint.
+    SaveMcpSecret {
+        instance: McpInstanceId,
+        field: McpField,
+        value: SecretText,
+    },
+    RemoveMcpServer {
+        instance: McpInstanceId,
+    },
+    /// Start an MCP server's OAuth sign-in; the answer carries the URL the UI opens.
+    StartMcpSignIn {
+        instance: McpInstanceId,
+    },
+    /// Forget an MCP server's OAuth tokens.
+    SignOutMcp {
+        instance: McpInstanceId,
+    },
+    /// Set (or with `None`, clear) the user's own OAuth client of an MCP server. The secret is
+    /// write-only, like [`Effect::SaveMcpSecret`]'s value.
+    SaveMcpOAuthClient {
+        instance: McpInstanceId,
+        client_id: Option<String>,
+        client_secret: Option<SecretText>,
     },
     /// Drop the connection and keep trying to make a new one.
     Reconnect,

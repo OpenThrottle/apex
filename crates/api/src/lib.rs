@@ -8,6 +8,7 @@ mod cleanup;
 mod error;
 mod event;
 mod id;
+mod mcp;
 mod page;
 mod pairing;
 mod phone;
@@ -24,13 +25,13 @@ pub use ot_domain as domain;
 use ot_domain::{
     Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn,
     ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, JobId, LastActivity,
-    MessageKind, MessageStatus, NewCheckout, NewNote, NewPlan, NewProject, NewRepository,
-    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft,
-    PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, Repository,
-    RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunSkill, RunStatus, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId,
-    SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange,
-    WorkArtifact, WorkSession, WorkStatus, WorktreeSettingsPatch,
+    McpField, McpScope, MessageKind, MessageStatus, NewCheckout, NewNote, NewPlan, NewProject,
+    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice,
+    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch,
+    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunMcpServer, RunSkill,
+    RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults,
+    SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit,
+    UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorktreeSettingsPatch,
 };
 
 pub use chat::{
@@ -45,6 +46,10 @@ pub use event::{Change, EntityChanged, TaskStatusChanged};
 pub use id::{
     ID_RESOLVE_DEFAULT, ID_RESOLVE_MAX, ITEM_RESOLVE_MAX, IdMatch, ResolvedItem, ResolvedKind,
     id_resolve_limit, item_resolve_ids,
+};
+pub use mcp::{
+    McpCatalogEntry, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
+    McpRepositoryOverride, McpResolved, McpSecretSaved, NewMcpInstance,
 };
 pub use page::{Cursor, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PlanPage, plan_page_limit};
 pub use pairing::{
@@ -851,6 +856,104 @@ pub trait OtApi {
         &self,
         scope: SettingsScope,
     ) -> RpcResult<Vec<WorktreeCleanupEntry>>;
+
+    /// The built-in MCP server catalog (OT plan c95247a4), sorted by key, each preset with the
+    /// runtimes this machine lacks ("needs uv").
+    #[method(name = "mcp.catalog")]
+    async fn mcp_catalog(&self) -> RpcResult<Vec<McpCatalogEntry>>;
+
+    /// Every MCP server instance, the built-in one first and then by name, with where each is
+    /// enabled. Secrets appear only as masked hints.
+    #[method(name = "mcp.list")]
+    async fn mcp_list(&self) -> RpcResult<Vec<McpInstanceState>>;
+
+    /// Add an instance from a preset (its template unless `transport` is given; named after the
+    /// preset unless `name` is) or as a custom stdio or HTTP server. Its secret fields start
+    /// empty: save each with `mcp.setSecret`. A taken name, a name that is not a slug or a bad
+    /// URL is `INVALID`. Local clients only; records a change event.
+    #[method(name = "mcp.add", param_kind = map)]
+    async fn mcp_add(&self, instance: NewMcpInstance) -> RpcResult<McpInstanceState>;
+
+    /// Rename an instance, replace its transport or narrow its allowed tools. A secret field the
+    /// new transport keeps keeps its saved value; one it drops is deleted from the Keychain. The
+    /// built-in instance takes only `allowedTools`. Local clients only; records a change event.
+    #[method(name = "mcp.update", param_kind = map)]
+    async fn mcp_update(
+        &self,
+        instance: McpInstanceRef,
+        patch: McpInstancePatch,
+    ) -> RpcResult<McpInstanceState>;
+
+    /// Save a secret field's value in the daemon's secret store (the macOS Keychain); only its
+    /// masked hint is kept in the database and returned. Write-only: no method reads a value back.
+    /// `INVALID` where the platform has no secure store (Linux), for an empty value, or for a field
+    /// that is not a secret of the instance. Local clients only; records a change event.
+    #[method(name = "mcp.setSecret", param_kind = map)]
+    async fn mcp_set_secret(
+        &self,
+        instance: McpInstanceRef,
+        field: McpField,
+        value: String,
+    ) -> RpcResult<McpSecretSaved>;
+
+    /// Remove an instance, its enablements and its saved secrets. The built-in instance is
+    /// `INVALID`: disable it instead. Local clients only; records a change event.
+    #[method(name = "mcp.remove", param_kind = map)]
+    async fn mcp_remove(&self, instance: McpInstanceRef) -> RpcResult<()>;
+
+    /// Turn an instance on or off globally or for one repository. For a repository, `enabled:
+    /// null` clears its override so it follows the global setting again. Local clients only;
+    /// records a change event.
+    #[method(name = "mcp.setEnabled", param_kind = map)]
+    async fn mcp_set_enabled(
+        &self,
+        instance: McpInstanceRef,
+        scope: McpScope,
+        enabled: Option<bool>,
+    ) -> RpcResult<McpInstanceState>;
+
+    /// Start an OAuth sign-in for an OAuth instance (OT plan c95247a4): discover the server's
+    /// authorization server, register a client when it offers dynamic registration (else use the
+    /// one set with `mcp.oauthClient`), listen on a random 127.0.0.1 port, and return the URL to
+    /// open in a browser. The daemon finishes the sign-in itself when the browser comes back
+    /// (within 10 minutes), saves the tokens in its secret store and records a change event; the
+    /// instance's `auth.status` becomes `connected`. Starting again replaces a pending sign-in.
+    /// `INVALID` for a static instance, one that needs its own client first, or a server without
+    /// OAuth metadata. Local clients only (a phone cannot sign in, ADR-16).
+    #[method(name = "mcp.oauthStart", param_kind = map)]
+    async fn mcp_oauth_start(&self, instance: McpInstanceRef) -> RpcResult<McpOAuthStarted>;
+
+    /// Set (or with `clientId: null`, clear) the OAuth client the user registered with the
+    /// provider, for a server without dynamic registration. `clientSecret` is saved in the secret
+    /// store; only its masked hint is kept. Changing the client signs the instance out. Local
+    /// clients only; records a change event.
+    #[method(name = "mcp.oauthClient", param_kind = map)]
+    async fn mcp_oauth_client(
+        &self,
+        instance: McpInstanceRef,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+    ) -> RpcResult<McpInstanceState>;
+
+    /// Forget an OAuth instance's tokens: it is signed out until the next sign-in. Local clients
+    /// only; records a change event.
+    #[method(name = "mcp.oauthSignOut", param_kind = map)]
+    async fn mcp_oauth_sign_out(&self, instance: McpInstanceRef) -> RpcResult<McpInstanceState>;
+
+    /// The servers a run would get: for the checkout at `path` (its repository's set; an
+    /// unregistered folder gets the global set), or for `repositoryId`, or with neither the global
+    /// set. An enabled server that cannot be set up (no secret saved, a runtime missing) is in
+    /// `skipped` with why, never an error.
+    #[method(name = "mcp.resolve", param_kind = map)]
+    async fn mcp_resolve(
+        &self,
+        path: Option<String>,
+        repository_id: Option<RepositoryId>,
+    ) -> RpcResult<McpResolved>;
+
+    /// The MCP servers a run was given, and the enabled ones it was left without (with why).
+    #[method(name = "run.mcpServers", param_kind = map)]
+    async fn run_mcp_servers(&self, id: RunId) -> RpcResult<Vec<RunMcpServer>>;
 
     /// Project, repository and settings changes: a client refreshes the entity named.
     ///

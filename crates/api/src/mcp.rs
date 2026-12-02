@@ -1,0 +1,161 @@
+//! Wire types for the MCP server methods (OT plan c95247a4).
+//!
+//! No type here carries a secret's value. A secret is written with `mcp.setSecret`, whose `value`
+//! parameter is the only place one crosses the wire, and is read back only as the masked hint on
+//! [`McpValue::Secret`](ot_domain::McpValue::Secret).
+
+use ot_domain::{
+    McpField, McpInstance, McpInstanceId, McpName, McpPreset, McpResolution, McpRuntime,
+    McpTransport, RepositoryId, UnixMillis,
+};
+use serde::{Deserialize, Serialize};
+
+/// An instance, by id or by name. An id is tried first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum McpInstanceRef {
+    Id(McpInstanceId),
+    Name(McpName),
+}
+
+impl From<McpInstanceId> for McpInstanceRef {
+    fn from(id: McpInstanceId) -> Self {
+        Self::Id(id)
+    }
+}
+
+impl From<McpName> for McpInstanceRef {
+    fn from(name: McpName) -> Self {
+        Self::Name(name)
+    }
+}
+
+/// A catalog preset, and which of its runtimes this machine lacks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpCatalogEntry {
+    pub preset: McpPreset,
+    /// Runtimes not found on the daemon's `PATH`: the apps show "needs uv".
+    pub missing_runtimes: Vec<McpRuntime>,
+}
+
+/// A repository's own setting for an instance, overriding the global one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpRepositoryOverride {
+    pub repository_id: RepositoryId,
+    pub enabled: bool,
+}
+
+/// An instance with where it is enabled, as `mcp.list` returns it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpInstanceState {
+    pub instance: McpInstance,
+    pub enabled_globally: bool,
+    /// Repositories that turn it on or off against the global setting.
+    pub repository_overrides: Vec<McpRepositoryOverride>,
+    /// Runtimes its preset needs that are not on the daemon's `PATH`.
+    pub missing_runtimes: Vec<McpRuntime>,
+}
+
+/// What `mcp.add` takes. With a `preset_key` and no `transport`, the preset's template is used;
+/// `name` defaults to the preset's key. Every secret field is created empty: save its value with
+/// `mcp.setSecret`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewMcpInstance {
+    #[serde(default)]
+    pub name: Option<McpName>,
+    #[serde(default)]
+    pub preset_key: Option<String>,
+    #[serde(default)]
+    pub transport: Option<McpTransport>,
+    /// Defaults to every tool (`*`).
+    #[serde(default)]
+    pub allowed_tools: Option<Vec<String>>,
+    /// Turn it on globally as it is created.
+    #[serde(default)]
+    pub enable_globally: bool,
+    /// Sign in with OAuth rather than a static secret: the preset's OAuth settings are used and
+    /// its secret headers dropped. A custom HTTP server may sign in too.
+    #[serde(default)]
+    pub oauth: bool,
+}
+
+/// A partial update of an instance: a `None` field is left alone. A new transport keeps the hints
+/// (and saved values) of the secret fields it keeps; a secret field it drops is deleted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpInstancePatch {
+    #[serde(default)]
+    pub name: Option<McpName>,
+    #[serde(default)]
+    pub transport: Option<McpTransport>,
+    #[serde(default)]
+    pub allowed_tools: Option<Vec<String>>,
+    /// Switch to OAuth sign-in (`true`) or back to the transport's own secrets (`false`). Leaving
+    /// OAuth deletes its tokens.
+    #[serde(default)]
+    pub oauth: Option<bool>,
+}
+
+/// What `mcp.oauthStart` returns: the URL to open in a browser.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpOAuthStarted {
+    pub authorize_url: String,
+    /// Where the browser comes back to: `http://127.0.0.1:<port>/callback`.
+    pub redirect_uri: String,
+    /// When the daemon stops waiting for it.
+    pub expires_at: UnixMillis,
+}
+
+/// What `mcp.setSecret` reports back: the field and its new masked hint, never the value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSecretSaved {
+    pub field: McpField,
+    pub hint: String,
+}
+
+/// The set a run in a checkout would get, as `mcp.resolve` returns it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpResolved {
+    /// The repository the checkout belongs to; `None` for an unregistered folder, which gets
+    /// only the global set.
+    pub repository_id: Option<RepositoryId>,
+    pub resolution: McpResolution,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_instance_ref_tries_the_id_first() -> Result<(), serde_json::Error> {
+        let id = McpInstanceId::new_v7();
+        let parsed: McpInstanceRef = serde_json::from_str(&format!("\"{id}\""))?;
+        assert_eq!(parsed, McpInstanceRef::Id(id));
+        let parsed: McpInstanceRef = serde_json::from_str("\"linear\"")?;
+        assert!(matches!(parsed, McpInstanceRef::Name(name) if name.as_str() == "linear"));
+        assert!(serde_json::from_str::<McpInstanceRef>("\"Not A Name\"").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn listing_types_carry_no_secret_values() -> Result<(), Box<dyn std::error::Error>> {
+        // A preset's secrets are markers, so a whole catalog entry serialises without any
+        // `value` beside a secret kind.
+        let entry = McpCatalogEntry {
+            preset: ot_domain::mcp_preset("github")?,
+            missing_runtimes: Vec::new(),
+        };
+        let json = serde_json::to_value(&entry)?;
+        let header = &json["preset"]["transport"]["headers"]["Authorization"];
+        assert_eq!(header["kind"], "secret");
+        assert!(header.get("value").is_none());
+        Ok(())
+    }
+}

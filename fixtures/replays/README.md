@@ -97,6 +97,12 @@ session's `events.jsonl`), so the replays report none. An unknown model is a `se
 skill, agent and tool lists, `instruction.update` and `session.usage_checkpoint`. Scrubbed:
 `~/.copilot` as `<COPILOT_HOME>`, the opaque request and call ids.
 
+**MCP servers.** `claude/mcp-strict` (recorded 2026-12-02, Claude Code 2.1.332) is a run given an
+empty, strict MCP set (`--mcp-config '{"mcpServers":{}}' --strict-mcp-config`), the argv every OT Loop
+run and chat turn now carries (OT plan c95247a4): the CLI loads none of the host's own servers or the
+directory's `.mcp.json`. The init event's `mcp_servers` is redacted like every recording's. A secret
+in a run's set is a `${OT_MCP_<SERVER>_<FIELD>}` reference the CLI expands from its environment.
+
 **Not recorded.** No recording carries a usage limit, a login failure or a rate limit: forcing one
 would spend the owner's quota. The decoders are tested on synthetic lines instead (`assert_usage_limited`;
 the wording is read from each CLI's binary and changelog, not from a run), so re-check the wording when a

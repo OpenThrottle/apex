@@ -7,25 +7,26 @@ use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn,
     ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities, IdQuery,
-    JobId, LastActivity, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn,
-    NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewSchedule, NewTask, Note, NoteId,
-    NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
-    PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch,
-    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunSkill, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId, TaskPatch,
-    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    JobId, LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewArtifact, NewChat,
+    NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewSchedule, NewTask,
+    Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy,
+    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch,
+    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunMcpServer, RunSkill,
+    RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
+    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId,
+    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
     WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
     ApiError, Base64Bytes, Change, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
-    ChatTurnsPage, Conflict, Cursor, DaemonInfo, IdMatch, ModelCacheInfo, OtApiServer, Page,
-    PairedDevice, PairedDevices, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    ProjectAvatar, ProjectSummary, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, SessionActivity, SessionContext,
-    SessionCost, SessionSettings, SessionTarget, SessionToolCall, TurnSettings, UsageSummary, Uuid,
-    WorktreeCleanupEntry, WorktreeSettingsState, chat_page_limit, chat_turns_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    ChatTurnsPage, Conflict, Cursor, DaemonInfo, IdMatch, McpCatalogEntry, McpInstancePatch,
+    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
+    NewMcpInstance, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PhoneAccess,
+    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem, RpcResult, RunTarget,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, TurnSettings,
+    UsageSummary, Uuid, WorktreeCleanupEntry, WorktreeSettingsState, chat_page_limit,
+    chat_turns_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
 use ot_store::{ChatStreamItem, Refusal as StoreRefusal, StoreError};
@@ -513,7 +514,7 @@ const DEVICE_NAME_MAX: usize = 64;
 
 impl Service {
     /// Refuse a call a paired phone must not make.
-    fn local_only(&self, what: &str) -> RpcResult<()> {
+    pub(crate) fn local_only(&self, what: &str) -> RpcResult<()> {
         match self.caller {
             Caller::Local => Ok(()),
             Caller::Device(_) | Caller::Anonymous => {
@@ -1913,6 +1914,80 @@ impl OtApiServer for Service {
         scope: SettingsScope,
     ) -> RpcResult<Vec<WorktreeCleanupEntry>> {
         self.worktree_cleanup(scope, ReapMode::Apply).await
+    }
+
+    async fn mcp_catalog(&self) -> RpcResult<Vec<McpCatalogEntry>> {
+        Ok(Self::mcp_catalog_entries())
+    }
+
+    async fn mcp_list(&self) -> RpcResult<Vec<McpInstanceState>> {
+        self.mcp_states().await
+    }
+
+    async fn mcp_add(&self, instance: NewMcpInstance) -> RpcResult<McpInstanceState> {
+        Self::mcp_add(self, instance).await
+    }
+
+    async fn mcp_update(
+        &self,
+        instance: McpInstanceRef,
+        patch: McpInstancePatch,
+    ) -> RpcResult<McpInstanceState> {
+        Self::mcp_update(self, instance, patch).await
+    }
+
+    async fn mcp_set_secret(
+        &self,
+        instance: McpInstanceRef,
+        field: McpField,
+        value: String,
+    ) -> RpcResult<McpSecretSaved> {
+        Self::mcp_set_secret(self, instance, field, value).await
+    }
+
+    async fn mcp_remove(&self, instance: McpInstanceRef) -> RpcResult<()> {
+        Self::mcp_remove(self, instance).await
+    }
+
+    async fn mcp_set_enabled(
+        &self,
+        instance: McpInstanceRef,
+        scope: McpScope,
+        enabled: Option<bool>,
+    ) -> RpcResult<McpInstanceState> {
+        Self::mcp_set_enabled(self, instance, scope, enabled).await
+    }
+
+    async fn mcp_oauth_start(&self, instance: McpInstanceRef) -> RpcResult<McpOAuthStarted> {
+        Self::mcp_oauth_start(self, instance).await
+    }
+
+    async fn mcp_oauth_client(
+        &self,
+        instance: McpInstanceRef,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+    ) -> RpcResult<McpInstanceState> {
+        Self::mcp_oauth_client(self, instance, client_id, client_secret).await
+    }
+
+    async fn mcp_oauth_sign_out(&self, instance: McpInstanceRef) -> RpcResult<McpInstanceState> {
+        Self::mcp_oauth_sign_out(self, instance).await
+    }
+
+    async fn mcp_resolve(
+        &self,
+        path: Option<String>,
+        repository_id: Option<RepositoryId>,
+    ) -> RpcResult<McpResolved> {
+        Self::mcp_resolve(self, path, repository_id).await
+    }
+
+    async fn run_mcp_servers(&self, id: RunId) -> RpcResult<Vec<RunMcpServer>> {
+        if self.store.get_run(id).await.map_err(store_error)?.is_none() {
+            return Err(ApiError::NotFound("run".to_owned()).into());
+        }
+        self.store.run_mcp_servers(id).await.map_err(store_error)
     }
 
     async fn entity_subscribe_changes(

@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use ot_api::domain::{ChatAccess, DriverCapabilities, TokenUsage};
+use ot_api::domain::{ChatAccess, DriverCapabilities, McpResolution, TokenUsage};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -68,6 +68,11 @@ pub struct RunRequest {
     /// (Claude's control protocol), instead of refusing it. The prompt then goes in on stdin too,
     /// not in the argv. A driver that cannot ask ignores it.
     pub permission_prompts: bool,
+    /// The MCP servers the run gets (OT plan c95247a4), driver-neutral: each driver renders the
+    /// set its own way, with secrets as references to env vars the caller sets on the
+    /// [`CommandSpec`]. `Some` means exactly this set: the CLI's own configured servers (the user's
+    /// and the repository's) are left out. `None` leaves the CLI's MCP configuration alone.
+    pub mcp: Option<McpResolution>,
 }
 
 impl RunRequest {
@@ -104,6 +109,7 @@ impl RunRequest {
             add_dirs: Vec::new(),
             partial: true,
             permission_prompts: false,
+            mcp: None,
         }
     }
 }
@@ -211,14 +217,28 @@ impl Default for DriverTraits {
 
 /// A process to start: program and arguments as separate strings, so nothing is ever parsed by a
 /// shell and no prompt can inject a flag or a command.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Its `Debug` prints the env's names only: the env may carry MCP secrets (OT plan c95247a4).
+#[derive(Clone, PartialEq, Eq)]
 pub struct CommandSpec {
     pub program: OsString,
     pub args: Vec<OsString>,
     pub cwd: Option<PathBuf>,
     /// Variables set on the process on top of its allowlisted environment (the run id a hook
-    /// needs, for example), admitted as given.
+    /// needs, an MCP server's secret), admitted as given. The only way a secret reaches an agent.
     pub env: Vec<(OsString, OsString)>,
+}
+
+impl std::fmt::Debug for CommandSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: Vec<_> = self.env.iter().map(|(name, _)| name).collect();
+        f.debug_struct("CommandSpec")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("env", &env)
+            .finish()
+    }
 }
 
 /// A subscription usage limit that stopped the run.
