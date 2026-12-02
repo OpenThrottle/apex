@@ -512,6 +512,7 @@ impl MemoryDaemon {
                     settled_reason: reason.map(str::to_owned),
                     job_id: None,
                     agent_account: Some(demo_account()),
+                    session_models: Vec::new(),
                 });
             }
         };
@@ -1016,6 +1017,7 @@ impl MemoryDaemon {
                 settled_reason: None,
                 job_id: None,
                 agent_account: None,
+                session_models: Vec::new(),
             };
             state.runs.insert(0, run.clone());
             let mut tasks: Vec<Task> = state

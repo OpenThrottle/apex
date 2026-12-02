@@ -77,6 +77,9 @@ pub struct PlanRun {
     pub plan_id: PlanId,
     /// Who executes it: an agent driver such as `claude`, or `stub`.
     pub driver: String,
+    /// The model the run was pinned to: the one it was started with, else the plan's run config
+    /// `run.model`. None when nothing pinned one and each task's model was routed on its own;
+    /// [`Self::session_models`] then says what ran.
     pub model: Option<String>,
     pub branch: Option<String>,
     /// The folder the run works in.
@@ -105,6 +108,21 @@ pub struct PlanRun {
     /// (and before it settled). None until a task session resolves one.
     #[serde(default)]
     pub agent_account: Option<AgentAccountRecord>,
+    /// The models the run's task sessions recorded, each once, in order of first use: the task
+    /// sessions begun since the run was created (and before it settled), like `agent_account`.
+    #[serde(default)]
+    pub session_models: Vec<String>,
+}
+
+impl PlanRun {
+    /// The model to show for the run: the pinned [`Self::model`], else what its task sessions
+    /// ran (`a, b` when routing picked more than one). None until a session records one.
+    #[must_use]
+    pub fn model_label(&self) -> Option<String> {
+        self.model
+            .clone()
+            .or_else(|| (!self.session_models.is_empty()).then(|| self.session_models.join(", ")))
+    }
 }
 
 /// A skill a run injects, and where it came from (for example `repository`, `plan`, `foreign`).

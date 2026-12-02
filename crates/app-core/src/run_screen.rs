@@ -547,7 +547,7 @@ impl RunScreen {
             run_tone,
             run_detail: self.run.as_ref().map(|r| {
                 let mut parts = vec![r.driver.clone()];
-                parts.extend(r.model.clone());
+                parts.extend(r.model_label());
                 parts.extend(r.branch.clone());
                 parts.join(" · ")
             }),
@@ -670,6 +670,38 @@ mod tests {
             let (screen, _) = loaded(vec![snap(1, WorkStatus::InProgress)], vec![run]);
             assert_eq!(screen.view().billed_account.as_deref(), Some(label));
         }
+    }
+
+    #[test]
+    fn a_run_that_pins_no_model_shows_the_models_its_sessions_ran() {
+        let mut routed = run(PlanId::new_v7(), RunStatus::InProgress);
+        routed.driver = "codex".to_owned();
+        routed.model = None;
+        let detail = |run: &PlanRun| {
+            let (screen, _) = loaded(vec![snap(1, WorkStatus::InProgress)], vec![run.clone()]);
+            screen.view().run_detail
+        };
+        assert_eq!(
+            detail(&routed).as_deref(),
+            Some("codex · ot/spikes"),
+            "no session has recorded a model yet"
+        );
+        routed.session_models = vec!["gpt-6-luna".to_owned()];
+        assert_eq!(
+            detail(&routed).as_deref(),
+            Some("codex · gpt-6-luna · ot/spikes")
+        );
+        routed.session_models.push("gpt-6-sol".to_owned());
+        assert_eq!(
+            detail(&routed).as_deref(),
+            Some("codex · gpt-6-luna, gpt-6-sol · ot/spikes")
+        );
+        routed.model = Some("gpt-6-luna".to_owned());
+        assert_eq!(
+            detail(&routed).as_deref(),
+            Some("codex · gpt-6-luna · ot/spikes"),
+            "a pinned model is what the run shows"
+        );
     }
 
     #[test]

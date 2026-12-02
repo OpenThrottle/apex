@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT model AS \"model!\"\n           FROM work_sessions\n           WHERE plan_id = ?1 AND started_at >= ?2 AND (?3 IS NULL OR started_at <= ?3)\n             AND model IS NOT NULL AND trim(model) <> ''\n           ORDER BY started_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "model!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "work_sessions",
+            "name": "model"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "00e6c450de7085ebfd22c1f38a83a1f095e282d278d39ca0bfec4e4d91bc9925"
+}

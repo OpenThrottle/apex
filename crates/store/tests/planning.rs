@@ -641,3 +641,73 @@ async fn racing_claims_deliver_every_message_exactly_once() -> anyhow::Result<()
     assert_eq!(delivered.len(), MESSAGES, "and none arrived twice");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_run_lists_the_models_its_task_sessions_ran_once_each_in_first_use_order()
+-> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (plan, tasks) = plan_with_tasks(&store, 5).await?;
+    let tick = || tokio::time::sleep(std::time::Duration::from_millis(3));
+
+    // A session before the run is another run's.
+    store
+        .begin_task_session(plan.id, tasks[0].id, Some("before"))
+        .await?;
+    tick().await;
+    let run = store
+        .register_run(plan.id, "claude".to_owned(), None::<String>, None::<String>)
+        .await?;
+    assert_eq!(run.session_models, Vec::<String>::new());
+    assert_eq!(
+        run.model_label(),
+        None,
+        "nothing pinned and nothing ran yet"
+    );
+
+    for (task, model) in tasks[1..].iter().zip([
+        Some("claude-sonnet-5-5"),
+        Some("claude-opus-5-5"),
+        Some("claude-sonnet-5-5"),
+        None,
+    ]) {
+        tick().await;
+        store.begin_task_session(plan.id, task.id, model).await?;
+    }
+    let read = store.get_run(run.id).await?.expect("the run");
+    assert_eq!(
+        read.session_models,
+        ["claude-sonnet-5-5", "claude-opus-5-5"]
+    );
+    assert_eq!(
+        read.model_label().as_deref(),
+        Some("claude-sonnet-5-5, claude-opus-5-5")
+    );
+    assert_eq!(
+        store.list_runs(plan.id).await?[0].session_models,
+        read.session_models
+    );
+
+    // Once settled, a later session is not the run's.
+    tick().await;
+    store
+        .settle_run(run.id, RunStatus::Completed, None, None, None)
+        .await?;
+    tick().await;
+    store
+        .begin_task_session(plan.id, tasks[0].id, Some("after"))
+        .await?;
+    let settled = store.get_run(run.id).await?.expect("the run");
+    assert_eq!(settled.session_models, read.session_models);
+
+    // A pinned model is what the run shows, whatever its sessions say.
+    let pinned = store
+        .register_run(
+            plan.id,
+            "codex".to_owned(),
+            "gpt-6-luna".to_owned(),
+            None::<String>,
+        )
+        .await?;
+    assert_eq!(pinned.model_label().as_deref(), Some("gpt-6-luna"));
+    Ok(())
+}
