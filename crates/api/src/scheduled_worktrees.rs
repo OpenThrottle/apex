@@ -1,0 +1,155 @@
+//! Wire types of the scheduled-run worktree methods (plan 9be2c046, D5 and its follow-ups):
+//! `scheduling.worktrees`, `.worktreeSizes`, `.removeWorktrees`, `.removeCleanWorktrees` and
+//! `.pruneBranches`.
+
+use ot_domain::{
+    CheckoutId, RepositoryId, ScheduleId, ScheduleRunId, ScheduleRunStatus, UnixMillis,
+};
+use serde::{Deserialize, Serialize};
+
+/// What git says about a scheduled run's worktree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduledWorktreeState {
+    /// Nothing uncommitted and every commit is on a remote-tracking ref: safe to remove.
+    Clean,
+    /// Uncommitted changes or untracked files; commits may also be unpushed.
+    Dirty,
+    /// Clean, but with commits no remote-tracking ref has.
+    Unpushed,
+    /// The folder is gone (deleted by hand); only the registration and branch remain.
+    Missing,
+    /// It is not on the run's branch any more (someone switched it), so it is not ours to judge.
+    Moved,
+    /// Git could not be asked (a corrupt worktree, say); treated like dirty.
+    Unknown,
+}
+
+impl ScheduledWorktreeState {
+    /// Whether removing it needs an explicit confirm: there may be work in it that no remote
+    /// has.
+    #[must_use]
+    pub const fn needs_confirm(self) -> bool {
+        matches!(
+            self,
+            Self::Dirty | Self::Unpushed | Self::Moved | Self::Unknown
+        )
+    }
+}
+
+/// One per-run worktree of a schedule, as Settings lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledWorktree {
+    pub checkout_id: CheckoutId,
+    pub path: String,
+    pub branch: Option<String>,
+    pub repository_id: RepositoryId,
+    pub repository_name: String,
+    pub schedule_id: ScheduleId,
+    /// The schedule's name; `None` once it is hard-deleted.
+    pub schedule_name: Option<String>,
+    /// The newest run that worked in it.
+    pub run_id: ScheduleRunId,
+    pub run_status: ScheduleRunStatus,
+    pub run_at: UnixMillis,
+    /// The chat that run was, to link to it; `None` once it is gone.
+    pub chat_id: Option<ot_domain::ChatId>,
+    pub state: ScheduledWorktreeState,
+    /// Uncommitted changes (or untracked files).
+    pub dirty: bool,
+    /// Commits no remote-tracking ref has.
+    pub unpushed: bool,
+    /// A run that has not settled is working in it: it cannot be removed.
+    pub in_use: bool,
+}
+
+/// Sizes are asked for apart from the list: walking a folder can be slow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledWorktreeSize {
+    pub checkout_id: CheckoutId,
+    /// Bytes counted so far; `None` when the folder is gone.
+    pub bytes: Option<u64>,
+    /// The walk stopped at its cap: the real size is at least `bytes`.
+    pub capped: bool,
+}
+
+/// The worktrees scheduled runs left behind: how many, how big, how many hold work that is not
+/// safe anywhere else. What `ot doctor` reports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScheduledWorktreeSummary {
+    pub total: usize,
+    /// With uncommitted changes.
+    pub dirty: usize,
+    /// With commits no remote has.
+    pub unpushed: usize,
+    pub size_bytes: u64,
+    /// Some size was not measured, or the daemon's walk stopped at its cap: `size_bytes` is a
+    /// lower bound.
+    pub size_is_lower_bound: bool,
+}
+
+/// Count the worktrees by state and add up their sizes.
+#[must_use]
+pub fn summarize_scheduled_worktrees(
+    worktrees: &[ScheduledWorktree],
+    sizes: &[ScheduledWorktreeSize],
+) -> ScheduledWorktreeSummary {
+    let mut summary = ScheduledWorktreeSummary {
+        total: worktrees.len(),
+        dirty: worktrees.iter().filter(|w| w.dirty).count(),
+        unpushed: worktrees.iter().filter(|w| w.unpushed).count(),
+        ..ScheduledWorktreeSummary::default()
+    };
+    for worktree in worktrees {
+        match sizes.iter().find(|s| s.checkout_id == worktree.checkout_id) {
+            Some(size) => {
+                summary.size_bytes = summary.size_bytes.saturating_add(size.bytes.unwrap_or(0));
+                summary.size_is_lower_bound |= size.capped;
+            }
+            None => summary.size_is_lower_bound = true,
+        }
+    }
+    summary
+}
+
+/// Why a worktree was kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptWorktree {
+    pub checkout_id: CheckoutId,
+    pub path: String,
+    /// In a sentence: "has uncommitted changes", "is in use by a run".
+    pub reason: String,
+}
+
+/// One worktree removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedScheduledWorktree {
+    pub checkout_id: CheckoutId,
+    pub path: String,
+    pub branch: Option<String>,
+    /// Its branch was deleted too (merged, or never pushed with nothing beyond its base).
+    pub branch_deleted: bool,
+}
+
+/// What `scheduling.removeWorktrees` and `scheduling.removeCleanWorktrees` did.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeRemoval {
+    pub removed: Vec<RemovedScheduledWorktree>,
+    pub kept: Vec<KeptWorktree>,
+}
+
+/// A branch `scheduling.pruneBranches` deleted or kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrunedBranch {
+    pub repository_id: RepositoryId,
+    pub branch: String,
+    /// Deleted, or kept with the reason: "has unmerged commits that were pushed".
+    pub deleted: bool,
+    pub reason: String,
+}

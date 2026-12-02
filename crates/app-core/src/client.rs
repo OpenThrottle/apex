@@ -4,12 +4,13 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use ot_client::PrunedBranch;
 use ot_client::domain::{
-    AgentStatus, AvatarMime, Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, Device,
-    DeviceId, DriverCapabilities, NewProject, NewSchedule, OutputChunk, PermissionChoice, Plan,
-    PlanId, PlanPatch, PlanRun, ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId,
-    RepositoryPatch, RunId, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults,
-    Task, TaskId, TurnEdit, UsageRange, WorkStatus,
+    AgentStatus, AvatarMime, Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
+    CheckoutId, Device, DeviceId, DriverCapabilities, NewProject, NewSchedule, OutputChunk,
+    PermissionChoice, Plan, PlanId, PlanPatch, PlanRun, ProjectId, ProjectPatch, QuestionAnswers,
+    Repository, RepositoryId, RepositoryPatch, RunId, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleSpec, SearchResults, Task, TaskId, TurnEdit, UsageRange, WorkStatus,
 };
 use ot_client::domain::{
     ForgeKind, McpField, McpScope, SettingKey, SettingsScope, WorktreeSettingsPatch,
@@ -21,8 +22,9 @@ use ot_client::{
     McpInstanceState, McpOAuthStarted, McpSecretSaved, NewMcpInstance, OtApiClient, Page,
     PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
     ResolvedItem, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    SettingEntry, SourceControlStatus, TaskStatusChanged, TurnSettings, UsageSummary,
-    WorktreeCleanupEntry, WorktreeSettingsState, codes,
+    ScheduledWorktree, ScheduledWorktreeSize, SettingEntry, SourceControlStatus, TaskStatusChanged,
+    TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
+    WorktreeRemoval, WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -245,6 +247,13 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         update: PhoneAccessUpdate,
     ) -> impl Future<Output = Fallible<PhoneAccess>> + Send;
+    /// The "wake this Mac for scheduled runs" setting and the wake registered for it.
+    fn wake_setting(&self) -> impl Future<Output = Fallible<WakeSetting>> + Send;
+    /// Turn the wake on or off. Only a local client may.
+    fn set_wake_setting(
+        &self,
+        update: WakeSettingUpdate,
+    ) -> impl Future<Output = Fallible<WakeSetting>> + Send;
     /// A scope's worktree settings with where each value comes from (OT plan 4ae66d2c).
     fn worktree_settings(
         &self,
@@ -298,6 +307,28 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         scope: SettingsScope,
     ) -> impl Future<Output = Fallible<Vec<WorktreeCleanupEntry>>> + Send;
+    /// The per-run worktrees scheduled runs left, with git's view of each
+    /// (`scheduling.worktrees`).
+    fn scheduled_worktrees(&self) -> impl Future<Output = Fallible<Vec<ScheduledWorktree>>> + Send;
+    /// Sizes of some of them, measured by the daemon (`scheduling.worktreeSizes`).
+    fn scheduled_worktree_sizes(
+        &self,
+        ids: Vec<CheckoutId>,
+    ) -> impl Future<Output = Fallible<Vec<ScheduledWorktreeSize>>> + Send;
+    /// Remove worktrees; `force` only for ones the user confirmed by name
+    /// (`scheduling.removeWorktrees`).
+    fn remove_scheduled_worktrees(
+        &self,
+        ids: Vec<CheckoutId>,
+        force: bool,
+    ) -> impl Future<Output = Fallible<WorktreeRemoval>> + Send;
+    /// Remove every clean one (`scheduling.removeCleanWorktrees`).
+    fn remove_clean_scheduled_worktrees(
+        &self,
+        schedule: Option<ScheduleId>,
+    ) -> impl Future<Output = Fallible<WorktreeRemoval>> + Send;
+    /// Delete merged or empty `schedule/...` branches nothing uses (`scheduling.pruneBranches`).
+    fn prune_schedule_branches(&self) -> impl Future<Output = Fallible<Vec<PrunedBranch>>> + Send;
     /// Every MCP server with where it is enabled (`mcp.list`, OT plan c95247a4).
     fn mcp_list_servers(&self) -> impl Future<Output = Fallible<Vec<McpInstanceState>>> + Send;
     /// The built-in MCP presets and which runtimes this machine lacks (`mcp.catalog`).
@@ -510,6 +541,10 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         id: ScheduleId,
         enabled: bool,
+    ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
+    fn scheduling_approve(
+        &self,
+        id: ScheduleId,
     ) -> impl Future<Output = Fallible<ScheduleListItem>> + Send;
     fn scheduling_delete(
         &self,
@@ -784,6 +819,14 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn wake_setting(&self) -> Fallible<WakeSetting> {
+        OtApiClient::wake_get(self).await.map_err(failure)
+    }
+
+    async fn set_wake_setting(&self, update: WakeSettingUpdate) -> Fallible<WakeSetting> {
+        OtApiClient::wake_set(self, update).await.map_err(failure)
+    }
+
     async fn worktree_settings(&self, scope: SettingsScope) -> Fallible<WorktreeSettingsState> {
         OtApiClient::settings_worktrees_get(self, scope)
             .await
@@ -861,6 +904,46 @@ impl AppClient for ot_client::Client {
         scope: SettingsScope,
     ) -> Fallible<Vec<WorktreeCleanupEntry>> {
         OtApiClient::worktrees_cleanup_preview(self, scope)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduled_worktrees(&self) -> Fallible<Vec<ScheduledWorktree>> {
+        OtApiClient::scheduling_worktrees(self, None)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduled_worktree_sizes(
+        &self,
+        ids: Vec<CheckoutId>,
+    ) -> Fallible<Vec<ScheduledWorktreeSize>> {
+        OtApiClient::scheduling_worktree_sizes(self, ids)
+            .await
+            .map_err(failure)
+    }
+
+    async fn remove_scheduled_worktrees(
+        &self,
+        ids: Vec<CheckoutId>,
+        force: bool,
+    ) -> Fallible<WorktreeRemoval> {
+        OtApiClient::scheduling_remove_worktrees(self, ids, force)
+            .await
+            .map_err(failure)
+    }
+
+    async fn remove_clean_scheduled_worktrees(
+        &self,
+        schedule: Option<ScheduleId>,
+    ) -> Fallible<WorktreeRemoval> {
+        OtApiClient::scheduling_remove_clean_worktrees(self, schedule)
+            .await
+            .map_err(failure)
+    }
+
+    async fn prune_schedule_branches(&self) -> Fallible<Vec<PrunedBranch>> {
+        OtApiClient::scheduling_prune_branches(self)
             .await
             .map_err(failure)
     }
@@ -1232,6 +1315,12 @@ impl AppClient for ot_client::Client {
         enabled: bool,
     ) -> Fallible<ScheduleListItem> {
         OtApiClient::scheduling_set_enabled(self, id, enabled)
+            .await
+            .map_err(failure)
+    }
+
+    async fn scheduling_approve(&self, id: ScheduleId) -> Fallible<ScheduleListItem> {
+        OtApiClient::scheduling_approve(self, id)
             .await
             .map_err(failure)
     }

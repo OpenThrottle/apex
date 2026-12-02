@@ -7,14 +7,15 @@
 //! | `M H * * <days>` | `atTime` on those weekdays (`1-5`, `1,3,5`, `MON-FRI`, `0`/`7` = Sunday) |
 //! | `*/N * * * *`, N a divisor of 60 in 5..=60 | `interval` of N minutes |
 //! | `0 */N * * *`, N a divisor of 24 | `interval` of N hours |
-//! | anything else | a placeholder spec, the original cron kept in `imported_cron` |
+//! | any other valid pattern (lists, ranges, a day of the month, a month) | a `cron` spec |
+//! | not a valid apex cron (every minute, bad field, never fires, seconds) | a placeholder spec, the original cron kept in `imported_cron` |
 //!
 //! A 6-field pattern is read when its seconds field is exactly `0`.
 
 use std::collections::BTreeSet;
 
 use ot_store::domain::{
-    IntervalUnit, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, Weekday,
+    IntervalUnit, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, UnixMillis, Weekday,
 };
 
 use crate::v1::ScheduledJob;
@@ -60,7 +61,7 @@ pub(crate) fn map_job(job: &ScheduledJob) -> Mapped {
         }),
         _ => {
             let cron = job.cron_pattern.as_deref().unwrap_or("").trim();
-            match parse_cron(cron) {
+            match parse_cron(cron).or_else(|| cron_spec(cron)) {
                 Some(spec) => Mapped {
                     spec,
                     imported: None,
@@ -140,6 +141,25 @@ pub(crate) fn parse_cron(cron: &str) -> Option<ScheduleSpec> {
         time: format!("{hour:02}:{minute:02}"),
         weekdays,
     })
+}
+
+/// A `cron` spec for a pattern the structured kinds cannot say, when apex accepts it as it is: the
+/// same rules as a schedule saved in the editor (5 fields, not every minute, fires some day). A
+/// 6-field pattern drops its `0` seconds.
+fn cron_spec(cron: &str) -> Option<ScheduleSpec> {
+    let mut fields: Vec<&str> = cron.split_whitespace().collect();
+    if fields.len() == 6 {
+        if fields[0] != "0" {
+            return None;
+        }
+        fields.remove(0);
+    }
+    let spec = ScheduleSpec::Cron {
+        expression: fields.join(" "),
+    };
+    // The zone does not change whether a pattern parses or ever matches.
+    ot_schedule::validate(&spec, "UTC", UnixMillis(0)).ok()?;
+    Some(spec)
 }
 
 /// A plain decimal number (no sign, no spaces).
@@ -296,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn everything_else_is_left_to_the_fallback() {
+    fn what_the_structured_kinds_cannot_say_is_not_structured() {
         for cron in [
             "",
             "* * * * *",
@@ -314,6 +334,48 @@ mod tests {
             "@daily",
         ] {
             assert_eq!(parse_cron(cron), None, "{cron:?}");
+        }
+    }
+
+    fn cron(expression: &str) -> Option<ScheduleSpec> {
+        Some(ScheduleSpec::Cron {
+            expression: expression.to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_valid_pattern_the_kinds_cannot_say_becomes_a_cron_spec() {
+        for expression in [
+            "0,30 * * * *",
+            "0 9 1 * *",
+            "0 9 * 6 *",
+            "0 9-17 * * *",
+            "0 9,17 * * 1-5",
+            "0 9 13 * fri",
+        ] {
+            assert_eq!(cron_spec(expression), cron(expression), "{expression:?}");
+        }
+        // Whitespace is tidied, and `0` seconds dropped.
+        assert_eq!(cron_spec("0  9 1   * *"), cron("0 9 1 * *"));
+        assert_eq!(cron_spec("0 0 9 1 * *"), cron("0 9 1 * *"));
+    }
+
+    #[test]
+    fn a_pattern_apex_refuses_stays_a_placeholder() {
+        for expression in [
+            "",
+            "* * * * *",
+            "*/1 9 * * *",
+            "30 0 9 1 * *",
+            "*/5 * * * * *",
+            "0 9 * * 8",
+            "0 24 * * *",
+            "0 9 * * FOO",
+            "0 9 * *",
+            "@daily",
+            "0 0 30 2 *",
+        ] {
+            assert_eq!(cron_spec(expression), None, "{expression:?}");
         }
     }
 

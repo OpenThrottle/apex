@@ -27,7 +27,7 @@ use jsonrpsee::server::{
     serve_with_graceful_shutdown, stop_channel,
 };
 use ot_api::domain::DeviceId;
-use ot_api::{OtApiServer, PAIR_PATH};
+use ot_api::{AGENT_PATH, PAIR_PATH};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::broadcast;
@@ -101,7 +101,10 @@ pub async fn serve(service: Service, listeners: Listeners) -> Result<Serving, Se
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .map_err(|err| ServeError::Bind(path.display().to_string(), err))?;
         tracing::info!(path = %path.display(), "listening on Unix socket");
-        let methods: Methods = service.into_rpc().into();
+        let methods = UnixMethods {
+            local: service.methods_for(Caller::Local)?,
+            agent: service.methods_for(Caller::Agent)?,
+        };
         tokio::spawn(accept_unix(listener, methods, stop));
     }
     Ok(Serving {
@@ -183,7 +186,15 @@ fn primary_address() -> Option<IpAddr> {
     (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
 }
 
-async fn accept_unix(listener: UnixListener, methods: Methods, stop: StopHandle) {
+/// The methods of the Unix socket, by who connected: a person's client, or an agent's tool server
+/// (it connects on [`AGENT_PATH`]).
+#[derive(Clone)]
+struct UnixMethods {
+    local: Methods,
+    agent: Methods,
+}
+
+async fn accept_unix(listener: UnixListener, methods: UnixMethods, stop: StopHandle) {
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
@@ -195,13 +206,30 @@ async fn accept_unix(listener: UnixListener, methods: Methods, stop: StopHandle)
     }
 }
 
-fn unix_connection<S>(stream: S, methods: &Methods, stop: &StopHandle)
+fn unix_connection<S>(stream: S, methods: &UnixMethods, stop: &StopHandle)
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
-    let service = Server::builder()
-        .to_service_builder()
-        .build(methods.clone(), stop.clone());
+    let (methods, conn_stop) = (methods.clone(), stop.clone());
+    let service = tower::service_fn(move |request: http::Request<hyper::body::Incoming>| {
+        let chosen = if request.uri().path() == AGENT_PATH {
+            methods.agent.clone()
+        } else {
+            methods.local.clone()
+        };
+        let mut service = Server::builder()
+            .to_service_builder()
+            .build(chosen, conn_stop.clone());
+        async move {
+            match service.call(request.map(HttpBody::new)).await {
+                Ok(response) => Ok::<_, std::convert::Infallible>(response),
+                Err(err) => {
+                    tracing::debug!(%err, "request failed");
+                    Ok(jsonrpsee::server::http::response::internal_error())
+                }
+            }
+        }
+    });
     let stopped = stop.clone().shutdown();
     tokio::spawn(async move {
         if let Err(err) = serve_with_graceful_shutdown(stream, service, stopped).await {

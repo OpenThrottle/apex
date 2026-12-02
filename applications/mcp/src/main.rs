@@ -9,6 +9,7 @@ mod server;
 mod state;
 mod support;
 mod tools;
+mod toolsets;
 
 use std::path::PathBuf;
 
@@ -24,6 +25,9 @@ struct Args {
     /// `otd` listens on when it is started without `--socket`.
     #[arg(long, env = "OTD_SOCKET")]
     socket: Option<PathBuf>,
+    /// Opt-in toolsets to turn on: a comma-separated list, or `all`. Known: `scheduling`.
+    #[arg(long, env = "OPENTHROTTLE_MCP_TOOLSETS", default_value = "")]
+    toolsets: toolsets::Toolsets,
 }
 
 #[tokio::main]
@@ -43,7 +47,7 @@ async fn main() -> anyhow::Result<()> {
             .join(".openthrottle/apex/otd.sock"),
     };
     let shared = state::Shared::new(socket);
-    let running = server::Server::new(shared)
+    let running = server::Server::new(shared, args.toolsets)
         .serve(rmcp::transport::stdio())
         .await
         .context("starting the MCP server")?;

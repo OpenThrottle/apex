@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 use crate::forge::{ForgeError, ForgeRegistry, PullRequestState};
 use crate::hooks::MANAGED_EXCLUDE;
 use crate::worktree;
-use ot_git::{Git, GitError};
+use ot_git::{Git, GitError, delete_branch, is_ancestor, is_dirty, remove_worktree};
 
 /// The job kind of a cleanup pass.
 pub const WORKTREE_REAP: &str = "worktree_reap";
@@ -436,15 +436,13 @@ impl Reaper {
 
         if folder_exists
             && let Some(primary) = &primary
-            && let Err(why) = self
-                .git_checked(
-                    primary,
-                    &["worktree", "remove", "--", &checkout.path],
-                    cancel,
-                )
-                .await?
+            && let Err(err) =
+                remove_worktree(&self.git, primary, &checkout.path, false, cancel).await
         {
-            return Ok(Outcome::Refused(why));
+            if matches!(err, GitError::Cancelled) {
+                return Err(ReapError::Cancelled);
+            }
+            return Ok(Outcome::Refused(err.to_string()));
         }
         if let Some(primary) = &primary
             && let Err(why) = self
@@ -489,23 +487,19 @@ impl Reaper {
         if branch.is_empty() || branch.starts_with('-') {
             return Ok(format!("branch {branch} kept"));
         }
-        let soft = self
-            .git_checked(primary, &["branch", "-d", "--", branch], cancel)
-            .await?;
-        let Err(soft_why) = soft else {
-            return Ok(format!("branch {branch} deleted"));
-        };
-        if proof == MergeProof::PullRequest
-            && self
-                .git_checked(primary, &["branch", "-D", "--", branch], cancel)
-                .await?
-                .is_ok()
+        match delete_branch(
+            &self.git,
+            primary,
+            branch,
+            proof == MergeProof::PullRequest,
+            cancel,
+        )
+        .await
         {
-            return Ok(format!(
-                "branch {branch} deleted (its pull request was merged)"
-            ));
+            Ok(()) => Ok(format!("branch {branch} deleted")),
+            Err(GitError::Cancelled) => Err(ReapError::Cancelled),
+            Err(why) => Ok(format!("branch {branch} kept ({why})")),
         }
-        Ok(format!("branch {branch} kept ({soft_why})"))
     }
 
     /// The path of the repository's primary checkout, if one is registered.
@@ -532,13 +526,10 @@ impl Reaper {
             Err(GitError::Cancelled) => return Err(ReapError::Cancelled),
             Err(err) => return Ok(Some(format!("could not read its git status: {err}"))),
         };
-        let mut args = vec!["status", "--porcelain", "--untracked-files=all", "--", "."];
-        if !ignored {
-            args.push(MANAGED_EXCLUDE);
-        }
-        match self.git.run(folder, &args, cancel).await {
-            Ok(status) if status.trim().is_empty() => Ok(None),
-            Ok(_) => Ok(Some("it has uncommitted changes".to_owned())),
+        let exclude: &[&str] = if ignored { &[] } else { &[MANAGED_EXCLUDE] };
+        match is_dirty(&self.git, folder, exclude, cancel).await {
+            Ok(false) => Ok(None),
+            Ok(true) => Ok(Some("it has uncommitted changes".to_owned())),
             Err(GitError::Cancelled) => Err(ReapError::Cancelled),
             Err(err) => Ok(Some(format!("could not read its git status: {err}"))),
         }
@@ -557,25 +548,6 @@ impl Reaper {
             Err(GitError::Cancelled) => Err(ReapError::Cancelled),
             Err(err) => Ok(Err(err.to_string())),
         }
-    }
-
-    /// Whether `ancestor` is in the history of `descendant`.
-    async fn is_ancestor(
-        &self,
-        dir: &Path,
-        ancestor: &str,
-        descendant: &str,
-        cancel: &CancellationToken,
-    ) -> Result<bool, ReapError> {
-        Ok(self
-            .git
-            .output(
-                dir,
-                &["merge-base", "--is-ancestor", ancestor, descendant],
-                cancel,
-            )
-            .await?
-            .success)
     }
 
     /// Whether `checkout`'s branch counts as merged (OT plan 4ae66d2c).
@@ -625,8 +597,7 @@ impl Reaper {
                 let merged = pr.state == PullRequestState::Merged
                     && (pr.head_ref_oid == tip
                         || (is_commit_sha(&pr.head_ref_oid)
-                            && self
-                                .is_ancestor(&dir, &tip, &pr.head_ref_oid, cancel)
+                            && is_ancestor(&self.git, &dir, &tip, &pr.head_ref_oid, cancel)
                                 .await?));
                 return Ok(merged.then_some(MergeProof::PullRequest));
             }
@@ -662,7 +633,7 @@ impl Reaper {
         {
             return Ok(None);
         }
-        if !self.is_ancestor(&dir, &tip, &upstream, cancel).await? {
+        if !is_ancestor(&self.git, &dir, &tip, &upstream, cancel).await? {
             return Ok(None);
         }
         // A tip on the default branch's own first-parent line proves nothing: a branch with no

@@ -26,15 +26,17 @@ use ot_api::{
     McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
     NewMcpInstance, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo,
     PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, SessionActivity, SessionContext, SessionCost, SessionSettings,
-    SessionTarget, SessionToolCall, SettingEntry, SourceControlStatus, TurnSettings, UsageSummary,
-    Uuid, WorktreeCleanupEntry, WorktreeSettingsState, chat_page_limit, chat_turns_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    PrunedBranch, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    SourceControlStatus, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
+    chat_turns_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
+use ot_git::Git;
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
-use ot_store::{ChatStreamItem, Refusal as StoreRefusal, StoreError};
+use ot_store::{ChatStreamItem, Refusal as StoreRefusal, ScheduleGuard, StoreError};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::pairing::{Refusal, new_token};
@@ -141,6 +143,13 @@ fn refusal_error(refusal: StoreRefusal) -> ApiError {
             ApiError::Conflict(Conflict::PermissionTurnSettled { turn_id })
         }
         StoreRefusal::Schedule(err) => crate::scheduling::schedule_error(err),
+        StoreRefusal::ScheduleGuard(guard) => match guard {
+            ScheduleGuard::KeyRequired => ApiError::Invalid(guard.to_string()),
+            ScheduleGuard::ApprovalPending => ApiError::Invalid(guard.to_string()),
+            ScheduleGuard::FullAccess
+            | ScheduleGuard::CapReached { .. }
+            | ScheduleGuard::NotAgentOwned => ApiError::Forbidden(guard.to_string()),
+        },
     }
 }
 
@@ -633,11 +642,12 @@ impl Service {
 const DEVICE_NAME_MAX: usize = 64;
 
 impl Service {
-    /// Refuse a call a paired phone must not make.
+    /// Refuse a call a paired phone or an agent's tool server must not make. (An agent never
+    /// reaches these methods, since its method set is an allowlist; this is the second lock.)
     pub(crate) fn local_only(&self, what: &str) -> RpcResult<()> {
         match self.caller {
             Caller::Local => Ok(()),
-            Caller::Device(_) | Caller::Anonymous => {
+            Caller::Device(_) | Caller::Anonymous | Caller::Agent => {
                 Err(ApiError::Forbidden(format!("only a local client may {what}")).into())
             }
         }
@@ -719,6 +729,18 @@ impl OtApiServer for Service {
         Ok(self.phone.update(self, update).await?)
     }
 
+    async fn wake_get(&self) -> RpcResult<WakeSetting> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        Ok(self.wake_setting())
+    }
+
+    async fn wake_set(&self, update: WakeSettingUpdate) -> RpcResult<WakeSetting> {
+        self.local_only("change the wake setting")?;
+        Ok(self.wake_update(update).await?)
+    }
+
     async fn pairing_begin(&self) -> RpcResult<PairingInvite> {
         self.local_only("start pairing")?;
         self.pairing.begin().map_err(|refusal| match refusal {
@@ -775,7 +797,9 @@ impl OtApiServer for Service {
                 .map_err(store_error)?
                 .into_iter()
                 .collect()),
-            Caller::Anonymous => Err(ApiError::Forbidden("not authenticated".to_owned()).into()),
+            Caller::Anonymous | Caller::Agent => {
+                Err(ApiError::Forbidden("not authenticated".to_owned()).into())
+            }
         }
     }
 
@@ -783,7 +807,7 @@ impl OtApiServer for Service {
         match self.caller {
             Caller::Local => {}
             Caller::Device(me) if me == id => {}
-            Caller::Device(_) | Caller::Anonymous => {
+            Caller::Device(_) | Caller::Anonymous | Caller::Agent => {
                 return Err(
                     ApiError::Forbidden("a device may revoke only itself".to_owned()).into(),
                 );
@@ -2387,11 +2411,12 @@ impl OtApiServer for Service {
     async fn scheduling_create(&self, schedule: NewSchedule) -> RpcResult<ScheduleListItem> {
         let now = self.now();
         self.validate_schedule(&schedule.draft, now).await?;
-        let created = self
-            .store
-            .create_schedule(schedule, now)
-            .await
-            .map_err(store_error)?;
+        let created = if self.caller.is_agent() {
+            self.store.create_schedule_as_agent(schedule, now).await
+        } else {
+            self.store.create_schedule(schedule, now).await
+        }
+        .map_err(store_error)?;
         self.schedule_changed.notify_one();
         self.schedule_item(created).await
     }
@@ -2404,11 +2429,12 @@ impl OtApiServer for Service {
         require_schedule(&self.store, id).await?;
         let now = self.now();
         self.validate_schedule(&schedule, now).await?;
-        let updated = self
-            .store
-            .update_schedule(id, schedule, now)
-            .await
-            .map_err(store_error)?;
+        let updated = if self.caller.is_agent() {
+            self.store.update_schedule_as_agent(id, schedule, now).await
+        } else {
+            self.store.update_schedule(id, schedule, now).await
+        }
+        .map_err(store_error)?;
         self.schedule_changed.notify_one();
         self.schedule_item(updated).await
     }
@@ -2443,23 +2469,50 @@ impl OtApiServer for Service {
         self.schedule_item(updated).await
     }
 
-    async fn scheduling_delete(&self, id: ScheduleId) -> RpcResult<ScheduleListItem> {
-        let deleted = self
+    async fn scheduling_approve(&self, id: ScheduleId) -> RpcResult<ScheduleListItem> {
+        // Approval is a person's decision, on the Mac or a paired phone: `scheduling.approve` is
+        // not in the agent's method set, and this refuses an agent again should that change.
+        if matches!(self.caller, Caller::Agent | Caller::Anonymous) {
+            return Err(
+                ApiError::Forbidden("only a person may approve a schedule".to_owned()).into(),
+            );
+        }
+        let now = self.now();
+        let current = require_schedule(&self.store, id).await?;
+        self.validate_schedule(&current.draft, now).await?;
+        let approved = self
             .store
-            .delete_schedule(id, self.now())
+            .approve_schedule(id, now)
             .await
             .map_err(store_error)?;
+        self.schedule_changed.notify_one();
+        self.schedule_item(approved).await
+    }
+
+    async fn scheduling_delete(&self, id: ScheduleId) -> RpcResult<ScheduleListItem> {
+        let deleted = if self.caller.is_agent() {
+            self.store.delete_schedule_as_agent(id, self.now()).await
+        } else {
+            self.store.delete_schedule(id, self.now()).await
+        }
+        .map_err(store_error)?;
         self.schedule_changed.notify_one();
         self.schedule_item(deleted).await
     }
 
     async fn scheduling_run_now(&self, id: ScheduleId) -> RpcResult<ScheduleRunStarted> {
         let now = self.now();
-        let fired = self
-            .store
-            .fire_schedule(id, ScheduleRunTrigger::RunNow, now, now)
-            .await
-            .map_err(store_error)?;
+        let fired = if self.caller.is_agent() {
+            // An agent runs only an approved schedule an agent made, never the user's own.
+            self.store
+                .fire_schedule_as_agent(id, ScheduleRunTrigger::RunNow, now, now)
+                .await
+        } else {
+            self.store
+                .fire_schedule(id, ScheduleRunTrigger::RunNow, now, now)
+                .await
+        }
+        .map_err(store_error)?;
         self.schedule_changed.notify_one();
         Ok(ScheduleRunStarted {
             queued: fired.turn.job_id.is_none(),
@@ -2525,6 +2578,49 @@ impl OtApiServer for Service {
             items: page.items,
             next: page.next.map(|(at, id)| Cursor::new(at, id)),
         })
+    }
+
+    async fn scheduling_worktrees(
+        &self,
+        schedule_id: Option<ScheduleId>,
+    ) -> RpcResult<Vec<ScheduledWorktree>> {
+        ot_chat::scheduled_worktrees::list(&self.store, &Git::new("git"), schedule_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn scheduling_worktree_sizes(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+    ) -> RpcResult<Vec<ScheduledWorktreeSize>> {
+        ot_chat::scheduled_worktrees::sizes(&self.store, &checkout_ids)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn scheduling_remove_worktrees(
+        &self,
+        checkout_ids: Vec<CheckoutId>,
+        force: bool,
+    ) -> RpcResult<WorktreeRemoval> {
+        ot_chat::scheduled_worktrees::remove(&self.store, &Git::new("git"), &checkout_ids, force)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn scheduling_remove_clean_worktrees(
+        &self,
+        schedule_id: Option<ScheduleId>,
+    ) -> RpcResult<WorktreeRemoval> {
+        ot_chat::scheduled_worktrees::remove_clean(&self.store, &Git::new("git"), schedule_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn scheduling_prune_branches(&self) -> RpcResult<Vec<PrunedBranch>> {
+        ot_chat::scheduled_worktrees::prune_branches(&self.store, &Git::new("git"))
+            .await
+            .map_err(store_error)
     }
 
     async fn scheduling_preview(

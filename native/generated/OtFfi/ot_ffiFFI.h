@@ -285,6 +285,20 @@ typedef void (*UniffiCallbackInterfaceDictationEngineMethod4)(uint64_t, uint64_t
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_NOTIFIER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_NOTIFIER_METHOD0
+typedef void (*UniffiCallbackInterfaceNotifierMethod0)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_NOTIFIER_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_NOTIFIER_METHOD1
+typedef void (*UniffiCallbackInterfaceNotifierMethod1)(uint64_t, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_VIEW_LISTENER
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_VIEW_LISTENER
 typedef struct UniffiVTableCallbackInterfaceAppViewListener {
@@ -307,6 +321,16 @@ typedef struct UniffiVTableCallbackInterfaceDictationEngine {
 } UniffiVTableCallbackInterfaceDictationEngine;
 
 #endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_NOTIFIER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_NOTIFIER
+typedef struct UniffiVTableCallbackInterfaceNotifier {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceNotifierMethod0 _Nonnull notify;
+    UniffiCallbackInterfaceNotifierMethod1 _Nonnull prepare;
+} UniffiVTableCallbackInterfaceNotifier;
+
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_APPHANDLE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_APPHANDLE
 uint64_t uniffi_ot_ffi_fn_clone_apphandle(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -319,17 +343,17 @@ void uniffi_ot_ffi_fn_free_apphandle(uint64_t handle, RustCallStatus *_Nonnull o
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DAEMON
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DAEMON
-uint64_t uniffi_ot_ffi_fn_constructor_apphandle_daemon(uint64_t listener, RustBuffer socket, RustBuffer cache_dir, RustBuffer dictation, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_ot_ffi_fn_constructor_apphandle_daemon(uint64_t listener, RustBuffer socket, RustBuffer cache_dir, RustBuffer dictation, RustBuffer notifier, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DEMO
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DEMO
-uint64_t uniffi_ot_ffi_fn_constructor_apphandle_demo(uint64_t listener, uint32_t lines_per_second, int8_t autostart, int8_t start_on_run, RustBuffer cache_dir, RustBuffer dictation, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_ot_ffi_fn_constructor_apphandle_demo(uint64_t listener, uint32_t lines_per_second, int8_t autostart, int8_t start_on_run, RustBuffer cache_dir, RustBuffer dictation, RustBuffer notifier, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_REMOTE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_REMOTE
-uint64_t uniffi_ot_ffi_fn_constructor_apphandle_remote(uint64_t listener, RustBuffer addresses, RustBuffer fingerprint, RustBuffer token, RustBuffer cache_dir, RustBuffer dictation, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_ot_ffi_fn_constructor_apphandle_remote(uint64_t listener, RustBuffer addresses, RustBuffer fingerprint, RustBuffer token, RustBuffer cache_dir, RustBuffer dictation, RustBuffer notifier, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_AVATAR
@@ -450,6 +474,31 @@ void uniffi_ot_ffi_fn_method_modelsink_progress(uint64_t ptr, RustBuffer fractio
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_MODELSINK_STATUS
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_MODELSINK_STATUS
 void uniffi_ot_ffi_fn_method_modelsink_status(uint64_t ptr, RustBuffer availability, RustBuffer language, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_NOTIFIER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_NOTIFIER
+uint64_t uniffi_ot_ffi_fn_clone_notifier(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_NOTIFIER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_NOTIFIER
+void uniffi_ot_ffi_fn_free_notifier(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_INIT_CALLBACK_VTABLE_NOTIFIER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_INIT_CALLBACK_VTABLE_NOTIFIER
+void uniffi_ot_ffi_fn_init_callback_vtable_notifier(const UniffiVTableCallbackInterfaceNotifier* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_NOTIFIER_NOTIFY
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_NOTIFIER_NOTIFY
+void uniffi_ot_ffi_fn_method_notifier_notify(uint64_t ptr, RustBuffer notification, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_NOTIFIER_PREPARE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_NOTIFIER_PREPARE
+void uniffi_ot_ffi_fn_method_notifier_prepare(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_PAIRFLOW
@@ -1028,6 +1077,18 @@ uint16_t uniffi_ot_ffi_checksum_method_modelsink_progress(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_MODELSINK_STATUS
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_MODELSINK_STATUS
 uint16_t uniffi_ot_ffi_checksum_method_modelsink_status(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_NOTIFIER_NOTIFY
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_NOTIFIER_NOTIFY
+uint16_t uniffi_ot_ffi_checksum_method_notifier_notify(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_NOTIFIER_PREPARE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_NOTIFIER_PREPARE
+uint16_t uniffi_ot_ffi_checksum_method_notifier_prepare(void
     
 );
 #endif

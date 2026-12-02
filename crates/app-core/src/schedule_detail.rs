@@ -10,8 +10,8 @@
 use std::collections::{HashMap, HashSet};
 
 use ot_client::domain::{
-    ChatId, ChatTurnId, Destination, MisfirePolicy, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleRunStatus, Workspace,
+    ApprovalState, ChatId, ChatTurnId, Destination, MisfirePolicy, ScheduleCreatedVia, ScheduleId,
+    ScheduleRun, ScheduleRunId, ScheduleRunStatus, Workspace,
 };
 use ot_client::{Cursor, Page, ScheduleListItem};
 
@@ -22,8 +22,8 @@ use crate::composer::access_text;
 use crate::drawer::elapsed;
 use crate::effect::Effect;
 use crate::scheduled::{
-    ScheduleSetup, ScheduleWrite, last_run_view, next_run_label, relative_time, run_reason,
-    run_status_label, run_status_tone, trigger_label,
+    APPROVE_FIRST, AWAITING_APPROVAL, ScheduleSetup, ScheduleWrite, last_run_view, next_run_label,
+    relative_time, run_reason, run_status_label, run_tone, trigger_label,
 };
 
 /// How many of the newest settled runs have their cost read from their chat.
@@ -60,6 +60,8 @@ pub enum Event {
     EnabledTapped {
         enabled: bool,
     },
+    /// The user accepts a schedule an agent made.
+    ApproveTapped,
     DuplicateTapped,
     /// Delete asks first: the view shows the confirmation.
     DeleteTapped,
@@ -84,7 +86,7 @@ pub struct ScheduleRunRowView {
     pub tone: Tone,
     /// The run is queued or running.
     pub open: bool,
-    /// "Scheduled", "Catch-up" or "Run now".
+    /// "Scheduled", "Catch-up", "Run now" or "Resumed after usage limit".
     pub trigger_label: String,
     /// "2 h ago": when it started (or, for a run that never did, when it was created).
     pub when_label: String,
@@ -132,12 +134,22 @@ pub struct ScheduleDetailView {
     pub access_label: String,
     pub misfire_label: String,
     pub timeout_label: String,
+    /// The shell commands a run may use without asking, one per entry; empty when none are set.
+    pub allowed_commands: Vec<String>,
     /// "Runs on this Mac".
     pub runs_on: String,
     /// The v1 cron this schedule was imported from when it could not be translated (D14): it
     /// imported disabled, with a placeholder timing.
     pub imported_cron: Option<String>,
     pub imported_note: Option<String>,
+    /// An agent made this schedule (`createdVia: mcp`): "Created by an agent".
+    pub created_by_label: Option<String>,
+    /// It waits for the user's approval: it is off, cannot run, and shows `approval_note` with
+    /// an Approve button (`Intent::ApproveSchedule`).
+    pub approval_pending: bool,
+    pub approval_note: Option<String>,
+    pub can_approve: bool,
+    pub approve_disabled_reason: Option<String>,
     pub runs: Vec<ScheduleRunRowView>,
     pub runs_loading: bool,
     pub has_more_runs: bool,
@@ -266,6 +278,12 @@ impl ScheduleDetailScreen {
         }
     }
 
+    fn is_pending(&self) -> bool {
+        self.item
+            .as_ref()
+            .is_some_and(|item| item.schedule.approval_state == ApprovalState::Pending)
+    }
+
     fn write(&mut self, write: ScheduleWrite) -> Vec<Effect> {
         if self.write_block().is_some() {
             return Vec::new();
@@ -369,8 +387,19 @@ impl ScheduleDetailScreen {
                 }
                 _ => Vec::new(),
             },
+            // A schedule an agent made does neither until it is approved.
+            Event::RunNowTapped | Event::EnabledTapped { enabled: true } if self.is_pending() => {
+                Vec::new()
+            }
             Event::RunNowTapped => self.write(ScheduleWrite::RunNow),
             Event::EnabledTapped { enabled } => self.write(ScheduleWrite::SetEnabled(enabled)),
+            Event::ApproveTapped => {
+                if self.is_pending() {
+                    self.write(ScheduleWrite::Approve)
+                } else {
+                    Vec::new()
+                }
+            }
             Event::DuplicateTapped => self.write(ScheduleWrite::Duplicate),
             Event::DeleteTapped => {
                 if self.write_block().is_none() {
@@ -429,6 +458,8 @@ impl ScheduleDetailScreen {
         let runs: Vec<ScheduleRunRowView> =
             self.runs.iter().map(|run| self.run_row(run, now)).collect();
         let imported_cron = schedule.and_then(|s| s.imported_cron.clone());
+        let pending = self.is_pending();
+        let by_agent = schedule.is_some_and(|s| s.created_via == ScheduleCreatedVia::Mcp);
         let name = draft.map_or_else(
             || {
                 if self.not_found {
@@ -450,8 +481,21 @@ impl ScheduleDetailScreen {
             description: item.map(|i| i.description.clone()).unwrap_or_default(),
             timezone: draft.map(|d| d.timezone.clone()).unwrap_or_default(),
             next_run_label: schedule.map_or_else(String::new, |s| {
-                next_run_label(s.enabled, s.next_fire_at.map(|t| t.0), now)
+                if pending {
+                    AWAITING_APPROVAL.to_owned()
+                } else {
+                    next_run_label(s.enabled, s.next_fire_at.map(|t| t.0), now)
+                }
             }),
+            created_by_label: by_agent.then(|| "Created by an agent".to_owned()),
+            approval_pending: pending,
+            approval_note: pending.then(|| {
+                "An agent made this schedule. It stays off and cannot run, not even with Run now, \
+                 until you approve it. Read the prompt and the access first."
+                    .to_owned()
+            }),
+            can_approve: pending && block.is_none(),
+            approve_disabled_reason: if pending { block.clone() } else { None },
             next_run_ms: schedule
                 .filter(|s| s.enabled)
                 .and_then(|s| s.next_fire_at)
@@ -487,6 +531,7 @@ impl ScheduleDetailScreen {
             access_label: draft.map_or_else(String::new, |d| access_text(d.access).0.to_owned()),
             misfire_label: draft.map_or_else(String::new, |d| misfire_label(d.misfire).to_owned()),
             timeout_label: draft.map_or_else(String::new, |d| timeout_label(d.timeout_minutes)),
+            allowed_commands: draft.map_or_else(Vec::new, |d| d.allowed_commands.clone()),
             runs_on: "Runs on this Mac".to_owned(),
             imported_note: imported_cron.as_ref().map(|_| {
                 "Imported from v1 with a timing that could not be translated. Set a new timing, \
@@ -505,12 +550,16 @@ impl ScheduleDetailScreen {
             }),
             runs,
             runs_loading: self.runs_loading,
-            can_run_now: block.is_none(),
-            run_now_disabled_reason: block.clone(),
+            can_run_now: block.is_none() && !pending,
+            run_now_disabled_reason: block
+                .clone()
+                .or_else(|| pending.then(|| APPROVE_FIRST.to_owned())),
             can_edit: block.is_none(),
             edit_disabled_reason: block.clone(),
-            can_toggle: block.is_none(),
-            toggle_disabled_reason: block.clone(),
+            can_toggle: block.is_none() && !pending,
+            toggle_disabled_reason: block
+                .clone()
+                .or_else(|| pending.then(|| APPROVE_FIRST.to_owned())),
             can_duplicate: block.is_none(),
             duplicate_disabled_reason: block.clone(),
             can_delete: block.is_none(),
@@ -542,7 +591,7 @@ impl ScheduleDetailScreen {
         ScheduleRunRowView {
             id: run.id.to_string(),
             status_label: run_status_label(run.status).to_owned(),
-            tone: run_status_tone(run.status),
+            tone: run_tone(run),
             open: run.status.is_open(),
             trigger_label: trigger_label(run.trigger).to_owned(),
             when_label: relative_time(now, when),
@@ -709,6 +758,50 @@ mod tests {
         assert_eq!(v.next_run_label, "Next run in 3 h");
         assert_eq!(v.runs_on, "Runs on this Mac");
         assert_eq!(v.destination_label, "A new thread each run");
+    }
+
+    #[test]
+    fn a_schedule_an_agent_made_waits_for_approval() {
+        let mut waiting = item("Agent's", NOW - HOUR, false);
+        waiting.schedule.created_via = ScheduleCreatedVia::Mcp;
+        waiting.schedule.approval_state = ApprovalState::Pending;
+        let id = waiting.schedule.id;
+        let mut screen = screen(Some(waiting));
+        let v = view(&screen);
+        assert!(v.approval_pending);
+        assert_eq!(v.created_by_label.as_deref(), Some("Created by an agent"));
+        assert_eq!(v.next_run_label, "Waiting for your approval");
+        assert!(v.approval_note.is_some());
+        assert!(v.can_approve);
+        // It can be neither switched on nor run before it is approved.
+        assert!(!v.can_toggle && !v.can_run_now);
+        assert!(v.run_now_disabled_reason.is_some());
+        assert_eq!(screen.update(Event::RunNowTapped), []);
+        assert_eq!(
+            screen.update(Event::ApproveTapped),
+            [Effect::WriteSchedule {
+                schedule_id: id,
+                write: ScheduleWrite::Approve
+            }]
+        );
+        assert!(!view(&screen).can_approve, "one approval in flight");
+
+        // Approved: the marker and the button go, and it runs.
+        let mut approved = item("Agent's", NOW - HOUR, true);
+        approved.schedule.id = id;
+        approved.schedule.created_via = ScheduleCreatedVia::Mcp;
+        screen.update(Event::Written {
+            item: Some(approved),
+        });
+        let v = view(&screen);
+        assert!(!v.approval_pending && !v.can_approve && v.approval_note.is_none());
+        assert!(v.can_toggle && v.can_run_now);
+        assert_eq!(v.created_by_label.as_deref(), Some("Created by an agent"));
+        assert_eq!(
+            screen.update(Event::ApproveTapped),
+            [],
+            "nothing to approve"
+        );
     }
 
     #[test]

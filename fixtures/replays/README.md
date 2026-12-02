@@ -136,3 +136,10 @@ Each file is NDJSON, one frame per line:
 
 Never edit a recording by hand; record a new one. The recorder (sanitizer, scenario table, writer)
 is `ot_agents::record`; it spends real usage, one run per turn, so record only what changed.
+
+**Allowed commands.** `claude/command-denied` (recorded 2026-12-02, Claude Code 2.1.332) is a headless
+run in the default posture asked to run `touch marker.txt`: the CLI refuses the Bash call
+(`permission_denied`, an `is_error` tool result) and the run still ends `result` `success`. That is
+what a schedule's run history flags (the run is `COMPLETED` with a permission-denial count).
+`claude/command-allowed` is the same prompt with `--allowedTools "Bash(touch marker.txt)"`, one
+argument value per rule: the command runs and nothing is denied. Claude only (`allowed_commands`).

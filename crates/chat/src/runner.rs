@@ -240,6 +240,29 @@ impl ChatRunner {
         let mut request = request;
         request.permission_prompts = driver.capabilities().permission_prompts
             && !(started.access == ChatAccess::FullAccess && self.unattended(started.id).await);
+        // The commands a schedule allows travel with its turn (D2). A driver that cannot take
+        // them refuses the run: running it without them would block the work and report success.
+        match self.store.chat_turn_allowed_commands(started.id).await {
+            Ok(commands) if commands.is_empty() => {}
+            Ok(commands) if driver.capabilities().allowed_commands => {
+                request.allowed_commands = commands;
+            }
+            Ok(_) => {
+                let message = format!(
+                    "{} cannot allow shell commands per run, but this schedule lists some",
+                    driver.capabilities().name
+                );
+                self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                    .await;
+                return Ok(());
+            }
+            Err(err) => {
+                let message = format!("could not read the turn's allowed commands: {err}");
+                self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                    .await;
+                return Ok(());
+            }
+        }
         let mcp = self.mcp(&started).await;
         request.mcp = Some(mcp.resolution.clone());
         let mut spec = match driver.command(&request) {
@@ -472,6 +495,8 @@ impl ChatRunner {
             permission_prompts: false,
             // Set by the caller, from the turn's repository.
             mcp: None,
+            // Set by the caller, from the turn, once the driver is known.
+            allowed_commands: Vec::new(),
         })
     }
 

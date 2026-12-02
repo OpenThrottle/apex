@@ -219,6 +219,60 @@ pub async fn prepare(
     Ok((path, true))
 }
 
+/// Remove the worktree at `path` (`git worktree remove [--force] -- <path>`). Without `force` git itself declines one with changes or a lock; with it, git
+/// drops the changes too, so only pass `force` for a worktree the user confirmed.
+pub async fn remove_worktree(
+    git: &Git,
+    primary: &Path,
+    path: &str,
+    force: bool,
+    cancel: &CancellationToken,
+) -> Result<(), GitError> {
+    let mut args = vec!["worktree", "remove"];
+    if force {
+        args.push("--force");
+    }
+    args.extend(["--", path]);
+    git.run(primary, &args, cancel).await?;
+    Ok(())
+}
+
+/// Delete a local branch the caller has already proven merged. `git branch -d` first, which
+/// refuses a branch git cannot see merged; only with `force_unmerged` (the caller's own proof,
+/// such as a merged pull request, since `-d` refuses a squash- or rebase-merged branch) is
+/// `-D` then tried. A name that is empty or could be read as an option is refused. On failure the
+/// error is the one from `-d`.
+pub async fn delete_branch(
+    git: &Git,
+    primary: &Path,
+    branch: &str,
+    force_unmerged: bool,
+    cancel: &CancellationToken,
+) -> Result<(), GitError> {
+    if branch.is_empty() || branch.starts_with('-') {
+        return Err(GitError::Failed(format!("{branch:?} is not a branch name")));
+    }
+    let soft = match git
+        .run(primary, &["branch", "-d", "--", branch], cancel)
+        .await
+    {
+        Ok(_) => return Ok(()),
+        Err(GitError::Cancelled) => return Err(GitError::Cancelled),
+        Err(err) => err,
+    };
+    if force_unmerged {
+        match git
+            .run(primary, &["branch", "-D", "--", branch], cancel)
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(GitError::Cancelled) => return Err(GitError::Cancelled),
+            Err(_) => {}
+        }
+    }
+    Err(soft)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,5 +285,87 @@ mod tests {
         );
         assert_eq!(slug("--x--", 60), "x");
         assert_eq!(slug("abcdefghij", 4), "abcd");
+    }
+
+    fn sh(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        sh(dir.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.path().join("a"), "a").expect("write");
+        sh(dir.path(), &["add", "--", "a"]);
+        sh(dir.path(), &["commit", "-q", "-m", "a"]);
+        dir
+    }
+
+    #[tokio::test]
+    async fn removing_a_worktree_needs_force_for_changes() {
+        let dir = repo();
+        let (git, cancel) = (Git::new("git"), CancellationToken::new());
+        let tree = tempfile::tempdir().expect("tempdir");
+        let path = tree.path().join("-odd name");
+        let text = path.to_string_lossy().into_owned();
+        sh(
+            dir.path(),
+            &["worktree", "add", "-q", "-b", "side", "--", &text],
+        );
+        std::fs::write(path.join("dirty"), "x").expect("write");
+        let refused = remove_worktree(&git, dir.path(), &text, false, &cancel).await;
+        assert!(refused.is_err() && path.is_dir());
+        remove_worktree(&git, dir.path(), &text, true, &cancel)
+            .await
+            .expect("forced removal");
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn deleting_a_branch_is_soft_unless_forced() {
+        let dir = repo();
+        let (git, cancel) = (Git::new("git"), CancellationToken::new());
+        sh(dir.path(), &["branch", "merged"]);
+        delete_branch(&git, dir.path(), "merged", false, &cancel)
+            .await
+            .expect("merged branch");
+        // A branch with a commit main lacks: `-d` refuses, `-D` is allowed only when asked.
+        sh(dir.path(), &["switch", "-q", "-c", "ahead"]);
+        std::fs::write(dir.path().join("b"), "b").expect("write");
+        sh(dir.path(), &["add", "--", "b"]);
+        sh(dir.path(), &["commit", "-q", "-m", "b"]);
+        sh(dir.path(), &["switch", "-q", "main"]);
+        assert!(
+            delete_branch(&git, dir.path(), "ahead", false, &cancel)
+                .await
+                .is_err()
+        );
+        assert!(resolves(&git, dir.path(), "refs/heads/ahead", &cancel).await);
+        delete_branch(&git, dir.path(), "ahead", true, &cancel)
+            .await
+            .expect("forced");
+        assert!(!resolves(&git, dir.path(), "refs/heads/ahead", &cancel).await);
+    }
+
+    #[tokio::test]
+    async fn an_option_shaped_branch_is_refused_without_running_git() {
+        let dir = repo();
+        let (git, cancel) = (Git::new("git"), CancellationToken::new());
+        assert!(
+            delete_branch(&git, dir.path(), "-D", true, &cancel)
+                .await
+                .is_err()
+        );
+        assert!(
+            delete_branch(&git, dir.path(), "", true, &cancel)
+                .await
+                .is_err()
+        );
     }
 }

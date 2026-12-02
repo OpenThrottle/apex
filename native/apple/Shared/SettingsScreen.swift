@@ -110,7 +110,9 @@ private struct SettingsPageForm: View {
             switch page {
             case .general: general
             case .agents: agents
-            case .worktrees: WorktreesSettingsSection(view: view.worktrees, send: send)
+            case .worktrees:
+                WorktreesSettingsSection(view: view.worktrees, send: send)
+                ScheduledWorktreesSettingsSection(view: view.scheduledWorktrees, send: send)
             case .sourceControl: SourceControlSettingsSection(view: view.sourceControl, send: send)
             case .mcp: McpServersSettingsSection(view: view.mcp, send: send)
             case .devices: devices
@@ -163,6 +165,12 @@ private struct SettingsPageForm: View {
             LabeledContent(
                 "Saved", value: view.cacheSavedAtMs.map(formatDate(ms:)) ?? "Never"
             )
+        }
+        if let wake = view.wake {
+            WakeSection(wake: wake, send: send)
+        }
+        if let notifications = view.notifications {
+            NotificationsSection(notifications: notifications, send: send)
         }
         Section("Composer") {
             Toggle(isOn: Binding(
@@ -248,6 +256,73 @@ private struct SettingsPageForm: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// "Wake this Mac for scheduled runs": the switch, what it costs, and why a wake could not be
+/// registered (macOS lets only an administrator do it). app-core's view decides every word.
+private struct WakeSection: View {
+    let wake: WakeView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        Section("Scheduled runs") {
+            Toggle(
+                "Wake this Mac for scheduled runs",
+                isOn: Binding(
+                    get: { wake.enabled },
+                    set: { send(.setWakeForSchedules(enabled: $0)) }
+                )
+            )
+            .disabled(!wake.canChange)
+            OTHStack(spacing: .sm) {
+                Circle().fill(wake.tone.color).frame(width: 8, height: 8)
+                Text(wake.status).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                if wake.busy { ProgressView().controlSize(.small) }
+            }
+            if let reason = wake.changeDisabledReason, !wake.canChange {
+                Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            if let error = wake.error {
+                Text(error).otFont(.body).foregroundStyle(Tokens.Colors.toneDanger)
+            }
+            Text(wake.explanation).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+        }
+    }
+}
+
+/// "Notify about scheduled runs": this device's switch and whether completed runs count too.
+/// app-core decides when to notify and what to say; the Mac and the phone each keep their own.
+private struct NotificationsSection: View {
+    let notifications: NotificationsView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        Section("Notifications") {
+            Toggle(
+                "Notify about scheduled runs",
+                isOn: Binding(
+                    get: { notifications.enabled },
+                    set: { send(.setNotificationsEnabled(enabled: $0)) }
+                )
+            )
+            Picker(
+                "Notify about",
+                selection: Binding(
+                    get: { notifications.everyRun },
+                    set: { send(.setNotifyEveryRun(everyRun: $0)) }
+                )
+            ) {
+                Text("Failures only").tag(false)
+                Text("Every run").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .disabled(!notifications.canPickScope)
+            if let note = notifications.deliveryNote {
+                Text(note).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            Text(notifications.explanation).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
         }
     }
 }

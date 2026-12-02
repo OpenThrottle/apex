@@ -8,7 +8,10 @@ use clap::Parser;
 use ot_client::domain::{
     AgentAccount, AgentStatus, CredentialKind, ForgeKind, LoginStatus, UnattributedReason,
 };
-use ot_client::{DaemonInfo, ForgeAuth, ForgeRow, OtApiClient, PathInfo, PathSource};
+use ot_client::{
+    DaemonInfo, ForgeAuth, ForgeRow, OtApiClient, PathInfo, PathSource, ScheduledWorktreeSummary,
+    summarize_scheduled_worktrees,
+};
 use serde_json::json;
 
 use crate::cli_tools::{self, CliStatus, LinkState, LinkStatus};
@@ -22,9 +25,10 @@ pub(crate) struct Args {
     /// Machine-readable output: one JSON object with `ok`, `problems`, `warnings`, `socket` and
     /// `daemon` (the daemon's `system.info`, or null) and `agents` (`agents.list`: empty when the
     /// daemon is unreachable), `forges` (one entry per forge: its `sourceControl.status` row and
-    /// the number of repositories that use it), `cli` (`ot cli status`) and `mcp` (`ot mcp
-    /// status`); `git` and `gh` are inside `daemon`. `cli` and `mcp` are null when they could not
-    /// be gathered.
+    /// the number of repositories that use it), `cli` (`ot cli status`), `mcp` (`ot mcp
+    /// status`) and `scheduledWorktrees` (the worktrees scheduled runs left: counts and size, or
+    /// null when the daemon cannot say); `git` and `gh` are inside `daemon`. `cli` and `mcp` are
+    /// null when they could not be gathered.
     #[arg(long)]
     json: bool,
 }
@@ -394,6 +398,60 @@ fn forge_line(report: &ForgeReport) -> (String, Option<String>) {
 
 const AGENTS_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
 
+fn worktrees_json(summary: ScheduledWorktreeSummary) -> serde_json::Value {
+    json!({
+        "total": summary.total,
+        "dirty": summary.dirty,
+        "unpushed": summary.unpushed,
+        "sizeBytes": summary.size_bytes,
+        "sizeIsLowerBound": summary.size_is_lower_bound,
+    })
+}
+
+/// The scheduled-run worktrees (`scheduling.worktrees` and `.worktreeSizes`); `None` when the
+/// daemon cannot say. Never a failure of the check.
+async fn scheduled_worktrees(socket: &Path) -> Option<ScheduledWorktreeSummary> {
+    let call = async {
+        let client = ot_client::connect_unix(socket).await.ok()?;
+        let worktrees = client.scheduling_worktrees(None).await.ok()?;
+        let ids = worktrees.iter().map(|w| w.checkout_id).collect();
+        let sizes = client
+            .scheduling_worktree_sizes(ids)
+            .await
+            .unwrap_or_default();
+        Some(summarize_scheduled_worktrees(&worktrees, &sizes))
+    };
+    tokio::time::timeout(AGENTS_WAIT, call).await.ok().flatten()
+}
+
+/// `none`, or `5 worktrees, 120.0 MB, 1 with uncommitted changes, 2 unpushed`.
+fn worktree_line(summary: &ScheduledWorktreeSummary) -> String {
+    if summary.total == 0 {
+        return "none".to_owned();
+    }
+    let noun = if summary.total == 1 {
+        "worktree"
+    } else {
+        "worktrees"
+    };
+    let size = if summary.size_is_lower_bound {
+        format!("at least {}", bytes(summary.size_bytes))
+    } else {
+        bytes(summary.size_bytes)
+    };
+    let mut line = format!("{} {noun}, {size}", summary.total);
+    if summary.dirty > 0 {
+        line.push_str(&format!(", {} with uncommitted changes", summary.dirty));
+    }
+    if summary.unpushed > 0 {
+        line.push_str(&format!(", {} with unpushed commits", summary.unpushed));
+    }
+    if summary.dirty == 0 && summary.unpushed == 0 {
+        line.push_str(", all clean");
+    }
+    line
+}
+
 /// One line per agent: `claude  2.1.0  logged in (subscription, max)`, or the fix.
 fn agent_line(agent: &AgentStatus) -> String {
     let name = &agent.id;
@@ -443,6 +501,10 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         Some(_) => runtime.block_on(forges(&socket)),
         None => Vec::new(),
     };
+    let worktrees = match info {
+        Some(_) => runtime.block_on(scheduled_worktrees(&socket)),
+        None => None,
+    };
     let gathered = gather(info.as_ref(), agents);
     let mut found = findings(info.as_ref(), &socket, &gathered);
     found
@@ -464,10 +526,18 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
                 .collect::<Vec<_>>(),
             "cli": gathered.cli,
             "mcp": gathered.mcp,
+            "scheduledWorktrees": worktrees.map(worktrees_json),
         });
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        print_report(&socket, info.as_ref(), &gathered, &forges, &found);
+        print_report(
+            &socket,
+            info.as_ref(),
+            &gathered,
+            &forges,
+            worktrees.as_ref(),
+            &found,
+        );
     }
     if ok {
         Ok(())
@@ -520,6 +590,7 @@ fn print_report(
     info: Option<&DaemonInfo>,
     gathered: &Gathered,
     forges: &[ForgeReport],
+    worktrees: Option<&ScheduledWorktreeSummary>,
     found: &Findings,
 ) {
     println!("ot doctor");
@@ -598,6 +669,9 @@ fn print_report(
                 "  logs:           {}",
                 info.log_dir.as_deref().unwrap_or("none (stderr only)")
             );
+            if let Some(worktrees) = worktrees {
+                println!("  scheduled runs: {}", worktree_line(worktrees));
+            }
         }
         None => {
             println!("  daemon:         not reachable at {}", socket.display());
@@ -676,8 +750,8 @@ fn bytes(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ot_client::Resolved;
     use ot_client::domain::{AgentAccountIdentity, SettingSource};
+    use ot_client::{Resolved, ScheduledWorktree, ScheduledWorktreeSize};
 
     use crate::mcp_register::Client;
 
@@ -1079,6 +1153,66 @@ mod tests {
         };
         let found = findings(None, Path::new("/nonexistent/otd.sock"), &gathered);
         assert_eq!(found.problems.len(), 2, "{:?}", found.problems);
+    }
+
+    fn worktree(dirty: bool, unpushed: bool) -> ScheduledWorktree {
+        use ot_client::domain::{
+            CheckoutId, RepositoryId, ScheduleId, ScheduleRunId, ScheduleRunStatus, UnixMillis,
+        };
+        ScheduledWorktree {
+            checkout_id: CheckoutId::new_v7(),
+            path: "/w".to_owned(),
+            branch: None,
+            repository_id: RepositoryId::new_v7(),
+            repository_name: "apex".to_owned(),
+            schedule_id: ScheduleId::new_v7(),
+            schedule_name: None,
+            run_id: ScheduleRunId::new_v7(),
+            run_status: ScheduleRunStatus::Completed,
+            run_at: UnixMillis(0),
+            chat_id: None,
+            state: ot_client::ScheduledWorktreeState::Clean,
+            dirty,
+            unpushed,
+            in_use: false,
+        }
+    }
+
+    #[test]
+    fn scheduled_worktrees_are_counted_with_their_size_and_unsafe_work() {
+        assert_eq!(worktree_line(&ScheduledWorktreeSummary::default()), "none");
+        let rows = [
+            worktree(false, false),
+            worktree(true, false),
+            worktree(false, true),
+        ];
+        let sizes: Vec<ScheduledWorktreeSize> = rows
+            .iter()
+            .map(|w| ScheduledWorktreeSize {
+                checkout_id: w.checkout_id,
+                bytes: Some(500_000_000),
+                capped: false,
+            })
+            .collect();
+        let summary = summarize_scheduled_worktrees(&rows, &sizes);
+        assert_eq!(
+            (
+                summary.total,
+                summary.dirty,
+                summary.unpushed,
+                summary.size_bytes
+            ),
+            (3, 1, 1, 1_500_000_000)
+        );
+        assert_eq!(
+            worktree_line(&summary),
+            "3 worktrees, 1.5 GB, 1 with uncommitted changes, 1 with unpushed commits"
+        );
+        // A size that was not measured makes the total a lower bound.
+        let partial = summarize_scheduled_worktrees(&rows, &sizes[..2]);
+        assert!(worktree_line(&partial).starts_with("3 worktrees, at least 1.0 GB"));
+        let clean = summarize_scheduled_worktrees(&rows[..1], &sizes[..1]);
+        assert_eq!(worktree_line(&clean), "1 worktree, 500.0 MB, all clean");
     }
 
     #[test]

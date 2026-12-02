@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT checkout_id AS \"checkout_id!\", id AS \"id!\"\n               FROM schedule_runs\n               WHERE checkout_id IS NOT NULL\n               ORDER BY created_at DESC, id DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "checkout_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "checkout_id"
+          }
+        }
+      },
+      {
+        "name": "id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedule_runs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "784341fb67e89d34dc0a058e887fe922caf11c1e1bdb15a2c9ebc9bb83031d0a"
+}

@@ -257,6 +257,8 @@ fn Timing(view: ScheduleEditorView) -> Element {
                     }
                 }
             },
+            // Cron has no simple fields: its expression is in Advanced, below the preview.
+            ScheduleKind::Cron => rsx! {},
         }
         FieldError { text: view.spec_error.clone() }
         label { class: "form-field",
@@ -279,6 +281,64 @@ fn Timing(view: ScheduleEditorView) -> Element {
             description: view.preview_description.clone(),
             loading: view.preview_loading,
             zone: view.timezone.clone(),
+        }
+        // After the preview, so the preview stays above the fold of the modal.
+        details { class: "thinking", open: view.kind == ScheduleKind::Cron,
+            summary { "Advanced" }
+            div { class: "form-field",
+                div { class: "switch-row",
+                    Switch {
+                        label: "Use a cron expression",
+                        on: view.kind == ScheduleKind::Cron,
+                        enabled: true,
+                        reason: None,
+                        onchange: move |on| {
+                            send(Intent::SetScheduleKind {
+                                kind: if on { ScheduleKind::Cron } else { ScheduleKind::AtTime },
+                            });
+                        },
+                    }
+                    span { "Use a cron expression" }
+                }
+                if view.kind == ScheduleKind::Cron {
+                    input {
+                        class: "input",
+                        aria_label: "Cron expression",
+                        placeholder: "0 9 * * 1-5",
+                        spellcheck: "false",
+                        initial_value: "{view.cron}",
+                        oninput: move |e| send(Intent::SetScheduleCron { expression: e.value() }),
+                    }
+                    span { class: "caption", "{view.cron_hint}" }
+                }
+            }
+            if view.keep_applies {
+                label { class: "form-field",
+                    span { class: "field-label", "Worktrees kept" }
+                    input {
+                        class: "input number",
+                        inputmode: "numeric",
+                        aria_label: "Worktrees kept",
+                        initial_value: "{view.keep_worktrees}",
+                        oninput: move |e| send(Intent::SetScheduleKeepWorktrees { text: e.value() }),
+                    }
+                    span { class: "caption", "{view.keep_description}" }
+                    FieldError { text: view.keep_worktrees_error.clone() }
+                }
+                label { class: "form-field",
+                    span { class: "field-label", "Remove after (days)" }
+                    input {
+                        class: "input number",
+                        inputmode: "numeric",
+                        aria_label: "Remove worktrees after days",
+                        placeholder: "Never",
+                        initial_value: "{view.keep_days}",
+                        oninput: move |e| send(Intent::SetScheduleKeepDays { text: e.value() }),
+                    }
+                    span { class: "caption", "{view.keep_days_description}" }
+                    FieldError { text: view.keep_days_error.clone() }
+                }
+            }
         }
     }
 }
@@ -538,6 +598,20 @@ fn Agent(view: ScheduleEditorView) -> Element {
             }
             FieldError { text: view.access_error.clone() }
         }
+        if view.allowed_commands_supported {
+            label { class: "form-field",
+                span { class: "field-label", "Allowed commands" }
+                textarea {
+                    class: "input area code",
+                    rows: "3",
+                    placeholder: "pnpm run social:x-post *",
+                    initial_value: "{view.allowed_commands}",
+                    oninput: move |e| send(Intent::SetScheduleAllowedCommands { text: e.value() }),
+                }
+                span { class: "caption", "{view.allowed_commands_description}" }
+                FieldError { text: view.allowed_commands_error.clone() }
+            }
+        }
     }
 }
 
@@ -573,13 +647,27 @@ fn Options(view: ScheduleEditorView) -> Element {
         }
         div { class: "switch-row",
             Switch {
-                label: "Enabled",
-                on: view.enabled,
+                label: "Notify when a run completes",
+                on: view.notify_on_success,
                 enabled: true,
                 reason: None,
+                onchange: move |enabled| send(Intent::SetScheduleNotifyOnSuccess { enabled }),
+            }
+            span { "Notify when a run completes" }
+        }
+        span { class: "caption", "{view.notify_on_success_description}" }
+        div { class: "switch-row",
+            Switch {
+                label: "Enabled",
+                on: view.enabled,
+                enabled: view.enabled_locked_reason.is_none(),
+                reason: view.enabled_locked_reason.clone(),
                 onchange: move |enabled| send(Intent::SetScheduleDraftEnabled { enabled }),
             }
             span { "Enabled" }
+            if let Some(reason) = &view.enabled_locked_reason {
+                span { class: "caption", "{reason}" }
+            }
         }
         span { class: "caption", "{view.runs_on}" }
     }

@@ -10,8 +10,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChatAccess, ChatId, ChatTurnId, CheckoutId, RepositoryId, ScheduleId, ScheduleRunId,
-    TurnStatus, UnixMillis,
+    ChatAccess, ChatId, ChatTurnId, CheckoutId, CronFields, RepositoryId, ScheduleId,
+    ScheduleRunId, TurnStatus, UnixMillis,
 };
 
 /// A stored schedule value that is not one of the known names.
@@ -150,6 +150,9 @@ pub enum ScheduleSpec {
     Once { at: String },
     /// Every `every` `unit`s, counted from the schedule's anchor.
     Interval { every: u32, unit: IntervalUnit },
+    /// A 5-field cron expression (`minute hour day-of-month month day-of-week`) read in the
+    /// schedule's time zone, for patterns the other kinds cannot say. See [`CronFields`].
+    Cron { expression: String },
 }
 
 /// What a fire does with its chat.
@@ -234,6 +237,17 @@ const fn default_timeout_minutes() -> u32 {
     15
 }
 
+/// How many per-run worktrees a schedule keeps unless it says otherwise.
+pub const DEFAULT_KEEP_WORKTREES: u32 = 5;
+/// The most per-run worktrees a schedule may ask to keep.
+pub const MAX_KEEP_WORKTREES: u32 = 50;
+/// The longest age limit, in days, a schedule may set for its per-run worktrees.
+pub const MAX_KEEP_DAYS: u32 = 3650;
+
+const fn default_keep_worktrees() -> u32 {
+    DEFAULT_KEEP_WORKTREES
+}
+
 /// The editable part of a schedule: what `scheduling.create` takes and an edit replaces.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -258,7 +272,54 @@ pub struct ScheduleDraft {
     /// A run longer than this is cancelled (1 to 240).
     #[serde(default = "default_timeout_minutes")]
     pub timeout_minutes: u32,
+    /// Notify when a run of it completes. Failures and usage limits notify without this (the apps'
+    /// notification setting decides whether any do).
+    #[serde(default)]
+    pub notify_on_success: bool,
+    /// Shell commands the run may use without asking, as patterns in the CLI's own wildcard form
+    /// (`pnpm run social:x-post *`). Without full access a headless run refuses any command the
+    /// project's settings do not allow, so a command a schedule depends on goes here. Only a driver
+    /// whose [`DriverCapabilities::allowed_commands`](crate::DriverCapabilities) is true takes
+    /// them. Checked by `ot_schedule::check_allowed_commands`.
+    #[serde(default)]
+    pub allowed_commands: Vec<String>,
+    /// How many of its per-run worktrees to keep (1 to 50): after a run settles, older clean,
+    /// fully pushed or merged ones are removed. Only applies to a schedule that makes a new
+    /// worktree per run.
+    #[serde(default = "default_keep_worktrees")]
+    pub keep_worktrees: u32,
+    /// Also remove clean, fully pushed or merged per-run worktrees older than this many days
+    /// (1 to 3650); none means no age limit.
+    #[serde(default)]
+    pub keep_days: Option<u32>,
 }
+
+/// Who created a schedule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleCreatedVia {
+    /// A person, in an app or `ot`; also the v1 importer.
+    #[default]
+    App,
+    /// An agent, through the `scheduling` toolset of `ot-mcp`. Agents may change or delete only
+    /// these.
+    Mcp,
+}
+
+str_enum!(ScheduleCreatedVia, "creator", { App => "app", Mcp => "mcp" });
+
+/// Whether a person has accepted a schedule an agent made. Only [`ScheduleCreatedVia::Mcp`]
+/// schedules start `Pending`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalState {
+    #[default]
+    Approved,
+    /// Waiting for the user: the schedule stays disabled and cannot run, not even by "run now".
+    Pending,
+}
+
+str_enum!(ApprovalState, "approval state", { Approved => "approved", Pending => "pending" });
 
 /// A schedule to create. The id is optional so the v1 importer can keep v1's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,6 +335,10 @@ pub struct NewSchedule {
     /// A v1 cron expression that could not be translated (shown on the detail screen).
     #[serde(default)]
     pub imported_cron: Option<String>,
+    /// A caller-chosen key that makes a retried create return the schedule the first try made.
+    /// An agent must give one; the daemon ignores it from anyone else.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 const fn enabled_by_default() -> bool {
@@ -297,6 +362,12 @@ pub struct Schedule {
     pub next_fire_at: Option<UnixMillis>,
     pub last_fired_at: Option<UnixMillis>,
     pub imported_cron: Option<String>,
+    /// Who made it. Decided by the daemon from the connection, never taken from a request.
+    #[serde(default)]
+    pub created_via: ScheduleCreatedVia,
+    /// `Pending` until the user approves an agent-made schedule in an app.
+    #[serde(default)]
+    pub approval_state: ApprovalState,
     pub deleted_at: Option<UnixMillis>,
     pub created_at: UnixMillis,
     pub updated_at: UnixMillis,
@@ -312,10 +383,12 @@ pub enum ScheduleRunTrigger {
     CatchUp,
     /// The user asked for it now.
     RunNow,
+    /// A continuation of a run that stopped on a usage limit, started after the limit lifted.
+    Resume,
 }
 
 str_enum!(ScheduleRunTrigger, "run trigger", {
-    Schedule => "schedule", CatchUp => "catchUp", RunNow => "runNow",
+    Schedule => "schedule", CatchUp => "catchUp", RunNow => "runNow", Resume => "resume",
 });
 
 /// Where a scheduled run is. `Queued` and `Running` are open; the rest are settled.
@@ -386,6 +459,17 @@ pub struct ScheduleRun {
     pub created_at: UnixMillis,
     pub started_at: Option<UnixMillis>,
     pub finished_at: Option<UnixMillis>,
+    /// For a `resume` run: the usage-limited run it continues.
+    #[serde(default)]
+    pub resume_of: Option<ScheduleRunId>,
+    /// For a `USAGE_LIMITED` run that was left as it is: why it was not resumed.
+    #[serde(default)]
+    pub held_reason: Option<String>,
+    /// How many tool calls the CLI refused for lack of permission while the run went. A run that
+    /// settled `COMPLETED` with some did not do what it was asked to: the agent reports success
+    /// either way, so apps warn on it.
+    #[serde(default)]
+    pub permission_denials: u32,
 }
 
 /// A schedule in words: "Weekdays at 09:00", "Every 30 minutes", "Once on 3 Dec at 14:00".
@@ -400,6 +484,7 @@ pub fn describe(spec: &ScheduleSpec) -> String {
         ScheduleSpec::Interval { every, unit } => {
             format!("Every {every} {}", unit.as_str())
         }
+        ScheduleSpec::Cron { expression } => describe_cron(expression),
     }
 }
 
@@ -411,6 +496,101 @@ pub fn describe_in_zone(spec: &ScheduleSpec, timezone: &str) -> String {
         ScheduleSpec::Interval { .. } => describe(spec),
         _ => format!("{} ({timezone})", describe(spec)),
     }
+}
+
+/// A cron expression in words when it has a plain shape ("Weekdays at 09:00", "Every 15 minutes",
+/// "On day 1 of each month at 03:00"), else `Cron <expression>`.
+fn describe_cron(expression: &str) -> String {
+    CronFields::parse(expression)
+        .ok()
+        .and_then(|fields| describe_fields(&fields))
+        .unwrap_or_else(|| {
+            format!(
+                "Cron {}",
+                expression.split_whitespace().collect::<Vec<_>>().join(" ")
+            )
+        })
+}
+
+fn describe_fields(f: &CronFields) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let minutes = f.minute_list();
+    let hours = f.hour_list();
+    let every_hour = hours.len() == 24;
+    let every_month = f.months.count_ones() == 12;
+
+    // The day part. `None` when it needs more than words can say here.
+    let both = f.days_restricted && f.weekdays_restricted;
+    if both {
+        return None;
+    }
+    let mut days = if f.days_restricted {
+        let list = (1..=31u32)
+            .filter(|d| f.days & (1 << d) != 0)
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>();
+        let plural = if list.len() == 1 { "day" } else { "days" };
+        format!("On {plural} {} of the month", list.join(", "))
+    } else if f.weekdays_restricted {
+        let list: Vec<Weekday> = [
+            (1, Weekday::Mon),
+            (2, Weekday::Tue),
+            (3, Weekday::Wed),
+            (4, Weekday::Thu),
+            (5, Weekday::Fri),
+            (6, Weekday::Sat),
+            (0, Weekday::Sun),
+        ]
+        .into_iter()
+        .filter(|(bit, _)| f.weekdays & (1 << bit) != 0)
+        .map(|(_, day)| day)
+        .collect();
+        describe_days(&list)
+    } else {
+        "Every day".to_owned()
+    };
+    if !every_month {
+        let list = (1..=12usize)
+            .filter(|m| f.months & (1 << m) != 0)
+            .filter_map(|m| MONTHS.get(m - 1).copied())
+            .collect::<Vec<_>>();
+        days = format!("{days} in {}", list.join(", "));
+    }
+    let plain_days = !f.days_restricted && !f.weekdays_restricted && every_month;
+
+    // A step that divides the hour, from minute 0: "Every 15 minutes".
+    if every_hour && minutes.len() > 1 && minutes.first() == Some(&0) {
+        let step = minutes.get(1).copied()?;
+        let even = 60 % step == 0
+            && minutes.len() == usize::try_from(60 / step).ok()?
+            && minutes.iter().zip(0u32..).all(|(m, i)| *m == i * step);
+        if even && plain_days {
+            return Some(format!("Every {step} minutes"));
+        }
+    }
+    let at = |m: u32, h: u32| format!("{h:02}:{m:02}");
+    if every_hour {
+        let list = minutes
+            .iter()
+            .map(|m| format!(":{m:02}"))
+            .collect::<Vec<_>>();
+        let hourly = format!("Hourly at {}", list.join(", "));
+        return Some(if plain_days {
+            hourly
+        } else {
+            format!("{days}, {}", hourly.to_lowercase())
+        });
+    }
+    if minutes.len() * hours.len() > 6 {
+        return None;
+    }
+    let times = hours
+        .iter()
+        .flat_map(|h| minutes.iter().map(move |m| at(*m, *h)))
+        .collect::<Vec<_>>();
+    Some(format!("{days} at {}", times.join(", ")))
 }
 
 fn describe_days(weekdays: &[Weekday]) -> String {
@@ -492,6 +672,46 @@ mod tests {
             describe_in_zone(&at_time(&Weekday::WEEKDAYS), "Europe/London"),
             "Weekdays at 09:00 (Europe/London)"
         );
+    }
+
+    #[test]
+    fn describes_cron_in_words_where_it_can() {
+        let cron = |expression: &str| {
+            describe(&ScheduleSpec::Cron {
+                expression: expression.to_owned(),
+            })
+        };
+        assert_eq!(cron("30 9 * * 1-5"), "Weekdays at 09:30");
+        assert_eq!(cron("0 8 * * 0"), "Sundays at 08:00");
+        assert_eq!(cron("0 9,17 * * *"), "Every day at 09:00, 17:00");
+        assert_eq!(cron("*/15 * * * *"), "Every 15 minutes");
+        assert_eq!(cron("0,30 * * * *"), "Every 30 minutes");
+        assert_eq!(cron("0,20 * * * *"), "Hourly at :00, :20");
+        assert_eq!(cron("0 3 1 * *"), "On day 1 of the month at 03:00");
+        assert_eq!(
+            cron("0 3 1,15 jan,jul *"),
+            "On days 1, 15 of the month in Jan, Jul at 03:00"
+        );
+        assert_eq!(cron("0 9 * 6 mon"), "Mondays in Jun at 09:00");
+        // Beyond words: the expression itself, normalised.
+        assert_eq!(cron("0 9 13 * fri"), "Cron 0 9 13 * fri");
+        assert_eq!(cron("*/7  9-17  * * *"), "Cron */7 9-17 * * *");
+        assert_eq!(cron("* * * * *"), "Cron * * * * *");
+        assert_eq!(cron("nonsense"), "Cron nonsense");
+    }
+
+    #[test]
+    fn a_cron_spec_is_tagged_by_kind() -> Result<(), serde_json::Error> {
+        let json = r#"{"kind":"cron","expression":"0 9 * * 1-5"}"#;
+        let spec: ScheduleSpec = serde_json::from_str(json)?;
+        assert_eq!(
+            spec,
+            ScheduleSpec::Cron {
+                expression: "0 9 * * 1-5".to_owned()
+            }
+        );
+        assert_eq!(serde_json::to_string(&spec)?, json);
+        Ok(())
     }
 
     #[test]

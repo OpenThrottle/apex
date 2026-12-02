@@ -1,0 +1,17 @@
+[package]
+name = "ot-power"
+description = "Power management for scheduled runs: wake the Mac for the next fire and keep it awake mid-run. macOS only; a no-op elsewhere."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation.workspace = true

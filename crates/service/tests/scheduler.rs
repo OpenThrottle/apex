@@ -15,7 +15,8 @@ use ot_api::domain::{
     CheckoutId, CheckoutKind, NewCheckout, NewRepository, RepositoryId, ScheduleId, ScheduleRun,
     ScheduleRunStatus, ScheduleRunTrigger, UnixMillis,
 };
-use ot_api::{OtApiServer as _, ScheduleListItem};
+use ot_api::{OtApiServer as _, ScheduleListItem, WakeSetting};
+use ot_power::FakePower;
 use ot_service::{Clock as _, Config, Drivers, ManualClock, Service};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -95,6 +96,7 @@ struct Rig {
     repository: RepositoryId,
     checkout: CheckoutId,
     shutdown: watch::Sender<bool>,
+    power: FakePower,
 }
 
 fn stand_in(dir: &Path) -> anyhow::Result<PathBuf> {
@@ -116,12 +118,16 @@ fn real_now() -> UnixMillis {
 
 impl Rig {
     async fn start(mode: &str) -> anyhow::Result<Self> {
+        Self::start_with(mode, FakePower::default()).await
+    }
+
+    async fn start_with(mode: &str, power: FakePower) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         let base = dir.path().canonicalize()?;
         std::fs::create_dir_all(base.join("work"))?;
         std::fs::write(base.join("mode"), mode)?;
         let clock = Arc::new(ManualClock::new(real_now()));
-        let service = Self::open(&base, &clock).await?;
+        let service = Self::open(&base, &clock, &power).await?;
         let module = service.clone().into_rpc();
         let repository = service
             .store()
@@ -152,16 +158,22 @@ impl Rig {
             repository: repository.id,
             checkout: checkout.id,
             shutdown: watch::channel(false).0,
+            power,
         })
     }
 
     /// A service over the data folder, as `otd` opens it at startup.
-    async fn open(base: &Path, clock: &Arc<ManualClock>) -> anyhow::Result<Service> {
+    async fn open(
+        base: &Path,
+        clock: &Arc<ManualClock>,
+        power: &FakePower,
+    ) -> anyhow::Result<Service> {
         let program = stand_in(base)?;
         let config = Config {
             model_dir: base.join("no-model"),
             worktrees_root: base.join("worktrees"),
             clock: Arc::clone(clock) as _,
+            power: Arc::new(power.clone()),
             drivers: Some(Drivers::default().with(
                 "claude",
                 Arc::new(ClaudeDriver {
@@ -365,7 +377,7 @@ async fn scheduler_runs_one_catch_up_after_a_restart_within_the_hour() -> anyhow
 
     // otd was off for 50 minutes: ten fires missed, one catch-up, never a burst.
     clock.set(UnixMillis(fire.0 + 50 * 60_000));
-    let service = Rig::open(&base, &clock).await?;
+    let service = Rig::open(&base, &clock, &FakePower::default()).await?;
     let report = service.scheduler_tick(clock.now()).await?;
     assert_eq!(report.fired.len(), 1);
     assert!(report.skipped.is_empty());
@@ -566,6 +578,19 @@ async fn scheduler_records_a_usage_limited_run_as_such() -> anyhow::Result<()> {
         .await?;
     assert_eq!(run.usage_limit_window.as_deref(), Some("five_hour"));
     assert_eq!(run.usage_limit_resets_at, Some(1_796_065_200));
+
+    // The next tick decides what becomes of it. That reset is long past, so the policy holds the
+    // run and says why on the run; it is decided once, not on every tick.
+    let after = rig.tick_at(fire).await?;
+    assert_eq!(after.held.len(), 1);
+    assert!(after.resumed.is_empty());
+    assert_eq!(after.held[0].id, run.id);
+    assert_eq!(
+        after.held[0].held_reason.as_deref(),
+        Some("not resumed: the limit reset more than 15 minutes ago")
+    );
+    let again = rig.tick_at(fire).await?;
+    assert!(again.held.is_empty() && again.resumed.is_empty());
     Ok(())
 }
 
@@ -647,5 +672,213 @@ async fn scheduler_cleans_up_old_worktrees_after_runs_settle() -> anyhow::Result
         .filter(|checkout| checkout.kind == CheckoutKind::Worktree)
         .count();
     assert_eq!(worktrees, 5);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_schedules_own_limit_and_the_worktree_methods_guard_unpushed_work() -> anyhow::Result<()>
+{
+    let rig = Rig::start("success").await?;
+    let base = rig.base();
+    let origin = base.join("origin.git");
+    std::fs::create_dir_all(&origin)?;
+    git(&origin, &["init", "-q", "--bare", "-b", "main"])?;
+    let primary = base.join("work");
+    git(&primary, &["init", "-q", "-b", "main"])?;
+    std::fs::write(primary.join("a.txt"), "a")?;
+    git(&primary, &["add", "-A"])?;
+    git(&primary, &["commit", "-q", "-m", "first"])?;
+    let origin_path = origin.display().to_string();
+    git(&primary, &["remote", "add", "origin", &origin_path])?;
+    git(&primary, &["push", "-q", "origin", "main"])?;
+    git(&primary, &["fetch", "-q", "origin"])?;
+    rig.start_workers().await?;
+
+    let mut draft = rig.draft("Tidy", every_five_minutes());
+    draft["workspace"] = json!({
+        "kind": "newWorktree", "repositoryId": rig.repository, "baseBranch": null,
+    });
+    draft["keepWorktrees"] = json!(2);
+    let item = rig.create(draft).await?;
+    assert_eq!(item.schedule.draft.keep_worktrees, 2);
+    let id = item.schedule.id;
+    let mut fire = item
+        .schedule
+        .next_fire_at
+        .ok_or_else(|| anyhow::anyhow!("no fire"))?;
+    for _ in 0..4 {
+        let report = rig.tick_at(fire).await?;
+        rig.wait_for(&report.fired[0], ScheduleRunStatus::Completed)
+            .await?;
+        fire = UnixMillis(fire.0 + 5 * MINUTE);
+    }
+    rig.tick_at(UnixMillis(fire.0 - MINUTE)).await?;
+
+    let listed: Vec<ot_api::ScheduledWorktree> = rig
+        .call("scheduling.worktrees", json!({"scheduleId": id}))
+        .await?;
+    assert_eq!(listed.len(), 2, "its own limit of 2, not the default 5");
+    assert!(
+        listed
+            .iter()
+            .all(|w| w.state == ot_api::ScheduledWorktreeState::Clean)
+    );
+
+    // Make the older one dirty: removing it needs the confirm flag.
+    let dirty = listed.last().ok_or_else(|| anyhow::anyhow!("none"))?;
+    std::fs::write(std::path::Path::new(&dirty.path).join("wip.txt"), "wip")?;
+    let refused: ot_api::WorktreeRemoval = rig
+        .call(
+            "scheduling.removeWorktrees",
+            json!({"checkoutIds": [dirty.checkout_id], "force": false}),
+        )
+        .await?;
+    assert!(refused.removed.is_empty() && refused.kept.len() == 1);
+    let clean: ot_api::WorktreeRemoval = rig
+        .call("scheduling.removeCleanWorktrees", json!({"scheduleId": id}))
+        .await?;
+    assert_eq!(clean.removed.len(), 1);
+    let forced: ot_api::WorktreeRemoval = rig
+        .call(
+            "scheduling.removeWorktrees",
+            json!({"checkoutIds": [dirty.checkout_id], "force": true}),
+        )
+        .await?;
+    assert_eq!(forced.removed.len(), 1);
+    let left: Vec<ot_api::ScheduledWorktree> = rig
+        .call("scheduling.worktrees", json!({"scheduleId": id}))
+        .await?;
+    assert!(left.is_empty());
+    Ok(())
+}
+
+const MINUTE: i64 = 60_000;
+
+async fn wake_set(rig: &Rig, enabled: bool) -> anyhow::Result<WakeSetting> {
+    rig.call("wake.set", json!({"update": {"enabled": enabled}}))
+        .await
+}
+
+#[tokio::test]
+async fn wake_is_off_by_default_and_registers_nothing() -> anyhow::Result<()> {
+    let rig = Rig::start("success").await?;
+    let setting: WakeSetting = rig.call("wake.get", json!({})).await?;
+    assert!(setting.supported && !setting.enabled && setting.next_wake_at.is_none());
+    let item = rig
+        .create(rig.draft("Morning", at_time_spec(at(&rig, 30))))
+        .await?;
+    assert!(item.schedule.next_fire_at.is_some());
+    rig.tick_at(rig.clock.now()).await?;
+    assert_eq!(rig.power.wake(), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn wake_follows_the_earliest_fire_a_minute_ahead_and_is_cancelled_when_turned_off()
+-> anyhow::Result<()> {
+    let rig = Rig::start("success").await?;
+    assert!(wake_set(&rig, true).await?.enabled);
+    // Nothing to wake for yet.
+    rig.tick_at(rig.clock.now()).await?;
+    assert_eq!(rig.power.wake(), None);
+
+    let later = rig
+        .create(rig.draft("Later", at_time_spec(at(&rig, 30))))
+        .await?;
+    let later_fire = later.schedule.next_fire_at.expect("a fire time").0;
+    rig.tick_at(rig.clock.now()).await?;
+    assert_eq!(rig.power.wake(), Some(later_fire - MINUTE));
+
+    // An earlier schedule replaces it: one pending wake, the earliest.
+    let sooner = rig
+        .create(rig.draft("Sooner", at_time_spec(at(&rig, 10))))
+        .await?;
+    let sooner_fire = sooner.schedule.next_fire_at.expect("a fire time").0;
+    assert!(sooner_fire < later_fire);
+    rig.tick_at(rig.clock.now()).await?;
+    assert_eq!(rig.power.wake(), Some(sooner_fire - MINUTE));
+    let setting: WakeSetting = rig.call("wake.get", json!({})).await?;
+    assert_eq!(setting.next_wake_at, Some(UnixMillis(sooner_fire - MINUTE)));
+    assert_eq!(setting.error, None);
+
+    // An unchanged target is not asked for again.
+    let calls = rig.power.wake_calls();
+    rig.tick_at(UnixMillis(rig.clock.now().0 + MINUTE)).await?;
+    assert_eq!(rig.power.wake_calls(), calls);
+
+    // Off cancels it at once.
+    assert!(!wake_set(&rig, false).await?.enabled);
+    assert_eq!(rig.power.wake(), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn wake_ignores_a_disabled_schedule() -> anyhow::Result<()> {
+    let rig = Rig::start("success").await?;
+    wake_set(&rig, true).await?;
+    let mut draft = rig.draft("Off", at_time_spec(at(&rig, 30)));
+    draft["enabled"] = json!(false);
+    rig.create(draft).await?;
+    rig.tick_at(rig.clock.now()).await?;
+    assert_eq!(rig.power.wake(), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn wake_without_admin_rights_says_so_and_is_not_retried_every_tick() -> anyhow::Result<()> {
+    let rig = Rig::start_with("success", FakePower::needs_admin()).await?;
+    wake_set(&rig, true).await?;
+    rig.create(rig.draft("Morning", at_time_spec(at(&rig, 30))))
+        .await?;
+    rig.tick_at(rig.clock.now()).await?;
+    let setting: WakeSetting = rig.call("wake.get", json!({})).await?;
+    assert!(setting.enabled && setting.next_wake_at.is_none());
+    let error = setting.error.expect("the refusal is surfaced");
+    assert!(error.contains("administrator"), "{error}");
+    let calls = rig.power.wake_calls();
+    rig.tick_at(UnixMillis(rig.clock.now().0 + MINUTE)).await?;
+    assert_eq!(rig.power.wake_calls(), calls);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_mac_is_held_awake_while_a_run_is_going() -> anyhow::Result<()> {
+    let rig = Rig::start("hang").await?;
+    rig.start_workers().await?;
+    let item = rig.create(rig.draft("Slow", every_five_minutes())).await?;
+    let fire = item.schedule.next_fire_at.expect("a fire time");
+    assert_eq!(rig.power.holds(), 0);
+
+    let report = rig.tick_at(fire).await?;
+    let running = rig
+        .wait_for(&report.fired[0], ScheduleRunStatus::Running)
+        .await?;
+    // Held even with the wake setting off: a run must not be put to sleep.
+    rig.tick_at(UnixMillis(fire.0 + MINUTE)).await?;
+    assert_eq!(rig.power.holds(), 1);
+
+    rig.call::<ScheduleRun>("scheduling.cancelRun", json!({"runId": running.id}))
+        .await?;
+    rig.wait_for(&running, ScheduleRunStatus::Cancelled).await?;
+    // The interval's next fire is 4 minutes off: no run, no lead-in, so the hold is let go.
+    rig.tick_at(UnixMillis(fire.0 + MINUTE)).await?;
+    assert_eq!(rig.power.holds(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_mac_is_held_from_the_wake_until_the_fire() -> anyhow::Result<()> {
+    let rig = Rig::start("success").await?;
+    wake_set(&rig, true).await?;
+    let item = rig
+        .create(rig.draft("Morning", at_time_spec(at(&rig, 30))))
+        .await?;
+    let fire = item.schedule.next_fire_at.expect("a fire time");
+
+    rig.tick_at(UnixMillis(fire.0 - 10 * MINUTE)).await?;
+    assert_eq!(rig.power.holds(), 0);
+    // The Mac woke a minute early: keep it up until the fire.
+    rig.tick_at(UnixMillis(fire.0 - MINUTE)).await?;
+    assert_eq!(rig.power.holds(), 1);
     Ok(())
 }

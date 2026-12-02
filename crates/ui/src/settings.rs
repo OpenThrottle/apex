@@ -1,12 +1,13 @@
 //! Settings, one page at a time (app-core's `SettingsPage`): General (connection, search, offline
-//! cache, dictation), Agents, Worktrees, Source control, MCP Servers and Devices (phone access and paired devices).
+//! cache, scheduled runs' wake and notifications, dictation), Agents, Worktrees, Source control, MCP Servers and Devices (phone access and paired devices).
 //! A wide window lists the pages under Settings in the sidebar; a narrow one shows them as a
 //! segmented control at the top of the screen.
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AgentRowView, DictationModelStatus, DictationSettingsView, Intent, SettingsPage, SettingsView,
-    Tone, WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    AgentRowView, DictationModelStatus, DictationSettingsView, Intent, NotificationsView,
+    ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage, SettingsView, Tone, WakeView,
+    WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::common::{ActionButton, Banner, Field, Pill, Progress, date_time, send};
@@ -20,6 +21,10 @@ use crate::source_control::SourceControlSection;
 
 fn worktrees(input: WorktreeInput) {
     send(Intent::Worktrees { input });
+}
+
+fn scheduled(input: ScheduledWorktreeInput) {
+    send(Intent::ScheduledWorktrees { input });
 }
 
 #[component]
@@ -43,7 +48,10 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
             match view.page {
                 SettingsPage::General => rsx! { GeneralPage { view } },
                 SettingsPage::Agents => rsx! { AgentsPage { view } },
-                SettingsPage::Worktrees => rsx! { WorktreesSection { view: view.worktrees } },
+                SettingsPage::Worktrees => rsx! {
+                    WorktreesSection { view: view.worktrees }
+                    ScheduledWorktreesSection { view: view.scheduled_worktrees }
+                },
                 SettingsPage::SourceControl => rsx! { SourceControlSection { view: view.source_control } },
                 SettingsPage::Mcp => rsx! { McpSection { view: view.mcp } },
                 SettingsPage::Devices => rsx! {
@@ -119,12 +127,107 @@ fn GeneralPage(view: SettingsView) -> Element {
                 }
             }
         }
+        if let Some(wake) = view.wake.clone() {
+            WakeSection { view: wake }
+        }
+        if let Some(notifications) = view.notifications.clone() {
+            NotificationsSection { view: notifications }
+        }
         ComposerSection {
             on: view.live_markdown,
             label: view.live_markdown_label.clone(),
             description: view.live_markdown_description.clone(),
         }
         DictationSection { view: view.dictation.clone() }
+    }
+}
+
+/// "Wake this Mac for scheduled runs": the switch, what it does to the battery, and why a wake
+/// could not be registered (macOS lets only an administrator do it). app-core's view decides every
+/// word.
+#[component]
+fn WakeSection(view: WakeView) -> Element {
+    let enabled = view.enabled;
+    rsx! {
+        h3 { class: "section", "Scheduled runs" }
+        section { class: "card pad",
+            div { class: "title-row",
+                Pill {
+                    label: if enabled { "On".to_owned() } else { "Off".to_owned() },
+                    tone: if enabled { view.tone } else { Tone::Neutral },
+                }
+                span { class: "muted", "{view.status}" }
+            }
+            p { class: "para", "{view.explanation}" }
+            div { class: "actions",
+                ActionButton {
+                    label: if view.busy {
+                        "Working…".to_owned()
+                    } else if enabled {
+                        "Stop waking this Mac".to_owned()
+                    } else {
+                        "Wake this Mac for scheduled runs".to_owned()
+                    },
+                    enabled: view.can_change,
+                    reason: view.change_disabled_reason.clone(),
+                    primary: !enabled,
+                    onclick: move |()| send(Intent::SetWakeForSchedules { enabled: !enabled }),
+                }
+            }
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+        }
+    }
+}
+
+/// "Notify about scheduled runs": this device's switch and whether successes count too. app-core
+/// decides when and what; this app has no system delivery yet, so its view says they are logged.
+#[component]
+fn NotificationsSection(view: NotificationsView) -> Element {
+    let enabled = view.enabled;
+    let every_run = view.every_run;
+    rsx! {
+        h3 { class: "section", "Notifications" }
+        section { class: "card pad",
+            div { class: "title-row",
+                Pill {
+                    label: if enabled { "On".to_owned() } else { "Off".to_owned() },
+                    tone: if enabled { Tone::Success } else { Tone::Neutral },
+                }
+                span { class: "muted",
+                    if every_run { "Every scheduled run" } else { "Failures only" }
+                }
+            }
+            p { class: "para", "{view.explanation}" }
+            if let Some(note) = &view.delivery_note {
+                Banner { text: note.clone(), tone: Tone::Warning }
+            }
+            div { class: "actions",
+                ActionButton {
+                    label: if enabled {
+                        "Turn notifications off".to_owned()
+                    } else {
+                        "Turn notifications on".to_owned()
+                    },
+                    enabled: true,
+                    reason: None,
+                    primary: !enabled,
+                    onclick: move |()| send(Intent::SetNotificationsEnabled { enabled: !enabled }),
+                }
+                ActionButton {
+                    label: if every_run {
+                        "Failures only".to_owned()
+                    } else {
+                        "Every run".to_owned()
+                    },
+                    enabled: view.can_pick_scope,
+                    reason: (!view.can_pick_scope).then(|| "Turn notifications on first".to_owned()),
+                    primary: false,
+                    onclick: move |()| send(Intent::SetNotifyEveryRun { every_run: !every_run }),
+                }
+            }
+        }
     }
 }
 
@@ -304,6 +407,118 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                     }
                 }
                 PreviewBlock { view: view.clone() }
+            }
+        }
+    }
+}
+
+/// The worktrees scheduled runs left, by schedule: size, run, state, and removing them. Removing
+/// one with uncommitted or unpushed work asks in its row first.
+#[component]
+fn ScheduledWorktreesSection(view: ScheduledWorktreesView) -> Element {
+    rsx! {
+        h3 { class: "section", "{view.title}" }
+        div { class: "ws-page",
+            div { class: "ws-note", "{view.note}" }
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            if let Some(notice) = &view.notice {
+                Banner { text: notice.clone(), tone: Tone::Success }
+            }
+            div { class: "actions",
+                ActionButton {
+                    label: "Refresh".to_owned(),
+                    enabled: !view.loading,
+                    reason: view.disabled_reason.clone(),
+                    primary: false,
+                    onclick: |()| scheduled(ScheduledWorktreeInput::Refresh),
+                }
+                ActionButton {
+                    label: view.remove_clean_label.clone(),
+                    enabled: view.can_remove_clean,
+                    reason: view.disabled_reason.clone(),
+                    primary: false,
+                    onclick: |()| scheduled(ScheduledWorktreeInput::RemoveClean),
+                }
+                ActionButton {
+                    label: view.prune_label.clone(),
+                    enabled: view.can_prune,
+                    reason: view.disabled_reason.clone(),
+                    primary: false,
+                    onclick: |()| scheduled(ScheduledWorktreeInput::PruneBranches),
+                }
+            }
+            if view.busy {
+                div { class: "subtitle", "Working…" }
+            }
+            if let Some(summary) = &view.summary {
+                div { class: "ws-preview-summary", "{summary}" }
+            }
+            if let Some(message) = &view.empty_message {
+                div { class: "subtitle", "{message}" }
+            }
+            for group in view.groups.iter() {
+                section { key: "{group.schedule_id}", class: "ws-section",
+                    h4 { class: "section", "{group.title}" }
+                    div { class: "subtitle", "{group.subtitle}" }
+                    div { class: "ws-card",
+                        for row in group.rows.iter() {
+                            ScheduledWorktreeRow { key: "{row.checkout_id}", row: row.clone() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ScheduledWorktreeRow(row: ot_app_core::ScheduledWorktreeRowView) -> Element {
+    let remove_id = row.checkout_id.clone();
+    let confirm_id = row.checkout_id.clone();
+    rsx! {
+        div { class: "ws-row",
+            div { class: "ws-row-text",
+                div { class: "ws-row-title", "{row.title}" }
+                div { class: "ws-row-desc", "{row.repository} · {row.path}" }
+                div { class: "ws-row-desc",
+                    "Run {date_time(row.run_at_ms)} · {row.run_status_label} · {row.size_label}"
+                }
+                if let Some(message) = &row.confirm_message {
+                    Banner { text: message.clone(), tone: Tone::Warning }
+                }
+            }
+            div { class: "ws-row-control",
+                Pill { label: row.state_label.clone(), tone: row.state_tone }
+                if row.confirming {
+                    button {
+                        class: "btn danger",
+                        onclick: move |_| {
+                            scheduled(ScheduledWorktreeInput::Confirm {
+                                checkout_id: confirm_id.clone(),
+                            });
+                        },
+                        "{row.confirm_label}"
+                    }
+                    button {
+                        class: "btn",
+                        onclick: |_| scheduled(ScheduledWorktreeInput::CancelConfirm),
+                        "Cancel"
+                    }
+                } else {
+                    button {
+                        class: "btn",
+                        disabled: !row.can_remove,
+                        title: row.remove_disabled_reason.clone().unwrap_or_default(),
+                        onclick: move |_| {
+                            scheduled(ScheduledWorktreeInput::Remove {
+                                checkout_id: remove_id.clone(),
+                            });
+                        },
+                        "{row.remove_label}"
+                    }
+                }
             }
         }
     }

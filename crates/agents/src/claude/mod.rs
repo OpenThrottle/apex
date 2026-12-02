@@ -99,14 +99,28 @@ impl ClaudeDriver {
                 Self::mcp_config(mcp).to_string(),
                 "--strict-mcp-config".to_owned(),
             ]);
-            let allowed: Vec<String> = mcp
-                .included
-                .iter()
-                .flat_map(McpServerSpec::allowed_tool_patterns)
-                .collect();
-            if !allowed.is_empty() {
-                args.extend(["--allowedTools".to_owned(), allowed.join(",")]);
+        }
+        let mcp_rules: Vec<String> = request
+            .mcp
+            .iter()
+            .flat_map(|mcp| mcp.included.iter())
+            .flat_map(McpServerSpec::allowed_tool_patterns)
+            .collect();
+        // One flag, one value per shell rule: a command may hold a space, so the rules are not
+        // joined, and nothing here is ever parsed by a shell. The MCP rules stay one joined value.
+        if !mcp_rules.is_empty() || !request.allowed_commands.is_empty() {
+            let mut values = Vec::new();
+            if !mcp_rules.is_empty() {
+                values.push(mcp_rules.join(","));
             }
+            values.extend(
+                request
+                    .allowed_commands
+                    .iter()
+                    .map(|command| format!("Bash({command})")),
+            );
+            args.push("--allowedTools".to_owned());
+            args.extend(values);
         }
         if let Some(prompt) = &request.append_system_prompt {
             args.extend(["--append-system-prompt".to_owned(), prompt.clone()]);
@@ -267,6 +281,7 @@ impl AgentDriver for ClaudeDriver {
             fork: true,
             permission_prompts: true,
             native_compact: true,
+            allowed_commands: true,
         }
     }
 

@@ -161,6 +161,7 @@ impl AgentDriver for OpencodeDriver {
             fork: true,
             permission_prompts: false,
             native_compact: false,
+            allowed_commands: false,
         }
     }
 

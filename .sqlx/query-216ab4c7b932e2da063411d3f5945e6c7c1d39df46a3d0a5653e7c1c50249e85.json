@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", name AS \"name!\", prompt AS \"prompt!\", driver AS \"driver!\", model,\n                  effort, access AS \"access!\", destination AS \"destination!\", chat_id,\n                  repository_id AS \"repository_id!\", checkout_id,\n                  new_worktree AS \"new_worktree!: bool\", base_branch, spec AS \"spec!\",\n                  timezone AS \"timezone!\", anchor_at AS \"anchor_at!\", misfire AS \"misfire!\",\n                  timeout_minutes AS \"timeout_minutes!\", enabled AS \"enabled!: bool\",\n                  next_fire_at, last_fired_at, imported_cron, deleted_at,\n                  created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n           FROM schedules\n           WHERE ((?1 IS NULL AND deleted_at IS NULL) OR id = ?1)\n             AND (?2 IS NULL OR (enabled = 1 AND next_fire_at <= ?2))\n           ORDER BY created_at DESC, id DESC",
+  "query": "SELECT id AS \"id!\", name AS \"name!\", prompt AS \"prompt!\", driver AS \"driver!\", model,\n                  effort, access AS \"access!\", destination AS \"destination!\", chat_id,\n                  repository_id AS \"repository_id!\", checkout_id,\n                  new_worktree AS \"new_worktree!: bool\", base_branch, spec AS \"spec!\",\n                  timezone AS \"timezone!\", anchor_at AS \"anchor_at!\", misfire AS \"misfire!\",\n                  timeout_minutes AS \"timeout_minutes!\",\n                  notify_on_success AS \"notify_on_success!: bool\",\n                  allowed_commands AS \"allowed_commands!\",\n                  keep_worktrees AS \"keep_worktrees!\", keep_days, enabled AS \"enabled!: bool\",\n                  next_fire_at, last_fired_at, imported_cron, deleted_at,\n                  created_via AS \"created_via!\", approval_state AS \"approval_state!\",\n                  created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n           FROM schedules\n           WHERE ((?1 IS NULL AND deleted_at IS NULL) OR id = ?1)\n             AND (?2 IS NULL OR (enabled = 1 AND next_fire_at <= ?2))\n           ORDER BY created_at DESC, id DESC",
   "describe": {
     "columns": [
       {
@@ -202,8 +202,52 @@
         }
       },
       {
-        "name": "enabled!: bool",
+        "name": "notify_on_success!: bool",
         "ordinal": 18,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "notify_on_success"
+          }
+        }
+      },
+      {
+        "name": "allowed_commands!",
+        "ordinal": 19,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "allowed_commands"
+          }
+        }
+      },
+      {
+        "name": "keep_worktrees!",
+        "ordinal": 20,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "keep_worktrees"
+          }
+        }
+      },
+      {
+        "name": "keep_days",
+        "ordinal": 21,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "keep_days"
+          }
+        }
+      },
+      {
+        "name": "enabled!: bool",
+        "ordinal": 22,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -214,7 +258,7 @@
       },
       {
         "name": "next_fire_at",
-        "ordinal": 19,
+        "ordinal": 23,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -225,7 +269,7 @@
       },
       {
         "name": "last_fired_at",
-        "ordinal": 20,
+        "ordinal": 24,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -236,7 +280,7 @@
       },
       {
         "name": "imported_cron",
-        "ordinal": 21,
+        "ordinal": 25,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -247,7 +291,7 @@
       },
       {
         "name": "deleted_at",
-        "ordinal": 22,
+        "ordinal": 26,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -257,8 +301,30 @@
         }
       },
       {
+        "name": "created_via!",
+        "ordinal": 27,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "created_via"
+          }
+        }
+      },
+      {
+        "name": "approval_state!",
+        "ordinal": 28,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "schedules",
+            "name": "approval_state"
+          }
+        }
+      },
+      {
         "name": "created_at!",
-        "ordinal": 23,
+        "ordinal": 29,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -269,7 +335,7 @@
       },
       {
         "name": "updated_at!",
-        "ordinal": 24,
+        "ordinal": 30,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -302,13 +368,19 @@
       false,
       false,
       false,
+      false,
+      false,
+      true,
+      false,
       true,
       true,
       true,
       true,
       false,
+      false,
+      false,
       false
     ]
   },
-  "hash": "4799fae39163ca86047c88c2e9c749ea12a5c03936e61d93c3b2f99aed200189"
+  "hash": "216ab4c7b932e2da063411d3f5945e6c7c1d39df46a3d0a5653e7c1c50249e85"
 }

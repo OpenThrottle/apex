@@ -67,9 +67,38 @@ pub enum Refusal {
     /// The turn is no longer running, so a user cannot answer its permission request.
     #[error("turn {turn_id} is no longer running: its permission request cannot be answered")]
     PermissionTurnSettled { turn_id: ChatTurnId },
+    /// A rule that keeps agents inside what a person approved (OT plan 9be2c046).
+    #[error("{0}")]
+    ScheduleGuard(ScheduleGuard),
     /// A schedule that cannot work was refused when it was saved or fired (plan 9be2c046, D13).
     #[error("{0}")]
     Schedule(ScheduleError),
+}
+
+/// Why an agent's schedule request, or one that would skip the user's approval, was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ScheduleGuard {
+    /// An agent's create must carry an idempotency key.
+    #[error("an agent must give an idempotencyKey to create a schedule")]
+    KeyRequired,
+    /// Agents may not make a schedule that runs with full access.
+    #[error("an agent may not create or change a schedule with full access")]
+    FullAccess,
+    /// Agents have made as many live schedules as they may.
+    #[error("agents may have at most {max} schedules; delete one first")]
+    CapReached { max: u32 },
+    /// An agent may change or delete only the schedules it created.
+    #[error("an agent may change or delete only the schedules agents created")]
+    NotAgentOwned,
+    /// An agent-made schedule that the user has not approved cannot be enabled or run.
+    #[error("the schedule is waiting for your approval in the app")]
+    ApprovalPending,
+}
+
+impl From<ScheduleGuard> for StoreError {
+    fn from(guard: ScheduleGuard) -> Self {
+        Self::Refused(Refusal::ScheduleGuard(guard))
+    }
 }
 
 impl From<ScheduleError> for StoreError {

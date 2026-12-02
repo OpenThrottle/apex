@@ -1,0 +1,714 @@
+//! The per-run worktrees scheduled runs leave behind (plan 9be2c046, D5 and its follow-ups):
+//! listing them with what git says about each, measuring them, removing them, pruning their
+//! branches, and the automatic cleanup that runs after a schedule's run settles.
+//!
+//! **The one rule.** A worktree with uncommitted or unpushed work is never removed unless the
+//! caller says `force`, which the API only passes for a worktree the user confirmed by name. The
+//! automatic cleanup and "remove clean" never force. Even then a worktree a run is working in
+//! is left alone.
+//!
+//! **Branches.** A removed worktree's `schedule/...` branch is deleted only when it is an ancestor
+//! of its base (merged, or nothing was ever committed beyond it) and no remote-tracking copy
+//! holds anything the base lacks. A branch with commits that are not merged stays, pushed or not.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use ot_api::{
+    KeptWorktree, PrunedBranch, RemovedScheduledWorktree, ScheduledWorktree, ScheduledWorktreeSize,
+    ScheduledWorktreeState, WorktreeRemoval,
+};
+use ot_git::{
+    Git, GitError, branch_of, delete_branch, has_unpushed, is_ancestor, is_dirty,
+    remote_tracking_copies, remove_worktree, resolves,
+};
+use ot_schedule::WORKTREE_BRANCH_PREFIX;
+use ot_store::domain::{
+    Checkout, CheckoutId, CheckoutKind, Repository, Schedule, ScheduleId, ScheduleRun, UnixMillis,
+    Workspace,
+};
+use ot_store::{Store, StoreError};
+use tokio_util::sync::CancellationToken;
+
+use crate::worktrees::{WorktreeError, primary_checkout};
+
+/// The remote a base is read from.
+const REMOTE: &str = "origin";
+/// Most entries a size walk visits before it reports what it has so far.
+pub const SIZE_WALK_ENTRIES: usize = 200_000;
+/// The longest a size walk runs.
+const SIZE_WALK_TIME: Duration = Duration::from_secs(10);
+/// Worktrees inspected at once while listing.
+const INSPECT_PARALLEL: usize = 8;
+const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
+
+/// What git said about one worktree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inspection {
+    pub state: ScheduledWorktreeState,
+    pub dirty: bool,
+    pub unpushed: bool,
+}
+
+/// Ask git about a worktree: is the folder there, still on its run's branch, free of uncommitted
+/// changes and of commits no remote-tracking ref has.
+pub async fn inspect(git: &Git, checkout: &Checkout, cancel: &CancellationToken) -> Inspection {
+    let path = Path::new(&checkout.path);
+    if !path.is_dir() {
+        return Inspection {
+            state: ScheduledWorktreeState::Missing,
+            dirty: false,
+            unpushed: false,
+        };
+    }
+    let unknown = Inspection {
+        state: ScheduledWorktreeState::Unknown,
+        dirty: true,
+        unpushed: false,
+    };
+    let Some(on) = branch_of(git, path, cancel).await else {
+        return unknown;
+    };
+    let (Ok(dirty), Ok(unpushed)) = (
+        is_dirty(git, path, &[], cancel).await,
+        has_unpushed(git, path, cancel).await,
+    ) else {
+        return unknown;
+    };
+    let state = if checkout.branch.as_deref() != Some(on.as_str()) {
+        ScheduledWorktreeState::Moved
+    } else if dirty {
+        ScheduledWorktreeState::Dirty
+    } else if unpushed {
+        ScheduledWorktreeState::Unpushed
+    } else {
+        ScheduledWorktreeState::Clean
+    };
+    Inspection {
+        state,
+        dirty,
+        unpushed,
+    }
+}
+
+/// Why a worktree needs the user's say-so, in a sentence.
+fn needs_confirm_reason(inspection: Inspection) -> String {
+    match inspection.state {
+        ScheduledWorktreeState::Moved => "is on a different branch than its run's".to_owned(),
+        ScheduledWorktreeState::Unknown => "could not be checked with git".to_owned(),
+        _ => match (inspection.dirty, inspection.unpushed) {
+            (true, true) => "has uncommitted changes and unpushed commits".to_owned(),
+            (true, false) => "has uncommitted changes".to_owned(),
+            _ => "has commits that are not pushed".to_owned(),
+        },
+    }
+}
+
+/// A per-run worktree: one the daemon made on a `schedule/` branch.
+fn is_per_run(checkout: &Checkout) -> bool {
+    checkout.kind == CheckoutKind::Worktree
+        && checkout
+            .branch
+            .as_deref()
+            .is_some_and(|branch| branch.starts_with(WORKTREE_BRANCH_PREFIX))
+}
+
+/// Every registered per-run worktree with the newest run that worked in it, newest first;
+/// `schedule` narrows to one schedule's.
+async fn per_run_worktrees(
+    store: &Store,
+    schedule: Option<ScheduleId>,
+) -> Result<Vec<(Checkout, ScheduleRun)>, StoreError> {
+    Ok(store
+        .scheduled_run_checkouts()
+        .await?
+        .into_iter()
+        .filter(|(checkout, run)| {
+            is_per_run(checkout) && schedule.is_none_or(|id| run.schedule_id == id)
+        })
+        .collect())
+}
+
+fn run_time(run: &ScheduleRun) -> UnixMillis {
+    run.started_at.unwrap_or(run.created_at)
+}
+
+/// The scheduled-run worktrees, each inspected with git (a few at a time). No sizes.
+pub async fn list(
+    store: &Store,
+    git: &Git,
+    schedule: Option<ScheduleId>,
+) -> Result<Vec<ScheduledWorktree>, StoreError> {
+    let found = per_run_worktrees(store, schedule).await?;
+    let mut out = Vec::with_capacity(found.len());
+    for chunk in found.chunks(INSPECT_PARALLEL) {
+        let mut tasks = tokio::task::JoinSet::new();
+        for (index, (checkout, _)) in chunk.iter().enumerate() {
+            let (git, checkout) = (git.clone(), checkout.clone());
+            tasks.spawn(async move {
+                (
+                    index,
+                    inspect(&git, &checkout, &CancellationToken::new()).await,
+                )
+            });
+        }
+        let mut inspections = vec![None; chunk.len()];
+        while let Some(done) = tasks.join_next().await {
+            if let Ok((index, inspection)) = done {
+                inspections[index] = Some(inspection);
+            }
+        }
+        for ((checkout, run), inspection) in chunk.iter().zip(inspections) {
+            let inspection = inspection.unwrap_or(Inspection {
+                state: ScheduledWorktreeState::Unknown,
+                dirty: true,
+                unpushed: false,
+            });
+            let in_use = !store
+                .open_runs_on_checkout(checkout.id, None)
+                .await?
+                .is_empty()
+                || checkout.busy;
+            let repository = store.get_repository(checkout.repository_id).await?;
+            let schedule_name = store
+                .get_schedule(run.schedule_id)
+                .await?
+                .map(|schedule| schedule.draft.name);
+            out.push(ScheduledWorktree {
+                checkout_id: checkout.id,
+                path: checkout.path.clone(),
+                branch: checkout.branch.clone(),
+                repository_id: checkout.repository_id,
+                repository_name: repository.map_or_else(String::new, |r| r.name),
+                schedule_id: run.schedule_id,
+                schedule_name,
+                run_id: run.id,
+                run_status: run.status,
+                run_at: run_time(run),
+                chat_id: run.chat_id,
+                state: inspection.state,
+                dirty: inspection.dirty,
+                unpushed: inspection.unpushed,
+                in_use,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The bytes under `path` and whether the walk stopped at `max_entries` or `max_time` first.
+/// Symlinks are counted, never followed.
+#[must_use]
+pub fn walk_size(path: &Path, max_entries: usize, max_time: Duration) -> (u64, bool) {
+    let started = Instant::now();
+    let mut bytes = 0_u64;
+    let mut seen = 0_usize;
+    let mut pending: Vec<PathBuf> = vec![path.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > max_entries || started.elapsed() > max_time {
+                return (bytes, true);
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if let Ok(meta) = entry.metadata() {
+                bytes = bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    (bytes, false)
+}
+
+/// The sizes of some worktrees, each walked on the blocking pool with a cap. An id that is not a
+/// registered worktree is left out.
+pub async fn sizes(
+    store: &Store,
+    ids: &[CheckoutId],
+) -> Result<Vec<ScheduledWorktreeSize>, StoreError> {
+    let mut out = Vec::new();
+    for id in ids {
+        let Some(checkout) = store.get_checkout(*id).await? else {
+            continue;
+        };
+        if !is_per_run(&checkout) {
+            continue;
+        }
+        let path = PathBuf::from(&checkout.path);
+        let walked = tokio::task::spawn_blocking(move || {
+            path.is_dir()
+                .then(|| walk_size(&path, SIZE_WALK_ENTRIES, SIZE_WALK_TIME))
+        })
+        .await
+        .map_err(|err| StoreError::Invalid(err.to_string()))?;
+        out.push(match walked {
+            Some((bytes, capped)) => ScheduledWorktreeSize {
+                checkout_id: *id,
+                bytes: Some(bytes),
+                capped,
+            },
+            None => ScheduledWorktreeSize {
+                checkout_id: *id,
+                bytes: None,
+                capped: false,
+            },
+        });
+    }
+    Ok(out)
+}
+
+/// The refs a branch's merge is judged against: the schedule's base branch, the repository's
+/// default branch and its checked-out one, each as `origin/<name>` or the local branch, whichever
+/// exists.
+async fn base_refs(
+    git: &Git,
+    primary: &Path,
+    repository: &Repository,
+    bases: &[Option<String>],
+    cancel: &CancellationToken,
+) -> Vec<String> {
+    let mut names: Vec<String> = bases.iter().flatten().cloned().collect();
+    if let Some(default) = repository.default_branch.as_deref() {
+        names.push(default.trim().to_owned());
+    }
+    if let Some(head) = branch_of(git, primary, cancel).await {
+        names.push(head);
+    }
+    let mut refs: Vec<String> = Vec::new();
+    for name in names {
+        if name.is_empty() || name.starts_with('-') {
+            continue;
+        }
+        for candidate in [format!("{REMOTE}/{name}"), name] {
+            if resolves(git, primary, &candidate, cancel).await {
+                if !refs.contains(&candidate) {
+                    refs.push(candidate);
+                }
+                break;
+            }
+        }
+    }
+    refs
+}
+
+/// Whether `commit` is contained in any of `bases`.
+async fn merged_into(
+    git: &Git,
+    primary: &Path,
+    commit: &str,
+    bases: &[String],
+    cancel: &CancellationToken,
+) -> bool {
+    for base in bases {
+        if is_ancestor(git, primary, commit, base, cancel)
+            .await
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// What to do with a `schedule/...` branch once nothing has it checked out.
+#[derive(Debug, PartialEq, Eq)]
+enum BranchVerdict {
+    /// It is gone already.
+    Absent,
+    Delete,
+    Keep(String),
+}
+
+async fn branch_verdict(
+    git: &Git,
+    primary: &Path,
+    branch: &str,
+    bases: &[String],
+    cancel: &CancellationToken,
+) -> Result<BranchVerdict, GitError> {
+    let local = format!("refs/heads/{branch}");
+    if !resolves(git, primary, &local, cancel).await {
+        return Ok(BranchVerdict::Absent);
+    }
+    if bases.is_empty() {
+        return Ok(BranchVerdict::Keep(
+            "its base branch cannot be found".to_owned(),
+        ));
+    }
+    if !merged_into(git, primary, &local, bases, cancel).await {
+        let pushed = remote_tracking_copies(git, primary, branch, cancel).await?;
+        return Ok(BranchVerdict::Keep(if pushed.is_empty() {
+            "it has commits that were never pushed or merged".to_owned()
+        } else {
+            "it has pushed commits that are not merged".to_owned()
+        }));
+    }
+    // The local tip is merged; a remote copy may still hold more.
+    for copy in remote_tracking_copies(git, primary, branch, cancel).await? {
+        if !merged_into(git, primary, &copy, bases, cancel).await {
+            return Ok(BranchVerdict::Keep(
+                "its pushed copy has commits that are not merged".to_owned(),
+            ));
+        }
+    }
+    Ok(BranchVerdict::Delete)
+}
+
+/// The bases to judge one schedule's branches against.
+async fn bases_for(
+    store: &Store,
+    git: &Git,
+    primary: &Path,
+    repository: &Repository,
+    schedule: Option<ScheduleId>,
+    cancel: &CancellationToken,
+) -> Result<Vec<String>, StoreError> {
+    let mut named: Vec<Option<String>> = Vec::new();
+    match schedule {
+        Some(id) => {
+            if let Some(schedule) = store.get_schedule(id).await? {
+                named.push(schedule_base(&schedule));
+            }
+        }
+        None => {
+            for schedule in store.list_schedules().await? {
+                if schedule.draft.workspace.repository_id() == repository.id {
+                    named.push(schedule_base(&schedule));
+                }
+            }
+        }
+    }
+    Ok(base_refs(git, primary, repository, &named, cancel).await)
+}
+
+fn schedule_base(schedule: &Schedule) -> Option<String> {
+    match &schedule.draft.workspace {
+        Workspace::NewWorktree { base_branch, .. } => base_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .map(str::to_owned),
+        Workspace::Checkout { .. } => None,
+    }
+}
+
+/// What removing one worktree came to.
+enum Outcome {
+    Removed(RemovedScheduledWorktree),
+    Kept(String),
+}
+
+/// Remove one per-run worktree. Without `force` one that needs a confirm is kept. A worktree a run
+/// is using is always kept.
+async fn remove_one(
+    store: &Store,
+    git: &Git,
+    checkout: &Checkout,
+    schedule: Option<ScheduleId>,
+    force: bool,
+    cancel: &CancellationToken,
+) -> Result<Outcome, WorktreeError> {
+    let Some(branch) = checkout.branch.clone() else {
+        return Ok(Outcome::Kept("has no branch".to_owned()));
+    };
+    if checkout.busy
+        || !store
+            .open_runs_on_checkout(checkout.id, None)
+            .await?
+            .is_empty()
+    {
+        return Ok(Outcome::Kept("a run is working in it".to_owned()));
+    }
+    let repository = store
+        .get_repository(checkout.repository_id)
+        .await?
+        .ok_or_else(|| WorktreeError::Failed("the repository is gone".into()))?;
+    let primary = primary_checkout(store, checkout.repository_id)
+        .await?
+        .map(|c| PathBuf::from(c.path))
+        .ok_or_else(|| WorktreeError::Failed("the repository has no primary checkout".into()))?;
+
+    let inspection = inspect(git, checkout, cancel).await;
+    let confirm = inspection.state.needs_confirm();
+    if confirm && !force {
+        return Ok(Outcome::Kept(needs_confirm_reason(inspection)));
+    }
+    if inspection.state == ScheduledWorktreeState::Missing {
+        git.run(&primary, &["worktree", "prune"], cancel).await?;
+    } else {
+        // Confirmed by the user: git is told to drop the changes too. Not forced: git itself
+        // refuses a worktree that turns out dirty or locked.
+        remove_worktree(git, &primary, &checkout.path, confirm, cancel).await?;
+    }
+
+    let bases = bases_for(store, git, &primary, &repository, schedule, cancel).await?;
+    let branch_deleted = match branch_verdict(git, &primary, &branch, &bases, cancel).await {
+        Ok(BranchVerdict::Delete) => {
+            // The verdict proved it merged into a base (maybe not the one `-d` checks).
+            match delete_branch(git, &primary, &branch, true, cancel).await {
+                Ok(_) => true,
+                Err(err) => {
+                    tracing::warn!(%err, %branch, "could not delete a scheduled run's branch");
+                    false
+                }
+            }
+        }
+        Ok(BranchVerdict::Keep(reason)) => {
+            tracing::info!(%branch, reason, "kept a scheduled run's branch");
+            false
+        }
+        Ok(BranchVerdict::Absent) => false,
+        Err(GitError::Cancelled) => return Err(WorktreeError::Cancelled),
+        Err(err) => {
+            tracing::warn!(%err, %branch, "could not judge a scheduled run's branch");
+            false
+        }
+    };
+    store.deregister_checkout(&checkout.path).await?;
+    Ok(Outcome::Removed(RemovedScheduledWorktree {
+        checkout_id: checkout.id,
+        path: checkout.path.clone(),
+        branch: Some(branch),
+        branch_deleted,
+    }))
+}
+
+/// Remove the named worktrees; see [`remove_one`] for what `force` means. An id that is not a
+/// registered per-run worktree is reported kept.
+pub async fn remove(
+    store: &Store,
+    git: &Git,
+    ids: &[CheckoutId],
+    force: bool,
+) -> Result<WorktreeRemoval, StoreError> {
+    let cancel = CancellationToken::new();
+    let mut report = WorktreeRemoval::default();
+    for id in ids {
+        let Some(checkout) = store.get_checkout(*id).await? else {
+            report.kept.push(KeptWorktree {
+                checkout_id: *id,
+                path: String::new(),
+                reason: "is not a registered worktree".to_owned(),
+            });
+            continue;
+        };
+        if !is_per_run(&checkout) {
+            report.kept.push(KeptWorktree {
+                checkout_id: *id,
+                path: checkout.path,
+                reason: "is not a scheduled run's worktree".to_owned(),
+            });
+            continue;
+        }
+        let schedule = store
+            .scheduled_run_checkouts()
+            .await?
+            .into_iter()
+            .find(|(c, _)| c.id == checkout.id)
+            .map(|(_, run)| run.schedule_id);
+        match remove_one(store, git, &checkout, schedule, force, &cancel).await {
+            Ok(Outcome::Removed(gone)) => report.removed.push(gone),
+            Ok(Outcome::Kept(reason)) => report.kept.push(KeptWorktree {
+                checkout_id: checkout.id,
+                path: checkout.path,
+                reason,
+            }),
+            Err(err) => report.kept.push(KeptWorktree {
+                checkout_id: checkout.id,
+                path: checkout.path,
+                reason: format!("could not be removed: {err}"),
+            }),
+        }
+    }
+    Ok(report)
+}
+
+/// Remove every clean (or already missing) worktree, one schedule's with `schedule`. Never forces.
+pub async fn remove_clean(
+    store: &Store,
+    git: &Git,
+    schedule: Option<ScheduleId>,
+) -> Result<WorktreeRemoval, StoreError> {
+    let mut clean = Vec::new();
+    for worktree in list(store, git, schedule).await? {
+        if !worktree.in_use
+            && matches!(
+                worktree.state,
+                ScheduledWorktreeState::Clean | ScheduledWorktreeState::Missing
+            )
+        {
+            clean.push(worktree.checkout_id);
+        }
+    }
+    remove(store, git, &clean, false).await
+}
+
+/// Delete the `schedule/...` branches nothing has checked out any more, in every repository: the
+/// ones [`branch_verdict`] allows. Branches of existing worktrees are never touched.
+pub async fn prune_branches(store: &Store, git: &Git) -> Result<Vec<PrunedBranch>, StoreError> {
+    let cancel = CancellationToken::new();
+    let mut out = Vec::new();
+    for repository in store.list_repositories(true).await? {
+        let Some(primary) = primary_checkout(store, repository.id)
+            .await?
+            .map(|c| PathBuf::from(c.path))
+            .filter(|path| path.is_dir())
+        else {
+            continue;
+        };
+        match prune_repository(store, git, &primary, &repository, &cancel).await {
+            Ok(mut pruned) => out.append(&mut pruned),
+            Err(err) => {
+                tracing::warn!(%err, repository = %repository.name, "could not prune branches")
+            }
+        }
+    }
+    Ok(out)
+}
+
+async fn prune_repository(
+    store: &Store,
+    git: &Git,
+    primary: &Path,
+    repository: &Repository,
+    cancel: &CancellationToken,
+) -> Result<Vec<PrunedBranch>, WorktreeError> {
+    let mut in_use: HashSet<String> = store
+        .list_checkouts(Some(repository.id))
+        .await?
+        .into_iter()
+        .filter_map(|c| c.branch)
+        .collect();
+    let listing = git
+        .run(primary, &["worktree", "list", "--porcelain"], cancel)
+        .await?;
+    for line in listing.lines() {
+        if let Some(branch) = line.strip_prefix("branch refs/heads/") {
+            in_use.insert(branch.to_owned());
+        }
+    }
+    let pattern = format!("refs/heads/{WORKTREE_BRANCH_PREFIX}");
+    let branches = git
+        .run(
+            primary,
+            &["for-each-ref", "--format=%(refname:short)", &pattern],
+            cancel,
+        )
+        .await?;
+    let bases = bases_for(store, git, primary, repository, None, cancel).await?;
+    let mut out = Vec::new();
+    for branch in branches.lines().map(str::trim).filter(|b| !b.is_empty()) {
+        if in_use.contains(branch) {
+            continue;
+        }
+        match branch_verdict(git, primary, branch, &bases, cancel).await? {
+            BranchVerdict::Absent => {}
+            BranchVerdict::Delete => {
+                let deleted = delete_branch(git, primary, branch, true, cancel).await;
+                out.push(PrunedBranch {
+                    repository_id: repository.id,
+                    branch: branch.to_owned(),
+                    deleted: deleted.is_ok(),
+                    reason: match deleted {
+                        Ok(_) => "merged, or nothing beyond its base".to_owned(),
+                        Err(err) => err.to_string(),
+                    },
+                });
+            }
+            BranchVerdict::Keep(reason) => out.push(PrunedBranch {
+                repository_id: repository.id,
+                branch: branch.to_owned(),
+                deleted: false,
+                reason,
+            }),
+        }
+    }
+    Ok(out)
+}
+
+/// How many per-run worktrees a schedule keeps and for how long.
+#[derive(Clone, Copy, Debug)]
+pub struct KeepPolicy {
+    /// The newest this many stay whatever their age.
+    pub keep: usize,
+    /// A worktree whose run is older than this many days goes too, if set.
+    pub keep_days: Option<u32>,
+    pub now: UnixMillis,
+}
+
+/// D5: after a run settles, remove a schedule's old per-run worktrees by `policy`: those beyond
+/// the newest `keep`, and those older than `keep_days`. Only clean ones (nothing uncommitted,
+/// every commit on a remote-tracking ref) and ones whose folder is already gone are removed;
+/// anything else stays for the user, as does a worktree a run is working in. A problem with one
+/// worktree is logged and leaves it in place; the rest go on.
+pub async fn cleanup_schedule(
+    store: &Store,
+    git: &Git,
+    schedule_id: ScheduleId,
+    policy: KeepPolicy,
+) -> Result<Vec<RemovedScheduledWorktree>, StoreError> {
+    let cancel = CancellationToken::new();
+    let found = per_run_worktrees(store, Some(schedule_id)).await?;
+    let oldest_kept = policy
+        .keep_days
+        .map(|days| policy.now.0.saturating_sub(i64::from(days) * DAY_MILLIS));
+    let mut removed = Vec::new();
+    for (index, (checkout, run)) in found.iter().enumerate() {
+        let too_many = index >= policy.keep;
+        let too_old = oldest_kept.is_some_and(|limit| run_time(run).0 < limit);
+        if !(too_many || too_old) {
+            continue;
+        }
+        let inspection = inspect(git, checkout, &cancel).await;
+        if inspection.state.needs_confirm() {
+            continue;
+        }
+        match remove_one(store, git, checkout, Some(schedule_id), false, &cancel).await {
+            Ok(Outcome::Removed(gone)) => removed.push(gone),
+            Ok(Outcome::Kept(_)) => {}
+            Err(err) => tracing::warn!(
+                %err,
+                path = %checkout.path,
+                "could not clean up a scheduled run's worktree"
+            ),
+        }
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_walk_adds_up_files_and_stops_at_its_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("sub")).expect("dir");
+        std::fs::write(dir.path().join("a"), vec![0_u8; 100]).expect("file");
+        std::fs::write(dir.path().join("sub/b"), vec![0_u8; 50]).expect("file");
+        assert_eq!(
+            walk_size(dir.path(), 100, Duration::from_secs(5)),
+            (150, false)
+        );
+        let (bytes, capped) = walk_size(dir.path(), 1, Duration::from_secs(5));
+        assert!(capped && bytes <= 150);
+    }
+
+    #[test]
+    fn only_a_clean_or_missing_worktree_needs_no_confirm() {
+        use ScheduledWorktreeState as S;
+        for state in [S::Dirty, S::Unpushed, S::Moved, S::Unknown] {
+            assert!(state.needs_confirm(), "{state:?}");
+        }
+        for state in [S::Clean, S::Missing] {
+            assert!(!state.needs_confirm(), "{state:?}");
+        }
+    }
+}

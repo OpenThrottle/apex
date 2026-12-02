@@ -10,7 +10,7 @@ use super::{App, Intent, Route};
 use crate::chat_list::ChatListView;
 use crate::client::ClientFailure;
 use crate::effect::Effect;
-use crate::schedule_detail::{self, ScheduleDetailScreen};
+use crate::schedule_detail::{self, ScheduleDetailScreen, ScheduleDetailView};
 use crate::schedule_editor::{self, ScheduleEditorScreen};
 use crate::scheduled::{self, ScheduleWritten};
 
@@ -28,6 +28,19 @@ impl App {
                 .map(str::to_owned);
         }
         view
+    }
+
+    /// A schedule's detail as drawn: the open screen's, or an empty one while it loads.
+    pub(super) fn schedule_detail_view(&self, id: ScheduleId) -> ScheduleDetailView {
+        let cx = schedule_detail::Context {
+            catalog: &self.catalog,
+            setup: self.schedule_setup.as_ref(),
+            clock: &self.config.clock,
+        };
+        match self.schedule.as_ref().filter(|s| s.schedule_id() == id) {
+            Some(screen) => screen.view(&cx),
+            None => ScheduleDetailScreen::new(id, None).view(&cx),
+        }
     }
 
     /// The editor's events; a clean save leaves it: a new schedule opens on its own detail (with
@@ -237,7 +250,8 @@ impl App {
                 match self.stack.last() {
                     Some(Route::Schedule(on)) if *on == id => self
                         .schedule_detail_intent(schedule_detail::Event::EnabledTapped { enabled }),
-                    Some(Route::Scheduled) => {
+                    // The list beside an open detail toggles the other rows.
+                    Some(Route::Scheduled | Route::Schedule(_)) => {
                         self.scheduled.update(scheduled::Event::ToggleTapped {
                             schedule_id: id,
                             enabled,
@@ -245,6 +259,9 @@ impl App {
                     }
                     _ => Vec::new(),
                 }
+            }
+            Intent::ApproveSchedule => {
+                self.schedule_detail_intent(schedule_detail::Event::ApproveTapped)
             }
             Intent::RunScheduleNow => {
                 self.schedule_detail_intent(schedule_detail::Event::RunNowTapped)
@@ -328,6 +345,9 @@ impl App {
             Intent::SetScheduleIntervalUnit { unit } => {
                 self.schedule_editor_intent(E::UnitSelected(unit))
             }
+            Intent::SetScheduleCron { expression } => {
+                self.schedule_editor_intent(E::CronChanged(expression))
+            }
             Intent::SetScheduleTimezone { timezone } => {
                 self.schedule_editor_intent(E::TimezoneChanged(timezone))
             }
@@ -336,6 +356,18 @@ impl App {
             }
             Intent::SetScheduleTimeout { minutes } => {
                 self.schedule_editor_intent(E::TimeoutChanged(minutes))
+            }
+            Intent::SetScheduleKeepWorktrees { text } => {
+                self.schedule_editor_intent(E::KeepWorktreesChanged(text))
+            }
+            Intent::SetScheduleKeepDays { text } => {
+                self.schedule_editor_intent(E::KeepDaysChanged(text))
+            }
+            Intent::SetScheduleNotifyOnSuccess { enabled } => {
+                self.schedule_editor_intent(E::NotifyOnSuccessChanged(enabled))
+            }
+            Intent::SetScheduleAllowedCommands { text } => {
+                self.schedule_editor_intent(E::AllowedCommandsChanged(text))
             }
             Intent::SetScheduleDraftEnabled { enabled } => {
                 self.schedule_editor_intent(E::EnabledChanged(enabled))

@@ -223,6 +223,10 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 mcp: Some(ot_api::domain::McpResolution::default()),
                 ..request(&prompt)
             },
+            "command-allowed" => RunRequest {
+                allowed_commands: vec!["touch marker.txt".to_owned()],
+                ..request(&prompt)
+            },
             _ => request(&prompt),
         };
         assert_eq!(
@@ -430,6 +434,63 @@ fn a_question_in_an_unexpected_shape_is_still_asked_as_a_prompt() {
             "{input}: {events:?}"
         );
     }
+}
+
+/// A headless run refused a shell command the settings do not allow, and still ended in success:
+/// the recording a schedule's "blocked" warning is built on. The same command named in
+/// `allowed_commands` runs, with nothing denied.
+#[test]
+fn a_refused_command_still_ends_in_success_and_an_allowed_one_runs() -> anyhow::Result<()> {
+    let denied = decode(&recording("command-denied")?);
+    assert!(
+        denied
+            .iter()
+            .any(|e| matches!(e, AgentEvent::PermissionDenied { tool, .. } if tool == "Bash")),
+        "{denied:?}"
+    );
+    assert!(matches!(finished(&denied), Some((Outcome::Success, _))));
+
+    let allowed = decode(&recording("command-allowed")?);
+    assert!(
+        allowed
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolCall { name, .. } if name == "Bash"))
+    );
+    assert!(
+        !allowed
+            .iter()
+            .any(|e| matches!(e, AgentEvent::PermissionDenied { .. }))
+    );
+    assert!(matches!(finished(&allowed), Some((Outcome::Success, _))));
+    Ok(())
+}
+
+/// Each allowed command is its own `--allowedTools` value, after the MCP rules (one joined value),
+/// whatever it holds: a space, a comma or a quote reaches the CLI as it was typed.
+#[test]
+fn allowed_commands_are_separate_arguments() {
+    let request = RunRequest {
+        allowed_commands: vec![
+            "pnpm run social:x-post *".to_owned(),
+            "echo a, b \"c\"".to_owned(),
+        ],
+        ..RunRequest::new("hi", Uuid::nil())
+    };
+    let args = ClaudeDriver::args(&request);
+    let at = args
+        .iter()
+        .position(|a| a == "--allowedTools")
+        .expect("the flag");
+    assert_eq!(
+        args[at + 1..at + 3],
+        ["Bash(pnpm run social:x-post *)", "Bash(echo a, b \"c\")"]
+    );
+    assert_eq!(args[at + 3], "--", "the prompt is after `--`");
+    assert!(
+        !ClaudeDriver::args(&RunRequest::new("hi", Uuid::nil()))
+            .contains(&"--allowedTools".to_owned())
+    );
+    assert!(ClaudeDriver::default().capabilities().allowed_commands);
 }
 
 #[test]

@@ -52,7 +52,7 @@ pub use chat_hub::{
 pub use chat_session::{ChatSessionRows, ChatToolCallRow, ChatUsageRow};
 pub use chats::{CHAT_TURN_JOB, ChatPageKey, ChatPageRows, ChatTurnsPageRows};
 pub use db::open_pool;
-pub use error::{Refusal, StoreError};
+pub use error::{Refusal, ScheduleGuard, StoreError};
 pub use events::EVENT_RETENTION_DAYS;
 pub use mcp::{McpEnablements, McpLookup, McpRowPatch, NewMcpRow};
 pub use ot_api::domain;
@@ -63,7 +63,8 @@ pub use ot_api::{
 pub use plans::PlanPageRows;
 pub use projects::ProjectAvatar;
 pub use runs::NewRun;
-pub use schedule_runs::{FiredRun, ScheduleRunPageKey, ScheduleRunsPage};
+pub use schedule_runs::{FiredRun, LimitResolution, ScheduleRunPageKey, ScheduleRunsPage};
+pub use schedules::AGENT_SCHEDULE_CAP;
 pub use search::{DirtyEntity, SearchText};
 pub use worktree_reap::CheckoutUsage;
 

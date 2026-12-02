@@ -30,6 +30,8 @@ pub(crate) fn schedule_error(err: ScheduleError) -> ApiError {
         ScheduleError::BadTime(_)
         | ScheduleError::BadDateTime(_)
         | ScheduleError::NoWeekdays
+        | ScheduleError::BadCron(_)
+        | ScheduleError::CronNeverFires
         | ScheduleError::OnceInPast
         | ScheduleError::IntervalTooShort { .. }
         | ScheduleError::IntervalTooLong { .. }
@@ -37,6 +39,11 @@ pub(crate) fn schedule_error(err: ScheduleError) -> ApiError {
         ScheduleError::EmptyName => ScheduleField::Name,
         ScheduleError::EmptyPrompt => ScheduleField::Prompt,
         ScheduleError::BadTimeout { .. } => ScheduleField::Timeout,
+        ScheduleError::TooManyAllowedCommands { .. } | ScheduleError::BadAllowedCommand { .. } => {
+            ScheduleField::AllowedCommands
+        }
+        ScheduleError::BadKeepWorktrees { .. } => ScheduleField::KeepWorktrees,
+        ScheduleError::BadKeepDays { .. } => ScheduleField::KeepDays,
         ScheduleError::ChatNeedsCheckout => ScheduleField::Destination,
         ScheduleError::FullAccessNeedsNewWorktree => ScheduleField::Access,
         ScheduleError::UnknownRepository(_)
@@ -113,6 +120,14 @@ impl Service {
                     caps.name,
                     draft.access.as_str()
                 ),
+            )
+            .into());
+        }
+
+        if !draft.allowed_commands.is_empty() && !caps.allowed_commands {
+            return Err(field(
+                ScheduleField::AllowedCommands,
+                format!("{} cannot allow shell commands per run", caps.name),
             )
             .into());
         }

@@ -4,6 +4,7 @@
 //! socket (mode 0600) and, when enabled, a TCP port inside pinned self-signed TLS with per-device
 //! tokens (ADR-10, ADR-15), both speaking JSON-RPC over WebSocket so subscriptions work on each.
 
+mod agent;
 mod dispatch;
 mod forge;
 mod mcp;
@@ -11,10 +12,12 @@ mod oauth;
 mod pairing;
 pub mod path_env;
 mod phone;
+mod power;
 mod rpc;
 mod scheduler;
 mod scheduling;
 mod serve;
+mod settings_file;
 mod tls;
 mod usage;
 
@@ -41,6 +44,7 @@ use tokio_util::sync::CancellationToken;
 use crate::dispatch::Dispatch;
 use crate::pairing::{Pairing, hashes_equal, sha256_hex, split_token};
 use crate::phone::PhoneState;
+use crate::power::PowerState;
 use crate::scheduler::SchedulerState;
 
 pub use ot_agents::mcp::BuiltinMcp;
@@ -148,6 +152,9 @@ pub struct Config {
     /// How `otd` resolved the process PATH at start (plan 9120e913), for `system.info`; `None`
     /// reports the PATH as inherited.
     pub path: Option<path_env::Resolution>,
+    /// Waking the Mac for a schedule and holding it awake mid-run; a no-op off macOS. Tests inject
+    /// an [`ot_power::FakePower`].
+    pub power: Arc<dyn ot_power::Power>,
 }
 
 /// Which transcripts the usage scan reads.
@@ -216,6 +223,7 @@ impl Default for Config {
             oauth_sign_in_timeout: Duration::from_secs(10 * 60),
             mcp_apps: default_mcp_apps(),
             path: None,
+            power: ot_power::system(),
         }
     }
 }
@@ -237,10 +245,21 @@ fn default_mcp_apps() -> McpApps {
 pub(crate) enum Caller {
     /// A client on the Unix socket: trusted as the local user.
     Local,
+    /// A client on the Unix socket that identified itself as an agent's tool server (`ot-mcp`,
+    /// by connecting on [`ot_api::AGENT_PATH`]): only the methods in the allowlist of
+    /// [`agent`] (what `ot-mcp` calls), and of those, schedules only on ones agents created. The socket's file mode is still the only authentication, so this limits what
+    /// the MCP can send, not what a hostile local process could.
+    Agent,
     /// A phone that presented a valid token. It can act only as itself.
     Device(DeviceId),
     /// A TCP client on the pairing path, which has no token yet.
     Anonymous,
+}
+
+impl Caller {
+    pub(crate) const fn is_agent(self) -> bool {
+        matches!(self, Self::Agent)
+    }
 }
 
 /// The daemon's state. Cheap to clone.
@@ -274,6 +293,8 @@ pub struct Service {
     phone: Arc<PhoneState>,
     /// The saved `extra_path`, and how the process PATH was resolved.
     path: Arc<path_env::PathState>,
+    /// The "wake this Mac for scheduled runs" setting and the wake and hold in force.
+    power_state: Arc<PowerState>,
     /// Told the id of each device as it is revoked, so its open connections can close.
     revoked: broadcast::Sender<DeviceId>,
     /// Notified after every schedule write, so the scheduler (which sleeps until the next fire)
@@ -368,6 +389,7 @@ impl Service {
                     .unwrap_or_else(|| Path::new(".")),
                 config_path,
             )),
+            power_state: Arc::new(PowerState::load(path.with_file_name(power::FILE))),
             revoked: broadcast::channel(64).0,
             schedule_changed: Arc::new(Notify::new()),
             scheduler: Arc::new(Mutex::new(SchedulerState::default())),
@@ -441,6 +463,7 @@ impl Service {
         Ok(match caller {
             Caller::Anonymous => serve::pairing_only(module),
             Caller::Local | Caller::Device(_) => module.into(),
+            Caller::Agent => agent::agent_methods(module),
         })
     }
 

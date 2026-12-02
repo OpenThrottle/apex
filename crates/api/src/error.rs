@@ -140,6 +140,12 @@ pub enum ScheduleField {
     Access,
     Destination,
     Timeout,
+    /// The commands a run may use without asking.
+    AllowedCommands,
+    /// How many per-run worktrees are kept.
+    KeepWorktrees,
+    /// The age limit of per-run worktrees.
+    KeepDays,
 }
 
 impl ScheduleField {
@@ -158,6 +164,9 @@ impl ScheduleField {
             Self::Access => "access",
             Self::Destination => "destination",
             Self::Timeout => "timeout",
+            Self::AllowedCommands => "allowedCommands",
+            Self::KeepWorktrees => "keepWorktrees",
+            Self::KeepDays => "keepDays",
         }
     }
 }

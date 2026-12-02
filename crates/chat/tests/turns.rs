@@ -136,6 +136,7 @@ impl AgentDriver for ReplayDriver {
             fork: true,
             permission_prompts: false,
             native_compact: true,
+            allowed_commands: false,
         }
     }
 
@@ -202,6 +203,7 @@ impl AgentDriver for StubDriver {
             fork: false,
             permission_prompts: false,
             native_compact: false,
+            allowed_commands: false,
         }
     }
 
@@ -305,6 +307,7 @@ impl AgentDriver for PromptDriver {
             fork: false,
             permission_prompts: true,
             native_compact: false,
+            allowed_commands: false,
         }
     }
 

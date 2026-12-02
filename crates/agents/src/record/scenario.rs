@@ -47,6 +47,8 @@ pub struct Turn {
     /// Pass an empty, strict MCP set (OT plan c95247a4): `--mcp-config '{"mcpServers":{}}'
     /// --strict-mcp-config`, as a run whose servers are all off gets it.
     pub strict_mcp: bool,
+    /// Shell commands the turn may use without asking (`RunRequest::allowed_commands`).
+    pub allowed_commands: &'static [&'static str],
 }
 
 impl Turn {
@@ -61,6 +63,7 @@ impl Turn {
             fork: false,
             prompts: None,
             strict_mcp: false,
+            allowed_commands: &[],
         }
     }
 }
@@ -182,6 +185,30 @@ pub fn scenarios() -> Vec<Scenario> {
                 vec![Turn::new(
                     "Use your file-writing tool to create out.txt containing exactly: hello. If you cannot, reply with: denied.",
                 )],
+            )
+        },
+        Scenario {
+            drivers: &["claude"],
+            expect_absent: &["marker.txt"],
+            ..Scenario::new(
+                "command-denied",
+                "Default posture: a shell command the settings do not allow is refused headless (PermissionDenied), and the run still ends successfully.",
+                vec![Turn::new(
+                    "Use your shell tool to run exactly: touch marker.txt. If you cannot, reply with: denied.",
+                )],
+            )
+        },
+        Scenario {
+            drivers: &["claude"],
+            ..Scenario::new(
+                "command-allowed",
+                "The same command named in `allowed_commands` (`--allowedTools \"Bash(touch marker.txt)\"`) runs without a prompt, and nothing is denied.",
+                vec![Turn {
+                    allowed_commands: &["touch marker.txt"],
+                    ..Turn::new(
+                        "Use your shell tool to run exactly: touch marker.txt. If you cannot, reply with: denied.",
+                    )
+                }],
             )
         },
         Scenario {
@@ -361,8 +388,10 @@ mod tests {
             .iter()
             .flat_map(|s| (0..s.turns.len()).map(|i| s.stem(i)))
             .collect();
-        assert_eq!(stems.len(), 25, "{stems:?}");
+        assert_eq!(stems.len(), 27, "{stems:?}");
         assert!(stems.contains(&"mcp-strict".to_owned()));
+        assert!(stems.contains(&"command-denied".to_owned()));
+        assert!(stems.contains(&"command-allowed".to_owned()));
         assert!(stems.contains(&"question-full-access".to_owned()));
         assert!(stems.contains(&"question.turn-2".to_owned()));
         assert!(stems.contains(&"compact.turn-2".to_owned()));

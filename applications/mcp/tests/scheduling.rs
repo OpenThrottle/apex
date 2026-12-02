@@ -1,0 +1,339 @@
+//! The opt-in `scheduling` toolset against a real `otd` (plan 9be2c046): off by default, and with
+//! it on, an agent's schedule waits for the user's approval, which the agent's own connection
+//! cannot give.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use anyhow::{Context, bail, ensure};
+use ot_client::domain::{
+    CheckoutId, CheckoutKind, NewCheckout, NewRepository, RepositoryId, ScheduleId,
+};
+use ot_client::{
+    OtApiClient, PhoneAccessUpdate, WakeSettingUpdate, connect_unix, connect_unix_as_agent,
+};
+use rmcp::ServiceExt;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
+use rmcp::service::{Peer, RoleClient, RunningService};
+use rmcp::transport::TokioChildProcess;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+
+#[path = "../../../tests/support/bins.rs"]
+mod bins;
+
+const TOOLS: &[&str] = &[
+    "create_scheduled_job",
+    "delete_scheduled_job",
+    "list_scheduled_jobs",
+    "run_scheduled_job_now",
+    "update_scheduled_job",
+];
+
+struct Daemon {
+    _child: Child,
+    socket: PathBuf,
+}
+
+impl Daemon {
+    async fn start(dir: &Path) -> anyhow::Result<Self> {
+        let socket = dir.join("otd.sock");
+        let mut child = Command::new(bins::otd()?)
+            .arg("--db")
+            .arg(dir.join("otd.db"))
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--model-dir")
+            .arg(dir.join("no-model"))
+            .args(["--forge", "fake"])
+            .env("RUST_LOG", "warn")
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .context("spawning otd")?;
+        let stdout = child.stdout.take().context("no stdout")?;
+        let ready = tokio::time::timeout(
+            Duration::from_secs(30),
+            BufReader::new(stdout).lines().next_line(),
+        )
+        .await
+        .context("otd did not get ready in time")??
+        .context("otd exited before it was ready")?;
+        ensure!(ready.starts_with("otd ready"), "unexpected: {ready}");
+        Ok(Self {
+            _child: child,
+            socket,
+        })
+    }
+}
+
+async fn connect(
+    socket: &Path,
+    cwd: &Path,
+    toolsets: Option<&str>,
+) -> anyhow::Result<RunningService<RoleClient, ()>> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ot-mcp"));
+    command
+        .env("OTD_SOCKET", socket)
+        .env_remove("OPENTHROTTLE_MCP_TOOLSETS")
+        .env_remove("CLAUDECODE")
+        .env("RUST_LOG", "warn")
+        .current_dir(cwd);
+    if let Some(toolsets) = toolsets {
+        command.env("OPENTHROTTLE_MCP_TOOLSETS", toolsets);
+    }
+    Ok(().serve(TokioChildProcess::new(command)?).await?)
+}
+
+fn text_of(result: &CallToolResult) -> String {
+    result
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+async fn call(peer: &Peer<RoleClient>, name: &str, args: Value) -> anyhow::Result<CallToolResult> {
+    let Value::Object(args) = args else {
+        bail!("arguments must be an object");
+    };
+    Ok(peer
+        .call_tool(CallToolRequestParams::new(name.to_owned()).with_arguments(args))
+        .await?)
+}
+
+async fn ok(peer: &Peer<RoleClient>, name: &str, args: Value) -> anyhow::Result<Value> {
+    let result = call(peer, name, args).await?;
+    ensure!(
+        result.is_error != Some(true),
+        "{name} failed: {}",
+        text_of(&result)
+    );
+    result
+        .structured_content
+        .with_context(|| format!("{name} returned no structured content"))
+}
+
+async fn err(peer: &Peer<RoleClient>, name: &str, args: Value) -> anyhow::Result<String> {
+    let result = call(peer, name, args).await?;
+    ensure!(
+        result.is_error == Some(true),
+        "{name} should have failed, got {}",
+        text_of(&result)
+    );
+    Ok(text_of(&result))
+}
+
+fn create_args(key: &str, checkout: (RepositoryId, CheckoutId)) -> Value {
+    json!({
+        "idempotencyKey": key,
+        "name": "Triage",
+        "prompt": "Look at the open issues",
+        "driver": "claude",
+        "workspace": {
+            "kind": "checkout",
+            "repositoryId": checkout.0,
+            "checkoutId": checkout.1,
+        },
+        "spec": { "kind": "interval", "every": 30, "unit": "minutes" },
+        "timezone": "UTC",
+    })
+}
+
+fn at<'a>(value: &'a Value, pointer: &str) -> anyhow::Result<&'a Value> {
+    value
+        .pointer(pointer)
+        .with_context(|| format!("{pointer} is missing in {value}"))
+}
+
+#[tokio::test]
+async fn the_scheduling_toolset_is_opt_in() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let daemon = Daemon::start(&root).await?;
+
+    let off = connect(&daemon.socket, &root, None).await?;
+    let names: Vec<String> = off
+        .peer()
+        .list_all_tools()
+        .await?
+        .iter()
+        .map(|tool| tool.name.to_string())
+        .collect();
+    assert!(
+        names.iter().all(|name| !TOOLS.contains(&name.as_str())),
+        "no scheduling tool without the toolset: {names:?}"
+    );
+
+    let on = connect(&daemon.socket, &root, Some("scheduling")).await?;
+    let names: Vec<String> = on
+        .peer()
+        .list_all_tools()
+        .await?
+        .iter()
+        .map(|tool| tool.name.to_string())
+        .collect();
+    for tool in TOOLS {
+        assert!(names.iter().any(|name| name == tool), "{tool} is listed");
+    }
+    // Nothing in the surface can approve.
+    assert!(names.iter().all(|name| !name.contains("approve")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_schedule_waits_for_the_user_and_the_agent_cannot_approve() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let daemon = Daemon::start(&root).await?;
+    let work = root.join("work");
+    std::fs::create_dir_all(&work)?;
+
+    // The user's own connection: a repository, a checkout and a schedule of their own.
+    let user = connect_unix(&daemon.socket).await?;
+    let repo = user
+        .repository_register(NewRepository {
+            name: "widgets".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let checkout = user
+        .checkout_register(NewCheckout {
+            repository_id: repo.id,
+            kind: CheckoutKind::Primary,
+            path: work.to_string_lossy().into_owned(),
+            branch: Some("main".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    let target = (repo.id, checkout.id);
+
+    let running = connect(&daemon.socket, &work, Some("scheduling")).await?;
+    let agent = running.peer().clone();
+
+    // A key is required.
+    let mut no_key = create_args("unused", target);
+    no_key
+        .as_object_mut()
+        .context("object")?
+        .remove("idempotencyKey");
+    err(&agent, "create_scheduled_job", no_key).await?;
+
+    // Full access is refused, however it is asked.
+    let mut full = create_args("full", target);
+    full["access"] = json!("fullAccess");
+    let message = err(&agent, "create_scheduled_job", full).await?;
+    assert!(message.contains("access"), "{message}");
+
+    // The cron kind is accepted by the shared spec type, and an every-minute one is refused.
+    let mut every_minute = create_args("every-minute", target);
+    every_minute["spec"] = json!({ "kind": "cron", "expression": "* * * * *" });
+    let message = err(&agent, "create_scheduled_job", every_minute).await?;
+    assert!(message.contains("every minute"), "{message}");
+
+    // A created schedule is disabled and pending, and a retry returns it.
+    let made = ok(&agent, "create_scheduled_job", create_args("k1", target)).await?;
+    assert_eq!(at(&made, "/job/schedule/enabled")?, &json!(false));
+    assert_eq!(at(&made, "/job/schedule/approvalState")?, &json!("pending"));
+    assert_eq!(at(&made, "/job/schedule/createdVia")?, &json!("mcp"));
+    let job_id = at(&made, "/job/schedule/id")?
+        .as_str()
+        .context("id")?
+        .to_owned();
+    let again = ok(&agent, "create_scheduled_job", create_args("k1", target)).await?;
+    assert_eq!(at(&again, "/job/schedule/id")?, &json!(job_id));
+    let listed = ok(&agent, "list_scheduled_jobs", json!({})).await?;
+    assert_eq!(at(&listed, "/jobs")?.as_array().map(Vec::len), Some(1));
+
+    // It cannot run before the user approves it.
+    let message = err(&agent, "run_scheduled_job_now", json!({ "id": job_id })).await?;
+    assert!(message.contains("approval"), "{message}");
+
+    // The agent's connection has no way to approve, enable or copy: over the raw API too.
+    let raw = connect_unix_as_agent(&daemon.socket).await?;
+    let id: ScheduleId = job_id.parse()?;
+    assert!(raw.scheduling_approve(id).await.is_err());
+    assert!(raw.scheduling_set_enabled(id, true).await.is_err());
+    assert!(raw.scheduling_duplicate(id).await.is_err());
+    // Nor anything else that is the user's alone: the agent's method set is an allowlist.
+    assert!(raw.pairing_begin().await.is_err());
+    assert!(
+        raw.phone_access_set(PhoneAccessUpdate {
+            enabled: Some(true),
+            bind: None,
+            advertise: None,
+        })
+        .await
+        .is_err()
+    );
+    assert!(
+        raw.wake_set(WakeSettingUpdate {
+            enabled: Some(true)
+        })
+        .await
+        .is_err()
+    );
+    assert!(
+        raw.scheduling_remove_worktrees(Vec::new(), true)
+            .await
+            .is_err()
+    );
+    assert!(raw.scheduling_prune_branches().await.is_err());
+    let still = user.scheduling_get(id).await?.context("still there")?;
+    assert!(!still.schedule.enabled);
+
+    // A schedule the user made can be listed and not changed or deleted by the agent.
+    let mine = user
+        .scheduling_create(ot_client::domain::NewSchedule {
+            id: None,
+            draft: still.schedule.draft.clone(),
+            enabled: true,
+            imported_cron: None,
+            idempotency_key: None,
+        })
+        .await?;
+    let theirs = mine.schedule.id.to_string();
+    let message = err(
+        &agent,
+        "update_scheduled_job",
+        json!({ "id": theirs, "name": "Hijacked" }),
+    )
+    .await?;
+    assert!(message.contains("agents created"), "{message}");
+    err(&agent, "delete_scheduled_job", json!({ "id": theirs })).await?;
+    // Nor run the user's own schedule now, even an approved, enabled one.
+    let message = err(&agent, "run_scheduled_job_now", json!({ "id": theirs })).await?;
+    assert!(message.contains("agents created"), "{message}");
+    let listed = ok(&agent, "list_scheduled_jobs", json!({})).await?;
+    assert_eq!(at(&listed, "/jobs")?.as_array().map(Vec::len), Some(2));
+
+    // The user approves in the app; then it runs.
+    let approved = user.scheduling_approve(id).await?;
+    assert!(approved.schedule.enabled);
+    ok(&agent, "run_scheduled_job_now", json!({ "id": job_id })).await?;
+
+    // An agent's change takes the approval back.
+    let changed = ok(
+        &agent,
+        "update_scheduled_job",
+        json!({ "id": job_id, "name": "Triage v2" }),
+    )
+    .await?;
+    assert_eq!(
+        at(&changed, "/job/schedule/approvalState")?,
+        &json!("pending")
+    );
+    assert_eq!(at(&changed, "/job/schedule/enabled")?, &json!(false));
+
+    // It may delete what it created.
+    ok(&agent, "delete_scheduled_job", json!({ "id": job_id })).await?;
+    Ok(())
+}

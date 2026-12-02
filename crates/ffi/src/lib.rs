@@ -41,15 +41,16 @@ use ot_app_core::{
     RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView, RunView,
     ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
     ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView,
-    ScheduleWorkspaceChoiceView, ScheduledView, ScreenView, SearchGroupView, SearchHitView,
+    ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView, ScheduledWorktreeInput,
+    ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenView, SearchGroupView, SearchHitView,
     SearchView, SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView,
     SessionView, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SlashCommandView,
     SourceKind, SwatchView, Tab, TargetChoiceView, TargetGroupView, TaskDetailRowView,
     TaskDetailView, TaskRowView, TextScale, TokenRow, Tone, ToolCallView, ToolCategory,
     TurnItemView, TurnView, UndoView, UsageBreakdown, UsageBreakdownChoiceView,
     UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
-    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView, WeekdayChipView, WidthClass,
-    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
+    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView, WakeView, WeekdayChipView,
+    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
     WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
     WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
     WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
@@ -74,6 +75,7 @@ use ot_app_core::{
     McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind,
     mcp_name_problem as core_mcp_name_problem,
 };
+use ot_app_core::{Notification as CoreNotification, NotificationsView, Notifier as CoreNotifier};
 
 uniffi::setup_scaffolding!();
 
@@ -485,6 +487,15 @@ pub enum Intent {
     RevokeDevice {
         device_id: String,
     },
+    SetWakeForSchedules {
+        enabled: bool,
+    },
+    SetNotificationsEnabled {
+        enabled: bool,
+    },
+    SetNotifyEveryRun {
+        every_run: bool,
+    },
     SetPhoneAccess {
         enabled: bool,
     },
@@ -497,6 +508,9 @@ pub enum Intent {
     },
     Worktrees {
         input: WorktreeInput,
+    },
+    ScheduledWorktrees {
+        input: ScheduledWorktreeInput,
     },
     Mcp {
         input: McpInput,
@@ -645,6 +659,7 @@ pub enum Intent {
         schedule_id: String,
         enabled: bool,
     },
+    ApproveSchedule,
     RunScheduleNow,
     DuplicateSchedule,
     DeleteSchedule,
@@ -708,6 +723,9 @@ pub enum Intent {
     SetScheduleIntervalUnit {
         unit: IntervalUnit,
     },
+    SetScheduleCron {
+        expression: String,
+    },
     SetScheduleTimezone {
         timezone: String,
     },
@@ -716,6 +734,18 @@ pub enum Intent {
     },
     SetScheduleTimeout {
         minutes: String,
+    },
+    SetScheduleNotifyOnSuccess {
+        enabled: bool,
+    },
+    SetScheduleAllowedCommands {
+        text: String,
+    },
+    SetScheduleKeepWorktrees {
+        text: String,
+    },
+    SetScheduleKeepDays {
+        text: String,
     },
     SetScheduleDraftEnabled {
         enabled: bool,
@@ -760,6 +790,7 @@ pub enum ScheduleKind {
     AtTime,
     Once,
     Interval,
+    Cron,
 }
 
 #[uniffi::remote(Record)]
@@ -783,6 +814,7 @@ pub struct ScheduleRowView {
     pub toggle_disabled_reason: Option<String>,
     pub toggling: bool,
     pub imported_cron: Option<String>,
+    pub approval_pending: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -837,9 +869,15 @@ pub struct ScheduleDetailView {
     pub access_label: String,
     pub misfire_label: String,
     pub timeout_label: String,
+    pub allowed_commands: Vec<String>,
     pub runs_on: String,
     pub imported_cron: Option<String>,
     pub imported_note: Option<String>,
+    pub created_by_label: Option<String>,
+    pub approval_pending: bool,
+    pub approval_note: Option<String>,
+    pub can_approve: bool,
+    pub approve_disabled_reason: Option<String>,
     pub runs: Vec<ScheduleRunRowView>,
     pub runs_loading: bool,
     pub has_more_runs: bool,
@@ -965,6 +1003,8 @@ pub struct ScheduleEditorView {
     pub once_time: String,
     pub every: String,
     pub unit_choices: Vec<IntervalUnitChoiceView>,
+    pub cron: String,
+    pub cron_hint: String,
     pub spec_error: Option<String>,
     pub timezone: String,
     pub timezone_error: Option<String>,
@@ -974,7 +1014,21 @@ pub struct ScheduleEditorView {
     pub misfire_choices: Vec<MisfireChoiceView>,
     pub timeout: String,
     pub timeout_error: Option<String>,
+    pub notify_on_success: bool,
+    pub notify_on_success_description: String,
+    pub keep_worktrees: String,
+    pub keep_worktrees_error: Option<String>,
+    pub keep_days: String,
+    pub keep_days_error: Option<String>,
+    pub keep_applies: bool,
+    pub keep_description: String,
+    pub keep_days_description: String,
+    pub allowed_commands: String,
+    pub allowed_commands_supported: bool,
+    pub allowed_commands_description: String,
+    pub allowed_commands_error: Option<String>,
     pub enabled: bool,
+    pub enabled_locked_reason: Option<String>,
     pub runs_on: String,
     pub ready: bool,
     pub can_save: bool,
@@ -2171,6 +2225,27 @@ pub struct PhoneAccessView {
     pub explanation: String,
 }
 
+#[uniffi::remote(Record)]
+pub struct WakeView {
+    pub enabled: bool,
+    pub status: String,
+    pub tone: Tone,
+    pub can_change: bool,
+    pub change_disabled_reason: Option<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub explanation: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct NotificationsView {
+    pub enabled: bool,
+    pub every_run: bool,
+    pub can_pick_scope: bool,
+    pub explanation: String,
+    pub delivery_note: Option<String>,
+}
+
 /// One page of Settings: see `ot_app_core::SettingsPage`.
 #[uniffi::remote(Enum)]
 pub enum SettingsPage {
@@ -2208,6 +2283,8 @@ pub struct SettingsView {
     pub devices_empty_message: String,
     pub pairing: Option<PairingView>,
     pub phone_access: Option<PhoneAccessView>,
+    pub wake: Option<WakeView>,
+    pub notifications: Option<NotificationsView>,
     pub agents: Vec<AgentRowView>,
     pub agents_loaded: bool,
     pub agents_refreshing: bool,
@@ -2222,6 +2299,7 @@ pub struct SettingsView {
     pub devices_notice: Option<String>,
     pub worktrees: WorktreeSettingsView,
     pub source_control: SourceControlView,
+    pub scheduled_worktrees: ScheduledWorktreesView,
     pub mcp: McpSettingsView,
     pub dictation: DictationSettingsView,
     pub reveal: Option<SettingsReveal>,
@@ -2493,6 +2571,69 @@ pub struct WorktreeAdvancedView {
     pub expanded: bool,
 }
 
+#[uniffi::remote(Enum)]
+pub enum ScheduledWorktreeInput {
+    Refresh,
+    RemoveClean,
+    Remove { checkout_id: String },
+    Confirm { checkout_id: String },
+    CancelConfirm,
+    PruneBranches,
+    DismissNotice,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduledWorktreeRowView {
+    pub checkout_id: String,
+    pub title: String,
+    pub path: String,
+    pub repository: String,
+    pub run_at_ms: i64,
+    pub run_status_label: String,
+    pub run_tone: Tone,
+    pub chat_id: Option<String>,
+    pub size_label: String,
+    pub state_label: String,
+    pub state_tone: Tone,
+    pub dirty: bool,
+    pub unpushed: bool,
+    pub needs_confirm: bool,
+    pub can_remove: bool,
+    pub remove_label: String,
+    pub remove_disabled_reason: Option<String>,
+    pub confirming: bool,
+    pub confirm_message: Option<String>,
+    pub confirm_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduledWorktreeGroupView {
+    pub schedule_id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub rows: Vec<ScheduledWorktreeRowView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ScheduledWorktreesView {
+    pub title: String,
+    pub note: String,
+    pub loaded: bool,
+    pub loading: bool,
+    pub busy: bool,
+    pub can_act: bool,
+    pub disabled_reason: Option<String>,
+    pub empty_message: Option<String>,
+    pub summary: Option<String>,
+    pub groups: Vec<ScheduledWorktreeGroupView>,
+    pub remove_clean_label: String,
+    pub can_remove_clean: bool,
+    pub prune_label: String,
+    pub can_prune: bool,
+    pub notice: Option<String>,
+    pub error: Option<String>,
+}
+
 #[uniffi::remote(Record)]
 pub struct WorktreeScopeOptionView {
     pub key: String,
@@ -2637,9 +2778,12 @@ pub enum ScreenView {
     },
     ScheduleDetail {
         view: ScheduleDetailView,
+        list: ScheduledView,
     },
     ScheduleEditor {
         view: ScheduleEditorView,
+        list: ScheduledView,
+        detail: Option<ScheduleDetailView>,
     },
 }
 
@@ -2902,6 +3046,45 @@ impl CoreDictationEngine for EngineAdapter {
     }
 }
 
+/// A scheduled run that settled, for the platform to show: see `ot_app_core::Notification`.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct RunNotification {
+    /// Stable per run: posting twice replaces rather than stacks.
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    /// The chat to open when it is tapped: send `Intent.selectChat` with it.
+    pub chat_id: Option<String>,
+}
+
+/// Implemented in Swift: shows local notifications (`UNUserNotificationCenter`). app-core decides
+/// whether and what; this only delivers. Every call must return quickly.
+#[uniffi::export(with_foreign)]
+pub trait Notifier: Send + Sync {
+    /// Show `notification`, asking the user's permission first if it has not been asked.
+    fn notify(&self, notification: RunNotification);
+    /// The user turned notifications on: ask the permission now if it has not been asked.
+    fn prepare(&self);
+}
+
+/// Adapts the Swift notifier to app-core's.
+struct NotifierAdapter(Arc<dyn Notifier>);
+
+impl CoreNotifier for NotifierAdapter {
+    fn notify(&self, notification: CoreNotification) {
+        self.0.notify(RunNotification {
+            id: notification.id,
+            title: notification.title,
+            body: notification.body,
+            chat_id: notification.chat_id,
+        });
+    }
+
+    fn prepare(&self) {
+        self.0.prepare();
+    }
+}
+
 /// Implemented in Swift: receives each new view, on a Rust thread.
 #[uniffi::export(with_foreign)]
 pub trait AppViewListener: Send + Sync {
@@ -2939,12 +3122,15 @@ impl AppHandle {
         cache_dir: Option<String>,
         listener: Arc<dyn AppViewListener>,
         dictation: Option<Arc<dyn DictationEngine>>,
+        notifier: Option<Arc<dyn Notifier>>,
     ) -> Arc<Self> {
         let _guard = runtime().enter();
         let options = Options {
             cache_dir: cache_dir.map(PathBuf::from),
             dictation: dictation
                 .map(|engine| Arc::new(EngineAdapter(engine)) as Arc<dyn CoreDictationEngine>),
+            notifier: notifier
+                .map(|notifier| Arc::new(NotifierAdapter(notifier)) as Arc<dyn CoreNotifier>),
             ..Options::default()
         };
         let controller = driver::spawn(source, options, Arc::new(ListenerSink(listener)));
@@ -2956,13 +3142,15 @@ impl AppHandle {
 impl AppHandle {
     /// The whole app over a real daemon's Unix socket. `cache_dir` is where the offline cache
     /// lives (created if missing); pass nil to run without one. `dictation` is the engine behind
-    /// the composer's microphone; nil hides it.
-    #[uniffi::constructor(default(dictation = None))]
+    /// the composer's microphone; nil hides it. `notifier` shows scheduled-run notifications; nil
+    /// writes them to the log.
+    #[uniffi::constructor(default(dictation = None, notifier = None))]
     pub fn daemon(
         listener: Arc<dyn AppViewListener>,
         socket: String,
         cache_dir: Option<String>,
         dictation: Option<Arc<dyn DictationEngine>>,
+        notifier: Option<Arc<dyn Notifier>>,
     ) -> Arc<Self> {
         Self::spawn(
             Source::Daemon {
@@ -2971,13 +3159,14 @@ impl AppHandle {
             cache_dir,
             listener,
             dictation,
+            notifier,
         )
     }
 
     /// The whole app as a paired phone, over TCP+TLS: pinned to the daemon's certificate
     /// (`fingerprint`, 64 hex digits) and authenticated with `token` from the Keychain.
     /// `addresses` (`host:port`) are tried in order. `dictation` as for `daemon`.
-    #[uniffi::constructor(default(dictation = None))]
+    #[uniffi::constructor(default(dictation = None, notifier = None))]
     pub fn remote(
         listener: Arc<dyn AppViewListener>,
         addresses: Vec<String>,
@@ -2985,6 +3174,7 @@ impl AppHandle {
         token: String,
         cache_dir: Option<String>,
         dictation: Option<Arc<dyn DictationEngine>>,
+        notifier: Option<Arc<dyn Notifier>>,
     ) -> Arc<Self> {
         Self::spawn(
             Source::Remote {
@@ -2995,6 +3185,7 @@ impl AppHandle {
             cache_dir,
             listener,
             dictation,
+            notifier,
         )
     }
 
@@ -3002,7 +3193,7 @@ impl AppHandle {
     /// `start_on_run` it opens the simulated plan's live run screen at startup, and with
     /// `autostart` that run is already underway. `lines_per_second` is the simulated output rate.
     /// `dictation` as for `daemon`.
-    #[uniffi::constructor(default(dictation = None))]
+    #[uniffi::constructor(default(dictation = None, notifier = None))]
     pub fn demo(
         listener: Arc<dyn AppViewListener>,
         lines_per_second: u32,
@@ -3010,6 +3201,7 @@ impl AppHandle {
         start_on_run: bool,
         cache_dir: Option<String>,
         dictation: Option<Arc<dyn DictationEngine>>,
+        notifier: Option<Arc<dyn Notifier>>,
     ) -> Arc<Self> {
         Self::spawn(
             Source::Demo(Demo {
@@ -3022,6 +3214,7 @@ impl AppHandle {
             cache_dir,
             listener,
             dictation,
+            notifier,
         )
     }
 

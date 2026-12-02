@@ -127,8 +127,8 @@ extension ScreenView {
         case let .chatList(view, _): view.stale
         case let .chat(_, list): list.stale
         case let .scheduled(view): view.stale
-        case let .scheduleDetail(view): view.stale
-        case let .scheduleEditor(view): view.stale
+        case let .scheduleDetail(view, _): view.stale
+        case let .scheduleEditor(view, _, _): view.stale
         }
     }
 }

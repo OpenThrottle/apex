@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ot_client::domain::{AgentStatus, Device, DeviceId, SearchMode};
-use ot_client::{PairingInvite, PhoneAccess, PhoneAccessUpdate};
+use ot_client::{PairingInvite, PhoneAccess, PhoneAccessUpdate, WakeSetting};
 
 use crate::agents::{self, AgentRowView};
 use crate::common::{OFFLINE_REASON, Tone};
@@ -32,6 +32,8 @@ use crate::dictation_model::DictationModelView;
 use crate::dictation_settings::{self, DictationSettingsView};
 use crate::effect::Effect;
 use crate::mcp_settings::{self, McpSettings, McpSettingsView};
+use crate::notifications::{NotifyPrefs, NotifyScope};
+use crate::scheduled_worktrees::{self, ScheduledWorktrees, ScheduledWorktreesView};
 use crate::source_control::{self, SourceControl, SourceControlInput, SourceControlView};
 use crate::worktree_settings::{self, WorktreeSettingsView, WorktreesSettings};
 
@@ -163,8 +165,32 @@ pub enum Event {
     PhoneAccessChangeFailed {
         message: Option<String>,
     },
+    /// The daemon said how "wake this Mac for scheduled runs" stands.
+    WakeLoaded(WakeSetting),
+    WakeFailed {
+        message: Option<String>,
+    },
+    /// The notifications switch was tapped.
+    NotifyEnabledTapped {
+        enabled: bool,
+    },
+    /// "Failures only" or "Every run" was picked.
+    NotifyScopeTapped {
+        every_run: bool,
+    },
+    /// The wake switch was tapped.
+    WakeTapped {
+        enabled: bool,
+    },
+    /// The daemon applied a change; this is how it stands now.
+    WakeChanged(WakeSetting),
+    WakeChangeFailed {
+        message: Option<String>,
+    },
     /// Something in the Worktrees section.
     Worktrees(worktree_settings::Event),
+    /// Something in the scheduled-run worktrees list under it.
+    ScheduledWorktrees(scheduled_worktrees::Event),
     /// Something in the MCP servers section.
     Mcp(mcp_settings::Event),
     /// Something in the Source control section.
@@ -201,6 +227,47 @@ pub struct PairingView {
     pub addresses: Vec<String>,
     /// When the code stops working.
     pub expires_at_ms: i64,
+}
+
+/// What the wake setting does and costs, shown under the switch.
+const WAKE_EXPLANATION: &str = "Wakes this Mac a minute before the next scheduled run so it fires on time instead of being caught up later, and keeps it awake while a run is going. macOS lets only an administrator schedule a wake, so a normal login item may be refused: scheduled runs then fire only while the Mac is awake. With the lid closed the Mac wakes without the display and sleeps again when the run ends; closing the lid mid-run still sleeps a MacBook. On battery every wake costs charge, which is why this is off by default.";
+
+/// The "Wake this Mac for scheduled runs" switch (General page).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WakeView {
+    pub enabled: bool,
+    /// "Off", "On: a wake is set for the next scheduled run", or what is wrong.
+    pub status: String,
+    pub tone: Tone,
+    /// Whether the switch works now.
+    pub can_change: bool,
+    pub change_disabled_reason: Option<String>,
+    /// A change is in flight.
+    pub busy: bool,
+    /// Why no wake could be registered: macOS lets only an administrator do it.
+    pub error: Option<String>,
+    /// What the setting does, with the lid-closed and battery caveats.
+    pub explanation: String,
+}
+
+/// What the notification setting does, shown under its switch.
+const NOTIFY_EXPLANATION: &str = "Tells you when a scheduled run fails, is interrupted, or hits a usage limit that was not resumed, and opens the run's chat when you click it. Every run adds the ones that complete; a schedule can also ask for its own successes in its editor. This is a setting of this device only.";
+
+/// Where a notification ends up when the app cannot post to the system.
+const NOTIFY_LOG_ONLY: &str = "This app cannot show system notifications yet: they are written to the log. The Mac app shows them.";
+
+/// The "Notify about scheduled runs" section (General page): this device's setting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationsView {
+    pub enabled: bool,
+    /// "Every run" rather than "Failures only".
+    pub every_run: bool,
+    /// The scope can be picked: notifications are on.
+    pub can_pick_scope: bool,
+    /// What the setting does.
+    pub explanation: String,
+    /// A caveat, when this app cannot deliver them as system notifications.
+    pub delivery_note: Option<String>,
 }
 
 /// The phone access section.
@@ -267,6 +334,10 @@ pub struct SettingsView {
     pub pairing: Option<PairingView>,
     /// Phone access, the switch pairing depends on. `None` on a phone, which cannot change it.
     pub phone_access: Option<PhoneAccessView>,
+    /// Waking the Mac for scheduled runs. `None` on a phone, which cannot change it.
+    pub wake: Option<WakeView>,
+    /// Notifying about scheduled runs on this device. `None` when the app has no notifications.
+    pub notifications: Option<NotificationsView>,
     /// The agent CLIs, in the daemon's order: version, login and the billed account.
     pub agents: Vec<AgentRowView>,
     /// The first read of the list has arrived.
@@ -293,6 +364,8 @@ pub struct SettingsView {
     pub worktrees: WorktreeSettingsView,
     /// The version control systems and forges, and the pull request defaults.
     pub source_control: SourceControlView,
+    /// The worktrees scheduled runs left behind: size, run, dirty or unpushed, and removing them.
+    pub scheduled_worktrees: ScheduledWorktreesView,
     /// The MCP servers agent runs can use: what is on, where, and how to add and manage them.
     pub mcp: McpSettingsView,
     /// Dictation: the speech model, its download, and how dictation has been used (see
@@ -348,8 +421,17 @@ pub struct SettingsScreen {
     phone_busy: bool,
     phone_error: Option<String>,
     phone_notice: Option<String>,
+    /// What the daemon said about the wake setting; `None` until it has.
+    wake: Option<WakeSetting>,
+    wake_busy: bool,
+    wake_error: Option<String>,
+    /// This device's notification setting; `None` when the app has no notifications.
+    notify: Option<NotifyPrefs>,
+    /// Notifications are written to the log, not posted to the system.
+    notify_log_only: bool,
     worktrees: WorktreesSettings,
     source_control: SourceControl,
+    scheduled_worktrees: ScheduledWorktrees,
     mcp: McpSettings,
     /// The devices there were when the code was made: a new one means the code was used.
     baseline: BTreeSet<DeviceId>,
@@ -393,8 +475,14 @@ impl SettingsScreen {
             phone_busy: false,
             phone_error: None,
             phone_notice: None,
+            wake: None,
+            wake_busy: false,
+            wake_error: None,
+            notify: None,
+            notify_log_only: false,
             worktrees: WorktreesSettings::new(),
             source_control: SourceControl::new(),
+            scheduled_worktrees: ScheduledWorktrees::new(),
             mcp: McpSettings::new(),
             baseline: BTreeSet::new(),
             busy: false,
@@ -435,6 +523,18 @@ impl SettingsScreen {
             anchor: anchor.to_owned(),
             token,
         });
+    }
+
+    /// This device's notification setting; `None` when the app has none. `log_only`: they only
+    /// reach the log.
+    pub(crate) fn set_notifications(&mut self, prefs: Option<NotifyPrefs>, log_only: bool) {
+        self.notify = prefs;
+        self.notify_log_only = log_only;
+    }
+
+    /// The notification setting as it is now.
+    pub(crate) const fn notify_prefs(&self) -> Option<NotifyPrefs> {
+        self.notify
     }
 
     /// Whether a dictation engine is configured, and where its speech model stands.
@@ -495,6 +595,7 @@ impl SettingsScreen {
     pub(crate) fn set_online(&mut self, online: bool) {
         self.worktrees.set_online(online);
         self.source_control.set_online(online);
+        self.scheduled_worktrees.set_online(online);
         self.mcp.set_online(online);
         self.online = online;
         if !online {
@@ -684,8 +785,62 @@ impl SettingsScreen {
                     },
                 ]
             }
+            Event::WakeLoaded(state) => {
+                self.wake = Some(state);
+                Vec::new()
+            }
+            Event::WakeFailed { message } => {
+                self.wake_error = message;
+                Vec::new()
+            }
+            Event::NotifyEnabledTapped { enabled } => {
+                let Some(prefs) = self.notify.filter(|prefs| prefs.enabled != enabled) else {
+                    return Vec::new();
+                };
+                let prefs = NotifyPrefs { enabled, ..prefs };
+                self.notify = Some(prefs);
+                // The permission prompt comes with the switch, not with the first failure.
+                let mut effects = vec![Effect::SaveNotifyPrefs { prefs }];
+                if enabled {
+                    effects.push(Effect::PrepareNotifications);
+                }
+                effects
+            }
+            Event::NotifyScopeTapped { every_run } => {
+                let scope = if every_run {
+                    NotifyScope::EveryRun
+                } else {
+                    NotifyScope::Failures
+                };
+                let Some(prefs) = self.notify.filter(|prefs| prefs.scope != scope) else {
+                    return Vec::new();
+                };
+                let prefs = NotifyPrefs { scope, ..prefs };
+                self.notify = Some(prefs);
+                vec![Effect::SaveNotifyPrefs { prefs }]
+            }
+            Event::WakeTapped { enabled } => {
+                if !self.can_change_wake() {
+                    return Vec::new();
+                }
+                self.wake_busy = true;
+                self.wake_error = None;
+                vec![Effect::SetWake { enabled }]
+            }
+            Event::WakeChanged(state) => {
+                self.wake_busy = false;
+                self.wake_error = None;
+                self.wake = Some(state);
+                Vec::new()
+            }
+            Event::WakeChangeFailed { message } => {
+                self.wake_busy = false;
+                self.wake_error = message;
+                vec![Effect::LoadWake]
+            }
             Event::Worktrees(event) => self.worktrees.update(event),
             Event::SourceControl(event) => self.source_control.update(event),
+            Event::ScheduledWorktrees(event) => self.scheduled_worktrees.update(event),
             Event::Mcp(event) => self.mcp.update(event),
             Event::AgentsLoaded(agents) => {
                 self.agents = Some(agents);
@@ -720,9 +875,22 @@ impl SettingsScreen {
             return Vec::new();
         }
         match self.page {
-            SettingsPage::General => vec![Effect::Ping],
+            SettingsPage::General => {
+                let mut effects = vec![Effect::Ping];
+                if self.pairing_unavailable.is_none() {
+                    effects.push(Effect::LoadWake);
+                }
+                effects
+            }
             SettingsPage::Agents => vec![Effect::LoadAgents],
-            SettingsPage::Worktrees => self.worktrees.update(worktree_settings::Event::Opened),
+            SettingsPage::Worktrees => {
+                let mut effects = self.worktrees.update(worktree_settings::Event::Opened);
+                effects.extend(
+                    self.scheduled_worktrees
+                        .update(scheduled_worktrees::Event::Opened),
+                );
+                effects
+            }
             // Reading it asks the forge CLIs what they are, so it waits until the page opens.
             SettingsPage::SourceControl => self
                 .source_control
@@ -760,6 +928,66 @@ impl SettingsScreen {
             && self.pairing_unavailable.is_none()
             && !self.phone_busy
             && self.phone.as_ref().is_some_and(|p| p.fixed_by.is_none())
+    }
+
+    fn can_change_wake(&self) -> bool {
+        self.online
+            && self.pairing_unavailable.is_none()
+            && !self.wake_busy
+            && self.wake.as_ref().is_some_and(|wake| wake.supported)
+    }
+
+    fn notifications_view(&self) -> Option<NotificationsView> {
+        let prefs = self.notify?;
+        Some(NotificationsView {
+            enabled: prefs.enabled,
+            every_run: prefs.scope == NotifyScope::EveryRun,
+            can_pick_scope: prefs.enabled,
+            explanation: NOTIFY_EXPLANATION.to_owned(),
+            delivery_note: self.notify_log_only.then(|| NOTIFY_LOG_ONLY.to_owned()),
+        })
+    }
+
+    fn wake_view(&self) -> Option<WakeView> {
+        // A paired phone may not change it (the daemon refuses), so it is not shown there.
+        if self.pairing_unavailable.is_some() {
+            return None;
+        }
+        let wake = self.wake.clone().unwrap_or_default();
+        let (status, tone) = match &self.wake {
+            None => ("Checking…".to_owned(), Tone::Neutral),
+            Some(w) if !w.supported => ("Not available on this platform".to_owned(), Tone::Neutral),
+            Some(w) if !w.enabled => ("Off".to_owned(), Tone::Neutral),
+            Some(w) if w.error.is_some() => {
+                ("On, but no wake is registered".to_owned(), Tone::Danger)
+            }
+            Some(w) => match w.next_wake_at {
+                Some(_) => (
+                    "On: a wake is set for the next scheduled run".to_owned(),
+                    Tone::Success,
+                ),
+                None => ("On: no scheduled run to wake for".to_owned(), Tone::Success),
+            },
+        };
+        let change_disabled_reason = if !self.online {
+            Some(OFFLINE_REASON.to_owned())
+        } else if self.wake.is_none() {
+            Some("Waiting for the daemon".to_owned())
+        } else if !wake.supported {
+            Some("Waking a Mac is only possible on macOS".to_owned())
+        } else {
+            None
+        };
+        Some(WakeView {
+            enabled: wake.enabled,
+            status,
+            tone,
+            can_change: self.can_change_wake(),
+            change_disabled_reason,
+            busy: self.wake_busy,
+            error: self.wake_error.clone().or(wake.error),
+            explanation: WAKE_EXPLANATION.to_owned(),
+        })
     }
 
     fn begin_phone_change(&mut self) {
@@ -878,6 +1106,8 @@ impl SettingsScreen {
                 expires_at_ms: invite.expires_at.0,
             }),
             phone_access: self.phone_view(),
+            wake: self.wake_view(),
+            notifications: self.notifications_view(),
             agents: self.agents.as_deref().map_or_else(Vec::new, agents::rows),
             agents_loaded: self.agents.is_some(),
             agents_refreshing: self.agents_refreshing,
@@ -908,6 +1138,7 @@ impl SettingsScreen {
             devices_notice: self.notice.clone(),
             worktrees: self.worktrees.view(),
             source_control: self.source_control.view(),
+            scheduled_worktrees: self.scheduled_worktrees.view(),
             mcp: self.mcp.view(),
             dictation: dictation_settings::view(
                 self.dictation_available,
@@ -938,16 +1169,22 @@ mod tests {
         let mut screen = SettingsScreen::new("/tmp/otd.sock".to_owned(), None);
         assert_eq!(open(&mut screen, SettingsPage::General), []);
         screen.set_online(true);
-        assert_eq!(open(&mut screen, SettingsPage::General), [Effect::Ping]);
+        assert_eq!(
+            open(&mut screen, SettingsPage::General),
+            [Effect::Ping, Effect::LoadWake]
+        );
         assert_eq!(
             open(&mut screen, SettingsPage::Agents),
             [Effect::LoadAgents]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Worktrees),
-            [Effect::LoadWorktreeSettings {
-                scope: ot_client::domain::SettingsScope::Global
-            }]
+            [
+                Effect::LoadWorktreeSettings {
+                    scope: ot_client::domain::SettingsScope::Global
+                },
+                Effect::LoadScheduledWorktrees { token: 1 }
+            ]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::SourceControl),
@@ -977,6 +1214,132 @@ mod tests {
         );
         open(&mut screen, SettingsPage::Agents);
         assert_eq!(screen.update(Event::Refresh), [Effect::LoadAgents]);
+    }
+
+    fn wake(enabled: bool, next: Option<i64>, error: Option<&str>) -> WakeSetting {
+        WakeSetting {
+            enabled,
+            supported: true,
+            next_wake_at: next.map(ot_client::domain::UnixMillis),
+            error: error.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn the_notification_setting_is_hidden_without_notifications_and_saves_each_change() {
+        let mut screen = online();
+        assert_eq!(view(&screen).notifications, None);
+        assert_eq!(
+            screen.update(Event::NotifyEnabledTapped { enabled: false }),
+            []
+        );
+
+        screen.set_notifications(Some(NotifyPrefs::default()), false);
+        let shown = view(&screen).notifications.expect("shown");
+        assert!(shown.enabled && !shown.every_run && shown.can_pick_scope);
+        assert_eq!(shown.delivery_note, None);
+
+        let off = NotifyPrefs {
+            enabled: false,
+            ..NotifyPrefs::default()
+        };
+        assert_eq!(
+            screen.update(Event::NotifyEnabledTapped { enabled: false }),
+            [Effect::SaveNotifyPrefs { prefs: off }]
+        );
+        assert!(!view(&screen).notifications.expect("shown").can_pick_scope);
+        assert_eq!(
+            screen.update(Event::NotifyEnabledTapped { enabled: false }),
+            [],
+            "no change, nothing to save"
+        );
+        let on = NotifyPrefs::default();
+        assert_eq!(
+            screen.update(Event::NotifyEnabledTapped { enabled: true }),
+            [
+                Effect::SaveNotifyPrefs { prefs: on },
+                Effect::PrepareNotifications
+            ],
+            "the permission prompt comes with the switch"
+        );
+        let every = NotifyPrefs {
+            scope: NotifyScope::EveryRun,
+            ..on
+        };
+        assert_eq!(
+            screen.update(Event::NotifyScopeTapped { every_run: true }),
+            [Effect::SaveNotifyPrefs { prefs: every }]
+        );
+        assert!(view(&screen).notifications.expect("shown").every_run);
+    }
+
+    #[test]
+    fn a_shell_without_system_notifications_says_they_go_to_the_log() {
+        let mut screen = online();
+        screen.set_notifications(Some(NotifyPrefs::default()), true);
+        let note = view(&screen)
+            .notifications
+            .and_then(|n| n.delivery_note)
+            .expect("noted");
+        assert!(note.contains("log"));
+    }
+
+    #[test]
+    fn the_wake_switch_is_off_until_the_daemon_says_and_toggles_through_an_effect() {
+        let mut screen = online();
+        let before = view(&screen).wake.expect("shown");
+        assert!(!before.can_change && before.status == "Checking…");
+        assert_eq!(screen.update(Event::WakeTapped { enabled: true }), []);
+
+        screen.update(Event::WakeLoaded(wake(false, None, None)));
+        let off = view(&screen).wake.expect("shown");
+        assert!(off.can_change && !off.enabled && off.status == "Off");
+        assert!(off.explanation.contains("battery") && off.explanation.contains("lid"));
+
+        assert_eq!(
+            screen.update(Event::WakeTapped { enabled: true }),
+            [Effect::SetWake { enabled: true }]
+        );
+        let busy = view(&screen).wake.expect("shown");
+        assert!(busy.busy && !busy.can_change);
+        screen.update(Event::WakeChanged(wake(true, Some(5), None)));
+        let on = view(&screen).wake.expect("shown");
+        assert!(on.enabled && on.can_change && on.tone == Tone::Success && on.error.is_none());
+    }
+
+    #[test]
+    fn a_wake_the_mac_refused_for_lack_of_admin_rights_is_shown() {
+        let mut screen = online();
+        screen.update(Event::WakeLoaded(wake(
+            true,
+            None,
+            Some("needs administrator rights"),
+        )));
+        let refused = view(&screen).wake.expect("shown");
+        assert_eq!(refused.tone, Tone::Danger);
+        assert_eq!(refused.error.as_deref(), Some("needs administrator rights"));
+
+        screen.update(Event::WakeTapped { enabled: false });
+        let effects = screen.update(Event::WakeChangeFailed {
+            message: Some("not allowed".to_owned()),
+        });
+        assert_eq!(effects, [Effect::LoadWake]);
+        let view = view(&screen).wake.expect("shown");
+        assert!(!view.busy);
+        assert_eq!(view.error.as_deref(), Some("not allowed"));
+    }
+
+    #[test]
+    fn an_unsupported_platform_cannot_turn_the_wake_on_and_a_phone_does_not_show_it() {
+        let mut screen = online();
+        screen.update(Event::WakeLoaded(WakeSetting::default()));
+        let view_now = view(&screen).wake.expect("shown");
+        assert!(!view_now.can_change);
+        assert!(view_now.change_disabled_reason.is_some());
+
+        let mut phone = online();
+        phone.set_pairing_unavailable(Some("This app is a phone".to_owned()));
+        assert!(view(&phone).wake.is_none());
     }
 
     #[test]

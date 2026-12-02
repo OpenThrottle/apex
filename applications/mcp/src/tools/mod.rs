@@ -9,6 +9,7 @@ mod plans;
 mod projects;
 mod repositories;
 mod runs;
+mod scheduling;
 mod search;
 mod sessions;
 mod system;
@@ -16,10 +17,16 @@ mod tasks;
 mod visuals;
 
 use crate::support::ToolDef;
+use crate::toolsets::Toolsets;
 
-/// Every tool, in no particular order.
-pub(crate) fn all() -> Vec<ToolDef> {
+/// Every core tool, and those of the opt-in `toolsets` that are on, in no particular order.
+pub(crate) fn all(toolsets: Toolsets) -> Vec<ToolDef> {
     [
+        if toolsets.scheduling {
+            scheduling::tools()
+        } else {
+            Vec::new()
+        },
         activity::tools(),
         chats::tools(),
         plans::tools(),

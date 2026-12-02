@@ -48,14 +48,22 @@ fn list(view: &AppView) -> Option<&ScheduledView> {
 
 fn detail(view: &AppView) -> Option<&ScheduleDetailView> {
     match &view.screen {
-        ScreenView::ScheduleDetail { view } => Some(view),
+        ScreenView::ScheduleDetail { view, .. } => Some(view),
+        _ => None,
+    }
+}
+
+/// The list drawn beside a schedule's detail.
+fn beside(view: &AppView) -> Option<&ScheduledView> {
+    match &view.screen {
+        ScreenView::ScheduleDetail { list, .. } => Some(list),
         _ => None,
     }
 }
 
 fn editor(view: &AppView) -> Option<&ScheduleEditorView> {
     match &view.screen {
-        ScreenView::ScheduleEditor { view } => Some(view),
+        ScreenView::ScheduleEditor { view, .. } => Some(view),
         _ => None,
     }
 }
@@ -73,7 +81,7 @@ async fn open_list(controller: &Controller, frames: &Frames) -> anyhow::Result<A
     });
     frames
         .until("the schedules", |v| {
-            v.tab == Tab::Scheduled && list(v).is_some_and(|l| l.rows.len() == 4)
+            v.tab == Tab::Scheduled && list(v).is_some_and(|l| l.rows.len() == 5)
         })
         .await
 }
@@ -194,6 +202,85 @@ async fn the_detail_shows_runs_that_open_their_chats_and_run_now_adds_one() -> a
 }
 
 #[tokio::test]
+async fn the_list_beside_a_detail_is_live_even_when_the_detail_opened_first() -> anyhow::Result<()>
+{
+    let daemon = quick();
+    // One session learns an id; a fresh one opens that schedule without ever showing the list.
+    let (first, first_frames) = start(&daemon);
+    let id = row_id(&open_list(&first, &first_frames).await?, "Dependency check")?;
+    let (controller, frames) = start(&daemon);
+    controller.intent(Intent::OpenSchedule {
+        schedule_id: id.clone(),
+    });
+    frames
+        .until("the list beside the detail", |v| {
+            detail(v).is_some_and(|d| d.name == "Dependency check")
+                && beside(v).is_some_and(|l| l.rows.len() == 5)
+        })
+        .await?;
+
+    // A toggle in the detail shows in the list beside it, with no trip back.
+    controller.intent(Intent::SetScheduleEnabled {
+        schedule_id: id.clone(),
+        enabled: false,
+    });
+    frames
+        .until("the list follows the detail's toggle", |v| {
+            beside(v).is_some_and(|l| l.rows.iter().any(|r| r.id == id && !r.enabled))
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_schedule_an_agent_made_is_marked_and_the_user_approves_it() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon);
+    let view = open_list(&controller, &frames).await?;
+    let schedules = list(&view).ok_or_else(|| anyhow::anyhow!("list"))?;
+    let row = schedules
+        .rows
+        .iter()
+        .find(|r| r.name == "Triage new issues")
+        .ok_or_else(|| anyhow::anyhow!("the agent's schedule"))?;
+    assert!(row.approval_pending && !row.enabled && !row.can_toggle);
+    assert_eq!(row.next_run_label, "Waiting for your approval");
+    assert!(
+        schedules
+            .rows
+            .iter()
+            .filter(|r| r.name != "Triage new issues")
+            .all(|r| !r.approval_pending)
+    );
+
+    let id = row.id.clone();
+    controller.intent(Intent::OpenSchedule { schedule_id: id });
+    let view = frames
+        .until("the pending detail", |v| {
+            detail(v).is_some_and(|d| d.name == "Triage new issues" && d.approval_pending)
+        })
+        .await?;
+    let d = detail(&view).ok_or_else(|| anyhow::anyhow!("detail"))?;
+    assert!(d.can_approve && !d.can_run_now && !d.can_toggle);
+    assert_eq!(d.created_by_label.as_deref(), Some("Created by an agent"));
+
+    controller.intent(Intent::ApproveSchedule);
+    let view = frames
+        .until("approved", |v| {
+            detail(v).is_some_and(|d| !d.approval_pending && d.enabled)
+        })
+        .await?;
+    let d = detail(&view).ok_or_else(|| anyhow::anyhow!("detail"))?;
+    assert!(d.can_run_now && d.can_toggle && !d.can_approve);
+    assert!(
+        d.next_run_label.starts_with("Next run"),
+        "{}",
+        d.next_run_label
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn duplicate_opens_a_disabled_copy_and_delete_asks_first() -> anyhow::Result<()> {
     let daemon = quick();
     let (controller, frames) = start(&daemon);
@@ -239,7 +326,7 @@ async fn duplicate_opens_a_disabled_copy_and_delete_asks_first() -> anyhow::Resu
     controller.intent(Intent::Back);
     let view2 = frames
         .until("the list without the copy", |v| {
-            list(v).is_some_and(|l| l.rows.len() == 4)
+            list(v).is_some_and(|l| l.rows.len() == 5)
         })
         .await?;
     assert!(list(&view2).is_some_and(|l| l.rows.iter().all(|r| r.name != "Release notes (copy)")));
@@ -445,7 +532,7 @@ async fn offline_the_schedules_are_read_only() -> anyhow::Result<()> {
         .await?;
     let l = list(&view).ok_or_else(|| anyhow::anyhow!("list"))?;
     assert!(!l.can_create && l.create_disabled_reason.is_some());
-    assert_eq!(l.rows.len(), 4, "the last known state stays");
+    assert_eq!(l.rows.len(), 5, "the last known state stays");
     assert!(l.rows.iter().all(|r| !r.can_toggle));
     controller.intent(Intent::OpenSchedule { schedule_id: id });
     let view = frames

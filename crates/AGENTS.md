@@ -71,6 +71,13 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
   verifier). A leaf with no internal dependencies; only `service` uses it, which keeps tokens and
   client secrets in the secret store (`mcp/<id>/oauth:*`) and refreshes before each run through
   `McpContext::oauth` (`ot_agents::mcp::McpAuthRefresher`). Plain `http` only to loopback hosts.
+- `power`: power management for scheduled runs (plan 9be2c046): the `Power` trait (a wake registered a minute before
+  the earliest enabled fire with `IOPMSchedulePowerEvent`, and a `PreventUserIdleSystemSleep` assertion held mid-run),
+  IOKit on macOS (the only `unsafe` here, in `mac.rs`), `NoPower` elsewhere, `FakePower` for tests. Scheduling or
+  cancelling a wake needs root (`kIOReturnNotPrivileged`, as does `pmset schedule`); the assertion and listing wakes
+  do not, so a login item gets a "needs admin" error shown in Settings. Owns only wakes carrying `SCHEDULER_ID`.
+  `service` decides when (`power.rs`) and saves the setting in `wake-for-schedules.json`; lid-closed and battery
+  behaviour is in the crate's docs.
 - `git`: running git (`Git`, a typed argv, never a shell) and creating a worktree (`slug`, `valid_branch`,
   `base_ref`, `prepare`). Shared by `loop` and `chat` (`git ← {loop, chat}`); loop-only git steps (commit footers,
   squash, stash, harvest) stay in `loop`.

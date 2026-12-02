@@ -13,6 +13,12 @@ use sha2::{Digest, Sha256};
 /// needs `Authorization: Bearer <device token>`.
 pub const PAIR_PATH: &str = "/pair";
 
+/// The WebSocket path on which a client of the Unix socket says it works for an agent (`ot-mcp`).
+/// The daemon then answers as the daemon's agent caller: schedules an agent made are marked and
+/// held for approval, and it cannot approve anything. Every other path is a person's client. The
+/// socket's file mode is still the only authentication; this narrows what the MCP can send.
+pub const AGENT_PATH: &str = "/agent";
+
 /// The scheme every payload starts with.
 const SCHEME: &str = "ot-pair://";
 /// A pairing secret is 32 random bytes, in hex.

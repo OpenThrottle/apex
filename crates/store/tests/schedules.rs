@@ -7,7 +7,7 @@ use ot_api::domain::{
 };
 use ot_api::domain::{CheckoutId, RepositoryId};
 use ot_schedule::ScheduleError;
-use ot_store::{CHAT_TURN_JOB, Change, Refusal, Store, StoreError};
+use ot_store::{CHAT_TURN_JOB, Change, LimitResolution, Refusal, Store, StoreError};
 
 /// Tuesday 2026-12-01 12:00 UTC.
 const NOW: UnixMillis = UnixMillis(1_796_126_400_000);
@@ -74,6 +74,10 @@ fn draft(world: &World) -> ScheduleDraft {
         timezone: "UTC".to_owned(),
         misfire: MisfirePolicy::RunOnce,
         timeout_minutes: 15,
+        notify_on_success: false,
+        allowed_commands: Vec::new(),
+        keep_worktrees: 5,
+        keep_days: None,
     }
 }
 
@@ -83,6 +87,7 @@ fn new(draft: ScheduleDraft) -> NewSchedule {
         draft,
         enabled: true,
         imported_cron: None,
+        idempotency_key: None,
     }
 }
 
@@ -307,6 +312,98 @@ async fn duplicate_is_disabled_and_named_copy() -> anyhow::Result<()> {
         },
         schedule.draft
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn notify_on_success_is_saved_edited_and_copied() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let mut loud = draft(&world);
+    assert!(!loud.notify_on_success, "off unless asked for");
+    loud.notify_on_success = true;
+    let schedule = make(&store, loud.clone()).await?;
+    assert!(schedule.draft.notify_on_success);
+
+    let copy = store.duplicate_schedule(schedule.id, NOW).await?;
+    assert!(copy.draft.notify_on_success);
+
+    let quiet = ScheduleDraft {
+        notify_on_success: false,
+        allowed_commands: Vec::new(),
+        ..loud
+    };
+    let edited = store.update_schedule(schedule.id, quiet, NOW).await?;
+    assert!(!edited.draft.notify_on_success);
+    let listed = store.get_schedule(schedule.id).await?;
+    assert!(listed.is_some_and(|s| !s.draft.notify_on_success));
+    Ok(())
+}
+
+#[tokio::test]
+async fn worktree_limits_default_save_edit_copy_and_stay_in_bounds() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let plain = make(&store, draft(&world)).await?;
+    assert_eq!(plain.draft.keep_worktrees, 5);
+    assert_eq!(plain.draft.keep_days, None);
+
+    let tight = ScheduleDraft {
+        keep_worktrees: 2,
+        keep_days: Some(14),
+        ..draft(&world)
+    };
+    let schedule = make(&store, tight.clone()).await?;
+    assert_eq!(
+        (schedule.draft.keep_worktrees, schedule.draft.keep_days),
+        (2, Some(14))
+    );
+    let copy = store.duplicate_schedule(schedule.id, NOW).await?;
+    assert_eq!(
+        (copy.draft.keep_worktrees, copy.draft.keep_days),
+        (2, Some(14))
+    );
+
+    let edited = store
+        .update_schedule(
+            schedule.id,
+            ScheduleDraft {
+                keep_worktrees: 50,
+                keep_days: None,
+                ..tight.clone()
+            },
+            NOW,
+        )
+        .await?;
+    assert_eq!(
+        (edited.draft.keep_worktrees, edited.draft.keep_days),
+        (50, None)
+    );
+
+    for bad in [0, 51] {
+        let refused = store
+            .update_schedule(
+                schedule.id,
+                ScheduleDraft {
+                    keep_worktrees: bad,
+                    ..tight.clone()
+                },
+                NOW,
+            )
+            .await;
+        assert!(refused.is_err(), "{bad} worktrees");
+    }
+    let refused = store
+        .update_schedule(
+            schedule.id,
+            ScheduleDraft {
+                keep_days: Some(0),
+                ..tight
+            },
+            NOW,
+        )
+        .await;
+    assert!(refused.is_err());
     Ok(())
 }
 
@@ -871,5 +968,702 @@ async fn run_history_is_keyset_paged_newest_first() -> anyhow::Result<()> {
         vec![ids[0]]
     );
     assert_eq!(last.next, None);
+    Ok(())
+}
+
+// ----- agent-made schedules: the guardrails (OT plan 9be2c046) -----
+
+fn agent_new(draft: ScheduleDraft, key: &str) -> NewSchedule {
+    NewSchedule {
+        // Whatever an agent sends for these is ignored.
+        id: Some(ot_api::domain::ScheduleId::new_v7()),
+        enabled: true,
+        imported_cron: Some("* * * * *".to_owned()),
+        idempotency_key: Some(key.to_owned()),
+        ..new(draft)
+    }
+}
+
+fn guard(err: &StoreError) -> Option<ot_store::ScheduleGuard> {
+    match err {
+        StoreError::Refused(Refusal::ScheduleGuard(guard)) => Some(*guard),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn an_agent_schedule_starts_disabled_and_pending_whatever_it_asks() -> anyhow::Result<()> {
+    use ot_api::domain::{ApprovalState, ScheduleCreatedVia};
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+
+    let user = make(&store, draft(&world)).await?;
+    assert_eq!(user.created_via, ScheduleCreatedVia::App);
+    assert_eq!(user.approval_state, ApprovalState::Approved);
+    assert!(user.enabled);
+
+    let given = agent_new(draft(&world), "k1");
+    let asked_id = given.id;
+    let made = store.create_schedule_as_agent(given, NOW).await?;
+    assert_eq!(made.created_via, ScheduleCreatedVia::Mcp);
+    assert_eq!(made.approval_state, ApprovalState::Pending);
+    assert!(!made.enabled);
+    assert_eq!(made.next_fire_at, None);
+    assert_eq!(made.imported_cron, None);
+    assert_ne!(Some(made.id), asked_id, "an agent does not pick the id");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_create_needs_a_key_and_a_retry_returns_the_first_schedule() -> anyhow::Result<()>
+{
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+
+    for key in [None, Some("   ".to_owned())] {
+        let err = store
+            .create_schedule_as_agent(
+                NewSchedule {
+                    idempotency_key: key,
+                    ..new(draft(&world))
+                },
+                NOW,
+            )
+            .await
+            .expect_err("a key is required");
+        assert_eq!(guard(&err), Some(ot_store::ScheduleGuard::KeyRequired));
+    }
+
+    let first = store
+        .create_schedule_as_agent(agent_new(draft(&world), "retry"), NOW)
+        .await?;
+    let again = store
+        .create_schedule_as_agent(agent_new(every_30_minutes(&world), "retry"), NOW)
+        .await?;
+    assert_eq!(again, first, "the same key returns the first schedule");
+    assert_eq!(store.list_schedules().await?.len(), 1);
+
+    // A deleted schedule frees its key.
+    store.delete_schedule_as_agent(first.id, NOW).await?;
+    let fresh = store
+        .create_schedule_as_agent(agent_new(draft(&world), "retry"), NOW)
+        .await?;
+    assert_ne!(fresh.id, first.id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_may_not_use_full_access_and_is_capped() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+
+    let full = ScheduleDraft {
+        access: ChatAccess::FullAccess,
+        workspace: Workspace::NewWorktree {
+            repository_id: world.repository,
+            base_branch: None,
+        },
+        ..draft(&world)
+    };
+    let err = store
+        .create_schedule_as_agent(agent_new(full.clone(), "full"), NOW)
+        .await
+        .expect_err("full access is refused");
+    assert_eq!(guard(&err), Some(ot_store::ScheduleGuard::FullAccess));
+    // The same schedule is fine for a person (a new worktree per run, D4).
+    make(&store, full.clone()).await?;
+
+    let cap = ot_store::AGENT_SCHEDULE_CAP;
+    let mut made = Vec::new();
+    for n in 0..cap {
+        made.push(
+            store
+                .create_schedule_as_agent(agent_new(draft(&world), &format!("k{n}")), NOW)
+                .await?,
+        );
+    }
+    let err = store
+        .create_schedule_as_agent(agent_new(draft(&world), "one-too-many"), NOW)
+        .await
+        .expect_err("over the cap");
+    assert_eq!(
+        guard(&err),
+        Some(ot_store::ScheduleGuard::CapReached { max: cap })
+    );
+    // The user's own schedules do not count against it, and deleting one makes room.
+    make(&store, draft(&world)).await?;
+    store.delete_schedule_as_agent(made[0].id, NOW).await?;
+    store
+        .create_schedule_as_agent(agent_new(draft(&world), "room-again"), NOW)
+        .await?;
+
+    // An edit cannot grant full access either.
+    let err = store
+        .update_schedule_as_agent(made[1].id, full, NOW)
+        .await
+        .expect_err("full access is refused on update");
+    assert_eq!(guard(&err), Some(ot_store::ScheduleGuard::FullAccess));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_changes_or_deletes_only_what_agents_created() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let users = make(&store, draft(&world)).await?;
+    let agents = store
+        .create_schedule_as_agent(agent_new(draft(&world), "mine"), NOW)
+        .await?;
+
+    let renamed = ScheduleDraft {
+        name: "Renamed".to_owned(),
+        ..draft(&world)
+    };
+    let err = store
+        .update_schedule_as_agent(users.id, renamed.clone(), NOW)
+        .await
+        .expect_err("not agent-made");
+    assert_eq!(guard(&err), Some(ot_store::ScheduleGuard::NotAgentOwned));
+    let err = store
+        .delete_schedule_as_agent(users.id, NOW)
+        .await
+        .expect_err("not agent-made");
+    assert_eq!(guard(&err), Some(ot_store::ScheduleGuard::NotAgentOwned));
+    assert_eq!(store.get_schedule(users.id).await?, Some(users.clone()));
+
+    let updated = store
+        .update_schedule_as_agent(agents.id, renamed, NOW)
+        .await?;
+    assert_eq!(updated.draft.name, "Renamed");
+    store.delete_schedule_as_agent(agents.id, NOW).await?;
+    assert!(
+        store
+            .get_schedule(agents.id)
+            .await?
+            .is_some_and(|s| s.deleted_at.is_some())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_enables_or_runs_a_pending_schedule_but_approval() -> anyhow::Result<()> {
+    use ot_api::domain::ApprovalState;
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let pending = store
+        .create_schedule_as_agent(agent_new(draft(&world), "gate"), NOW)
+        .await?;
+
+    // Enabling is refused, for anyone.
+    let err = store
+        .set_schedule_enabled(pending.id, true, NOW)
+        .await
+        .expect_err("pending cannot be enabled");
+    assert_eq!(guard(&err), Some(ot_store::ScheduleGuard::ApprovalPending));
+    // So is running it, now or by the clock.
+    for trigger in [ScheduleRunTrigger::RunNow, ScheduleRunTrigger::Schedule] {
+        let err = store
+            .fire_schedule(pending.id, trigger, NOW, NOW)
+            .await
+            .expect_err("pending cannot run");
+        assert_eq!(guard(&err), Some(ot_store::ScheduleGuard::ApprovalPending));
+    }
+    assert!(
+        store
+            .due_schedules(UnixMillis(NOW.0 + 7 * 86_400_000))
+            .await?
+            .is_empty()
+    );
+    // A user's edit keeps it pending.
+    let edited = store
+        .update_schedule(pending.id, every_30_minutes(&world), NOW)
+        .await?;
+    assert_eq!(edited.approval_state, ApprovalState::Pending);
+    assert!(!edited.enabled);
+
+    let approved = store.approve_schedule(pending.id, NOW).await?;
+    assert_eq!(approved.approval_state, ApprovalState::Approved);
+    assert!(approved.enabled);
+    assert_eq!(approved.next_fire_at, Some(UnixMillis(NOW.0 + 30 * MINUTE)));
+    // Approving twice changes nothing.
+    assert_eq!(
+        store
+            .approve_schedule(pending.id, UnixMillis(NOW.0 + 5))
+            .await?,
+        approved
+    );
+    store
+        .fire_schedule(pending.id, ScheduleRunTrigger::RunNow, NOW, NOW)
+        .await?;
+
+    // An agent's edit of an approved schedule takes approval back.
+    let edited = store
+        .update_schedule_as_agent(pending.id, draft(&world), NOW)
+        .await?;
+    assert_eq!(edited.approval_state, ApprovalState::Pending);
+    assert!(!edited.enabled && edited.next_fire_at.is_none());
+    Ok(())
+}
+
+// ---- usage limits: resume after the reset, or hold (plan 9be2c046) ----
+
+/// Seconds, as the agent reports a reset: `hours` after `NOW`.
+fn reset_in(hours: i64) -> i64 {
+    (NOW.0 + hours * 3_600_000) / 1000
+}
+
+/// Settle `turn` the way the chat runner does for a usage limit.
+async fn limit_turn(
+    store: &Store,
+    chat: ot_api::domain::ChatId,
+    turn: ot_api::domain::ChatTurnId,
+    resets_at: Option<i64>,
+) -> anyhow::Result<()> {
+    store.start_chat_turn(turn).await?;
+    let payload = serde_json::json!({
+        "kind": "finished",
+        "outcome": serde_json::to_value(ChatRunOutcome::UsageLimited {
+            window: Some("five_hour".to_owned()),
+            resets_at,
+        })?,
+    });
+    store
+        .append_chat_event(chat, Some(turn), "finished", &payload)
+        .await?;
+    store
+        .finish_chat_turn(
+            turn,
+            TurnStatus::Failed,
+            Some("usage limit reached (five_hour)"),
+            None,
+        )
+        .await?;
+    Ok(())
+}
+
+/// A run of `schedule` that ended on a usage limit resetting at `resets_at`.
+async fn limited_run(
+    store: &Store,
+    schedule: &Schedule,
+    resets_at: Option<i64>,
+) -> anyhow::Result<ot_api::domain::ScheduleRun> {
+    let fired = store
+        .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, NOW, NOW)
+        .await?;
+    limit_turn(store, fired.chat.id, fired.turn.id, resets_at).await?;
+    let run = store.get_schedule_run(fired.run.id).await?;
+    run.ok_or_else(|| anyhow::anyhow!("no run"))
+}
+
+fn resolved(r: Option<LimitResolution>) -> anyhow::Result<LimitResolution> {
+    r.ok_or_else(|| anyhow::anyhow!("nothing to resolve"))
+}
+
+#[tokio::test]
+async fn a_limited_run_resumes_a_minute_after_the_reset_in_the_same_chat() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(&store, draft(&world)).await?;
+    let limited = limited_run(&store, &schedule, Some(reset_in(2))).await?;
+    assert_eq!(limited.status, ScheduleRunStatus::UsageLimited);
+    assert_eq!(store.undecided_limited_runs().await?.len(), 1);
+
+    let resolution = resolved(store.resolve_limited_run(limited.id, NOW).await?)?;
+    let LimitResolution::Resumed(resume) = resolution else {
+        anyhow::bail!("expected a continuation, got {resolution:?}");
+    };
+    let at = UnixMillis(reset_in(2) * 1000 + MINUTE);
+    assert_eq!(resume.trigger, ScheduleRunTrigger::Resume);
+    assert_eq!(resume.status, ScheduleRunStatus::Queued);
+    assert_eq!(resume.resume_of, Some(limited.id));
+    assert_eq!(resume.scheduled_for, at);
+    assert_eq!(resume.chat_id, limited.chat_id);
+    assert_eq!(resume.checkout_path, limited.checkout_path);
+    // A new turn in the same chat (so the session resumes), with a delayed job.
+    let turn_id = resume.turn_id.ok_or_else(|| anyhow::anyhow!("no turn"))?;
+    let turn = store
+        .get_chat_turn(turn_id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no turn"))?;
+    assert_eq!(
+        turn.chat_id,
+        limited.chat_id.ok_or_else(|| anyhow::anyhow!("no chat"))?
+    );
+    assert_eq!(turn.status, TurnStatus::Queued);
+    let job = turn
+        .job_id
+        .ok_or_else(|| anyhow::anyhow!("no job"))?
+        .to_string();
+    let run_after: i64 = sqlx::query_scalar("SELECT run_after FROM jobs WHERE id = ?1")
+        .bind(&job)
+        .fetch_one(store.pool())
+        .await?;
+    assert_eq!(run_after, at.0);
+
+    // Decided once: not again, and the limited run is not marked held.
+    assert!(store.undecided_limited_runs().await?.is_empty());
+    assert!(store.resolve_limited_run(limited.id, NOW).await?.is_none());
+    let after = store.get_schedule_run(limited.id).await?;
+    assert_eq!(after.and_then(|r| r.held_reason), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_the_continuation_removes_its_delayed_job() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(&store, draft(&world)).await?;
+    let limited = limited_run(&store, &schedule, Some(reset_in(2))).await?;
+    let LimitResolution::Resumed(resume) =
+        resolved(store.resolve_limited_run(limited.id, NOW).await?)?
+    else {
+        anyhow::bail!("expected a continuation");
+    };
+    let chat = resume.chat_id.ok_or_else(|| anyhow::anyhow!("no chat"))?;
+    store.request_chat_cancel(chat).await?;
+    let run = store.get_schedule_run(resume.id).await?;
+    assert_eq!(run.map(|r| r.status), Some(ScheduleRunStatus::Cancelled));
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM jobs WHERE kind = ?1 AND status = 'QUEUED' AND run_after = ?2",
+    )
+    .bind(CHAT_TURN_JOB)
+    .bind(reset_in(2) * 1000 + MINUTE)
+    .fetch_one(store.pool())
+    .await?;
+    assert_eq!(open, 0);
+    // The limited run stays as it was: it was resumed once, and the user cancelled that.
+    assert!(store.undecided_limited_runs().await?.is_empty());
+    Ok(())
+}
+
+/// Resolve a fresh limited run of `schedule` with `resets_at` and return why it was held.
+async fn hold_of(
+    store: &Store,
+    schedule: &Schedule,
+    resets_at: Option<i64>,
+) -> anyhow::Result<Option<String>> {
+    let limited = limited_run(store, schedule, resets_at).await?;
+    match resolved(store.resolve_limited_run(limited.id, NOW).await?)? {
+        LimitResolution::Held(run) => Ok(run.held_reason),
+        LimitResolution::Resumed(_) => Ok(None),
+    }
+}
+
+#[tokio::test]
+async fn a_limited_run_is_held_when_the_reset_is_unknown_far_or_long_past() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(&store, draft(&world)).await?;
+    let unknown = hold_of(&store, &schedule, None).await?;
+    assert_eq!(
+        unknown.as_deref(),
+        Some("not resumed: the reset time is unknown")
+    );
+    let far = hold_of(&store, &schedule, Some(reset_in(25))).await?;
+    assert_eq!(
+        far.as_deref(),
+        Some("not resumed: the limit resets more than 24 hours from now")
+    );
+    let old = hold_of(&store, &schedule, Some(NOW.0 / 1000 - 16 * 60)).await?;
+    assert_eq!(
+        old.as_deref(),
+        Some("not resumed: the limit reset more than 15 minutes ago")
+    );
+    // A held run is shown with its reason and is not looked at again.
+    assert!(store.undecided_limited_runs().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_limited_run_is_held_when_its_schedule_cannot_run() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+
+    let disabled = make(&store, draft(&world)).await?;
+    let limited = limited_run(&store, &disabled, Some(reset_in(2))).await?;
+    store.set_schedule_enabled(disabled.id, false, NOW).await?;
+    let LimitResolution::Held(run) = resolved(store.resolve_limited_run(limited.id, NOW).await?)?
+    else {
+        anyhow::bail!("expected a hold");
+    };
+    assert_eq!(
+        run.held_reason.as_deref(),
+        Some("not resumed: the schedule is disabled")
+    );
+
+    let deleted = make(&store, draft(&world)).await?;
+    let limited = limited_run(&store, &deleted, Some(reset_in(2))).await?;
+    store.delete_schedule(deleted.id, NOW).await?;
+    let LimitResolution::Held(run) = resolved(store.resolve_limited_run(limited.id, NOW).await?)?
+    else {
+        anyhow::bail!("expected a hold");
+    };
+    assert_eq!(
+        run.held_reason.as_deref(),
+        Some("not resumed: the schedule was deleted")
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_limited_run_of_an_unapproved_schedule_is_held() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let agent = store
+        .create_schedule_as_agent(agent_new(draft(&world), "limited"), NOW)
+        .await?;
+    store.approve_schedule(agent.id, NOW).await?;
+    let limited = limited_run(&store, &agent, Some(reset_in(2))).await?;
+    // The agent edits it afterwards: pending and disabled again.
+    store
+        .update_schedule_as_agent(agent.id, draft(&world), NOW)
+        .await?;
+    let LimitResolution::Held(run) = resolved(store.resolve_limited_run(limited.id, NOW).await?)?
+    else {
+        anyhow::bail!("expected a hold");
+    };
+    assert_eq!(
+        run.held_reason.as_deref(),
+        Some("not resumed: the schedule is waiting for approval")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_limited_run_is_held_when_the_next_fire_comes_first() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    // Every 30 minutes: the next fire is long before a reset two hours away.
+    let schedule = make(&store, every_30_minutes(&world)).await?;
+    let held = hold_of(&store, &schedule, Some(reset_in(2))).await?;
+    assert_eq!(
+        held.as_deref(),
+        Some("not resumed: the schedule's next run comes first")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_chain_is_held_after_three_limits() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(&store, draft(&world)).await?;
+    let mut limited = limited_run(&store, &schedule, Some(reset_in(2))).await?;
+    // The first and second limits resume; each continuation is limited again.
+    for _ in 0..2 {
+        let LimitResolution::Resumed(resume) =
+            resolved(store.resolve_limited_run(limited.id, NOW).await?)?
+        else {
+            anyhow::bail!("expected a continuation");
+        };
+        let chat = resume.chat_id.ok_or_else(|| anyhow::anyhow!("no chat"))?;
+        let turn = resume.turn_id.ok_or_else(|| anyhow::anyhow!("no turn"))?;
+        limit_turn(&store, chat, turn, Some(reset_in(2))).await?;
+        limited = store
+            .get_schedule_run(resume.id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no run"))?;
+        assert_eq!(limited.status, ScheduleRunStatus::UsageLimited);
+    }
+    // The third limit in the chain is held.
+    let LimitResolution::Held(run) = resolved(store.resolve_limited_run(limited.id, NOW).await?)?
+    else {
+        anyhow::bail!("expected a hold");
+    };
+    assert_eq!(
+        run.held_reason.as_deref(),
+        Some("not resumed: this run was already limited 3 times in a row")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_limited_run_is_held_when_its_chat_is_busy_or_gone() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(
+        &store,
+        ScheduleDraft {
+            destination: Destination::Chat,
+            ..draft(&world)
+        },
+    )
+    .await?;
+    let limited = limited_run(&store, &schedule, Some(reset_in(2))).await?;
+    // The schedule's own chat is running another turn.
+    let next = store
+        .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, NOW, NOW)
+        .await?;
+    store.start_chat_turn(next.turn.id).await?;
+    let LimitResolution::Held(run) = resolved(store.resolve_limited_run(limited.id, NOW).await?)?
+    else {
+        anyhow::bail!("expected a hold");
+    };
+    assert_eq!(
+        run.held_reason.as_deref(),
+        Some("not resumed: the chat has another turn running")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn allowed_commands_are_checked_saved_copied_and_ride_the_turn() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let commands = vec![
+        "pnpm run social:x-post *".to_owned(),
+        "git status".to_owned(),
+    ];
+    let schedule = make(
+        &store,
+        ScheduleDraft {
+            allowed_commands: commands.clone(),
+            ..draft(&world)
+        },
+    )
+    .await?;
+    assert_eq!(schedule.draft.allowed_commands, commands);
+    let copy = store.duplicate_schedule(schedule.id, NOW).await?;
+    assert_eq!(copy.draft.allowed_commands, commands);
+
+    // The fire writes them onto the turn, so the runner needs nothing else (D2).
+    let fired = store
+        .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, NOW, NOW)
+        .await?;
+    assert_eq!(
+        store.chat_turn_allowed_commands(fired.turn.id).await?,
+        commands
+    );
+    // A turn nobody scheduled has none.
+    let plain = make(&store, draft(&world)).await?;
+    let fired_plain = store
+        .fire_schedule(plain.id, ScheduleRunTrigger::RunNow, NOW, NOW)
+        .await?;
+    assert!(
+        store
+            .chat_turn_allowed_commands(fired_plain.turn.id)
+            .await?
+            .is_empty()
+    );
+
+    // The continuation after a usage limit keeps them.
+    limit_turn(&store, fired.chat.id, fired.turn.id, Some(reset_in(2))).await?;
+    let resolution = resolved(store.resolve_limited_run(fired.run.id, NOW).await?)?;
+    let LimitResolution::Resumed(resume) = resolution else {
+        anyhow::bail!("expected a continuation, got {resolution:?}");
+    };
+    let turn_id = resume.turn_id.ok_or_else(|| anyhow::anyhow!("no turn"))?;
+    assert_eq!(store.chat_turn_allowed_commands(turn_id).await?, commands);
+
+    // Edited, and refused when a pattern would break out of its rule.
+    let edited = store
+        .update_schedule(
+            schedule.id,
+            ScheduleDraft {
+                allowed_commands: Vec::new(),
+                ..draft(&world)
+            },
+            NOW,
+        )
+        .await?;
+    assert!(edited.draft.allowed_commands.is_empty());
+    for bad in ["", "git status)", "bash -c *", "git a\nb", "*"] {
+        let refused = store
+            .update_schedule(
+                schedule.id,
+                ScheduleDraft {
+                    allowed_commands: vec![bad.to_owned()],
+                    ..draft(&world)
+                },
+                NOW,
+            )
+            .await;
+        assert!(refused.is_err(), "{bad:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_may_propose_allowed_commands_but_an_edit_needs_approval_again()
+-> anyhow::Result<()> {
+    use ot_api::domain::ApprovalState;
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let made = store
+        .create_schedule_as_agent(
+            agent_new(
+                ScheduleDraft {
+                    allowed_commands: vec!["pnpm run report".to_owned()],
+                    ..draft(&world)
+                },
+                "k-commands",
+            ),
+            NOW,
+        )
+        .await?;
+    assert_eq!(made.draft.allowed_commands, ["pnpm run report"]);
+    assert_eq!(made.approval_state, ApprovalState::Pending);
+    assert!(!made.enabled);
+
+    let approved = store.approve_schedule(made.id, NOW).await?;
+    assert_eq!(approved.approval_state, ApprovalState::Approved);
+    let changed = store
+        .update_schedule_as_agent(
+            made.id,
+            ScheduleDraft {
+                allowed_commands: vec!["pnpm run report".to_owned(), "git push *".to_owned()],
+                ..draft(&world)
+            },
+            NOW,
+        )
+        .await?;
+    assert_eq!(changed.approval_state, ApprovalState::Pending);
+    assert!(!changed.enabled);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_completed_run_counts_the_tool_calls_the_cli_refused() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(&store, draft(&world)).await?;
+    let fired = store
+        .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, NOW, NOW)
+        .await?;
+    store.start_chat_turn(fired.turn.id).await?;
+    let denied = serde_json::json!({
+        "kind": "permissionDenied", "tool": "Bash", "message": "needs approval"
+    });
+    for _ in 0..2 {
+        store
+            .append_chat_event(
+                fired.chat.id,
+                Some(fired.turn.id),
+                "permissionDenied",
+                &denied,
+            )
+            .await?;
+    }
+    store
+        .finish_chat_turn(fired.turn.id, TurnStatus::Completed, None, None)
+        .await?;
+    let run = store
+        .get_schedule_run(fired.run.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no run"))?;
+    assert_eq!(run.status, ScheduleRunStatus::Completed);
+    assert_eq!(run.permission_denials, 2);
+
+    // A clean run has none.
+    let clean = store
+        .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, NOW, NOW)
+        .await?;
+    store.start_chat_turn(clean.turn.id).await?;
+    store
+        .finish_chat_turn(clean.turn.id, TurnStatus::Completed, None, None)
+        .await?;
+    let run = store.get_schedule_run(clean.run.id).await?;
+    assert_eq!(run.map(|r| r.permission_denials), Some(0));
     Ok(())
 }

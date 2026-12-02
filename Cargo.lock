@@ -4333,6 +4333,7 @@ dependencies = [
  "ot-api",
  "ot-git",
  "ot-jobs",
+ "ot-schedule",
  "ot-store",
  "reqwest",
  "rustls",
@@ -4404,6 +4405,7 @@ dependencies = [
 name = "ot-git"
 version = "0.0.0"
 dependencies = [
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -4512,6 +4514,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ot-power"
+version = "0.0.0"
+dependencies = [
+ "core-foundation",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ot-schedule"
 version = "0.0.0"
 dependencies = [
@@ -4557,6 +4567,7 @@ dependencies = [
  "ot-jobs",
  "ot-loop",
  "ot-oauth",
+ "ot-power",
  "ot-schedule",
  "ot-store",
  "ot-usage",

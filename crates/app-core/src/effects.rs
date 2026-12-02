@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use ot_client::domain::{Patch, PlanId, PlanPatch, ProjectPatch, Repository, SettingsScope};
-use ot_client::{McpInstanceRef, ProjectSummary};
+use ot_client::{McpInstanceRef, ProjectSummary, WakeSettingUpdate};
 use tokio::sync::mpsc::UnboundedSender;
 
 use ot_client::domain::TurnEdit;
@@ -29,6 +29,7 @@ use crate::run_screen::{self, TaskSnapshot};
 use crate::schedule_detail;
 use crate::schedule_editor::{self, ScheduleSave};
 use crate::scheduled::{self, ScheduleWrite, ScheduleWritten};
+use crate::scheduled_worktrees;
 use crate::search;
 use crate::session_commands::SessionCommand;
 use crate::settings;
@@ -392,6 +393,33 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(event));
         }
+        Effect::LoadWake => {
+            let event = match client.wake_setting().await {
+                Ok(state) => settings::Event::WakeLoaded(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::WakeFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
+        Effect::SetWake { enabled } => {
+            let update = WakeSettingUpdate {
+                enabled: Some(enabled),
+            };
+            let event = match client.set_wake_setting(update).await {
+                Ok(state) => settings::Event::WakeChanged(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    settings::Event::WakeChangeFailed {
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Settings(event));
+        }
         Effect::LoadWorktreeSettings { scope } => {
             let event = match client.worktree_settings(scope).await {
                 Ok(state) => worktrees::Event::Loaded { state },
@@ -519,6 +547,54 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::SourceControl(event)));
+        }
+        Effect::LoadScheduledWorktrees { token } => {
+            let event = match client.scheduled_worktrees().await {
+                Ok(rows) => scheduled_worktrees::Event::Loaded { token, rows },
+                Err(failure) => {
+                    out.failed(&failure);
+                    scheduled_worktrees::Event::LoadFailed { token, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::ScheduledWorktrees(event)));
+        }
+        Effect::LoadScheduledWorktreeSizes { token, ids } => {
+            // A size that cannot be had is just left as "Calculating".
+            if let Ok(sizes) = client.scheduled_worktree_sizes(ids).await {
+                out.send(Event::Settings(settings::Event::ScheduledWorktrees(
+                    scheduled_worktrees::Event::SizesLoaded { token, sizes },
+                )));
+            }
+        }
+        Effect::RemoveScheduledWorktrees { token, ids, force } => {
+            let event = match client.remove_scheduled_worktrees(ids, force).await {
+                Ok(report) => scheduled_worktrees::Event::Removed { token, report },
+                Err(failure) => {
+                    out.failed(&failure);
+                    scheduled_worktrees::Event::ActionFailed { token, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::ScheduledWorktrees(event)));
+        }
+        Effect::RemoveCleanScheduledWorktrees { token } => {
+            let event = match client.remove_clean_scheduled_worktrees(None).await {
+                Ok(report) => scheduled_worktrees::Event::Removed { token, report },
+                Err(failure) => {
+                    out.failed(&failure);
+                    scheduled_worktrees::Event::ActionFailed { token, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::ScheduledWorktrees(event)));
+        }
+        Effect::PruneScheduleBranches { token } => {
+            let event = match client.prune_schedule_branches().await {
+                Ok(branches) => scheduled_worktrees::Event::Pruned { token, branches },
+                Err(failure) => {
+                    out.failed(&failure);
+                    scheduled_worktrees::Event::ActionFailed { token, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::ScheduledWorktrees(event)));
         }
         Effect::LoadMcpServers => {
             let event = match client.mcp_list_servers().await {
@@ -1279,6 +1355,10 @@ pub(crate) async fn perform<C: AppClient>(
                     .scheduling_set_enabled(schedule_id, enabled)
                     .await
                     .map(ScheduleWritten::Item),
+                ScheduleWrite::Approve => client
+                    .scheduling_approve(schedule_id)
+                    .await
+                    .map(ScheduleWritten::Item),
                 ScheduleWrite::Duplicate => client
                     .scheduling_duplicate(schedule_id)
                     .await
@@ -1355,6 +1435,9 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SubscribeChat { .. }
         | Effect::UnsubscribeChat
         | Effect::SaveChatPrefs { .. }
+        | Effect::SaveNotifyPrefs { .. }
+        | Effect::Notify { .. }
+        | Effect::PrepareNotifications
         | Effect::CommanderDebounce { .. }
         | Effect::SaveCommanderPrefs { .. }
         | Effect::StartDictation { .. }

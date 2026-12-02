@@ -94,6 +94,7 @@ pub mod effect;
 mod effects;
 pub mod mcp_settings;
 pub mod memory;
+pub mod notifications;
 pub mod pairing;
 pub mod plans;
 mod probe;
@@ -106,6 +107,7 @@ pub mod sandbox;
 pub mod schedule_detail;
 pub mod schedule_editor;
 pub mod scheduled;
+pub mod scheduled_worktrees;
 pub mod search;
 pub mod session_commands;
 pub mod settings;
@@ -166,6 +168,7 @@ pub use mcp_settings::{
     McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind, OAUTH_REDIRECT_URL,
     name_problem as mcp_name_problem,
 };
+pub use notifications::{LogNotifier, Notification, Notifier, NotifyPrefs, NotifyScope};
 /// The Markdown tree the views carry (`description_doc`), and `is_safe_link` for opening links.
 pub use ot_charts as charts;
 pub use ot_client::domain;
@@ -188,13 +191,17 @@ pub use schedule_editor::{
     ScheduleKindChoiceView, ScheduleWorkspaceChoiceView, WeekdayChipView, device_timezone,
 };
 pub use scheduled::{LastRunView, ScheduleRowView, ScheduledScreen, ScheduledView};
+pub use scheduled_worktrees::{
+    ScheduledWorktreeGroupView, ScheduledWorktreeInput, ScheduledWorktreeRowView,
+    ScheduledWorktreesView, format_bytes,
+};
 pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
 pub use session_commands::{
     SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SlashCommandView,
 };
 pub use settings::{
-    DeviceRowView, PairingView, PhoneAccessView, SettingsPage, SettingsPageEntry, SettingsReveal,
-    SettingsView,
+    DeviceRowView, NotificationsView, PairingView, PhoneAccessView, SettingsPage,
+    SettingsPageEntry, SettingsReveal, SettingsView, WakeView,
 };
 pub use source::{SourceError, source_from_env};
 pub use source_control::{

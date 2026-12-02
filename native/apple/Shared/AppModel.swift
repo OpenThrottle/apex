@@ -8,12 +8,26 @@ import SwiftUI
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var view: AppView?
-    /// The Mac shows the schedule list and an open schedule side by side, but app-core's screen is
-    /// only the top of its stack. These keep the last list and detail seen, so the editor sheet
-    /// opens over them. The detail is dropped when the stack is back at the list.
-    @Published private(set) var scheduleList: ScheduledView?
-    @Published private(set) var scheduleDetail: ScheduleDetailView?
+    /// The Mac shows the schedule list and an open schedule side by side. app-core carries the live
+    /// list with the detail and the editor, so these read it from the current screen.
+    var scheduleList: ScheduledView? {
+        switch view?.screen {
+        case let .scheduled(list): list
+        case let .scheduleDetail(_, list): list
+        case let .scheduleEditor(_, list, _): list
+        default: nil
+        }
+    }
+    var scheduleDetail: ScheduleDetailView? {
+        switch view?.screen {
+        case let .scheduleDetail(detail, _): detail
+        case let .scheduleEditor(_, _, detail): detail
+        default: nil
+        }
+    }
     private var handle: AppHandle?
+    /// Posts scheduled-run notifications; a tap opens the run's chat.
+    private let notifier = ScheduleNotifier()
 
     init(source: Source, startTab: Tab? = nil, script: [String]? = nil) {
         if let script { self.script = script }
@@ -21,20 +35,21 @@ final class AppModel: ObservableObject {
         let cacheDir = Self.cacheDirectory()
         // On-device dictation for the composer; nil below macOS 26 / iOS 26, which hides the mic.
         let dictation = makeDictationEngine()
+        notifier.onOpenChat = { [weak self] chatId in self?.openChatFromNotification(chatId) }
         switch source {
         case let .demo(linesPerSecond, autostart):
             handle = AppHandle.demo(
                 listener: listener, linesPerSecond: linesPerSecond, autostart: autostart,
-                startOnRun: false, cacheDir: cacheDir, dictation: dictation
+                startOnRun: false, cacheDir: cacheDir, dictation: dictation, notifier: notifier
             )
         case let .daemon(socket):
             handle = AppHandle.daemon(
-                listener: listener, socket: socket, cacheDir: cacheDir, dictation: dictation
+                listener: listener, socket: socket, cacheDir: cacheDir, dictation: dictation, notifier: notifier
             )
         case let .remote(addresses, fingerprint, token):
             handle = AppHandle.remote(
                 listener: listener, addresses: addresses, fingerprint: fingerprint, token: token,
-                cacheDir: cacheDir, dictation: dictation
+                cacheDir: cacheDir, dictation: dictation, notifier: notifier
             )
         }
         // Chat day sections follow the local clock: tell app-core the offset now and when it moves.
@@ -69,6 +84,14 @@ final class AppModel: ObservableObject {
         send(.setDeviceTimezone(timezone: TimeZone.autoupdatingCurrent.identifier))
     }
 
+    /// A notification was tapped: show the run's chat, through the intent every chat link uses.
+    private func openChatFromNotification(_ chatId: String) {
+        #if os(macOS)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        #endif
+        send(.selectChat(chatId: chatId))
+    }
+
     func send(_ intent: Intent) {
         handle?.send(intent: intent)
     }
@@ -84,11 +107,6 @@ final class AppModel: ObservableObject {
     }
 
     fileprivate func receive(_ view: AppView) {
-        switch view.screen {
-        case let .scheduled(list): scheduleList = list; scheduleDetail = nil
-        case let .scheduleDetail(detail): scheduleDetail = detail
-        default: break
-        }
         #if os(iOS)
         // iPadOS shows a scene's title in the app switcher and Stage Manager: what the chat in
         // focus needs, as the Mac's window title does.
@@ -103,7 +121,7 @@ final class AppModel: ObservableObject {
     }
 
     // Screenshot driver: `OT_APP_SCRIPT=plan,run` opens the first plan (`plan:<id tail>` a given one), then its first run;
-    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…"; `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). Each step fires once, when its screen is showing; `provider:codex` filters the Usage tab to one provider; `newchat` opens a new chat's composer, `mic` presses its microphone; `install` presses Settings › Dictation's Download; `sidebar` hides the sidebar (⌘B).
+    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…"; `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|cron|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). Each step fires once, when its screen is showing; `provider:codex` filters the Usage tab to one provider; `newchat` opens a new chat's composer, `mic` presses its microphone; `install` presses Settings › Dictation's Download; `sidebar` hides the sidebar (⌘B).
     private var script: [String] = (ProcessInfo.processInfo.environment["OT_APP_SCRIPT"] ?? "")
         .split(separator: ",").map(String.init)
 
@@ -155,6 +173,7 @@ final class AppModel: ObservableObject {
             switch step.dropFirst(5) {
             case "once": send(.setScheduleKind(kind: .once))
             case "interval": send(.setScheduleKind(kind: .interval))
+            case "cron": send(.setScheduleKind(kind: .cron))
             default: send(.setScheduleKind(kind: .atTime))
             }
         case (_, .search) where step.hasPrefix("query:"):

@@ -213,7 +213,7 @@ private struct MacShell: View {
     }
 
     private var editor: ScheduleEditorView? {
-        if case let .scheduleEditor(view) = model.view?.screen { view } else { nil }
+        if case let .scheduleEditor(view, _, _) = model.view?.screen { view } else { nil }
     }
 
     var body: some View {
@@ -248,7 +248,7 @@ private struct MacShell: View {
             )) {
                 if let editor {
                     ScheduleEditorSheet(view: editor, send: model.send, online: model.view?.connection.online ?? true)
-                        .frame(width: 560, height: 680)
+                        .frame(width: 560, height: 720)
                 }
             }
         } else if let chats {
@@ -446,8 +446,8 @@ struct ScreenContent: View {
         // The compact layout: the list, a detail pushed over it, and the editor full screen. The Mac
         // draws these side by side, with the editor as a sheet, in `MacShell`.
         case let .scheduled(view): ScheduledScreen(view: view, send: send)
-        case let .scheduleDetail(view): ScheduleDetailScreen(view: view, send: send)
-        case let .scheduleEditor(view): ScheduleEditorSheet(view: view, send: send, online: online)
+        case let .scheduleDetail(view, _): ScheduleDetailScreen(view: view, send: send)
+        case let .scheduleEditor(view, _, _): ScheduleEditorSheet(view: view, send: send, online: online)
         }
     }
 }

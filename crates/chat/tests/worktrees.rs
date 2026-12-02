@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 use ot_agents::claude::ClaudeDecoder;
 use ot_agents::{AgentDriver, CommandSpec, Decoder, DriverCapabilities, Drivers, RunRequest};
-use ot_chat::worktrees::{cleanup_schedule_worktrees, create_turn_worktree};
+use ot_chat::scheduled_worktrees::{self, KeepPolicy, cleanup_schedule};
+use ot_chat::worktrees::create_turn_worktree;
 use ot_chat::{ChatConfig, ChatRunner};
 use ot_git::Git;
 use ot_jobs::{Jobs, Worker, WorkerConfig};
@@ -139,9 +140,14 @@ impl World {
                         timezone: "UTC".to_owned(),
                         misfire: MisfirePolicy::RunOnce,
                         timeout_minutes: 15,
+                        notify_on_success: false,
+                        allowed_commands: Vec::new(),
+                        keep_worktrees: 5,
+                        keep_days: None,
                     },
                     enabled: true,
                     imported_cron: None,
+                    idempotency_key: None,
                 },
                 UnixMillis(NOW),
             )
@@ -282,6 +288,8 @@ struct Probe {
     requests: Mutex<Vec<RunRequest>>,
     /// Report that it can be asked (permission prompts and questions), as Claude does.
     prompts: bool,
+    /// Report that it takes `allowed_commands`, as Claude does.
+    allowed: bool,
 }
 
 impl AgentDriver for Probe {
@@ -302,6 +310,7 @@ impl AgentDriver for Probe {
             fork: false,
             permission_prompts: self.prompts,
             native_compact: false,
+            allowed_commands: self.allowed,
         }
     }
 
@@ -376,6 +385,52 @@ async fn a_scheduled_full_access_turn_runs_without_prompts() -> anyhow::Result<(
     ensure!(
         !requests[0].permission_prompts,
         "a scheduled full-access turn must not prompt"
+    );
+    Ok(())
+}
+
+/// The commands a schedule allows travel with its turn into the run request, and a driver that
+/// cannot take them refuses the run rather than run it blocked.
+#[tokio::test]
+async fn a_scheduled_turns_allowed_commands_reach_the_run_request() -> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let schedule = w.schedule(None).await?;
+    let mut draft = schedule.draft.clone();
+    draft.allowed_commands = vec!["pnpm run social:x-post *".to_owned()];
+    w.store
+        .update_schedule(schedule.id, draft, UnixMillis(NOW))
+        .await?;
+    let (turn, _) = w.fire(&schedule, 0).await?;
+    let probe = Arc::new(Probe {
+        allowed: true,
+        ..Probe::default()
+    });
+    run_turn(&w, &probe, &turn).await?;
+    {
+        let requests = probe.requests.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        ensure!(requests.len() == 1, "one run: {requests:?}");
+        assert_eq!(requests[0].allowed_commands, ["pnpm run social:x-post *"]);
+    }
+
+    let (second, _) = w.fire(&schedule, 1).await?;
+    let blind = Arc::new(Probe::default());
+    let settled = run_turn(&w, &blind, &second).await?;
+    assert_eq!(settled.status, TurnStatus::Failed);
+    assert!(
+        settled
+            .outcome
+            .as_deref()
+            .is_some_and(|o| o.contains("cannot allow shell commands")),
+        "{:?}",
+        settled.outcome
+    );
+    ensure!(
+        blind
+            .requests
+            .lock()
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .is_empty(),
+        "the agent must not run"
     );
     Ok(())
 }
@@ -472,7 +527,12 @@ async fn cleanup_keeps_the_newest_dirty_and_unpushed_worktrees() -> anyhow::Resu
         &["push", "-q", "origin", &pushed_branch],
     )?;
 
-    let removed = cleanup_schedule_worktrees(&w.store, &w.git, schedule.id, 1).await?;
+    let policy = KeepPolicy {
+        keep: 1,
+        keep_days: None,
+        now: UnixMillis(NOW + 3_600_000),
+    };
+    let removed = cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
     let mut gone: Vec<CheckoutId> = removed.iter().map(|r| r.checkout_id).collect();
     gone.sort();
     let mut expected = vec![clean.id, pushed.id];
@@ -482,12 +542,302 @@ async fn cleanup_keeps_the_newest_dirty_and_unpushed_worktrees() -> anyhow::Resu
     for checkout in [clean, pushed] {
         assert!(!Path::new(&checkout.path).exists());
         assert!(w.store.get_checkout(checkout.id).await?.is_none());
-        let branch = checkout.branch.clone().context("branch")?;
-        assert!(git(&w.primary, &["branch", "--list", &branch])?.is_empty());
     }
+    // Nothing was committed on the clean one: its branch goes. The pushed one has commits main
+    // lacks, so its branch stays even though its worktree is gone.
+    let clean_branch = clean.branch.clone().context("branch")?;
+    assert!(git(&w.primary, &["branch", "--list", &clean_branch])?.is_empty());
+    assert!(!git(&w.primary, &["branch", "--list", &pushed_branch])?.is_empty());
     for checkout in [dirty, unpushed, newest] {
         assert!(Path::new(&checkout.path).is_dir());
         assert!(w.store.get_checkout(checkout.id).await?.is_some());
     }
+    Ok(())
+}
+
+/// A settled run's worktree, `minute` minutes after `NOW`.
+async fn settled(
+    w: &World,
+    schedule: &Schedule,
+    minute: i64,
+) -> anyhow::Result<ot_store::domain::Checkout> {
+    let (turn, request) = w.fire(schedule, minute).await?;
+    let checkout = w.make_worktree(&turn, &request).await?;
+    w.store.start_chat_turn(turn.id).await?;
+    w.store
+        .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
+        .await?;
+    Ok(checkout)
+}
+
+fn branch_exists(w: &World, branch: &str) -> anyhow::Result<bool> {
+    Ok(!git(&w.primary, &["branch", "--list", branch])?.is_empty())
+}
+
+async fn set_run_time(
+    w: &World,
+    checkout: &ot_store::domain::Checkout,
+    at: i64,
+) -> anyhow::Result<()> {
+    sqlx::query("UPDATE schedule_runs SET started_at = ?2 WHERE checkout_id = ?1")
+        .bind(checkout.id.to_string())
+        .bind(at)
+        .execute(w.store.pool())
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_age_limit_removes_old_clean_worktrees_within_the_count_but_never_dirty_ones()
+-> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let schedule = w.schedule(None).await?;
+    let old_clean = settled(&w, &schedule, 1).await?;
+    let old_dirty = settled(&w, &schedule, 2).await?;
+    let young = settled(&w, &schedule, 3).await?;
+    let day = 24 * 3_600_000;
+    set_run_time(&w, &old_clean, NOW - 40 * day).await?;
+    set_run_time(&w, &old_dirty, NOW - 41 * day).await?;
+    set_run_time(&w, &young, NOW - day).await?;
+    std::fs::write(Path::new(&old_dirty.path).join("scratch.txt"), "wip")?;
+
+    // Plenty of room by count, but 30 days is the limit.
+    let policy = KeepPolicy {
+        keep: 10,
+        keep_days: Some(30),
+        now: UnixMillis(NOW),
+    };
+    let removed = cleanup_schedule(&w.store, &w.git, schedule.id, policy).await?;
+    let gone: Vec<CheckoutId> = removed.iter().map(|r| r.checkout_id).collect();
+    assert_eq!(gone, vec![old_clean.id]);
+    assert!(
+        Path::new(&old_dirty.path).is_dir(),
+        "dirty stays however old"
+    );
+    assert!(Path::new(&young.path).is_dir());
+
+    // No age limit: nothing more goes by count.
+    let policy = KeepPolicy {
+        keep: 10,
+        keep_days: None,
+        now: UnixMillis(NOW),
+    };
+    assert!(
+        cleanup_schedule(&w.store, &w.git, schedule.id, policy)
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn listing_reports_state_size_and_the_run_of_each_worktree() -> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let schedule = w.schedule(None).await?;
+    let clean = settled(&w, &schedule, 1).await?;
+    let dirty = settled(&w, &schedule, 2).await?;
+    let unpushed = settled(&w, &schedule, 3).await?;
+    let missing = settled(&w, &schedule, 4).await?;
+    std::fs::write(Path::new(&dirty.path).join("scratch.txt"), "wip")?;
+    commit(Path::new(&unpushed.path), "u.txt", "local only")?;
+    std::fs::remove_dir_all(&missing.path)?;
+
+    let listed = scheduled_worktrees::list(&w.store, &w.git, Some(schedule.id)).await?;
+    let state = |id: CheckoutId| listed.iter().find(|x| x.checkout_id == id);
+    use ot_api::ScheduledWorktreeState as S;
+    assert_eq!(listed.len(), 4);
+    assert_eq!(state(clean.id).map(|x| x.state), Some(S::Clean));
+    let dirty_row = state(dirty.id).context("dirty")?;
+    assert!(dirty_row.dirty && !dirty_row.unpushed && dirty_row.state == S::Dirty);
+    let unpushed_row = state(unpushed.id).context("unpushed")?;
+    assert!(!unpushed_row.dirty && unpushed_row.unpushed && unpushed_row.state == S::Unpushed);
+    assert_eq!(state(missing.id).map(|x| x.state), Some(S::Missing));
+    assert_eq!(
+        state(clean.id).and_then(|x| x.schedule_name.as_deref()),
+        Some("Nightly triage")
+    );
+    let summary = ot_api::summarize_scheduled_worktrees(&listed, &[]);
+    assert_eq!((summary.total, summary.dirty, summary.unpushed), (4, 1, 1));
+
+    let sizes = scheduled_worktrees::sizes(&w.store, &[clean.id, missing.id]).await?;
+    assert_eq!(sizes.len(), 2);
+    assert!(sizes[0].bytes.is_some_and(|b| b > 0) && !sizes[0].capped);
+    assert_eq!(sizes[1].bytes, None, "a folder that is gone has no size");
+    Ok(())
+}
+
+#[tokio::test]
+async fn removing_needs_force_for_work_that_exists_nowhere_else() -> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let schedule = w.schedule(None).await?;
+    let dirty = settled(&w, &schedule, 1).await?;
+    let unpushed = settled(&w, &schedule, 2).await?;
+    std::fs::write(Path::new(&dirty.path).join("scratch.txt"), "wip")?;
+    commit(Path::new(&unpushed.path), "u.txt", "local only")?;
+
+    let report =
+        scheduled_worktrees::remove(&w.store, &w.git, &[dirty.id, unpushed.id], false).await?;
+    assert!(report.removed.is_empty());
+    assert_eq!(report.kept.len(), 2);
+    assert!(
+        report.kept[0].reason.contains("uncommitted"),
+        "{:?}",
+        report.kept
+    );
+    assert!(
+        report.kept[1].reason.contains("not pushed"),
+        "{:?}",
+        report.kept
+    );
+    assert!(Path::new(&dirty.path).is_dir() && Path::new(&unpushed.path).is_dir());
+
+    // Confirmed, one at a time: the folder goes, but the branch holding unpushed commits stays.
+    let report = scheduled_worktrees::remove(&w.store, &w.git, &[unpushed.id], true).await?;
+    assert_eq!(report.removed.len(), 1);
+    assert!(!report.removed[0].branch_deleted);
+    assert!(!Path::new(&unpushed.path).exists());
+    assert!(branch_exists(
+        &w,
+        unpushed.branch.as_deref().context("branch")?
+    )?);
+
+    let report = scheduled_worktrees::remove(&w.store, &w.git, &[dirty.id], true).await?;
+    assert_eq!(report.removed.len(), 1);
+    assert!(
+        report.removed[0].branch_deleted,
+        "nothing committed beyond its base"
+    );
+    assert!(!Path::new(&dirty.path).exists());
+    assert!(w.store.get_checkout(dirty.id).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn remove_clean_leaves_everything_that_needs_a_confirm() -> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let schedule = w.schedule(None).await?;
+    let clean = settled(&w, &schedule, 1).await?;
+    let dirty = settled(&w, &schedule, 2).await?;
+    let unpushed = settled(&w, &schedule, 3).await?;
+    let other = settled(&w, &schedule, 4).await?;
+    std::fs::write(Path::new(&dirty.path).join("scratch.txt"), "wip")?;
+    commit(Path::new(&unpushed.path), "u.txt", "local only")?;
+
+    let report = scheduled_worktrees::remove_clean(&w.store, &w.git, Some(schedule.id)).await?;
+    let mut gone: Vec<CheckoutId> = report.removed.iter().map(|r| r.checkout_id).collect();
+    gone.sort();
+    let mut expected = vec![clean.id, other.id];
+    expected.sort();
+    assert_eq!(gone, expected);
+    assert!(report.kept.is_empty(), "dirty ones are not even tried");
+    assert!(Path::new(&dirty.path).is_dir() && Path::new(&unpushed.path).is_dir());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_running_worktree_is_never_removed_even_with_force() -> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let schedule = w.schedule(None).await?;
+    let (turn, request) = w.fire(&schedule, 1).await?;
+    let checkout = w.make_worktree(&turn, &request).await?;
+    w.store.start_chat_turn(turn.id).await?;
+    let report = scheduled_worktrees::remove(&w.store, &w.git, &[checkout.id], true).await?;
+    assert!(report.removed.is_empty());
+    assert!(report.kept[0].reason.contains("run is working"));
+    assert!(Path::new(&checkout.path).is_dir());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pruning_deletes_only_merged_or_empty_branches_and_never_pushed_unmerged_ones()
+-> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    // Four leftover branches whose worktrees are long gone.
+    git(&w.primary, &["branch", "schedule/empty/20261201-0900"])?;
+    git(&w.primary, &["branch", "schedule/merged/20261201-0900"])?;
+    git(&w.primary, &["branch", "schedule/pushed/20261201-0900"])?;
+    git(&w.primary, &["branch", "schedule/local/20261201-0900"])?;
+    // An unrelated branch is never looked at.
+    git(&w.primary, &["branch", "feature/mine"])?;
+
+    for (branch, file, push) in [
+        ("schedule/merged/20261201-0900", "m.txt", false),
+        ("schedule/pushed/20261201-0900", "p.txt", true),
+        ("schedule/local/20261201-0900", "l.txt", false),
+    ] {
+        let dir = w.dir.path().join(format!("tmp-{file}"));
+        git(
+            &w.primary,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                dir.to_str().context("path")?,
+                branch,
+            ],
+        )?;
+        commit(&dir, file, "work")?;
+        if push {
+            git(&dir, &["push", "-q", "origin", branch])?;
+        }
+        git(
+            &w.primary,
+            &[
+                "worktree",
+                "remove",
+                "--force",
+                dir.to_str().context("path")?,
+            ],
+        )?;
+    }
+    // Merge one branch into main and publish main.
+    git(
+        &w.primary,
+        &["merge", "-q", "--no-edit", "schedule/merged/20261201-0900"],
+    )?;
+    git(&w.primary, &["push", "-q", "origin", "main"])?;
+
+    let report = scheduled_worktrees::prune_branches(&w.store, &w.git).await?;
+    let deleted: Vec<&str> = report
+        .iter()
+        .filter(|b| b.deleted)
+        .map(|b| b.branch.as_str())
+        .collect();
+    let mut deleted = deleted;
+    deleted.sort_unstable();
+    assert_eq!(
+        deleted,
+        [
+            "schedule/empty/20261201-0900",
+            "schedule/merged/20261201-0900"
+        ]
+    );
+    assert!(
+        branch_exists(&w, "schedule/pushed/20261201-0900")?,
+        "pushed and unmerged"
+    );
+    assert!(
+        branch_exists(&w, "schedule/local/20261201-0900")?,
+        "never pushed but has commits"
+    );
+    assert!(branch_exists(&w, "feature/mine")?);
+    let kept: Vec<_> = report.iter().filter(|b| !b.deleted).collect();
+    assert_eq!(kept.len(), 2);
+    assert!(kept.iter().any(|b| b.reason.contains("pushed commits")));
+    assert!(kept.iter().any(|b| b.reason.contains("never pushed")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn pruning_leaves_the_branch_of_a_worktree_that_still_exists() -> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let schedule = w.schedule(None).await?;
+    let checkout = settled(&w, &schedule, 1).await?;
+    let report = scheduled_worktrees::prune_branches(&w.store, &w.git).await?;
+    assert!(report.is_empty());
+    assert!(branch_exists(
+        &w,
+        checkout.branch.as_deref().context("branch")?
+    )?);
     Ok(())
 }

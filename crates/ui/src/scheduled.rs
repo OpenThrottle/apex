@@ -17,10 +17,10 @@ pub(crate) const ICON_CLOCK: &str = "M12 7v5l3 2M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0
 const ICON_CHEVRON: &str = "M9 6l6 6l-6 6";
 
 /// The Scheduled tab: the list and the open schedule, and the editor as a modal over them. The
-/// shell keeps the last list and detail it saw, so the modal opens over them.
+/// list is carried with the detail and the editor, so it stays live beside them.
 #[component]
 pub fn ScheduledLayout(
-    list: Option<ScheduledView>,
+    list: ScheduledView,
     detail: Option<ScheduleDetailView>,
     editor: Option<ScheduleEditorView>,
     online: bool,
@@ -30,13 +30,8 @@ pub fn ScheduledLayout(
     rsx! {
         if wide.0() {
             div { class: "sched wide",
-                match list {
-                    Some(view) => rsx! {
-                        div { class: "sched-list",
-                            ScheduleListScreen { view, selected: selected.clone(), wide: true }
-                        }
-                    },
-                    None => rsx! { div { class: "sched-list" } },
+                div { class: "sched-list",
+                    ScheduleListScreen { view: list.clone(), selected: selected.clone(), wide: true }
                 }
                 div { class: "sched-pane",
                     match detail {
@@ -51,12 +46,11 @@ pub fn ScheduledLayout(
                     (Some(view), _) => rsx! {
                         div { class: "sched-pane", ScheduleDetailScreen { view, wide: false } }
                     },
-                    (None, Some(view)) => rsx! {
+                    (None, view) => rsx! {
                         div { class: "sched-pane",
                             ScheduleListScreen { view, selected: None, wide: false }
                         }
                     },
-                    (None, None) => rsx! {},
                 }
             }
         }
@@ -130,6 +124,11 @@ fn ScheduleRow(
                     }
                 },
                 div { class: "row-title", "{row.name}" }
+                if row.approval_pending {
+                    div { class: "sched-last",
+                        Pill { label: "Needs approval", tone: Tone::Warning }
+                    }
+                }
                 div { class: "row-sub clamp", "{row.schedule_label}" }
                 div { class: "row-sub", "{row.next_run_label}" }
                 if let Some(last) = &row.last_run {
@@ -208,6 +207,12 @@ pub fn ScheduleDetailScreen(view: ScheduleDetailView, wide: bool) -> Element {
                         span { class: "muted caption", "{last}" }
                     }
                 }
+                if let Some(created_by) = &view.created_by_label {
+                    div { class: "muted caption", "{created_by}" }
+                }
+                if let Some(note) = &view.approval_note {
+                    ScreenBanner { banner: Some(note.clone()), tone: Tone::Warning }
+                }
                 if let Some(note) = &view.imported_note {
                     ScreenBanner { banner: Some(note.clone()), tone: Tone::Warning }
                 }
@@ -215,6 +220,15 @@ pub fn ScheduleDetailScreen(view: ScheduleDetailView, wide: bool) -> Element {
                     div { class: "muted mono", "Original cron: {cron}" }
                 }
                 div { class: "actions",
+                    if view.approval_pending {
+                        ActionButton {
+                            label: "Approve",
+                            primary: true,
+                            enabled: view.can_approve,
+                            reason: view.approve_disabled_reason.clone(),
+                            onclick: move |()| send(Intent::ApproveSchedule),
+                        }
+                    }
                     ActionButton {
                         label: "Run now",
                         primary: true,
@@ -266,6 +280,16 @@ pub fn ScheduleDetailScreen(view: ScheduleDetailView, wide: bool) -> Element {
                     detail: Some(format!("{} · {}", view.model_label, view.effort_label)),
                 }
                 Setting { label: "Access", value: view.access_label.clone() }
+                if !view.allowed_commands.is_empty() {
+                    div { class: "kv-row",
+                        div { class: "field-label", "Allowed commands" }
+                        div {
+                            for command in view.allowed_commands.iter() {
+                                div { key: "{command}", class: "field-value code", "{command}" }
+                            }
+                        }
+                    }
+                }
                 Setting { label: "If a run is missed", value: view.misfire_label.clone() }
                 Setting { label: "Timeout", value: view.timeout_label.clone() }
                 Setting { label: "Time zone", value: view.timezone.clone() }

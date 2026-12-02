@@ -13,24 +13,31 @@ use rmcp::{ErrorData, RoleServer, ServerHandler};
 use crate::state::Shared;
 use crate::support::ToolDef;
 use crate::tools;
+use crate::toolsets::Toolsets;
 
 /// The tool server: a registry of tools and the state they share.
 #[derive(Debug, Clone)]
 pub(crate) struct Server {
     shared: Arc<Shared>,
     tools: Arc<BTreeMap<&'static str, ToolDef>>,
+    instructions: Arc<str>,
 }
 
 impl Server {
-    pub(crate) fn new(shared: Arc<Shared>) -> Self {
-        Self::with_tools(shared, tools::all())
-    }
-
-    fn with_tools(shared: Arc<Shared>, defs: Vec<ToolDef>) -> Self {
-        let tools = defs.into_iter().map(|def| (def.name, def)).collect();
+    pub(crate) fn new(shared: Arc<Shared>, toolsets: Toolsets) -> Self {
+        let tools = tools::all(toolsets)
+            .into_iter()
+            .map(|def| (def.name, def))
+            .collect();
+        let mut instructions = INSTRUCTIONS.to_owned();
+        if toolsets.scheduling {
+            instructions.push('\n');
+            instructions.push_str(SCHEDULING_INSTRUCTIONS);
+        }
         Self {
             shared,
             tools: Arc::new(tools),
+            instructions: instructions.into(),
         }
     }
 }
@@ -38,7 +45,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions(INSTRUCTIONS)
+            .with_instructions(self.instructions.to_string())
     }
 
     async fn list_tools(
@@ -94,3 +101,10 @@ never per work commit (those carry Plan-Id: / Task-Id: footers).
 delete_plan_output removes a single chunk (chunkId) or clears a plan's output (optionally scoped \
 to taskId).
 - Use semantic_search to read the knowledge base before searching ad hoc.";
+
+/// Added when the `scheduling` toolset is on.
+const SCHEDULING_INSTRUCTIONS: &str = "\
+- Scheduling: create_scheduled_job needs an idempotencyKey (reuse it when retrying). What you \
+create stays disabled and \"pending\" until the user approves it in the OpenThrottle app; you \
+cannot approve, enable or run it before. You may change, delete or run now only schedules you \
+created (createdVia \"mcp\"), and a change needs approval again.";

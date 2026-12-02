@@ -149,6 +149,11 @@ pub async fn record_scenario(
             },
             permission_prompts: turn.prompts.is_some(),
             mcp: turn.strict_mcp.then(ot_api::domain::McpResolution::default),
+            allowed_commands: turn
+                .allowed_commands
+                .iter()
+                .map(|command| (*command).to_owned())
+                .collect(),
             ..RunRequest::new(turn.prompt, session)
         };
         let spec = driver

@@ -195,6 +195,12 @@ pub struct DriverCapabilities {
     /// it `chat.compact` asks the agent for a summary and starts a new session seeded with it.
     #[serde(default)]
     pub native_compact: bool,
+    /// Whether the driver can pre-allow specific shell commands for a run (Claude's
+    /// `--allowedTools "Bash(<pattern>)"`), so a headless run does not refuse them. Only a driver
+    /// that has it is handed [`RunRequest::allowed_commands`]; a schedule naming commands is
+    /// refused at save for one that has not.
+    #[serde(default)]
+    pub allowed_commands: bool,
 }
 
 impl DriverCapabilities {

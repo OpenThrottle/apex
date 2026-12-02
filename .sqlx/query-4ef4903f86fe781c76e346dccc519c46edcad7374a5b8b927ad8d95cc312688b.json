@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE schedules\n             SET approval_state = 'approved', enabled = 1, next_fire_at = ?2, anchor_at = ?3,\n                 updated_at = ?3\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "4ef4903f86fe781c76e346dccc519c46edcad7374a5b8b927ad8d95cc312688b"
+}
