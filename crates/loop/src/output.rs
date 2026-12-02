@@ -85,6 +85,19 @@ impl Lines {
                 }
                 lines.push(line);
             }
+            AgentEvent::Compacted {
+                pre_tokens,
+                post_tokens,
+                ..
+            } => {
+                self.flush_into(&mut lines);
+                lines.push(match (pre_tokens, post_tokens) {
+                    (Some(pre), Some(post)) => {
+                        format!("[agent] compacted the context: {pre} → {post} tokens")
+                    }
+                    _ => "[agent] compacted the context".to_owned(),
+                });
+            }
             AgentEvent::SessionStarted { .. }
             | AgentEvent::Thinking(_)
             | AgentEvent::ToolResult { .. }

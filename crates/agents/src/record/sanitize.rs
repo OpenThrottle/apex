@@ -72,6 +72,15 @@ static CLAUDE_TMP: LazyLock<Regex> = LazyLock::new(|| {
         .expect("claude tmp pattern")
 });
 
+/// Claude Code's project folder name for the cwd (`~/.claude/projects/-var-folders-…-ot-record-cwd-XXXX`),
+/// the cwd with its slashes turned to dashes, which `/compact` names when it points at the memory
+/// folder.
+#[allow(clippy::expect_used)]
+static CLAUDE_PROJECT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-(?:private-)?var-folders-[A-Za-z0-9_-]*?ot-record-cwd-[A-Za-z0-9]+")
+        .expect("claude project pattern")
+});
+
 /// Secrets and account ids that must never reach a fixture: Anthropic, OpenAI and Google keys and
 /// tokens, OpenAI account ids, GitHub tokens, bearer headers and JWTs.
 #[allow(clippy::expect_used)]
@@ -248,6 +257,7 @@ impl Sanitizer {
     /// Free text: an argv element, a stderr chunk, a string inside a JSON line.
     pub fn text(&mut self, text: &str) -> String {
         let out = CLAUDE_TMP.replace_all(text, "<CLAUDE_TMP>");
+        let out = CLAUDE_PROJECT.replace_all(&out, "<CLAUDE_PROJECT>");
         let mut out = CWD_ANY.replace_all(&out, "<CWD>").into_owned();
         for entry in &self.paths {
             out = out.replace(&entry.path, entry.token);
@@ -685,6 +695,15 @@ mod tests {
         assert_eq!(
             sanitizer().text(text),
             "<CLAUDE_TMP>/00000000-0000-4000-8000-000000000001/scratchpad"
+        );
+    }
+
+    #[test]
+    fn the_claude_project_folder_name_is_tokenized() {
+        let text = "see <HOME>/.claude/projects/-var-folders-dq-t8fhq-8s0-abc-T-ot-record-cwd-GEBEfS/memory/";
+        assert_eq!(
+            sanitizer().text(text),
+            "see <HOME>/.claude/projects/<CLAUDE_PROJECT>/memory/"
         );
     }
 

@@ -191,6 +191,10 @@ pub struct DriverCapabilities {
     /// wait for the answer, instead of refusing it. A driver without it keeps refusing.
     #[serde(default)]
     pub permission_prompts: bool,
+    /// Whether the CLI compacts a session itself (Claude Code's `/compact`), keeping its id. Without
+    /// it `chat.compact` asks the agent for a summary and starts a new session seeded with it.
+    #[serde(default)]
+    pub native_compact: bool,
 }
 
 impl DriverCapabilities {
@@ -218,7 +222,9 @@ pub struct Chat {
     pub access: ChatAccess,
     /// Registered checkout ids, ordered; the first is the working directory.
     pub targets: Vec<CheckoutId>,
-    /// The driver's session id, for resuming the next turn.
+    /// The driver's session id the next turn resumes: the latest [`AgentSession`]'s, once the CLI
+    /// has reported one. None for a chat that has not run yet, and after `/clear` until the next
+    /// turn starts a session.
     pub resume_session_id: Option<String>,
     /// The schedule that made this chat, when one did (the sidebar marks it "Scheduled").
     #[serde(default)]
@@ -288,6 +294,72 @@ impl ChatAttention {
             Self::NeedsInput => "Needs input",
         }
     }
+}
+
+/// Why a chat's agent session ended and the next began (plan 01a2344c).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentSessionEnd {
+    /// `/clear`: the next session starts with no context.
+    Cleared,
+    /// The CLI was restarted to load new skills, plugins or MCP servers; the next session resumes
+    /// the same driver session in a new process.
+    Restarted,
+    /// `/compact`: the context was shrunk to a summary, natively or by reseeding a new session.
+    Compacted,
+}
+
+impl AgentSessionEnd {
+    pub const ALL: [Self; 3] = [Self::Cleared, Self::Restarted, Self::Compacted];
+
+    /// The stored form, `chat_sessions.end_reason`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cleared => "cleared",
+            Self::Restarted => "restarted",
+            Self::Compacted => "compacted",
+        }
+    }
+}
+
+impl FromStr for AgentSessionEnd {
+    type Err = ChatParseError;
+
+    fn from_str(s: &str) -> Result<Self, ChatParseError> {
+        Self::ALL
+            .into_iter()
+            .find(|end| end.as_str() == s)
+            .ok_or_else(|| ChatParseError {
+                what: "session end reason",
+                value: s.to_owned(),
+            })
+    }
+}
+
+/// One agent session of a chat. A chat holds a sequence of them: the latest is the one the next
+/// turn resumes, and each earlier one says why it ended. Turns with a `seq` above
+/// [`Self::after_turn_seq`] belong to this session, up to the next session's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSession {
+    pub chat_id: ChatId,
+    /// 1, 2, 3 ... within the chat.
+    pub seq: i64,
+    /// The driver's session id, once the CLI has reported one.
+    pub session_id: Option<String>,
+    /// The chat's last turn `seq` when this session began; 0 for the first session.
+    pub after_turn_seq: i64,
+    pub started_at: UnixMillis,
+    /// Set with `end_reason` when the session ended.
+    pub ended_at: Option<UnixMillis>,
+    pub end_reason: Option<AgentSessionEnd>,
+    /// For a session a compaction began, the summary of the one before it.
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// The turn `chat.compact` sent to compact this session, while that is pending or once it ran.
+    #[serde(default)]
+    pub compact_turn_seq: Option<i64>,
 }
 
 /// A chat as the sidebar shows it: the row plus whether a turn is in flight and what it needs.
@@ -621,6 +693,7 @@ impl PermissionRequest {
 /// | `questionAsked` | `requestId`, `questions` (`[{question, header?, options: [{label, description?}], multiSelect}]`) |
 /// | `questionAnswered` | `requestId`, `answers?` (question text to answer; absent when declined or unanswered), `by` |
 /// | `sessionStarted` | `sessionId`, `model?` |
+/// | `compacted` | `summary?`, `preTokens?`, `postTokens?` (the CLI compacted natively) |
 /// | `finished` | `outcome` (`{status: success}`, `{status: error, message}` or `{status: usageLimited, window?, resetsAt?}`), `result?`, `costUsd?`, `turns?`, `usage?`, `lastCallUsage?` (`{input, output, cacheRead, cacheCreation}`), `contextWindow?` |
 ///
 /// Text deltas are never stored; `turnAdded`, `turnUpdated` and `turnRemoved` are the API's and
@@ -696,6 +769,15 @@ pub enum ChatAgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
     },
+    /// The CLI compacted the session itself (`/compact`); it goes on from `summary`.
+    Compacted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pre_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        post_tokens: Option<u64>,
+    },
     Finished {
         outcome: ChatRunOutcome,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -732,6 +814,7 @@ impl ChatAgentEvent {
             Self::QuestionAsked { .. } => "questionAsked",
             Self::QuestionAnswered { .. } => "questionAnswered",
             Self::SessionStarted { .. } => "sessionStarted",
+            Self::Compacted { .. } => "compacted",
             Self::Finished { .. } => "finished",
         }
     }

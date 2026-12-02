@@ -50,6 +50,7 @@ use crate::schedule_detail::{self, ScheduleDetailScreen, ScheduleDetailView};
 use crate::schedule_editor::{self, ScheduleEditorScreen, ScheduleEditorView, ScheduleKind};
 use crate::scheduled::{self, ScheduleSetup, ScheduleWritten, ScheduledScreen, ScheduledView};
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
+use crate::session_commands::SessionCommand;
 use crate::settings::{self, SettingsScreen, SettingsView};
 use crate::task::{self, TaskDetailView};
 use crate::usage::{self, UsageBreakdown, UsageMetric, UsageScreen, UsageScreenView};
@@ -389,8 +390,14 @@ pub enum Intent {
     SetChatRemember {
         remember: bool,
     },
-    /// Send the draft (the return key): it queues while a turn runs.
+    /// Send the draft (the return key): it queues while a turn runs. A draft that is exactly a
+    /// session command (`/clear`, `/compact`, `/restart`) runs it instead.
     SendChat,
+    /// Clear, compact or restart the agent session of the conversation on screen (the chat menu,
+    /// or an entry of the composer's `/` menu, which also empties the draft).
+    RunSessionCommand {
+        command: SessionCommand,
+    },
     /// Start dictating into the composer's draft (the microphone button).
     StartDictation,
     /// Stop dictating: the final transcript is added to the draft.
@@ -2413,7 +2420,13 @@ impl App {
             Intent::SetChatRemember { remember } => self
                 .composer
                 .update(composer::Event::RememberChanged(remember)),
-            Intent::SendChat => self.composer.update(composer::Event::SendTapped),
+            Intent::SendChat => match SessionCommand::parse(self.composer.draft()) {
+                Some(command) if self.conversation_chat_id().is_some() => {
+                    self.session_command(command)
+                }
+                _ => self.composer.update(composer::Event::SendTapped),
+            },
+            Intent::RunSessionCommand { command } => self.session_command(command),
             Intent::StartDictation | Intent::ToggleDictation
                 if self.composer.dictation_needs_model() =>
             {
@@ -2706,6 +2719,40 @@ impl App {
             .map(|t| (t.id.to_string(), t.title.clone()))
             .collect();
         self.commander.retitle(&plan_id, &plan_title, &tasks)
+    }
+
+    fn conversation_chat_id(&self) -> Option<ChatId> {
+        self.conversation
+            .as_ref()
+            .and_then(ConversationScreen::chat_id)
+    }
+
+    /// Run a session command on the conversation on screen. From the `/` menu (the draft is a
+    /// `/word`) the draft empties; a command that cannot run now says why in the banner.
+    fn session_command(&mut self, command: SessionCommand) -> Vec<Effect> {
+        let Some(conversation) = self.conversation.as_mut() else {
+            return Vec::new();
+        };
+        let action = conversation
+            .session_actions()
+            .into_iter()
+            .find(|a| a.command == command);
+        let Some(action) = action else {
+            return Vec::new();
+        };
+        if !action.enabled {
+            return conversation.update(conversation::Event::ActionFailed {
+                message: action.disabled_reason,
+            });
+        }
+        let mut effects = conversation.update(conversation::Event::SessionCommandTapped(command));
+        if !SessionCommand::matching(self.composer.draft()).is_empty() {
+            effects.extend(
+                self.composer
+                    .update(composer::Event::DraftChanged(String::new())),
+            );
+        }
+        effects
     }
 
     fn conversation_intent(&mut self, event: conversation::Event) -> Vec<Effect> {
@@ -3890,6 +3937,7 @@ mod tests {
             turns: Vec::new(),
             earlier: None,
             last_event_id: 3,
+            agent_sessions: Vec::new(),
         };
         let effects = app.update(Event::Conversation(conversation::Event::Loaded {
             generation: stale,
@@ -3949,6 +3997,87 @@ mod tests {
     }
 
     #[test]
+    fn a_slash_command_in_the_composer_runs_instead_of_sending() {
+        let mut app = app();
+        intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        let mut chat = crate::chat_list::tests::chat("c", 1, false);
+        chat.resume_session_id = Some("s-1".to_owned());
+        let effects = intent(
+            &mut app,
+            Intent::SelectChat {
+                chat_id: Some(chat.id.to_string()),
+            },
+        );
+        let Some(Effect::LoadConversation { generation, .. }) = effects
+            .iter()
+            .find(|e| matches!(e, Effect::LoadConversation { .. }))
+            .cloned()
+        else {
+            panic!("expected a load, got {effects:?}");
+        };
+        let turn = crate::conversation::tests::turn(
+            chat.id,
+            1,
+            ot_client::domain::TurnStatus::Completed,
+            "hi",
+        );
+        app.update(Event::Conversation(conversation::Event::Loaded {
+            generation,
+            before: None,
+            chat: Some(ot_client::domain::ChatListItem {
+                chat: chat.clone(),
+                running: false,
+                attention: ot_client::domain::ChatAttention::Idle,
+            }),
+            page: ot_client::ChatTurnsPage {
+                turns: vec![ot_client::ChatTurnEvents {
+                    turn,
+                    events: Vec::new(),
+                }],
+                earlier: None,
+                last_event_id: 1,
+                agent_sessions: Vec::new(),
+            },
+        }));
+        intent(
+            &mut app,
+            Intent::SetChatDraft {
+                text: "/cl".to_owned(),
+            },
+        );
+        let slash = |app: &App| match app.view().screen {
+            ScreenView::ChatList {
+                selected: Some(view),
+                ..
+            } => view
+                .composer
+                .slash_commands
+                .iter()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>(),
+            other => panic!("no thread beside the list: {other:?}"),
+        };
+        assert_eq!(slash(&app), ["/clear"]);
+        intent(
+            &mut app,
+            Intent::SetChatDraft {
+                text: "/clear".to_owned(),
+            },
+        );
+        let effects = intent(&mut app, Intent::SendChat);
+        assert!(
+            effects.iter().any(|e| matches!(
+                e,
+                Effect::RunSessionCommand { chat_id, command: SessionCommand::Clear } if *chat_id == chat.id
+            )),
+            "{effects:?}"
+        );
+        assert!(!effects.iter().any(|e| matches!(e, Effect::SendChat { .. })));
+        assert_eq!(app.composer.draft(), "");
+        assert!(slash(&app).is_empty());
+    }
+
+    #[test]
     fn cached_chats_and_their_conversations_survive_a_restart_offline() -> anyhow::Result<()> {
         let mut first = app();
         let effects = intent(&mut first, Intent::OpenTab { tab: Tab::Chats });
@@ -3998,6 +4127,7 @@ mod tests {
                 }],
                 earlier: None,
                 last_event_id: 2,
+                agent_sessions: Vec::new(),
             },
         }));
         // A new chat beside the list: the cached one is remembered as it is replaced.
@@ -4285,6 +4415,7 @@ mod tests {
                 target_required: true,
                 fork: false,
                 permission_prompts: false,
+                native_compact: true,
             }],
             checkouts,
             repositories: Vec::new(),

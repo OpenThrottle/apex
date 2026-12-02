@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat_id AS \"chat_id!\", seq AS \"seq!\", session_id,\n                  after_turn_seq AS \"after_turn_seq!\", started_at AS \"started_at!\", ended_at,\n                  end_reason, summary, compact_turn_seq\n           FROM chat_sessions WHERE chat_id = ?1 ORDER BY seq",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_sessions",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "seq!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_sessions",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "name": "session_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_sessions",
+            "name": "session_id"
+          }
+        }
+      },
+      {
+        "name": "after_turn_seq!",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_sessions",
+            "name": "after_turn_seq"
+          }
+        }
+      },
+      {
+        "name": "started_at!",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_sessions",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "ended_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_sessions",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "name": "end_reason",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_sessions",
+            "name": "end_reason"
+          }
+        }
+      },
+      {
+        "name": "summary",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_sessions",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "compact_turn_seq",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_sessions",
+            "name": "compact_turn_seq"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "dce427b47c14779e9b2cdb51e759aadf5808de75aebac802c4a097bf467614e1"
+}

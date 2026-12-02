@@ -30,6 +30,7 @@ use crate::schedule_detail;
 use crate::schedule_editor::{self, ScheduleSave};
 use crate::scheduled::{self, ScheduleWrite, ScheduleWritten};
 use crate::search;
+use crate::session_commands::SessionCommand;
 use crate::settings;
 use crate::usage;
 use crate::worktree_settings as worktrees;
@@ -735,6 +736,20 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Conversation(conversation::Event::Ticked {
                 generation,
             }));
+        }
+        Effect::RunSessionCommand { chat_id, command } => {
+            let result = match command {
+                SessionCommand::Clear => client.chat_clear(chat_id).await.map(Some),
+                SessionCommand::Restart => client.chat_restart(chat_id).await.map(Some),
+                // Its turn arrives on the stream; the session change follows when it succeeds.
+                SessionCommand::Compact => client.chat_compact(chat_id).await.map(|_| None),
+            };
+            match result {
+                Ok(change) => out.send(Event::Conversation(
+                    conversation::Event::SessionCommandDone { change },
+                )),
+                Err(failure) => out.send(conversation_failed(out, &failure)),
+            }
         }
         Effect::CancelChat { chat_id } => match client.chat_cancel(chat_id).await {
             Ok(Some(turn)) => out.send(Event::Conversation(conversation::Event::TurnChanged {

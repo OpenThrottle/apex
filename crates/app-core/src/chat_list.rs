@@ -1459,6 +1459,7 @@ pub(crate) mod tests {
             target_required: false,
             fork: true,
             permission_prompts: false,
+            native_compact: true,
         }]);
     }
 

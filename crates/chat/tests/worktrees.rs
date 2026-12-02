@@ -301,6 +301,7 @@ impl AgentDriver for Probe {
             target_required: false,
             fork: false,
             permission_prompts: self.prompts,
+            native_compact: false,
         }
     }
 

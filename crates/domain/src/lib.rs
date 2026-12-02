@@ -39,11 +39,11 @@ pub use agent::{
     CredentialKind, LoginStatus, UnattributedReason,
 };
 pub use chat::{
-    Chat, ChatAccess, ChatAgentEvent, ChatAttention, ChatEvent, ChatListItem, ChatParseError,
-    ChatRunOutcome, ChatTurn, DERIVED_TITLE_MAX, DriverCapabilities, ModelOption, NewChat,
-    NewChatTurn, PermissionAnswer, PermissionChoice, PermissionRequest, PermissionResolvedBy,
-    QUESTION_TOOL, Question, QuestionAnswers, QuestionOption, TokenUsage, TurnEdit, TurnStatus,
-    derive_title,
+    AgentSession, AgentSessionEnd, Chat, ChatAccess, ChatAgentEvent, ChatAttention, ChatEvent,
+    ChatListItem, ChatParseError, ChatRunOutcome, ChatTurn, DERIVED_TITLE_MAX, DriverCapabilities,
+    ModelOption, NewChat, NewChatTurn, PermissionAnswer, PermissionChoice, PermissionRequest,
+    PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers, QuestionOption, TokenUsage,
+    TurnEdit, TurnStatus, derive_title,
 };
 pub use device::Device;
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};

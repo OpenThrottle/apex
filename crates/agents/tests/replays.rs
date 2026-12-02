@@ -200,7 +200,7 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 model: Some("not-a-real-model".to_owned()),
                 ..request(&prompt)
             },
-            "resume.turn-2" => RunRequest {
+            "resume.turn-2" | "compact.turn-2" | "compact.turn-3" => RunRequest {
                 session: Session::Resume(SESSION.to_owned()),
                 ..request(&prompt)
             },
@@ -809,4 +809,48 @@ fn a_control_request_of_another_subtype_stays_other() {
         matches!(&events[..], [AgentEvent::Other { kind, .. }] if kind == "malformed/can_use_tool"),
         "{events:?}"
     );
+}
+
+/// `/compact` in print mode: the CLI compacts natively, reports the context before and after, and
+/// writes the summary as a synthetic message; the run succeeds and the session goes on under the
+/// same id, which the next turn resumes and still remembers.
+#[test]
+fn a_native_compaction_decodes_to_compacted_with_its_summary() -> anyhow::Result<()> {
+    assert!(ClaudeDriver::default().capabilities().native_compact);
+    let compact = decode(&recording("compact.turn-2")?);
+    assert!(compact.iter().any(
+        |e| matches!(e, AgentEvent::SessionStarted { session_id, .. } if session_id == SESSION)
+    ));
+    let compacted: Vec<_> = compact
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Compacted {
+                summary,
+                pre_tokens,
+                post_tokens,
+            } => Some((summary.clone(), *pre_tokens, *post_tokens)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(compacted.len(), 1, "{compact:?}");
+    let (summary, pre, post) = compacted[0].clone();
+    let summary = summary.ok_or_else(|| anyhow::anyhow!("no summary"))?;
+    assert!(summary.contains("heron"), "{summary}");
+    assert!(
+        !summary.starts_with("This session is being continued"),
+        "{summary}"
+    );
+    assert!(pre.zip(post).is_some_and(|(pre, post)| pre > post));
+    // The summary is not shown as the person's or the agent's text.
+    assert!(!compact.iter().any(|e| matches!(e, AgentEvent::Text(_))));
+    assert!(matches!(
+        compact.last(),
+        Some(AgentEvent::Finished {
+            outcome: Outcome::Success,
+            ..
+        })
+    ));
+    let after = decode(&recording("compact.turn-3")?);
+    assert!(after.contains(&AgentEvent::Text("heron".to_owned())));
+    Ok(())
 }

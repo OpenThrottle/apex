@@ -48,6 +48,7 @@ impl AgentDriver for Sh {
             target_required: false,
             fork: false,
             permission_prompts: false,
+            native_compact: false,
         }
     }
 

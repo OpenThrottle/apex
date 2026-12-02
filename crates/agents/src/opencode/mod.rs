@@ -160,6 +160,7 @@ impl AgentDriver for OpencodeDriver {
             target_required: true,
             fork: true,
             permission_prompts: false,
+            native_compact: false,
         }
     }
 

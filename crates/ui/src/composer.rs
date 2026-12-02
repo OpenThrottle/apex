@@ -89,6 +89,22 @@ pub fn Composer(composer: ComposerView, online: bool, focus: u64) -> Element {
                 div { class: "composer-error", "{error}" }
             }
             DictationStrip { dictation: composer.dictation.clone() }
+            if online && !composer.slash_commands.is_empty() {
+                div { class: "slash-menu", role: "listbox", aria_label: "Commands",
+                    for command in composer.slash_commands.iter().cloned() {
+                        button {
+                            key: "{command.name}",
+                            role: "option",
+                            onclick: move |_| {
+                                send(Intent::RunSessionCommand { command: command.command });
+                                text.set(String::new());
+                            },
+                            span { class: "slash-name", "{command.name}" }
+                            span { class: "slash-description", "{command.description}" }
+                        }
+                    }
+                }
+            }
             textarea {
                 class: "composer-input",
                 rows: "{rows}",

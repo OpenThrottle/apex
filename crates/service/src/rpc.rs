@@ -5,30 +5,30 @@ use std::path::Path;
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
-    Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatAgentEvent, ChatAttention, ChatId,
-    ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId,
-    DriverCapabilities, IdQuery, JobId, LastActivity, McpField, McpScope, MessageKind,
-    MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject,
-    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer,
-    PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch,
-    PlanRun, PlanTag, ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId,
-    RepositoryPatch, ResolvedCheckout, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults,
-    SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit,
-    TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    Activity, AgentSessionEnd, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatAgentEvent,
+    ChatAttention, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind,
+    Device, DeviceId, DriverCapabilities, IdQuery, JobId, LastActivity, McpField, McpScope,
+    MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewNote, NewPlan,
+    NewProject, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
+    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage,
+    PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, QuestionAnswers, Repository,
+    RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunMcpServer, RunSkill, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId, TaskPatch,
+    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
     WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
-    ApiError, Base64Bytes, Change, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnEvents, ChatTurnsPage, Conflict, Cursor, DaemonInfo, IdMatch, McpCatalogEntry,
-    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved,
-    McpSecretSaved, ModelCacheInfo, NewMcpInstance, OtApiServer, Page, PairedDevice, PairedDevices,
-    PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, SessionActivity, SessionContext, SessionCost, SessionSettings,
-    SessionTarget, SessionToolCall, TurnSettings, UsageSummary, Uuid, WorktreeCleanupEntry,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, id_resolve_limit, item_resolve_ids,
-    plan_page_limit, schedule_runs_limit,
+    AgentSessionChange, ApiError, Base64Bytes, Change, ChatAppResource, ChatSent, ChatSession,
+    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Conflict, Cursor, DaemonInfo, IdMatch,
+    McpCatalogEntry, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
+    McpResolved, McpSecretSaved, ModelCacheInfo, NewMcpInstance, OtApiServer, Page, PairedDevice,
+    PairedDevices, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
+    ProjectSummary, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, SessionActivity, SessionContext, SessionCost,
+    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, UsageSummary, Uuid,
+    WorktreeCleanupEntry, WorktreeSettingsState, chat_page_limit, chat_turns_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
@@ -1574,6 +1574,54 @@ impl OtApiServer for Service {
         self.store.fork_chat(chat_id).await.map_err(store_error)
     }
 
+    async fn chat_clear(&self, chat_id: ChatId) -> RpcResult<AgentSessionChange> {
+        self.require_chat(chat_id).await?;
+        let (ended, started) = self
+            .store
+            .begin_agent_session(chat_id, AgentSessionEnd::Cleared, false, None)
+            .await
+            .map_err(store_error)?;
+        Ok(AgentSessionChange { ended, started })
+    }
+
+    async fn chat_compact(&self, chat_id: ChatId) -> RpcResult<ChatTurn> {
+        let chat = self.require_chat(chat_id).await?;
+        if chat.deleted_at.is_some() {
+            return invalid("the chat is deleted; restore it first");
+        }
+        let caps = self.chat_driver_caps(&chat)?;
+        let prompt = if caps.native_compact {
+            "/compact"
+        } else {
+            ot_chat::SUMMARY_PROMPT
+        };
+        self.store
+            .send_compact_turn(NewChatTurn {
+                chat_id,
+                prompt: prompt.to_owned(),
+                model: chat.model,
+                effort: chat.effort,
+                access: chat.access,
+                targets: chat.targets,
+                enqueue: true,
+            })
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_restart(&self, chat_id: ChatId) -> RpcResult<AgentSessionChange> {
+        let chat = self.require_chat(chat_id).await?;
+        if chat.resume_session_id.is_none() {
+            return invalid("the chat has no agent session to restart yet; send a prompt first");
+        }
+        let (ended, started) = self
+            .store
+            .begin_agent_session(chat_id, AgentSessionEnd::Restarted, true, None)
+            .await
+            .map_err(store_error)?;
+        Ok(AgentSessionChange { ended, started })
+    }
+
     async fn chat_turns(
         &self,
         chat_id: ChatId,
@@ -1592,6 +1640,11 @@ impl OtApiServer for Service {
             .page_chat_turns(chat_id, before, chat_turns_limit(limit))
             .await
             .map_err(store_error)?;
+        let agent_sessions = self
+            .store
+            .agent_sessions(chat_id)
+            .await
+            .map_err(store_error)?;
         Ok(ChatTurnsPage {
             turns: rows
                 .turns
@@ -1600,6 +1653,7 @@ impl OtApiServer for Service {
                 .collect(),
             earlier: rows.earlier,
             last_event_id,
+            agent_sessions,
         })
     }
 

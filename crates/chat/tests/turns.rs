@@ -20,8 +20,8 @@ use ot_agents::{
 use ot_chat::{ChatConfig, ChatRunner};
 use ot_jobs::{Jobs, Worker, WorkerConfig};
 use ot_store::domain::{
-    AgentAccount, AgentAccountIdentity, Chat, ChatAccess, ChatId, ChatTurn, ChatTurnId,
-    CheckoutKind, CredentialKind, NewChat, NewChatTurn, NewCheckout, NewRepository,
+    AgentAccount, AgentAccountIdentity, AgentSessionEnd, Chat, ChatAccess, ChatId, ChatTurn,
+    ChatTurnId, CheckoutKind, CredentialKind, NewChat, NewChatTurn, NewCheckout, NewRepository,
     PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers, QuestionOption, TurnStatus,
     UnattributedReason,
 };
@@ -127,6 +127,7 @@ impl AgentDriver for ReplayDriver {
             target_required: false,
             fork: true,
             permission_prompts: false,
+            native_compact: true,
         }
     }
 
@@ -192,6 +193,7 @@ impl AgentDriver for StubDriver {
             target_required: false,
             fork: false,
             permission_prompts: false,
+            native_compact: false,
         }
     }
 
@@ -294,6 +296,7 @@ impl AgentDriver for PromptDriver {
             target_required: false,
             fork: false,
             permission_prompts: true,
+            native_compact: false,
         }
     }
 
@@ -797,6 +800,200 @@ async fn a_second_driver_runs_turns_and_resumes_by_the_cli_assigned_id() -> anyh
         .collect::<Vec<_>>();
     assert_eq!(finished.len(), 2);
     assert_eq!(finished[0].payload["outcome"]["status"], "success");
+
+    h.stop(worker).await
+}
+
+/// `/clear` begins a fresh session: the next turn starts a new CLI session instead of resuming,
+/// and the turn after that resumes the new one.
+#[tokio::test]
+async fn after_a_clear_the_next_turn_starts_a_new_session() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+
+    let one = h.send(&chat, "hello").await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    let (ended, started) = h
+        .store
+        .begin_agent_session(chat.id, AgentSessionEnd::Cleared, false, None)
+        .await?;
+    assert_eq!(ended.session_id.as_deref(), Some("stub-1"));
+    assert_eq!(started.after_turn_seq, one.seq);
+
+    let two = h.send(&chat, "fresh").await?;
+    h.wait_status(two.id, TurnStatus::Completed).await?;
+    let three = h.send(&chat, "again").await?;
+    h.wait_status(three.id, TurnStatus::Completed).await?;
+
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0].session, Session::New(chat.id.as_uuid()));
+    assert!(
+        matches!(requests[1].session, Session::New(id) if id != chat.id.as_uuid()),
+        "{:?}",
+        requests[1].session
+    );
+    assert_eq!(requests[2].session, Session::Resume("stub-2".to_owned()));
+    let sessions = h.store.agent_sessions(chat.id).await?;
+    assert_eq!(
+        sessions
+            .iter()
+            .map(|s| s.session_id.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("stub-1"), Some("stub-2")]
+    );
+    let kinds = h.kinds(chat.id).await?;
+    assert!(
+        kinds.iter().any(|k| k == "agentSessionStarted"),
+        "{kinds:?}"
+    );
+
+    h.stop(worker).await
+}
+
+/// A restart resumes the same driver session in the next turn's new process, under a new
+/// session row that carries the id.
+#[tokio::test]
+async fn after_a_restart_the_next_turn_resumes_the_same_session() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+
+    let one = h.send(&chat, "hello").await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    let (ended, started) = h
+        .store
+        .begin_agent_session(chat.id, AgentSessionEnd::Restarted, true, None)
+        .await?;
+    assert_eq!(ended.end_reason, Some(AgentSessionEnd::Restarted));
+    assert_eq!(started.session_id.as_deref(), Some("stub-1"));
+
+    let two = h.send(&chat, "after the restart").await?;
+    h.wait_status(two.id, TurnStatus::Completed).await?;
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].session, Session::Resume("stub-1".to_owned()));
+    assert_eq!(h.store.agent_sessions(chat.id).await?.len(), 2);
+
+    h.stop(worker).await
+}
+
+fn compact_turn(chat: &Chat, prompt: &str) -> NewChatTurn {
+    NewChatTurn {
+        chat_id: chat.id,
+        prompt: prompt.to_owned(),
+        model: chat.model.clone(),
+        effort: chat.effort.clone(),
+        access: chat.access,
+        targets: chat.targets.clone(),
+        enqueue: true,
+    }
+}
+
+/// Native compaction with the recorded Claude stream: the `/compact` turn stores a `compacted`
+/// event, the session ends `compacted` and the next one carries the same driver session and the
+/// CLI's summary, which the next turn resumes (and is not reseeded with).
+#[tokio::test]
+async fn a_native_compaction_goes_on_under_the_same_session() -> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![
+            Script::scenario("compact.turn-1")?,
+            Script::scenario("compact.turn-2")?,
+            Script::scenario("compact.turn-3")?,
+        ],
+        Duration::from_secs(30),
+    )
+    .await?;
+    let worker = h.start_worker();
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+
+    // Nothing to compact before a session exists.
+    assert!(matches!(
+        h.store
+            .send_compact_turn(compact_turn(&chat, "/compact"))
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    let one = h.send(&chat, "Remember the code word: heron.").await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    let compact = h
+        .store
+        .send_compact_turn(compact_turn(&chat, "/compact"))
+        .await?;
+    h.wait_status(compact.id, TurnStatus::Completed).await?;
+
+    let sessions = h.store.agent_sessions(chat.id).await?;
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    assert_eq!(sessions[0].end_reason, Some(AgentSessionEnd::Compacted));
+    assert_eq!(sessions[0].compact_turn_seq, Some(compact.seq));
+    assert_eq!(sessions[1].after_turn_seq, compact.seq);
+    assert_eq!(sessions[1].session_id.as_deref(), Some(FIXTURE_SESSION));
+    assert!(
+        sessions[1]
+            .summary
+            .as_deref()
+            .is_some_and(|summary| summary.contains("heron"))
+    );
+    let kinds = h.kinds(chat.id).await?;
+    assert!(kinds.iter().any(|k| k == "compacted"), "{kinds:?}");
+
+    let three = h.send(&chat, "What was the code word?").await?;
+    h.wait_status(three.id, TurnStatus::Completed).await?;
+    let requests = h.driver.requests();
+    assert_eq!(requests[1].prompt, "/compact");
+    assert_eq!(
+        requests[1].session,
+        Session::Resume(FIXTURE_SESSION.to_owned())
+    );
+    assert_eq!(
+        requests[2].session,
+        Session::Resume(FIXTURE_SESSION.to_owned())
+    );
+    assert_eq!(requests[2].append_system_prompt, None);
+
+    h.stop(worker).await
+}
+
+/// A driver that cannot compact: the compaction turn's answer becomes the summary, and the next
+/// turn starts a new session seeded with it.
+#[tokio::test]
+async fn without_native_compaction_the_summary_seeds_a_new_session() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+
+    let one = h.send(&chat, "hello").await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    let compact = h
+        .store
+        .send_compact_turn(compact_turn(&chat, ot_chat::SUMMARY_PROMPT))
+        .await?;
+    h.wait_status(compact.id, TurnStatus::Completed).await?;
+    let sessions = h.store.agent_sessions(chat.id).await?;
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    assert_eq!(sessions[1].session_id, None);
+    assert_eq!(sessions[1].summary.as_deref(), Some("stub reply"));
+
+    let three = h.send(&chat, "carry on").await?;
+    h.wait_status(three.id, TurnStatus::Completed).await?;
+    let four = h.send(&chat, "and again").await?;
+    h.wait_status(four.id, TurnStatus::Completed).await?;
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[1].session, Session::Resume("stub-1".to_owned()));
+    assert!(matches!(requests[2].session, Session::New(_)));
+    assert!(
+        requests[2]
+            .append_system_prompt
+            .as_deref()
+            .is_some_and(|system| system.contains("stub reply")),
+        "{:?}",
+        requests[2].append_system_prompt
+    );
+    // Seeded once: the session's next turn resumes it with no seed.
+    assert_eq!(requests[3].session, Session::Resume("stub-3".to_owned()));
+    assert_eq!(requests[3].append_system_prompt, None);
 
     h.stop(worker).await
 }

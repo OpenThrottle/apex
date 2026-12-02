@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", title AS \"title!\",\n                          title_set_by_user AS \"title_set_by_user!: bool\",\n                          pinned AS \"pinned!: bool\", driver AS \"driver!\", model, effort,\n                          access AS \"access!\", targets AS \"targets!\", resume_session_id, schedule_id,\n                          deleted_at, archived_at, unread AS \"unread!: bool\", forked_from_chat_id,\n                          created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n                   FROM chats\n                   WHERE deleted_at IS NULL AND archived_at IS NOT NULL\n                     AND (updated_at, id) < (?1, ?2)\n                   ORDER BY updated_at DESC, id DESC\n                   LIMIT ?3",
+  "query": "SELECT id AS \"id!\", title AS \"title!\",\n                          title_set_by_user AS \"title_set_by_user!: bool\",\n                          pinned AS \"pinned!: bool\", driver AS \"driver!\", model, effort,\n                          access AS \"access!\", targets AS \"targets!\",\n                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id\n                           ORDER BY s.seq DESC LIMIT 1) AS \"resume_session_id?: String\",\n                          schedule_id,\n                          deleted_at, archived_at, unread AS \"unread!: bool\", forked_from_chat_id,\n                          created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n                   FROM chats\n                   WHERE deleted_at IS NULL AND archived_at IS NULL\n                     AND (pinned, updated_at, id) < (?1, ?2, ?3)\n                   ORDER BY pinned DESC, updated_at DESC, id DESC\n                   LIMIT ?4",
   "describe": {
     "columns": [
       {
@@ -103,13 +103,13 @@
         }
       },
       {
-        "name": "resume_session_id",
+        "name": "resume_session_id?: String",
         "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "chats",
-            "name": "resume_session_id"
+            "table": "chat_sessions",
+            "name": "session_id"
           }
         }
       },
@@ -192,7 +192,7 @@
       }
     ],
     "parameters": {
-      "Right": 3
+      "Right": 4
     },
     "nullable": [
       false,
@@ -214,5 +214,5 @@
       false
     ]
   },
-  "hash": "5475c64d04ba2b29ffd76035df329768b2c99735aec02dbccdfbe218547687b8"
+  "hash": "7554c43eef7dc17614594075c48c42e1544b3584ef374aaa722f1f2b8883fdbb"
 }

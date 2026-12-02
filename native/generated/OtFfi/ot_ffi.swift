@@ -3036,11 +3036,13 @@ public struct ChatView: Equatable, Hashable {
     public var drawer: DrawerView?
     public var drawerOpen: Bool
     public var focusComposer: UInt64
+    public var trailingDivider: SessionDividerView?
+    public var sessionActions: [SessionActionView]
     public var openLink: OpenLinkView?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(chatId: String?, title: String, isNew: Bool, turns: [TurnView], queued: [QueuedTurnView], queueNote: String?, phase: ChatPhase, phaseLabel: String, loading: Bool, canLoadEarlier: Bool, loadingEarlier: Bool, canStop: Bool, stopDisabledReason: String?, stale: Bool, emptyMessage: String?, banner: String?, bannerTone: Tone, composer: ComposerView, drawer: DrawerView?, drawerOpen: Bool, focusComposer: UInt64, openLink: OpenLinkView?) {
+    public init(chatId: String?, title: String, isNew: Bool, turns: [TurnView], queued: [QueuedTurnView], queueNote: String?, phase: ChatPhase, phaseLabel: String, loading: Bool, canLoadEarlier: Bool, loadingEarlier: Bool, canStop: Bool, stopDisabledReason: String?, stale: Bool, emptyMessage: String?, banner: String?, bannerTone: Tone, composer: ComposerView, drawer: DrawerView?, drawerOpen: Bool, focusComposer: UInt64, trailingDivider: SessionDividerView?, sessionActions: [SessionActionView], openLink: OpenLinkView?) {
         self.chatId = chatId
         self.title = title
         self.isNew = isNew
@@ -3062,6 +3064,8 @@ public struct ChatView: Equatable, Hashable {
         self.drawer = drawer
         self.drawerOpen = drawerOpen
         self.focusComposer = focusComposer
+        self.trailingDivider = trailingDivider
+        self.sessionActions = sessionActions
         self.openLink = openLink
     }
 
@@ -3102,6 +3106,8 @@ public struct FfiConverterTypeChatView: FfiConverterRustBuffer {
                 drawer: FfiConverterOptionTypeDrawerView.read(from: &buf), 
                 drawerOpen: FfiConverterBool.read(from: &buf), 
                 focusComposer: FfiConverterUInt64.read(from: &buf), 
+                trailingDivider: FfiConverterOptionTypeSessionDividerView.read(from: &buf), 
+                sessionActions: FfiConverterSequenceTypeSessionActionView.read(from: &buf), 
                 openLink: FfiConverterOptionTypeOpenLinkView.read(from: &buf)
         )
     }
@@ -3128,6 +3134,8 @@ public struct FfiConverterTypeChatView: FfiConverterRustBuffer {
         FfiConverterOptionTypeDrawerView.write(value.drawer, into: &buf)
         FfiConverterBool.write(value.drawerOpen, into: &buf)
         FfiConverterUInt64.write(value.focusComposer, into: &buf)
+        FfiConverterOptionTypeSessionDividerView.write(value.trailingDivider, into: &buf)
+        FfiConverterSequenceTypeSessionActionView.write(value.sessionActions, into: &buf)
         FfiConverterOptionTypeOpenLinkView.write(value.openLink, into: &buf)
     }
 }
@@ -3527,10 +3535,11 @@ public struct ComposerView: Equatable, Hashable {
     public var sending: Bool
     public var error: String?
     public var dictation: DictationView
+    public var slashCommands: [SlashCommandView]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(driverName: String, driverId: String, drivers: [DriverChoiceView], canPickDriver: Bool, driverDisabledReason: String?, driverWarning: String?, draft: String, models: [ChoiceView], efforts: [ChoiceView], accessModes: [AccessChoiceView], targetGroups: [TargetGroupView], targetFilter: String, targetSummary: String, maxTargets: UInt32, targetRequired: Bool, rememberAccess: Bool, canRememberAccess: Bool, warning: String?, ready: Bool, setupError: String?, canEdit: Bool, canSend: Bool, sendDisabledReason: String?, sendLabel: String, willQueue: Bool, sending: Bool, error: String?, dictation: DictationView) {
+    public init(driverName: String, driverId: String, drivers: [DriverChoiceView], canPickDriver: Bool, driverDisabledReason: String?, driverWarning: String?, draft: String, models: [ChoiceView], efforts: [ChoiceView], accessModes: [AccessChoiceView], targetGroups: [TargetGroupView], targetFilter: String, targetSummary: String, maxTargets: UInt32, targetRequired: Bool, rememberAccess: Bool, canRememberAccess: Bool, warning: String?, ready: Bool, setupError: String?, canEdit: Bool, canSend: Bool, sendDisabledReason: String?, sendLabel: String, willQueue: Bool, sending: Bool, error: String?, dictation: DictationView, slashCommands: [SlashCommandView]) {
         self.driverName = driverName
         self.driverId = driverId
         self.drivers = drivers
@@ -3559,6 +3568,7 @@ public struct ComposerView: Equatable, Hashable {
         self.sending = sending
         self.error = error
         self.dictation = dictation
+        self.slashCommands = slashCommands
     }
 
     
@@ -3604,7 +3614,8 @@ public struct FfiConverterTypeComposerView: FfiConverterRustBuffer {
                 willQueue: FfiConverterBool.read(from: &buf), 
                 sending: FfiConverterBool.read(from: &buf), 
                 error: FfiConverterOptionString.read(from: &buf), 
-                dictation: FfiConverterTypeDictationView.read(from: &buf)
+                dictation: FfiConverterTypeDictationView.read(from: &buf), 
+                slashCommands: FfiConverterSequenceTypeSlashCommandView.read(from: &buf)
         )
     }
 
@@ -3637,6 +3648,7 @@ public struct FfiConverterTypeComposerView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.sending, into: &buf)
         FfiConverterOptionString.write(value.error, into: &buf)
         FfiConverterTypeDictationView.write(value.dictation, into: &buf)
+        FfiConverterSequenceTypeSlashCommandView.write(value.slashCommands, into: &buf)
     }
 }
 
@@ -10179,6 +10191,126 @@ public func FfiConverterTypeSeriesPath_lift(_ buf: RustBuffer) throws -> SeriesP
 }
 
 
+public struct SessionActionView: Equatable, Hashable {
+    public var command: SessionCommand
+    public var label: String
+    public var enabled: Bool
+    public var disabledReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(command: SessionCommand, label: String, enabled: Bool, disabledReason: String?) {
+        self.command = command
+        self.label = label
+        self.enabled = enabled
+        self.disabledReason = disabledReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SessionActionView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSessionActionView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SessionActionView {
+        return
+            try SessionActionView(
+                command: FfiConverterTypeSessionCommand.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SessionActionView, into buf: inout [UInt8]) {
+        FfiConverterTypeSessionCommand.write(value.command, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSessionActionView_lift(_ buf: RustBuffer) throws -> SessionActionView {
+    return try FfiConverterTypeSessionActionView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSessionActionView_lower(_ value: SessionActionView) -> RustBuffer {
+    return FfiConverterTypeSessionActionView.lower(value)
+}
+
+
+public struct SessionDividerView: Equatable, Hashable {
+    public var kind: SessionDividerKind
+    public var label: String
+    public var summary: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: SessionDividerKind, label: String, summary: String?) {
+        self.kind = kind
+        self.label = label
+        self.summary = summary
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SessionDividerView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSessionDividerView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SessionDividerView {
+        return
+            try SessionDividerView(
+                kind: FfiConverterTypeSessionDividerKind.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                summary: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SessionDividerView, into buf: inout [UInt8]) {
+        FfiConverterTypeSessionDividerKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterOptionString.write(value.summary, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSessionDividerView_lift(_ buf: RustBuffer) throws -> SessionDividerView {
+    return try FfiConverterTypeSessionDividerView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSessionDividerView_lower(_ value: SessionDividerView) -> RustBuffer {
+    return FfiConverterTypeSessionDividerView.lower(value)
+}
+
+
 public struct SessionView: Equatable, Hashable {
     public var driver: String
     public var model: String
@@ -10465,6 +10597,64 @@ public func FfiConverterTypeSettingsView_lift(_ buf: RustBuffer) throws -> Setti
 #endif
 @Sendable public func FfiConverterTypeSettingsView_lower(_ value: SettingsView) -> RustBuffer {
     return FfiConverterTypeSettingsView.lower(value)
+}
+
+
+public struct SlashCommandView: Equatable, Hashable {
+    public var command: SessionCommand
+    public var name: String
+    public var description: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(command: SessionCommand, name: String, description: String) {
+        self.command = command
+        self.name = name
+        self.description = description
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SlashCommandView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSlashCommandView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SlashCommandView {
+        return
+            try SlashCommandView(
+                command: FfiConverterTypeSessionCommand.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                description: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SlashCommandView, into buf: inout [UInt8]) {
+        FfiConverterTypeSessionCommand.write(value.command, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.description, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSlashCommandView_lift(_ buf: RustBuffer) throws -> SlashCommandView {
+    return try FfiConverterTypeSlashCommandView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSlashCommandView_lower(_ value: SlashCommandView) -> RustBuffer {
+    return FfiConverterTypeSlashCommandView.lower(value)
 }
 
 
@@ -11424,10 +11614,11 @@ public struct TurnView: Equatable, Hashable {
     public var retryDisabledReason: String?
     public var createdAtMs: Int64
     public var billedAccount: String?
+    public var divider: SessionDividerView?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, seq: Int64, prompt: String, statusLabel: String, tone: Tone, isRunning: Bool, items: [TurnItemView], streaming: Document?, usage: UsageView?, failure: String?, canRetry: Bool, retryDisabledReason: String?, createdAtMs: Int64, billedAccount: String?) {
+    public init(id: String, seq: Int64, prompt: String, statusLabel: String, tone: Tone, isRunning: Bool, items: [TurnItemView], streaming: Document?, usage: UsageView?, failure: String?, canRetry: Bool, retryDisabledReason: String?, createdAtMs: Int64, billedAccount: String?, divider: SessionDividerView?) {
         self.id = id
         self.seq = seq
         self.prompt = prompt
@@ -11442,6 +11633,7 @@ public struct TurnView: Equatable, Hashable {
         self.retryDisabledReason = retryDisabledReason
         self.createdAtMs = createdAtMs
         self.billedAccount = billedAccount
+        self.divider = divider
     }
 
     
@@ -11473,7 +11665,8 @@ public struct FfiConverterTypeTurnView: FfiConverterRustBuffer {
                 canRetry: FfiConverterBool.read(from: &buf), 
                 retryDisabledReason: FfiConverterOptionString.read(from: &buf), 
                 createdAtMs: FfiConverterInt64.read(from: &buf), 
-                billedAccount: FfiConverterOptionString.read(from: &buf)
+                billedAccount: FfiConverterOptionString.read(from: &buf), 
+                divider: FfiConverterOptionTypeSessionDividerView.read(from: &buf)
         )
     }
 
@@ -11492,6 +11685,7 @@ public struct FfiConverterTypeTurnView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.retryDisabledReason, into: &buf)
         FfiConverterInt64.write(value.createdAtMs, into: &buf)
         FfiConverterOptionString.write(value.billedAccount, into: &buf)
+        FfiConverterOptionTypeSessionDividerView.write(value.divider, into: &buf)
     }
 }
 
@@ -14467,6 +14661,8 @@ public enum Intent: Equatable, Hashable {
     case setChatRemember(remember: Bool
     )
     case sendChat
+    case runSessionCommand(command: SessionCommand
+    )
     case startDictation
     case stopDictation
     case cancelDictation
@@ -14808,142 +15004,145 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         
         case 88: return .sendChat
         
-        case 89: return .startDictation
-        
-        case 90: return .stopDictation
-        
-        case 91: return .cancelDictation
-        
-        case 92: return .toggleDictation
-        
-        case 93: return .checkDictationModel
-        
-        case 94: return .installDictationModel
-        
-        case 95: return .openDictationSettings
-        
-        case 96: return .openMcpSettings
-        
-        case 97: return .toggleChatDrawer
-        
-        case 98: return .toggleInspector
-        
-        case 99: return .toggleSidebar
-        
-        case 100: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
+        case 89: return .runSessionCommand(command: try FfiConverterTypeSessionCommand.read(from: &buf)
         )
         
-        case 101: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
+        case 90: return .startDictation
+        
+        case 91: return .stopDictation
+        
+        case 92: return .cancelDictation
+        
+        case 93: return .toggleDictation
+        
+        case 94: return .checkDictationModel
+        
+        case 95: return .installDictationModel
+        
+        case 96: return .openDictationSettings
+        
+        case 97: return .openMcpSettings
+        
+        case 98: return .toggleChatDrawer
+        
+        case 99: return .toggleInspector
+        
+        case 100: return .toggleSidebar
+        
+        case 101: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
         )
         
-        case 102: return .openCommander
-        
-        case 103: return .closeCommander
-        
-        case 104: return .toggleCommander
-        
-        case 105: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
+        case 102: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 106: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
+        case 103: return .openCommander
+        
+        case 104: return .closeCommander
+        
+        case 105: return .toggleCommander
+        
+        case 106: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 107: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
+        case 107: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 108: return .activateCommanderSelection
-        
-        case 109: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
+        case 108: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
         )
         
-        case 110: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
+        case 109: return .activateCommanderSelection
+        
+        case 110: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
         )
         
-        case 111: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
+        case 111: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 112: return .runScheduleNow
-        
-        case 113: return .duplicateSchedule
-        
-        case 114: return .deleteSchedule
-        
-        case 115: return .confirmDeleteSchedule
-        
-        case 116: return .cancelDeleteSchedule
-        
-        case 117: return .loadMoreScheduleRuns
-        
-        case 118: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 112: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 119: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
+        case 113: return .runScheduleNow
+        
+        case 114: return .duplicateSchedule
+        
+        case 115: return .deleteSchedule
+        
+        case 116: return .confirmDeleteSchedule
+        
+        case 117: return .cancelDeleteSchedule
+        
+        case 118: return .loadMoreScheduleRuns
+        
+        case 119: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 120: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
+        case 120: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 121: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
+        case 121: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
         )
         
-        case 122: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
+        case 122: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
         )
         
-        case 123: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 123: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 124: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
+        case 124: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 125: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
+        case 125: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 126: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
+        case 126: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
         )
         
-        case 127: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
+        case 127: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 128: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
+        case 128: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 129: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 129: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 130: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
+        case 130: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 131: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
+        case 131: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
         )
         
-        case 132: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
+        case 132: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 133: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
+        case 133: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
         )
         
-        case 134: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
+        case 134: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
         )
         
-        case 135: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
+        case 135: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 136: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
+        case 136: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
         )
         
-        case 137: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 137: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
         )
         
-        case 138: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
+        case 138: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 139: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
+        case 139: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
         )
         
-        case 140: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        case 140: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
         )
         
-        case 141: return .saveSchedule
+        case 141: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 142: return .saveSchedule
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -15383,248 +15582,253 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             writeInt(&buf, Int32(88))
         
         
-        case .startDictation:
+        case let .runSessionCommand(command):
             writeInt(&buf, Int32(89))
+            FfiConverterTypeSessionCommand.write(command, into: &buf)
+            
         
-        
-        case .stopDictation:
+        case .startDictation:
             writeInt(&buf, Int32(90))
         
         
-        case .cancelDictation:
+        case .stopDictation:
             writeInt(&buf, Int32(91))
         
         
-        case .toggleDictation:
+        case .cancelDictation:
             writeInt(&buf, Int32(92))
         
         
-        case .checkDictationModel:
+        case .toggleDictation:
             writeInt(&buf, Int32(93))
         
         
-        case .installDictationModel:
+        case .checkDictationModel:
             writeInt(&buf, Int32(94))
         
         
-        case .openDictationSettings:
+        case .installDictationModel:
             writeInt(&buf, Int32(95))
         
         
-        case .openMcpSettings:
+        case .openDictationSettings:
             writeInt(&buf, Int32(96))
         
         
-        case .toggleChatDrawer:
+        case .openMcpSettings:
             writeInt(&buf, Int32(97))
         
         
-        case .toggleInspector:
+        case .toggleChatDrawer:
             writeInt(&buf, Int32(98))
         
         
-        case .toggleSidebar:
+        case .toggleInspector:
             writeInt(&buf, Int32(99))
         
         
-        case let .setWidthClass(width):
+        case .toggleSidebar:
             writeInt(&buf, Int32(100))
+        
+        
+        case let .setWidthClass(width):
+            writeInt(&buf, Int32(101))
             FfiConverterTypeWidthClass.write(width, into: &buf)
             
         
         case let .setUtcOffset(seconds):
-            writeInt(&buf, Int32(101))
+            writeInt(&buf, Int32(102))
             FfiConverterInt32.write(seconds, into: &buf)
             
         
         case .openCommander:
-            writeInt(&buf, Int32(102))
-        
-        
-        case .closeCommander:
             writeInt(&buf, Int32(103))
         
         
-        case .toggleCommander:
+        case .closeCommander:
             writeInt(&buf, Int32(104))
         
         
-        case let .setCommanderQuery(query):
+        case .toggleCommander:
             writeInt(&buf, Int32(105))
+        
+        
+        case let .setCommanderQuery(query):
+            writeInt(&buf, Int32(106))
             FfiConverterString.write(query, into: &buf)
             
         
         case let .moveCommanderSelection(delta):
-            writeInt(&buf, Int32(106))
+            writeInt(&buf, Int32(107))
             FfiConverterInt32.write(delta, into: &buf)
             
         
         case let .activateCommanderRow(rowId):
-            writeInt(&buf, Int32(107))
+            writeInt(&buf, Int32(108))
             FfiConverterString.write(rowId, into: &buf)
             
         
         case .activateCommanderSelection:
-            writeInt(&buf, Int32(108))
+            writeInt(&buf, Int32(109))
         
         
         case let .openSchedule(scheduleId):
-            writeInt(&buf, Int32(109))
+            writeInt(&buf, Int32(110))
             FfiConverterString.write(scheduleId, into: &buf)
             
         
         case let .openScheduleEditor(scheduleId):
-            writeInt(&buf, Int32(110))
+            writeInt(&buf, Int32(111))
             FfiConverterOptionString.write(scheduleId, into: &buf)
             
         
         case let .setScheduleEnabled(scheduleId,enabled):
-            writeInt(&buf, Int32(111))
+            writeInt(&buf, Int32(112))
             FfiConverterString.write(scheduleId, into: &buf)
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .runScheduleNow:
-            writeInt(&buf, Int32(112))
-        
-        
-        case .duplicateSchedule:
             writeInt(&buf, Int32(113))
         
         
-        case .deleteSchedule:
+        case .duplicateSchedule:
             writeInt(&buf, Int32(114))
         
         
-        case .confirmDeleteSchedule:
+        case .deleteSchedule:
             writeInt(&buf, Int32(115))
         
         
-        case .cancelDeleteSchedule:
+        case .confirmDeleteSchedule:
             writeInt(&buf, Int32(116))
         
         
-        case .loadMoreScheduleRuns:
+        case .cancelDeleteSchedule:
             writeInt(&buf, Int32(117))
         
         
-        case let .setDeviceTimezone(timezone):
+        case .loadMoreScheduleRuns:
             writeInt(&buf, Int32(118))
+        
+        
+        case let .setDeviceTimezone(timezone):
+            writeInt(&buf, Int32(119))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleName(name):
-            writeInt(&buf, Int32(119))
+            writeInt(&buf, Int32(120))
             FfiConverterString.write(name, into: &buf)
             
         
         case let .setSchedulePrompt(prompt):
-            writeInt(&buf, Int32(120))
+            writeInt(&buf, Int32(121))
             FfiConverterString.write(prompt, into: &buf)
             
         
         case let .setScheduleDestination(destination):
-            writeInt(&buf, Int32(121))
+            writeInt(&buf, Int32(122))
             FfiConverterTypeDestination.write(destination, into: &buf)
             
         
         case let .setScheduleProject(projectId):
-            writeInt(&buf, Int32(122))
+            writeInt(&buf, Int32(123))
             FfiConverterOptionString.write(projectId, into: &buf)
             
         
         case let .setScheduleRepository(repositoryId):
-            writeInt(&buf, Int32(123))
+            writeInt(&buf, Int32(124))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case let .setScheduleWorkspace(checkoutId):
-            writeInt(&buf, Int32(124))
+            writeInt(&buf, Int32(125))
             FfiConverterOptionString.write(checkoutId, into: &buf)
             
         
         case let .setScheduleBaseBranch(branch):
-            writeInt(&buf, Int32(125))
+            writeInt(&buf, Int32(126))
             FfiConverterString.write(branch, into: &buf)
             
         
         case let .setScheduleDriver(driver):
-            writeInt(&buf, Int32(126))
+            writeInt(&buf, Int32(127))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setScheduleModel(model):
-            writeInt(&buf, Int32(127))
+            writeInt(&buf, Int32(128))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setScheduleEffort(effort):
-            writeInt(&buf, Int32(128))
+            writeInt(&buf, Int32(129))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setScheduleAccess(access):
-            writeInt(&buf, Int32(129))
+            writeInt(&buf, Int32(130))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .setScheduleKind(kind):
-            writeInt(&buf, Int32(130))
+            writeInt(&buf, Int32(131))
             FfiConverterTypeScheduleKind.write(kind, into: &buf)
             
         
         case let .setScheduleTime(time):
-            writeInt(&buf, Int32(131))
+            writeInt(&buf, Int32(132))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .toggleScheduleWeekday(weekday):
-            writeInt(&buf, Int32(132))
+            writeInt(&buf, Int32(133))
             FfiConverterTypeWeekday.write(weekday, into: &buf)
             
         
         case let .setScheduleOnceDate(date):
-            writeInt(&buf, Int32(133))
+            writeInt(&buf, Int32(134))
             FfiConverterString.write(date, into: &buf)
             
         
         case let .setScheduleOnceTime(time):
-            writeInt(&buf, Int32(134))
+            writeInt(&buf, Int32(135))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .setScheduleInterval(every):
-            writeInt(&buf, Int32(135))
+            writeInt(&buf, Int32(136))
             FfiConverterString.write(every, into: &buf)
             
         
         case let .setScheduleIntervalUnit(unit):
-            writeInt(&buf, Int32(136))
+            writeInt(&buf, Int32(137))
             FfiConverterTypeIntervalUnit.write(unit, into: &buf)
             
         
         case let .setScheduleTimezone(timezone):
-            writeInt(&buf, Int32(137))
+            writeInt(&buf, Int32(138))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleMisfire(policy):
-            writeInt(&buf, Int32(138))
+            writeInt(&buf, Int32(139))
             FfiConverterTypeMisfirePolicy.write(policy, into: &buf)
             
         
         case let .setScheduleTimeout(minutes):
-            writeInt(&buf, Int32(139))
+            writeInt(&buf, Int32(140))
             FfiConverterString.write(minutes, into: &buf)
             
         
         case let .setScheduleDraftEnabled(enabled):
-            writeInt(&buf, Int32(140))
+            writeInt(&buf, Int32(141))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .saveSchedule:
-            writeInt(&buf, Int32(141))
+            writeInt(&buf, Int32(142))
         
         }
     }
@@ -17029,6 +17233,152 @@ public func FfiConverterTypeScreenView_lift(_ buf: RustBuffer) throws -> ScreenV
 #endif
 @Sendable public func FfiConverterTypeScreenView_lower(_ value: ScreenView) -> RustBuffer {
     return FfiConverterTypeScreenView.lower(value)
+}
+
+
+
+
+public enum SessionCommand: Equatable, Hashable {
+    
+    case clear
+    case compact
+    case restart
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SessionCommand: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSessionCommand: FfiConverterRustBuffer {
+    typealias SwiftType = SessionCommand
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SessionCommand {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .clear
+        
+        case 2: return .compact
+        
+        case 3: return .restart
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SessionCommand, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .clear:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .compact:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .restart:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSessionCommand_lift(_ buf: RustBuffer) throws -> SessionCommand {
+    return try FfiConverterTypeSessionCommand.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSessionCommand_lower(_ value: SessionCommand) -> RustBuffer {
+    return FfiConverterTypeSessionCommand.lower(value)
+}
+
+
+
+
+public enum SessionDividerKind: Equatable, Hashable {
+    
+    case cleared
+    case restarted
+    case compacted
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SessionDividerKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSessionDividerKind: FfiConverterRustBuffer {
+    typealias SwiftType = SessionDividerKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SessionDividerKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .cleared
+        
+        case 2: return .restarted
+        
+        case 3: return .compacted
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SessionDividerKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .cleared:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .restarted:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .compacted:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSessionDividerKind_lift(_ buf: RustBuffer) throws -> SessionDividerKind {
+    return try FfiConverterTypeSessionDividerKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSessionDividerKind_lower(_ value: SessionDividerKind) -> RustBuffer {
+    return FfiConverterTypeSessionDividerKind.lower(value)
 }
 
 
@@ -19215,6 +19565,30 @@ fileprivate struct FfiConverterOptionTypeProportionBar: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeSessionDividerView: FfiConverterRustBuffer {
+    typealias SwiftType = SessionDividerView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSessionDividerView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSessionDividerView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeSessionView: FfiConverterRustBuffer {
     typealias SwiftType = SessionView?
 
@@ -20725,6 +21099,56 @@ fileprivate struct FfiConverterSequenceTypeSeriesPath: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeSeriesPath.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSessionActionView: FfiConverterRustBuffer {
+    typealias SwiftType = [SessionActionView]
+
+    public static func write(_ value: [SessionActionView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSessionActionView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SessionActionView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SessionActionView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSessionActionView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSlashCommandView: FfiConverterRustBuffer {
+    typealias SwiftType = [SlashCommandView]
+
+    public static func write(_ value: [SlashCommandView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSlashCommandView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SlashCommandView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SlashCommandView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSlashCommandView.read(from: &buf))
         }
         return seq
     }

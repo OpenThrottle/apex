@@ -176,6 +176,7 @@ impl AgentDriver for CodexDriver {
             // No forked session is built for this CLI yet, so `chat.fork` refuses its chats.
             fork: false,
             permission_prompts: false,
+            native_compact: false,
         }
     }
 

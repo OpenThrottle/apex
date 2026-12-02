@@ -80,6 +80,10 @@ enum Ended {
 #[derive(Default)]
 struct Seen {
     finished: Option<(Outcome, Option<f64>)>,
+    /// The run's final answer text: `Finished`'s result, else the last complete text block.
+    result: Option<String>,
+    /// Set when the CLI compacted the session natively, with its summary when it gave one.
+    compacted: Option<Option<String>>,
     /// Permission requests recorded and not yet answered to the agent, oldest first. The answer
     /// is read back from the store on each cancel poll.
     waiting: Vec<String>,
@@ -198,7 +202,22 @@ impl ChatRunner {
                 return Ok(());
             }
         };
-        let request = match self.request(&chat, fork_from, &started).await {
+        let sessions = match self.store.agent_sessions(chat.id).await {
+            Ok(sessions) => sessions,
+            Err(err) => {
+                let message = format!("could not read the chat's sessions: {err}");
+                self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                    .await;
+                return Ok(());
+            }
+        };
+        let latest = sessions.last();
+        // A session a compaction reseeded starts from the summary of the one before it.
+        let seed = latest
+            .filter(|session| session.session_id.is_none())
+            .and_then(|session| session.summary.clone());
+        let compacting = latest.and_then(|session| session.compact_turn_seq) == Some(started.seq);
+        let request = match self.request(&chat, fork_from, &started, seed).await {
             Ok(request) => request,
             Err(message) => {
                 self.settle(&started, TurnStatus::Failed, Some(&message), None)
@@ -311,11 +330,56 @@ impl ChatRunner {
                         Some("the agent ended without a result".to_owned()),
                     ),
                 };
+                let (status, outcome) = if compacting && status == TurnStatus::Completed {
+                    match self
+                        .finish_compaction(
+                            &started,
+                            driver.capabilities().native_compact,
+                            seen.compacted,
+                            seen.result,
+                        )
+                        .await
+                    {
+                        Ok(()) => (status, outcome),
+                        Err(message) => (TurnStatus::Failed, Some(message)),
+                    }
+                } else {
+                    (status, outcome)
+                };
                 self.settle(&started, status, outcome.as_deref(), cost)
                     .await;
             }
         }
         Ok(())
+    }
+
+    /// The compaction turn of the chat's session succeeded: end the session `compacted` and begin
+    /// the next. A native compaction goes on under the same driver session with the CLI's summary;
+    /// otherwise the turn's answer is the summary, and the next session starts fresh from it.
+    async fn finish_compaction(
+        &self,
+        turn: &ChatTurn,
+        native: bool,
+        compacted: Option<Option<String>>,
+        result: Option<String>,
+    ) -> Result<(), String> {
+        let (carry, summary) = if native {
+            let Some(summary) = compacted else {
+                return Err("the agent did not compact the session".to_owned());
+            };
+            (true, summary)
+        } else {
+            let summary = result.filter(|text| !text.trim().is_empty());
+            if summary.is_none() {
+                return Err("the agent gave no summary to continue from".to_owned());
+            }
+            (false, summary)
+        };
+        self.store
+            .compact_agent_session(turn.chat_id, carry, summary.as_deref())
+            .await
+            .map(|_| ())
+            .map_err(|err| format!("could not start the compacted session: {err}"))
     }
 
     /// A turn that asks for a new worktree gets it now, before the agent runs; the turn comes
@@ -354,6 +418,7 @@ impl ChatRunner {
         chat: &Chat,
         fork_from: Option<String>,
         turn: &ChatTurn,
+        seed: Option<String>,
     ) -> Result<RunRequest, String> {
         let mut paths = Vec::with_capacity(turn.targets.len());
         for id in &turn.targets {
@@ -384,7 +449,7 @@ impl ChatRunner {
             model: turn.model.clone(),
             permission: PermissionMode::from(turn.access),
             effort: turn.effort.clone(),
-            append_system_prompt: None,
+            append_system_prompt: seed.map(|summary| seeded_system_prompt(&summary)),
             cwd: paths.next(),
             add_dirs: paths.collect(),
             partial: true,
@@ -505,7 +570,10 @@ impl ChatRunner {
                 }
                 return;
             }
-            AgentEvent::Text(text) => ChatAgentEvent::Text { text },
+            AgentEvent::Text(text) => {
+                seen.result = Some(text.clone());
+                ChatAgentEvent::Text { text }
+            }
             AgentEvent::Thinking(text) => ChatAgentEvent::Thinking { text },
             AgentEvent::ToolCall { id, name, input } => {
                 ChatAgentEvent::ToolCall { id, name, input }
@@ -521,6 +589,18 @@ impl ChatRunner {
             },
             AgentEvent::PermissionDenied { tool, message } => {
                 ChatAgentEvent::PermissionDenied { tool, message }
+            }
+            AgentEvent::Compacted {
+                summary,
+                pre_tokens,
+                post_tokens,
+            } => {
+                seen.compacted = Some(summary.clone());
+                ChatAgentEvent::Compacted {
+                    summary,
+                    pre_tokens,
+                    post_tokens,
+                }
             }
             AgentEvent::SessionStarted { session_id, model } => {
                 if let Err(err) = self
@@ -552,6 +632,12 @@ impl ChatRunner {
                     },
                 };
                 seen.finished = Some((outcome, cost_usd));
+                if result
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+                {
+                    seen.result.clone_from(&result);
+                }
                 ChatAgentEvent::Finished {
                     outcome: shown,
                     result,
@@ -774,4 +860,15 @@ impl Handler for ChatRunner {
             .map_err(|err| HandlerError::fatal(format!("bad chat_turn payload: {err}")))?;
         self.run_job(payload, &cancel).await
     }
+}
+
+/// The prompt a compaction turn sends to a driver that cannot compact natively.
+pub const SUMMARY_PROMPT: &str = "Summarise our conversation so far so that a fresh session can carry on from it: the goal, what was decided and done, the files involved, and what is left to do. Reply with the summary only.";
+
+/// What a session reseeded by a compaction is told before its first turn.
+fn seeded_system_prompt(summary: &str) -> String {
+    format!(
+        "This conversation continues an earlier session whose context was compacted. A summary of it follows; carry on from it.\n\n{}",
+        summary.trim()
+    )
 }

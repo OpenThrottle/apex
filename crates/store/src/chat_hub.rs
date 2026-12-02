@@ -25,6 +25,9 @@ pub const KIND_TURN_ADDED: &str = "turnAdded";
 pub const KIND_TURN_UPDATED: &str = "turnUpdated";
 /// A queued turn was removed: payload `{"turnId": ChatTurnId}`.
 pub const KIND_TURN_REMOVED: &str = "turnRemoved";
+/// The chat's agent session ended and a new one began (`/clear`, `/compact`, a restart): payload
+/// `{"ended": AgentSession, "started": AgentSession}`, chat-level (no turn).
+pub const KIND_AGENT_SESSION_STARTED: &str = "agentSessionStarted";
 
 /// One thing on the live channel.
 #[derive(Clone, Debug, PartialEq)]

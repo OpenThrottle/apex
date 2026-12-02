@@ -439,7 +439,7 @@ async fn each_backend_keeps_its_driver_and_only_registered_ones_resume() -> Resu
     }
     import(&store, &snapshot).await?;
     for (n, _, _, driver, resume) in cases {
-        let row = sqlx::query("SELECT driver, resume_session_id FROM chats WHERE id = ?1")
+        let row = sqlx::query("SELECT driver, (SELECT session_id FROM chat_sessions s WHERE s.chat_id = chats.id ORDER BY s.seq DESC LIMIT 1) AS resume_session_id FROM chats WHERE id = ?1")
             .bind(id(n))
             .fetch_one(store.pool())
             .await?;
@@ -474,7 +474,7 @@ async fn v1_conversations_become_chats_with_turns_and_events_and_re_import_is_id
     );
 
     // Pinned, deleted and archived chats.
-    let row = sqlx::query("SELECT pinned, title_set_by_user, driver, model, access, targets, resume_session_id, deleted_at, created_at, updated_at FROM chats WHERE id = ?1")
+    let row = sqlx::query("SELECT pinned, title_set_by_user, driver, model, access, targets, (SELECT session_id FROM chat_sessions s WHERE s.chat_id = chats.id ORDER BY s.seq DESC LIMIT 1) AS resume_session_id, deleted_at, created_at, updated_at FROM chats WHERE id = ?1")
         .bind(id(1_001))
         .fetch_one(store.pool())
         .await?;

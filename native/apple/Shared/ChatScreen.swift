@@ -54,6 +54,13 @@ struct ChatScreen: View {
             openedLink = token
             openURL(url)
         }
+        .toolbar {
+            if !view.sessionActions.isEmpty && !readOnly {
+                ToolbarItem(placement: .primaryAction) {
+                    SessionMenu(actions: view.sessionActions, send: send)
+                }
+            }
+        }
         #if os(iOS)
         .toolbar {
             if view.drawer != nil {
@@ -78,6 +85,86 @@ struct ChatScreen: View {
             }
         }
         #endif
+    }
+}
+
+// MARK: - Agent sessions
+
+/// The chat menu's session entries: clear, compact and restart. A disabled entry stays, with why.
+private struct SessionMenu: View {
+    let actions: [SessionActionView]
+    let send: (Intent) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(actions, id: \.label) { action in
+                Button {
+                    send(.runSessionCommand(command: action.command))
+                } label: {
+                    Label(action.label, systemImage: action.command.symbol)
+                }
+                .disabled(!action.enabled)
+                .help(action.disabledReason ?? "")
+            }
+        } label: {
+            Label("Agent session", systemImage: "arrow.triangle.2.circlepath")
+        }
+        .help("Clear, compact or restart the agent session")
+    }
+}
+
+extension SessionCommand {
+    var symbol: String {
+        switch self {
+        case .clear: "eraser"
+        case .compact: "rectangle.compress.vertical"
+        case .restart: "arrow.clockwise"
+        }
+    }
+}
+
+/// A line across the thread where a new agent session begins, with a compaction's summary folded
+/// away beneath it.
+private struct SessionDividerRow: View {
+    let divider: SessionDividerView
+    @State private var expanded = false
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .sm) {
+            OTHStack(spacing: .sm) {
+                line
+                Label(divider.label, systemImage: symbol)
+                    .otFont(.caption, weight: .medium)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                    .fixedSize()
+                line
+            }
+            if let summary = divider.summary {
+                DisclosureGroup("Summary", isExpanded: $expanded) {
+                    Text(summary)
+                        .otFont(.caption)
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .otPadding(.top, .sm)
+                }
+                .otFont(.caption)
+                .foregroundStyle(Tokens.Colors.textMuted)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var line: some View {
+        Rectangle().fill(Tokens.Colors.border).frame(height: 1)
+    }
+
+    private var symbol: String {
+        switch divider.kind {
+        case .cleared: "eraser"
+        case .restarted: "arrow.clockwise"
+        case .compacted: "rectangle.compress.vertical"
+        }
     }
 }
 
@@ -113,8 +200,10 @@ private struct ChatThread: View {
                         }
                     }
                     ForEach(view.turns, id: \.id) { turn in
+                        if let divider = turn.divider { SessionDividerRow(divider: divider) }
                         TurnBlock(turn: turn, send: send).id(turn.id)
                     }
+                    if let divider = view.trailingDivider { SessionDividerRow(divider: divider) }
                     Color.clear.frame(height: 1).id("bottom")
                 }
                 .otPadding(.lg)

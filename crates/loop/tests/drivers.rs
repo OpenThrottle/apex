@@ -62,6 +62,7 @@ impl AgentDriver for Fake {
             target_required: false,
             fork: false,
             permission_prompts: false,
+            native_compact: false,
         }
     }
 
