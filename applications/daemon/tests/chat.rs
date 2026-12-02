@@ -57,7 +57,7 @@ async fn wait_for_statuses(
     chat: ot_client::domain::ChatId,
     expect: &[TurnStatus],
 ) -> anyhow::Result<()> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + common::PATIENCE;
     loop {
         let turns = client.chat_turns(chat, None, None).await?.turns;
         let statuses: Vec<_> = turns.iter().map(|t| t.turn.status).collect();
@@ -79,7 +79,7 @@ fn on(target: CheckoutId) -> Option<TurnSettings> {
 }
 
 async fn next_event(sub: &mut Subscription<ChatStreamEvent>) -> anyhow::Result<ChatStreamEvent> {
-    Ok(tokio::time::timeout(Duration::from_secs(10), sub.next())
+    Ok(tokio::time::timeout(common::PATIENCE, sub.next())
         .await?
         .ok_or_else(|| anyhow::anyhow!("subscription ended"))??)
 }
@@ -373,7 +373,7 @@ async fn rename_pin_delete_restore_and_the_sidebar_stream() -> anyhow::Result<()
 async fn next_list(
     sub: &mut Subscription<ot_client::domain::ChatListItem>,
 ) -> anyhow::Result<(ot_client::domain::ChatId, bool)> {
-    let item = tokio::time::timeout(Duration::from_secs(10), sub.next())
+    let item = tokio::time::timeout(common::PATIENCE, sub.next())
         .await?
         .ok_or_else(|| anyhow::anyhow!("subscription ended"))??;
     Ok((item.chat.id, item.running))
@@ -596,7 +596,7 @@ async fn list_item_where(
     id: ot_client::domain::ChatId,
     matches: impl Fn(&ot_client::domain::ChatListItem) -> bool,
 ) -> anyhow::Result<ot_client::domain::ChatListItem> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + common::PATIENCE;
     loop {
         let item = tokio::time::timeout_at(deadline, sub.next())
             .await?
@@ -857,7 +857,7 @@ async fn wait_for_resume(
     chat: ot_client::domain::ChatId,
     session: &str,
 ) -> anyhow::Result<()> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + common::PATIENCE;
     loop {
         let item = client.chat_get(chat).await?;
         if item.is_some_and(|i| i.chat.resume_session_id.as_deref() == Some(session)) {

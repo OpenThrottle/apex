@@ -6,7 +6,6 @@
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -305,14 +304,7 @@ async fn a_saved_address_that_cannot_bind_does_not_stop_the_daemon() -> anyhow::
 async fn the_cli_turns_phone_access_on_and_off() -> anyhow::Result<()> {
     use std::process::Command;
 
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let built = Command::new(cargo)
-        .args(["build", "-q", "-p", "ot", "--bin", "ot"])
-        .current_dir(root)
-        .status()?;
-    anyhow::ensure!(built.success(), "building ot failed");
-    let ot = Path::new(env!("CARGO_BIN_EXE_otd")).with_file_name("ot");
+    let ot = common::bins::ot()?;
 
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start_saved(dir.path(), TIMING, &[]).await?;

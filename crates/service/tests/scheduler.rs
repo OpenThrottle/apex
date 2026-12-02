@@ -21,6 +21,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+/// The longest a test waits for a run to reach a state. Generous on purpose: a passing test never
+/// pays it, and a loaded machine has stalled spawning the fake agent CLI for over 15 s.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 const SUCCESS: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s","total_cost_usd":0}"#;
 const LIMIT_EVENT: &str = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796065200,"rateLimitType":"five_hour"},"session_id":"s"}"#;
 const LIMIT_RESULT: &str = r#"{"type":"result","subtype":"success","is_error":true,"result":"limit reached","session_id":"s","api_error_status":429,"total_cost_usd":0}"#;
@@ -241,7 +245,7 @@ impl Rig {
         run: &ScheduleRun,
         status: ScheduleRunStatus,
     ) -> anyhow::Result<ScheduleRun> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let deadline = tokio::time::Instant::now() + PATIENCE;
         loop {
             let now = self
                 .service
@@ -580,7 +584,7 @@ async fn scheduler_loop_fires_when_told_a_schedule_changed() -> anyhow::Result<(
     // The loop sleeps until the fire (a minute at most); moving the clock and saying so wakes it.
     rig.clock.set(fire);
     rig.service.schedule_changed().notify_one();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + PATIENCE;
     while rig.runs(id).await?.is_empty() {
         anyhow::ensure!(
             tokio::time::Instant::now() < deadline,

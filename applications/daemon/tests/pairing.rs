@@ -375,14 +375,7 @@ async fn pairing_is_off_without_tcp() -> anyhow::Result<()> {
 async fn the_cli_pairs_lists_and_revokes() -> anyhow::Result<()> {
     use std::process::Command;
 
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let built = Command::new(cargo)
-        .args(["build", "-q", "-p", "ot", "--bin", "ot"])
-        .current_dir(root)
-        .status()?;
-    anyhow::ensure!(built.success(), "building ot failed");
-    let ot = std::path::Path::new(env!("CARGO_BIN_EXE_otd")).with_file_name("ot");
+    let ot = common::bins::ot()?;
 
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start(dir.path(), TIMING).await?;

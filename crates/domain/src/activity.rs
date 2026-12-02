@@ -180,8 +180,9 @@ pub struct LastActivity {
 }
 
 /// The half-open window `[start, end)` an activity query covers, from either one UTC calendar day
-/// (`date`, `YYYY-MM-DD`) or the last `days_back` days up to `now` (clamped to 1 to 365). Exactly
-/// one of the two must be given. Days are UTC, as in v1.
+/// (`date`, `YYYY-MM-DD`) or the last `days_back` days up to and including `now` (clamped to 1 to
+/// 365). Exactly one of the two must be given. Days are UTC, as in v1. Including `now` matters:
+/// a write in the same millisecond as the query is what was just done, not the future.
 pub fn activity_window(
     date: Option<&str>,
     days_back: Option<i64>,
@@ -193,7 +194,10 @@ pub fn activity_window(
             let start = parse_date(date)?;
             Ok((start, start.plus_millis(MILLIS_PER_DAY)))
         }
-        (None, Some(days)) => Ok((now.plus_millis(-days.clamp(1, 365) * MILLIS_PER_DAY), now)),
+        (None, Some(days)) => {
+            let end = now.plus_millis(1);
+            Ok((end.plus_millis(-days.clamp(1, 365) * MILLIS_PER_DAY), end))
+        }
         _ => Err("provide exactly one of date (YYYY-MM-DD) or daysBack (1-365)".to_owned()),
     }
 }
@@ -287,14 +291,15 @@ mod tests {
     }
 
     #[test]
-    fn days_back_is_clamped_and_ends_now() -> Result<(), String> {
+    fn days_back_is_clamped_and_ends_just_after_now() -> Result<(), String> {
         let now = UnixMillis(1_800_000_000_000);
+        let after = now.0 + 1;
         let (start, end) = activity_window(None, Some(7), now)?;
-        assert_eq!((start.0, end), (now.0 - 7 * MILLIS_PER_DAY, now));
+        assert_eq!((start.0, end.0), (after - 7 * MILLIS_PER_DAY, after));
         let (start, _) = activity_window(None, Some(9999), now)?;
-        assert_eq!(start.0, now.0 - 365 * MILLIS_PER_DAY);
+        assert_eq!(start.0, after - 365 * MILLIS_PER_DAY);
         let (start, _) = activity_window(None, Some(0), now)?;
-        assert_eq!(start.0, now.0 - MILLIS_PER_DAY);
+        assert_eq!(start.0, after - MILLIS_PER_DAY);
         Ok(())
     }
 
