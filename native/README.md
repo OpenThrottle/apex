@@ -10,6 +10,9 @@
   `DaemonService.swift` and `MenuBarContent.swift` (macOS only) register `otd` as a login item and draw
   the menu-bar status item (ADR-12). `cargo xtask package-macos` / `package-ios` build the release
   bundles; see [docs/release.md](../docs/release.md).
+  `CommandLineTools.swift` (macOS only) runs the bundled `ot` for the Settings rows (`ot cli`, `ot mcp`),
+  retries `ot cli install` through an administrator prompt on exit 77, runs `ot mcp repair` at every
+  launch and shows the one-time "Connect Claude Code" sheet.
 - `apple/Assets.xcassets/`: the asset catalog. Every build compiles it with `xcrun actool` into
   `Assets.car` and merges the icon keys into the bundle's Info.plist. `AppIcon.png` (1024x1024, opaque)
   is the single source: iOS uses it as is, macOS gets its 16-512pt sizes cut from it with `sips` at build

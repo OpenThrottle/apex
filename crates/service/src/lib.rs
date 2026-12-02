@@ -9,6 +9,7 @@ mod forge;
 mod mcp;
 mod oauth;
 mod pairing;
+pub mod path_env;
 mod phone;
 mod rpc;
 mod scheduler;
@@ -144,6 +145,9 @@ pub struct Config {
     pub oauth_sign_in_timeout: Duration,
     /// Starts the MCP servers a chat's agent used, to show their apps (plan 01a2344c).
     pub mcp_apps: McpApps,
+    /// How `otd` resolved the process PATH at start (plan 9120e913), for `system.info`; `None`
+    /// reports the PATH as inherited.
+    pub path: Option<path_env::Resolution>,
 }
 
 /// Which transcripts the usage scan reads.
@@ -211,6 +215,7 @@ impl Default for Config {
             builtin_mcp: None,
             oauth_sign_in_timeout: Duration::from_secs(10 * 60),
             mcp_apps: default_mcp_apps(),
+            path: None,
         }
     }
 }
@@ -267,6 +272,8 @@ pub struct Service {
     caller: Caller,
     pairing: Arc<Pairing>,
     phone: Arc<PhoneState>,
+    /// The saved `extra_path`, and how the process PATH was resolved.
+    path: Arc<path_env::PathState>,
     /// Told the id of each device as it is revoked, so its open connections can close.
     revoked: broadcast::Sender<DeviceId>,
     /// Notified after every schedule write, so the scheduler (which sleeps until the next fire)
@@ -297,6 +304,7 @@ impl Service {
         let usage = config.usage.scanner(store.clone());
         let usage_queue = UsageQueue::new(jobs.clone());
         let config_ttl = config.pairing_ttl;
+        let config_path = config.path.clone();
         let secrets = config
             .secrets
             .clone()
@@ -354,6 +362,12 @@ impl Service {
             caller: Caller::Local,
             pairing: Arc::new(Pairing::new(config_ttl)),
             phone: Arc::new(PhoneState::load(path.with_file_name(phone::FILE))),
+            path: Arc::new(path_env::PathState::load(
+                path.parent()
+                    .filter(|dir| !dir.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new(".")),
+                config_path,
+            )),
             revoked: broadcast::channel(64).0,
             schedule_changed: Arc::new(Notify::new()),
             scheduler: Arc::new(Mutex::new(SchedulerState::default())),

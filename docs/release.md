@@ -28,6 +28,64 @@ opens that pane. The menu-bar item also offers Open, Restart Daemon (unregister 
 
 The DMG is arm64 only, built on the runner's architecture.
 
+### The daemon's PATH
+
+launchd starts `otd` with the fixed PATH in the plist (`/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`),
+which hides `claude`, `codex`, `git` and `gh` when they live elsewhere. The plist therefore passes
+`--resolve-path`, and `otd` resolves a PATH before it starts its runtime. Run from a terminal without the
+flag, `otd` keeps the PATH it inherited.
+
+With the flag, `otd` runs `$SHELL -l -i -c` (zsh, bash or fish) to read the PATH of a login, interactive
+shell, because `~/.zprofile` and `~/.zshrc` each add entries. The shell gets `/dev/null` for stdin and 3
+seconds; on a timeout `otd` kills its whole process group. Any other shell skips straight to the fallbacks.
+The result is the `extra_path` entries first, then exactly one of these, duplicates removed:
+
+1. the login shell's PATH, which `otd` saves to `<data>/last-good-path` on success (source `login_shell`);
+2. the last good PATH, when the shell failed (`last_good`);
+3. the static plist PATH (`static`).
+
+`ot path show` prints the resolved PATH, `extra_path` and the source. `ot path add <dir>` and
+`ot path remove <dir>` edit `extra_path`, for a tool the shell does not put on PATH. A change applies when
+the daemon restarts (Restart Daemon in the menu-bar item). `ot doctor` reports the source and where the
+daemon found `git` and `gh`, and the menu-bar item shows "Claude Code not found" with the `ot path add` fix
+when the daemon cannot find `claude`.
+
+### Command-line tools and MCP registration
+
+`ot` and `ot-mcp` live inside the bundle, so nothing finds them on PATH until the user links them.
+Settings, General offers this and nothing prompts for it at first launch:
+
+```bash
+ot cli install      # symlink ot and ot-mcp (never otd) to the bundle
+ot cli status
+ot cli uninstall    # --dir <dir> picks the folder, --force replaces an unrelated file
+```
+
+The folder is `~/.local/bin` when the daemon's PATH contains it, else `/usr/local/bin`. When the user
+cannot write to it the command exits 77, and the app reruns it through an administrator prompt. It never
+overwrites a file or a link that does not point into an `OpenThrottle.app` unless `--force` is given.
+
+The app also connects the agents. `ot mcp install [--client claude|codex]` registers `openthrottle-apex` at
+user scope, with the canonical path of the bundle's `ot-mcp` (never a symlink). The first time the packaged
+app launches it shows a "Connect Claude Code" sheet (with "Also connect Codex" when Codex is installed). The
+sheet is skipped when Claude Code is already connected, missing, or registered by hand, and "Not now" is
+final: Settings then shows "Not connected" and `ot doctor` warns. At every launch the app runs
+`ot mcp repair`, which re-points a stale entry at the current bundle (after the app moved) and leaves a
+customised entry alone. A project `.mcp.json` entry still wins in Claude Code. See
+[applications/mcp/README.md](../applications/mcp/README.md).
+
+## Removing OpenThrottle
+
+Trashing `OpenThrottle.app` leaves the links and the registrations dangling, so undo them first:
+
+```bash
+ot cli uninstall    # remove the ot and ot-mcp links
+ot mcp uninstall    # remove openthrottle-apex from Claude Code and Codex
+```
+
+Then quit the app and move it to the Trash. macOS removes the login item itself. The data folder
+(`~/.openthrottle/apex`) stays; delete it by hand to remove the database too.
+
 ## Cutting a release
 
 ```bash

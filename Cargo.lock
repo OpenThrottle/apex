@@ -4248,8 +4248,10 @@ dependencies = [
  "ot-client",
  "ot-import",
  "qrcode",
+ "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -4547,6 +4549,7 @@ dependencies = [
  "http",
  "hyper",
  "jsonrpsee",
+ "nix",
  "ot-agents",
  "ot-api",
  "ot-chat",

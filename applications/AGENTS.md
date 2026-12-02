@@ -51,4 +51,9 @@ DMG; the agent's plist is written there (`xtask/src/package.rs`), so changing `o
 its crash/exit behaviour means changing that plist too. `otd` must exit 0 on a deliberate stop and
 non-zero on a crash: the plist's `KeepAlive` restarts only on the latter. The plist sets no `--tcp`: phone
 access is the saved setting `otd` reads from `phone-access.json` in its data folder, so enabling it never
-needs a plist change. See [docs/release.md](../docs/release.md).
+needs a plist change. The plist does pass `--resolve-path`, the only caller that does: `otd` then sets its
+own PATH from the login shell (`crates/service/src/path_env.rs`) before the runtime starts, so a PATH
+change in the plist or in `ot path` is a daemon restart away. `ot` and `otd` canonicalize `current_exe()`
+before looking for each other, because `ot` may run through a symlink from `ot cli install`. The
+`ot-mcp` registration always uses the bundle path, never that symlink (`ot mcp`, `ot cli`). See
+[docs/release.md](../docs/release.md).

@@ -68,7 +68,9 @@ fn launch_agent_plist() -> String {
     // The path is relative to the app bundle (SMAppService's BundleProgram). `KeepAlive` with
     // `SuccessfulExit = false` restarts the daemon after a crash but not after a clean exit
     // (`ot daemon stop`). launchd agents start with a bare PATH, so name where `claude`, `gh` and
-    // `git` usually live.
+    // `git` usually live. `--resolve-path` has `otd` ask the user's login shell for the real PATH at
+    // start; the PATH below is the last fallback (`ot_api::STATIC_PATH`, kept equal by a test in
+    // `ot-service`: xtask does not depend on the api crate).
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -76,7 +78,7 @@ fn launch_agent_plist() -> String {
 <dict>
     <key>Label</key><string>{AGENT_LABEL}</string>
     <key>BundleProgram</key><string>Contents/MacOS/otd</string>
-    <key>ProgramArguments</key><array><string>otd</string></array>
+    <key>ProgramArguments</key><array><string>otd</string><string>--resolve-path</string></array>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
     <key>ProcessType</key><string>Standard</string>

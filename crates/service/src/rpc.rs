@@ -24,13 +24,13 @@ use ot_api::{
     ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Conflict, Cursor, DaemonInfo,
     ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpInstancePatch,
     McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
-    NewMcpInstance, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PhoneAccess,
-    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem, RpcResult, RunTarget,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, SessionActivity,
-    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
-    SourceControlStatus, TurnSettings, UsageSummary, Uuid, WorktreeCleanupEntry,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, id_resolve_limit, item_resolve_ids,
-    plan_page_limit, schedule_runs_limit,
+    NewMcpInstance, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo,
+    PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
+    ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, SessionActivity, SessionContext, SessionCost, SessionSettings,
+    SessionTarget, SessionToolCall, SettingEntry, SourceControlStatus, TurnSettings, UsageSummary,
+    Uuid, WorktreeCleanupEntry, WorktreeSettingsState, chat_page_limit, chat_turns_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
@@ -658,6 +658,7 @@ impl OtApiServer for Service {
             .parent()
             .filter(|dir| !dir.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
+        let path = self.path.info();
         Ok(DaemonInfo {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             pid: std::process::id(),
@@ -678,6 +679,9 @@ impl OtApiServer for Service {
                 idle_drop_ms: u64::try_from(model.idle.as_millis()).unwrap_or(u64::MAX),
             },
             phone_access: self.phone.status().await,
+            git: crate::path_env::find_program("git", &path.effective),
+            gh: crate::path_env::find_program("gh", &path.effective),
+            path,
             paired_devices: {
                 let endpoint = self.pairing.endpoint();
                 PairedDevices {
@@ -688,6 +692,18 @@ impl OtApiServer for Service {
                 }
             },
         })
+    }
+
+    async fn path_get(&self) -> RpcResult<PathInfo> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        Ok(self.path.info())
+    }
+
+    async fn path_set(&self, update: PathUpdate) -> RpcResult<PathInfo> {
+        self.local_only("change extra_path")?;
+        Ok(self.path.update(&update)?)
     }
 
     async fn phone_access_get(&self) -> RpcResult<PhoneAccess> {

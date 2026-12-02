@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::Parser;
+use ot_service::path_env;
 use ot_service::{
     BuiltinMcp, Config, ForgeChoice, HookConfig, Listeners, MemorySecretStore, SecretStore,
     Service, TcpListen,
@@ -98,11 +99,20 @@ struct Args {
     /// binary, else `ot-mcp` from PATH.
     #[arg(long, env = "OTD_MCP_BIN")]
     mcp_bin: Option<PathBuf>,
+    /// Replace this process's PATH with the one the user's login shell has (`$SHELL -l -i -c`),
+    /// plus `extra_path` (`ot path`), at start. Without it the inherited PATH is kept. Only the
+    /// bundled launchd plist passes it: launchd's PATH is bare, so `claude`, `git` and `gh` would
+    /// not be found.
+    #[arg(long)]
+    resolve_path: bool,
 }
 
-/// The `name` binary beside this one, if there is one; else `name` from PATH.
+/// The `name` binary beside this one, if there is one; else `name` from PATH. The running binary
+/// is canonicalized first, so a symlink to it (`ot cli install` makes one for `ot`) still finds
+/// the bundle's siblings (plan 9120e913, D8).
 fn sibling_bin(name: &str) -> PathBuf {
     std::env::current_exe()
+        .and_then(std::fs::canonicalize)
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
         .filter(|bin| bin.is_file())
@@ -245,23 +255,75 @@ async fn termination() -> anyhow::Result<&'static str> {
     })
 }
 
+/// Set this process's PATH. Edition 2024 makes `set_var` unsafe because another thread may read
+/// the environment at the same time; this runs before the tokio runtime and any thread of ours
+/// exists (the log appender's worker only writes files), which is why it is done here and once.
+#[allow(unsafe_code)]
+fn set_process_path(path: &str) {
+    // SAFETY: called from `main` before the runtime is built, while this is the only thread that
+    // touches the environment.
+    unsafe { std::env::set_var("PATH", path) };
+}
+
 /// Runs in the foreground and never daemonizes itself, so `launchd` (the login item) and `ot daemon
 /// start` own its lifetime. A fatal startup error exits non-zero so `launchd` restarts it; SIGTERM
 /// and `system.shutdown` stop it cleanly with exit 0.
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
+///
+/// Not `#[tokio::main]`: with `--resolve-path` the PATH is set before the runtime exists.
+fn main() -> anyhow::Result<()> {
+    let mut args = Args::parse();
 
-    let db = match args.db {
+    let db = match args.db.take() {
         Some(db) => db,
         None => default_dir()?.join("otd.db"),
     };
     // Before anything else makes it (the log folder is inside it): a new data folder is 0700.
+    let data_dir = db
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     if let Some(dir) = db.parent().filter(|p| !p.as_os_str().is_empty()) {
         create_private_dir(dir)?;
     }
-    let log_dir = args.log_dir.unwrap_or_else(|| db.with_file_name("logs"));
+    let log_dir = args
+        .log_dir
+        .take()
+        .unwrap_or_else(|| db.with_file_name("logs"));
     let _log_guard = init_logging(&log_dir, args.log_files);
+
+    let path = args.resolve_path.then(|| {
+        let shell = std::env::var_os("SHELL");
+        let resolution = path_env::resolve(shell.as_deref(), &data_dir, path_env::SHELL_TIMEOUT);
+        set_process_path(&resolution.path);
+        resolution
+    });
+    match &path {
+        Some(resolution) => tracing::info!(
+            path = %resolution.path,
+            source = resolution.source.as_str(),
+            extra_path = resolution.extra_path_applied,
+            "resolved PATH"
+        ),
+        None => tracing::info!(
+            path = %std::env::var("PATH").unwrap_or_default(),
+            source = "inherited",
+            "keeping the inherited PATH"
+        ),
+    }
+
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("building the tokio runtime")?
+        .block_on(run(args, db, log_dir, path))
+}
+
+async fn run(
+    args: Args,
+    db: PathBuf,
+    log_dir: PathBuf,
+    path: Option<path_env::Resolution>,
+) -> anyhow::Result<()> {
     let socket = args.socket.unwrap_or_else(|| db.with_file_name("otd.sock"));
     let socket = std::path::absolute(&socket).unwrap_or(socket);
     let config = Config {
@@ -294,6 +356,7 @@ async fn main() -> anyhow::Result<()> {
         }),
         secrets: (args.secrets == "memory")
             .then(|| Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>),
+        path,
         ..Config::default()
     };
     let config = match args.model_dir {

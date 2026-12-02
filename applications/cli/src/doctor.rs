@@ -8,10 +8,12 @@ use clap::Parser;
 use ot_client::domain::{
     AgentAccount, AgentStatus, CredentialKind, ForgeKind, LoginStatus, UnattributedReason,
 };
-use ot_client::{DaemonInfo, ForgeAuth, ForgeRow, OtApiClient};
+use ot_client::{DaemonInfo, ForgeAuth, ForgeRow, OtApiClient, PathInfo, PathSource};
 use serde_json::json;
 
+use crate::cli_tools::{self, CliStatus, LinkState, LinkStatus};
 use crate::daemon::{Where, probe};
+use crate::mcp_register::{self, ClientStatus, McpStatus, State};
 
 #[derive(Debug, Parser)]
 pub(crate) struct Args {
@@ -19,8 +21,10 @@ pub(crate) struct Args {
     at: Where,
     /// Machine-readable output: one JSON object with `ok`, `problems`, `warnings`, `socket` and
     /// `daemon` (the daemon's `system.info`, or null) and `agents` (`agents.list`: empty when the
-    /// daemon is unreachable) and `forges` (one entry per forge: its `sourceControl.status` row and
-    /// the number of repositories that use it).
+    /// daemon is unreachable), `forges` (one entry per forge: its `sourceControl.status` row and
+    /// the number of repositories that use it), `cli` (`ot cli status`) and `mcp` (`ot mcp
+    /// status`); `git` and `gh` are inside `daemon`. `cli` and `mcp` are null when they could not
+    /// be gathered.
     #[arg(long)]
     json: bool,
 }
@@ -32,14 +36,34 @@ struct Findings {
     warnings: Vec<String>,
 }
 
-fn findings(info: Option<&DaemonInfo>, socket: &Path) -> Findings {
+/// Everything `findings` and the report look at besides `system.info`.
+#[derive(Debug, Default)]
+struct Gathered {
+    agents: Vec<AgentStatus>,
+    /// `ot cli status`; `None` when it could not be gathered.
+    cli: Option<CliStatus>,
+    /// `ot mcp status`; `None` when it could not be gathered.
+    mcp: Option<McpStatus>,
+}
+
+fn findings(info: Option<&DaemonInfo>, socket: &Path, gathered: &Gathered) -> Findings {
     let mut found = Findings::default();
-    let Some(info) = info else {
-        found
+    match info {
+        Some(info) => daemon_findings(&mut found, info, socket, &gathered.agents),
+        None => found
             .problems
-            .push("the daemon is not reachable; start it with `ot daemon start`".to_owned());
-        return found;
-    };
+            .push("the daemon is not reachable; start it with `ot daemon start`".to_owned()),
+    }
+    if let Some(cli) = &gathered.cli {
+        cli_findings(&mut found, cli);
+    }
+    if let Some(mcp) = &gathered.mcp {
+        mcp_findings(&mut found, mcp);
+    }
+    found
+}
+
+fn daemon_findings(found: &mut Findings, info: &DaemonInfo, socket: &Path, agents: &[AgentStatus]) {
     if info.schema_version.is_none() {
         found
             .problems
@@ -76,7 +100,175 @@ fn findings(info: Option<&DaemonInfo>, socket: &Path) -> Findings {
             info.model.dir
         ));
     }
-    found
+    // Agents and `git` are found on the daemon's PATH, so a PATH that did not come from the login
+    // shell is the first suspect for a missing one.
+    if info.path.source != PathSource::LoginShell {
+        let missing: Vec<&str> = agents
+            .iter()
+            .filter(|agent| !agent.installed)
+            .map(|agent| agent.id.as_str())
+            .collect();
+        if !missing.is_empty() {
+            found.warnings.push(format!(
+                "the daemon's PATH is from {}, not your login shell, and {} not found: run `ot path add <dir>` or fix your shell profile, then restart the daemon",
+                info.path.source.as_str(),
+                if let [one] = missing.as_slice() {
+                    format!("the {one} CLI was")
+                } else {
+                    format!("these agent CLIs were ({})", missing.join(", "))
+                }
+            ));
+        }
+    }
+    if info.git.is_none() {
+        found.problems.push(
+            "git is not on the daemon's PATH; run `ot path add <dir>` or fix your shell profile, then restart the daemon"
+                .to_owned(),
+        );
+    }
+    if info.gh.is_none() {
+        found.warnings.push(
+            "gh is not on the daemon's PATH, so pull requests cannot be opened; run `ot path add <dir>` or fix your shell profile, then restart the daemon"
+                .to_owned(),
+        );
+    }
+}
+
+/// A link that is not the bundled program is worth a warning. Nothing is said about a dev build,
+/// or about a link that was never made (`ot cli install` is offered in Settings, D9).
+fn cli_findings(found: &mut Findings, cli: &CliStatus) {
+    if !cli.in_bundle {
+        return;
+    }
+    for link in &cli.links {
+        match link.state {
+            LinkState::Stale | LinkState::Foreign | LinkState::File | LinkState::Other => {
+                found.warnings.push(format!(
+                    "{} is not the bundled {}; run `ot cli install --force`",
+                    link.path, link.name
+                ));
+            }
+            LinkState::Linked | LinkState::Missing => {}
+        }
+        if let Some(other) = &link.shadowed_by {
+            found.warnings.push(format!(
+                "{} is shadowed by {other}, which comes earlier on PATH",
+                link.path
+            ));
+        } else if link.state == LinkState::Linked && !link.dir_on_path {
+            found
+                .warnings
+                .push(format!("{} is not on the daemon's PATH", link.dir));
+        }
+    }
+}
+
+/// `not connected` is a warning (D12), `stale` a problem; not in a bundle nothing is judged.
+fn mcp_findings(found: &mut Findings, mcp: &McpStatus) {
+    if !mcp.in_bundle {
+        return;
+    }
+    for client in &mcp.clients {
+        let name = client.client.name();
+        match client.state {
+            State::NotConnected => found.warnings.push(format!(
+                "{name} is not connected to openthrottle-apex; run `ot mcp install --client {name}`"
+            )),
+            State::Stale => found.problems.push(format!(
+                "{name} runs openthrottle-apex from a copy of the app that has moved ({}); run `ot mcp repair`",
+                client.command.as_deref().unwrap_or("unknown path")
+            )),
+            State::Connected | State::Customised | State::ClientMissing => {}
+        }
+    }
+}
+
+/// `ot` and `ot-mcp`: where each is linked, or that it is not.
+fn cli_lines(cli: &CliStatus) -> Vec<String> {
+    if !cli.in_bundle {
+        return vec![format!(
+            "not running from an OpenThrottle.app bundle ({}); nothing to link",
+            cli.bundle_dir
+        )];
+    }
+    cli_tools::LINKED
+        .iter()
+        .map(|name| {
+            let mine = |link: &&LinkStatus| link.name == *name;
+            let state = cli
+                .links
+                .iter()
+                .filter(mine)
+                .find(|link| link.state != LinkState::Missing);
+            let text = match state {
+                None => format!(
+                    "not linked (`ot cli install` puts it in {})",
+                    cli.default_dir
+                ),
+                Some(link) => {
+                    let what = match link.state {
+                        LinkState::Linked => "the bundled one",
+                        LinkState::Stale => "another OpenThrottle app's",
+                        LinkState::Foreign | LinkState::File | LinkState::Other => {
+                            "not the bundled one"
+                        }
+                        LinkState::Missing => "missing",
+                    };
+                    let shadow = link
+                        .shadowed_by
+                        .as_deref()
+                        .map(|other| format!(", shadowed by {other}"))
+                        .unwrap_or_default();
+                    format!("{} is {what}{shadow}", link.path)
+                }
+            };
+            format!("{name:<7} {text}")
+        })
+        .collect()
+}
+
+/// One line per client whose CLI is installed.
+fn mcp_lines(mcp: &McpStatus) -> Vec<String> {
+    let note = if mcp.in_bundle {
+        ""
+    } else {
+        " (not running from an app bundle)"
+    };
+    mcp.clients
+        .iter()
+        .filter(|client| client.state != State::ClientMissing)
+        .map(|client| mcp_line(client, note))
+        .collect()
+}
+
+fn mcp_line(client: &ClientStatus, note: &str) -> String {
+    let mut line = format!("{:<7} {}", client.client.name(), client.state.label());
+    if let Some(command) = &client.command {
+        line.push_str(&format!(" ({command})"));
+    }
+    if let Some(error) = &client.error {
+        line.push_str(&format!(" [{error}]"));
+    }
+    line.push_str(note);
+    line
+}
+
+/// Where the daemon found `git` or `gh`.
+fn tool_text(found: Option<&String>) -> &str {
+    found.map_or("not found", String::as_str)
+}
+
+/// The PATH line: its source, and whether `extra_path` was put in front.
+fn path_line(path: &PathInfo) -> String {
+    format!(
+        "from {}{} (`ot path show`)",
+        path.source.as_str(),
+        if path.extra_path_applied {
+            ", extra_path applied"
+        } else {
+            ""
+        }
+    )
 }
 
 /// The daemon's agents (`agents.list`); empty when it cannot say. Never a failure of the check.
@@ -251,7 +443,8 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         Some(_) => runtime.block_on(forges(&socket)),
         None => Vec::new(),
     };
-    let mut found = findings(info.as_ref(), &socket);
+    let gathered = gather(info.as_ref(), agents);
+    let mut found = findings(info.as_ref(), &socket, &gathered);
     found
         .warnings
         .extend(forges.iter().filter_map(|forge| forge_line(forge).1));
@@ -264,15 +457,17 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
             "warnings": found.warnings,
             "socket": socket.display().to_string(),
             "daemon": info,
-            "agents": agents,
+            "agents": gathered.agents,
             "forges": forges
                 .iter()
                 .map(|forge| json!({"forge": forge.row, "repositories": forge.repositories}))
                 .collect::<Vec<_>>(),
+            "cli": gathered.cli,
+            "mcp": gathered.mcp,
         });
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        print_report(&socket, info.as_ref(), &agents, &forges, &found);
+        print_report(&socket, info.as_ref(), &gathered, &forges, &found);
     }
     if ok {
         Ok(())
@@ -281,10 +476,49 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
     }
 }
 
+/// `ot cli status` and `ot mcp status`, by calling their code. Each is `None` when this `ot`
+/// cannot find itself or its home, which is never a failure of the check.
+fn gather(info: Option<&DaemonInfo>, agents: Vec<AgentStatus>) -> Gathered {
+    let process = std::env::var("PATH").unwrap_or_default();
+    let effective = info
+        .map(|info| info.path.effective.clone())
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| process.clone());
+    let exe_dir = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_owned));
+    let Some(exe_dir) = exe_dir else {
+        return Gathered {
+            agents,
+            ..Gathered::default()
+        };
+    };
+    let cli = crate::home().ok().map(|home| {
+        let default = cli_tools::default_dir(&effective, &home);
+        cli_tools::status(
+            &exe_dir,
+            &cli_tools::candidate_dirs(&home),
+            &default,
+            &effective,
+        )
+    });
+    let claude_override = std::env::var("OT_CLAUDE_BIN").ok();
+    let codex_override = std::env::var("OT_CODEX_BIN").ok();
+    let lookup = mcp_register::Lookup {
+        effective: &effective,
+        process: &process,
+        claude_override: claude_override.as_deref(),
+        codex_override: codex_override.as_deref(),
+    };
+    let mcp = Some(mcp_register::status(&lookup, &exe_dir.join("ot-mcp"), None));
+    Gathered { agents, cli, mcp }
+}
+
 fn print_report(
     socket: &Path,
     info: Option<&DaemonInfo>,
-    agents: &[AgentStatus],
+    gathered: &Gathered,
     forges: &[ForgeReport],
     found: &Findings,
 ) {
@@ -357,6 +591,9 @@ fn print_report(
             if let Some(fingerprint) = &phones.fingerprint {
                 println!("  tls pin:        sha256:{fingerprint}");
             }
+            println!("  PATH:           {}", path_line(&info.path));
+            println!("  git:            {}", tool_text(info.git.as_ref()));
+            println!("  gh:             {}", tool_text(info.gh.as_ref()));
             println!(
                 "  logs:           {}",
                 info.log_dir.as_deref().unwrap_or("none (stderr only)")
@@ -372,9 +609,9 @@ fn print_report(
             }
         }
     }
-    if !agents.is_empty() {
+    if !gathered.agents.is_empty() {
         println!("  agents:");
-        for agent in agents {
+        for agent in &gathered.agents {
             println!("    {}", agent_line(agent));
         }
     }
@@ -382,6 +619,21 @@ fn print_report(
         println!("  forges:");
         for forge in forges {
             println!("    {}", forge_line(forge).0);
+        }
+    }
+    if let Some(cli) = &gathered.cli {
+        println!("  cli tools:");
+        for line in cli_lines(cli) {
+            println!("    {line}");
+        }
+    }
+    if let Some(mcp) = &gathered.mcp {
+        let lines = mcp_lines(mcp);
+        if !lines.is_empty() {
+            println!("  mcp:");
+            for line in lines {
+                println!("    {line}");
+            }
         }
     }
     for warning in &found.warnings {
@@ -426,6 +678,8 @@ fn bytes(n: u64) -> String {
 mod tests {
     use ot_client::Resolved;
     use ot_client::domain::{AgentAccountIdentity, SettingSource};
+
+    use crate::mcp_register::Client;
 
     use super::*;
 
@@ -505,6 +759,326 @@ mod tests {
             account,
             override_env: Some(format!("OT_{}_BIN", id.to_uppercase())),
         }
+    }
+
+    fn info(source: PathSource, git: bool, gh: bool) -> DaemonInfo {
+        let dir = std::env::temp_dir().display().to_string();
+        DaemonInfo {
+            version: "0".to_owned(),
+            pid: 1,
+            started_at: ot_client::domain::UnixMillis::now(),
+            uptime_ms: 0,
+            data_dir: dir.clone(),
+            schema_version: Some(1),
+            log_dir: Some(dir.clone()),
+            model: ot_client::ModelCacheInfo {
+                dir,
+                present: true,
+                size_bytes: 0,
+                loaded: false,
+                idle_drop_ms: 0,
+            },
+            paired_devices: ot_client::PairedDevices {
+                supported: false,
+                count: 0,
+                fingerprint: None,
+                listen: None,
+            },
+            phone_access: ot_client::PhoneAccess::default(),
+            path: PathInfo {
+                effective: "/usr/bin".to_owned(),
+                source,
+                extra_path_applied: false,
+                extra_path: Vec::new(),
+            },
+            git: git.then(|| "/usr/bin/git".to_owned()),
+            gh: gh.then(|| "/opt/homebrew/bin/gh".to_owned()),
+        }
+    }
+
+    fn daemon_found(info: &DaemonInfo, agents: &[AgentStatus]) -> Findings {
+        let mut found = Findings::default();
+        daemon_findings(&mut found, info, Path::new("/nonexistent/otd.sock"), agents);
+        found
+    }
+
+    fn missing_claude() -> Vec<AgentStatus> {
+        vec![agent(
+            "claude",
+            false,
+            AgentAccount::unattributed(UnattributedReason::ProbeFailed),
+        )]
+    }
+
+    #[test]
+    fn a_missing_agent_with_a_fallback_path_warns_with_the_fix() {
+        for source in [
+            PathSource::LastGood,
+            PathSource::Static,
+            PathSource::Inherited,
+        ] {
+            let found = daemon_found(&info(source, true, true), &missing_claude());
+            let warning = found.warnings.join("\n");
+            assert!(
+                warning.contains(source.as_str())
+                    && warning.contains("claude")
+                    && warning.contains(
+                        "run `ot path add <dir>` or fix your shell profile, then restart the daemon"
+                    ),
+                "{warning}"
+            );
+            assert!(found.problems.is_empty(), "{:?}", found.problems);
+        }
+    }
+
+    #[test]
+    fn a_missing_agent_is_quiet_when_the_login_shell_answered_or_none_is_missing() {
+        let found = daemon_found(&info(PathSource::LoginShell, true, true), &missing_claude());
+        assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+        let found = daemon_found(&info(PathSource::Static, true, true), &[]);
+        assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    }
+
+    #[test]
+    fn a_missing_git_is_a_problem_and_a_missing_gh_a_warning() {
+        let found = daemon_found(&info(PathSource::LoginShell, false, false), &[]);
+        assert_eq!(found.problems.len(), 1, "{:?}", found.problems);
+        assert!(
+            found.problems[0].starts_with("git is not"),
+            "{:?}",
+            found.problems
+        );
+        assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
+        assert!(
+            found.warnings[0].starts_with("gh is not"),
+            "{:?}",
+            found.warnings
+        );
+        let found = daemon_found(&info(PathSource::LoginShell, true, true), &[]);
+        assert!(found.problems.is_empty() && found.warnings.is_empty());
+    }
+
+    #[test]
+    fn the_path_line_names_the_source_and_extra_path() {
+        let mut path = info(PathSource::LastGood, true, true).path;
+        assert_eq!(path_line(&path), "from last_good (`ot path show`)");
+        path.extra_path_applied = true;
+        assert!(path_line(&path).contains("last_good, extra_path applied"));
+        assert_eq!(tool_text(None), "not found");
+        assert_eq!(tool_text(Some(&"/usr/bin/git".to_owned())), "/usr/bin/git");
+    }
+
+    fn link(name: &str, dir: &str, state: LinkState) -> LinkStatus {
+        LinkStatus {
+            name: name.to_owned(),
+            dir: dir.to_owned(),
+            path: format!("{dir}/{name}"),
+            state,
+            target: None,
+            dir_on_path: true,
+            shadowed_by: None,
+        }
+    }
+
+    fn cli(in_bundle: bool, links: Vec<LinkStatus>) -> CliStatus {
+        CliStatus {
+            in_bundle,
+            bundle_dir: "/Applications/OpenThrottle.app/Contents/MacOS".to_owned(),
+            default_dir: "/home/me/.local/bin".to_owned(),
+            links,
+        }
+    }
+
+    fn cli_found(status: &CliStatus) -> Findings {
+        let mut found = Findings::default();
+        cli_findings(&mut found, status);
+        found
+    }
+
+    #[test]
+    fn bundled_links_are_clean_and_shown() {
+        let status = cli(
+            true,
+            vec![
+                link("ot", "/home/me/.local/bin", LinkState::Linked),
+                link("ot-mcp", "/home/me/.local/bin", LinkState::Linked),
+                link("ot", "/usr/local/bin", LinkState::Missing),
+                link("ot-mcp", "/usr/local/bin", LinkState::Missing),
+            ],
+        );
+        let found = cli_found(&status);
+        assert!(found.warnings.is_empty() && found.problems.is_empty());
+        let lines = cli_lines(&status);
+        assert!(
+            lines[0].contains("/home/me/.local/bin/ot is the bundled one"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].contains("/home/me/.local/bin/ot-mcp is the bundled one"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_shadowed_or_foreign_link_warns() {
+        let mut shadowed = link("ot", "/home/me/.local/bin", LinkState::Linked);
+        shadowed.shadowed_by = Some("/opt/homebrew/bin/ot".to_owned());
+        let status = cli(
+            true,
+            vec![
+                shadowed,
+                link("ot-mcp", "/home/me/.local/bin", LinkState::Foreign),
+            ],
+        );
+        let found = cli_found(&status);
+        assert_eq!(found.warnings.len(), 2, "{:?}", found.warnings);
+        assert!(found.warnings[0].contains("shadowed by /opt/homebrew/bin/ot"));
+        assert!(found.warnings[1].contains("not the bundled ot-mcp"));
+        assert!(found.problems.is_empty());
+        assert!(cli_lines(&status)[0].contains("shadowed by /opt/homebrew/bin/ot"));
+    }
+
+    #[test]
+    fn a_linked_dir_off_the_path_warns() {
+        let mut off = link("ot", "/home/me/.local/bin", LinkState::Linked);
+        off.dir_on_path = false;
+        let found = cli_found(&cli(true, vec![off]));
+        assert!(
+            found.warnings[0].contains("not on the daemon's PATH"),
+            "{:?}",
+            found.warnings
+        );
+    }
+
+    #[test]
+    fn a_dev_build_says_so_and_never_warns() {
+        let status = cli(
+            false,
+            vec![link("ot", "/home/me/.local/bin", LinkState::Foreign)],
+        );
+        let found = cli_found(&status);
+        assert!(found.warnings.is_empty() && found.problems.is_empty());
+        assert!(cli_lines(&status)[0].contains("not running from an OpenThrottle.app bundle"));
+    }
+
+    fn client(client: Client, state: State, command: Option<&str>) -> ClientStatus {
+        ClientStatus {
+            client,
+            state,
+            cli: Some("/bin/x".to_owned()),
+            command: command.map(str::to_owned),
+            error: None,
+        }
+    }
+
+    fn mcp(in_bundle: bool, clients: Vec<ClientStatus>) -> McpStatus {
+        McpStatus {
+            expected: "/Applications/OpenThrottle.app/Contents/MacOS/ot-mcp".to_owned(),
+            in_bundle,
+            clients,
+        }
+    }
+
+    fn mcp_found(status: &McpStatus) -> Findings {
+        let mut found = Findings::default();
+        mcp_findings(&mut found, status);
+        found
+    }
+
+    #[test]
+    fn mcp_states_map_to_severities() {
+        let status = mcp(
+            true,
+            vec![
+                client(Client::Claude, State::NotConnected, None),
+                client(
+                    Client::Codex,
+                    State::Stale,
+                    Some("/Old/OpenThrottle.app/Contents/MacOS/ot-mcp"),
+                ),
+            ],
+        );
+        let found = mcp_found(&status);
+        assert_eq!(found.warnings.len(), 1, "{:?}", found.warnings);
+        assert!(found.warnings[0].contains("claude is not connected"));
+        assert_eq!(found.problems.len(), 1, "{:?}", found.problems);
+        assert!(found.problems[0].contains("codex") && found.problems[0].contains("/Old/"));
+
+        let quiet = mcp(
+            true,
+            vec![
+                client(Client::Claude, State::Customised, Some("/x/ot-mcp")),
+                client(Client::Codex, State::ClientMissing, None),
+            ],
+        );
+        let found = mcp_found(&quiet);
+        assert!(found.warnings.is_empty() && found.problems.is_empty());
+        let lines = mcp_lines(&quiet);
+        assert_eq!(lines, vec!["claude  customised (/x/ot-mcp)".to_owned()]);
+    }
+
+    #[test]
+    fn mcp_outside_a_bundle_shows_the_state_without_warning() {
+        let status = mcp(
+            false,
+            vec![
+                client(Client::Claude, State::NotConnected, None),
+                client(Client::Codex, State::Stale, Some("/x")),
+            ],
+        );
+        let found = mcp_found(&status);
+        assert!(found.warnings.is_empty() && found.problems.is_empty());
+        let lines = mcp_lines(&status);
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0].starts_with("claude  not connected")
+                && lines[0].contains("not running from an app bundle")
+        );
+    }
+
+    #[test]
+    fn findings_combine_and_the_json_shapes_are_stable() {
+        let gathered = Gathered {
+            agents: missing_claude(),
+            cli: Some(cli(
+                true,
+                vec![link("ot", "/home/me/.local/bin", LinkState::Foreign)],
+            )),
+            mcp: Some(mcp(
+                true,
+                vec![client(Client::Claude, State::NotConnected, None)],
+            )),
+        };
+        let found = findings(
+            Some(&info(PathSource::Static, true, false)),
+            Path::new("/nonexistent/otd.sock"),
+            &gathered,
+        );
+        // PATH, gh, cli and mcp warnings; no problem.
+        assert_eq!(found.warnings.len(), 4, "{:?}", found.warnings);
+        assert!(found.problems.is_empty(), "{:?}", found.problems);
+
+        let daemon = serde_json::to_value(info(PathSource::Static, true, false)).expect("json");
+        assert_eq!(daemon["path"]["source"], "static");
+        assert_eq!(daemon["git"], "/usr/bin/git");
+        assert!(daemon["gh"].is_null());
+        let cli = serde_json::to_value(&gathered.cli).expect("json");
+        assert_eq!(cli["inBundle"], true);
+        let mcp = serde_json::to_value(&gathered.mcp).expect("json");
+        assert_eq!(mcp["clients"][0]["state"], "not_connected");
+    }
+
+    #[test]
+    fn an_unreachable_daemon_still_reports_the_local_checks() {
+        let gathered = Gathered {
+            mcp: Some(mcp(
+                true,
+                vec![client(Client::Claude, State::Stale, Some("/Old/ot-mcp"))],
+            )),
+            ..Gathered::default()
+        };
+        let found = findings(None, Path::new("/nonexistent/otd.sock"), &gathered);
+        assert_eq!(found.problems.len(), 2, "{:?}", found.problems);
     }
 
     #[test]

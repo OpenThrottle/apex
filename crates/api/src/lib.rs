@@ -11,6 +11,7 @@ mod id;
 mod mcp;
 mod page;
 mod pairing;
+mod path;
 mod phone;
 mod project;
 mod scheduling;
@@ -58,6 +59,7 @@ pub use pairing::{
     PAIR_PATH, PairedDevice, PairingInvite, PairingPayload, PayloadError, fingerprint_of,
     normalize_fingerprint, to_hex,
 };
+pub use path::{PathInfo, PathSource, PathUpdate, STATIC_PATH, check_extra_path};
 pub use phone::{DEFAULT_PHONE_BIND, PhoneAccess, PhoneAccessUpdate, check_advertise, parse_bind};
 pub use project::{Base64Bytes, ProjectAvatar, ProjectSummary, RunTarget, RunTargetSource};
 pub use scheduling::{
@@ -108,6 +110,15 @@ pub trait OtApi {
     /// while `--tcp` / `OTD_TCP` decided this run (see [`PhoneAccess::fixed_by`]).
     #[method(name = "phoneAccess.set", param_kind = map)]
     async fn phone_access_set(&self, update: PhoneAccessUpdate) -> RpcResult<PhoneAccess>;
+
+    /// The PATH the daemon runs with, where it came from, and the saved `extra_path` (`ot path`).
+    #[method(name = "path.get")]
+    async fn path_get(&self) -> RpcResult<PathInfo>;
+
+    /// Add directories to, or remove them from, `extra_path`. It is saved in the data folder and
+    /// applies when the daemon next starts. Local clients only.
+    #[method(name = "path.set", param_kind = map)]
+    async fn path_set(&self, update: PathUpdate) -> RpcResult<PathInfo>;
 
     /// Paired devices, oldest first. A phone sees only itself.
     #[method(name = "device.list")]

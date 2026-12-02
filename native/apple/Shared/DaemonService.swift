@@ -111,7 +111,7 @@ final class DaemonService: ObservableObject {
         SMAppService.openSystemSettingsLoginItems()
     }
 
-    private static var isPackaged: Bool {
+    static var isPackaged: Bool {
         let plist = Bundle.main.bundleURL
             .appendingPathComponent("Contents/Library/LaunchAgents")
             .appendingPathComponent(plistName)

@@ -9,6 +9,8 @@ struct OpenThrottleApp: App {
         source: .fromEnvironment(), startTab: AppModel.Source.startTabFromEnvironment()
     )
     @StateObject private var daemon = DaemonService()
+    @StateObject private var claudeCode = ClaudeCodeWatch()
+    @StateObject private var mcpLaunch = McpFirstLaunch()
     @Environment(\.openWindow) private var openWindow
     /// The text size (⌘+ / ⌘− / ⌘0), as a percentage; app-core's `TextScale` owns the steps.
     @AppStorage("textScalePercent") private var textScalePercent = 100
@@ -22,6 +24,13 @@ struct OpenThrottleApp: App {
                 .background { TextSizeEqualsShortcut { step(textScaleIncreased) } }
                 .frame(minWidth: 720, minHeight: 520)
                 .task { daemon.registerIfNeeded() }
+                // Repair a stale MCP registration, then offer to connect Claude Code (once ever).
+                .task { await mcpLaunch.start() }
+                .sheet(isPresented: $mcpLaunch.presenting) { ConnectClaudeCodeSheet(model: mcpLaunch) }
+                // Look again whenever the daemon comes up, which a restart or a PATH change causes.
+                .task(id: model.view?.connection.status == .online) {
+                    if model.view?.connection.status == .online { await claudeCode.refresh() }
+                }
             #else
             // The phone pairs with a daemon first (ADR-10), then shows the app.
             PhoneRoot()
@@ -79,7 +88,7 @@ struct OpenThrottleApp: App {
 
         #if os(macOS)
         MenuBarExtra("OpenThrottle", systemImage: menuBarSymbol) {
-            MenuBarContent(model: model, daemon: daemon) {
+            MenuBarContent(model: model, daemon: daemon, claudeCode: claudeCode) {
                 NSApplication.shared.activate(ignoringOtherApps: true)
                 openWindow(id: "main")
             }

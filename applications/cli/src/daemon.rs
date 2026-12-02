@@ -118,13 +118,21 @@ fn describe(info: &DaemonInfo, socket: &Path) -> String {
 fn find_otd(explicit: Option<PathBuf>) -> PathBuf {
     explicit
         .or_else(|| {
-            std::env::current_exe()
-                .ok()?
-                .parent()
-                .map(|dir| dir.join("otd"))
-                .filter(|otd| otd.is_file())
+            let exe = std::env::current_exe()
+                .and_then(std::fs::canonicalize)
+                .ok()?;
+            beside(&exe, "otd")
         })
         .unwrap_or_else(|| PathBuf::from("otd"))
+}
+
+/// The file `name` in the directory of the (already canonical) `exe`, when it exists. Canonical
+/// matters: `ot` run through a symlink in `~/.local/bin` finds the `otd` in the bundle it links
+/// into, not one next to the link (plan 9120e913, D8).
+fn beside(exe: &Path, name: &str) -> Option<PathBuf> {
+    exe.parent()
+        .map(|dir| dir.join(name))
+        .filter(|sibling| sibling.is_file())
 }
 
 async fn start(at: &Where, otd: Option<PathBuf>, otd_args: &[String]) -> anyhow::Result<()> {
@@ -216,5 +224,29 @@ async fn status(at: &Where) -> anyhow::Result<()> {
     } else {
         println!("not running ({})", socket.display());
         std::process::exit(3);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_symlinked_ot_finds_the_otd_beside_its_target() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = std::fs::canonicalize(tmp.path()).expect("canonical");
+        let macos = root.join("OpenThrottle.app/Contents/MacOS");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&macos).expect("macos");
+        std::fs::create_dir_all(&bin).expect("bin");
+        for name in ["ot", "otd"] {
+            std::fs::write(macos.join(name), "").expect("write");
+        }
+        let link = bin.join("ot");
+        std::os::unix::fs::symlink(macos.join("ot"), &link).expect("symlink");
+        // Without canonicalizing there is no `otd` beside the link.
+        assert_eq!(beside(&link, "otd"), None);
+        let resolved = std::fs::canonicalize(&link).expect("canonical link");
+        assert_eq!(beside(&resolved, "otd"), Some(macos.join("otd")));
     }
 }
