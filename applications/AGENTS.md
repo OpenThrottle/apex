@@ -25,6 +25,10 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
   libjavascriptcoregtk-4.1-dev libxdo-dev libayatana-appindicator3-dev
 ```
 
+`cargo run -p ot-app` gives a styled app: `ot-ui` inlines its two stylesheets unless `dx` launched it,
+since `asset!` links resolve only under `dx`. Under `dx serve` they stay asset links, so CSS edits
+hot-reload.
+
 Bundles and `dx serve` use `dx` (dioxus-cli), which must match the `dioxus` version in `Cargo.lock`
 (currently 0.7.10; a mismatched `dx` rewrites assets and the wasm/desktop glue differently). Install
 exactly that version, and bump it whenever the `dioxus` dependency moves:

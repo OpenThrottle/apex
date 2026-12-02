@@ -58,6 +58,28 @@ use ot_design_tokens as _;
 const TOKENS_CSS: Asset = asset!("/assets/tokens.css");
 const APP_CSS: Asset = asset!("/assets/app.css");
 
+/// The same two stylesheets compiled into the binary. `asset!` links resolve only when `dx` serves or
+/// bundles the app, so a plain `cargo run -p ot-app` would otherwise open unstyled.
+const TOKENS_CSS_INLINE: &str = include_str!("../assets/tokens.css");
+const APP_CSS_INLINE: &str = include_str!("../assets/app.css");
+
+/// Link the stylesheets as `dx` assets under `dx serve`, which hot-reloads them, and inline them
+/// everywhere else: `cargo run`, tests and a `dx`-built bundle launched on its own.
+#[component]
+fn Stylesheets() -> Element {
+    if dioxus::cli_config::is_cli_enabled() {
+        rsx! {
+            document::Stylesheet { href: TOKENS_CSS }
+            document::Stylesheet { href: APP_CSS }
+        }
+    } else {
+        rsx! {
+            document::Style { {TOKENS_CSS_INLINE} }
+            document::Style { {APP_CSS_INLINE} }
+        }
+    }
+}
+
 /// The runtime the app driver runs on, separate from the UI's own executor.
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -173,8 +195,7 @@ pub fn App(launch: Launch) -> Element {
         }
     });
     rsx! {
-        document::Stylesheet { href: TOKENS_CSS }
-        document::Stylesheet { href: APP_CSS }
+        Stylesheets {}
         match view() {
             Some(view) => rsx! {
                 // On desktop this is the native window's title (Dock, Mission Control, ⌘`).
