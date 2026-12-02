@@ -1128,13 +1128,13 @@ impl ScheduleEditorScreen {
             destination_choices: [
                 (
                     Destination::NewChat,
-                    "New chat each run",
+                    "New thread each run",
                     "Every run starts a fresh conversation",
                 ),
                 (
                     Destination::Chat,
-                    "Continue one chat",
-                    "Every run is a new turn in the schedule's own chat",
+                    "Continue one thread",
+                    "Every run is a new turn in the schedule's own thread",
                 ),
             ]
             .into_iter()

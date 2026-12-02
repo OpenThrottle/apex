@@ -458,6 +458,7 @@ pub enum Intent {
     OpenDictationSettings,
     ToggleChatDrawer,
     ToggleInspector,
+    ToggleSidebar,
     SetWidthClass {
         width: WidthClass,
     },
@@ -1156,6 +1157,7 @@ pub struct ChatView {
     pub composer: ComposerView,
     pub drawer: Option<DrawerView>,
     pub drawer_open: bool,
+    pub focus_composer: u64,
 }
 
 #[uniffi::remote(Enum)]
@@ -2231,6 +2233,7 @@ pub struct AppView {
     pub can_go_forward: bool,
     pub connection: ConnectionView,
     pub commander: Option<CommanderView>,
+    pub sidebar_hidden: bool,
 }
 
 /// Where a dictation is: see `ot_app_core::DictationPhase`.

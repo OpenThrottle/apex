@@ -862,7 +862,7 @@ impl ChatListScreen {
                     return Vec::new();
                 }
                 if row.running {
-                    self.error = Some("Stop the chat before deleting it".to_owned());
+                    self.error = Some("Stop the thread before deleting it".to_owned());
                     return Vec::new();
                 }
                 vec![Effect::DeleteChat { chat_id }]
@@ -949,7 +949,7 @@ impl ChatListScreen {
             let row = ChatRowView {
                 id: item.chat.id.to_string(),
                 title: if item.chat.title.trim().is_empty() {
-                    "New chat".to_owned()
+                    "New thread".to_owned()
                 } else {
                     item.chat.title.clone()
                 },
@@ -968,7 +968,7 @@ impl ChatListScreen {
                 delete_disabled_reason: if !self.online {
                     Some(OFFLINE_REASON.to_owned())
                 } else if item.running {
-                    Some("Stop the chat before deleting it".to_owned())
+                    Some("Stop the thread before deleting it".to_owned())
                 } else {
                     None
                 },
@@ -1016,13 +1016,13 @@ impl ChatListScreen {
             stale: !self.online,
             empty_message: (self.rows.is_empty() && !self.loading).then(|| {
                 if self.loaded && self.archived {
-                    "No archived chats.".to_owned()
+                    "No archived threads.".to_owned()
                 } else if self.loaded {
-                    "No chats yet. Start one with New chat.".to_owned()
+                    "No threads yet. Start one with New thread.".to_owned()
                 } else if self.online {
-                    "Loading chats…".to_owned()
+                    "Loading threads…".to_owned()
                 } else {
-                    "Connect to the daemon to see your chats.".to_owned()
+                    "Connect to the daemon to see your threads.".to_owned()
                 }
             }),
             banner: self.error.clone(),
@@ -1351,7 +1351,7 @@ pub(crate) mod tests {
         let view = screen.view(None);
         assert_eq!(
             view.banner.as_deref(),
-            Some("Stop the chat before deleting it")
+            Some("Stop the thread before deleting it")
         );
         assert!(!view.sections[0].rows[0].can_delete);
 

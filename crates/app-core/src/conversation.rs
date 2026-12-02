@@ -361,6 +361,10 @@ pub struct ChatView {
     pub drawer: Option<DrawerView>,
     /// The drawer is open: the user's last choice for this width class, else the class's default.
     pub drawer_open: bool,
+    /// Focus the composer whenever this appears or changes while not 0. It changes each time a
+    /// new thread is asked for (⌘N, New Thread, the palette) and is 0 on every other thread, so
+    /// selecting an existing one never takes focus from the list.
+    pub focus_composer: u64,
 }
 
 #[derive(Debug)]
@@ -1469,7 +1473,7 @@ impl ConversationScreen {
                     .map(|c| c.title.clone())
                     .filter(|t| !t.trim().is_empty())
             })
-            .unwrap_or_else(|| "New chat".to_owned());
+            .unwrap_or_else(|| "New thread".to_owned());
         let queued: Vec<QueuedTurnView> = self
             .turns
             .iter()
@@ -1527,6 +1531,7 @@ impl ConversationScreen {
                 .as_ref()
                 .map(|s| drawer::build(s, self.clock.now_ms(), self.home.as_deref())),
             drawer_open: false,
+            focus_composer: 0,
         }
     }
 }
@@ -2499,7 +2504,7 @@ pub(crate) mod tests {
         assert_eq!(screen.update(Event::Opened), [Effect::UnsubscribeChat]);
         let v = view(&screen);
         assert!(v.is_new);
-        assert_eq!(v.title, "New chat");
+        assert_eq!(v.title, "New thread");
         assert_eq!(
             v.empty_message.as_deref(),
             Some("What would you like to work on?")

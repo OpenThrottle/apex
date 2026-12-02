@@ -316,7 +316,7 @@ async fn rename_pin_delete_restore_and_the_sidebar_stream() -> anyhow::Result<()
     let b = client
         .chat_create(None, None, None, None, None, Some(vec![target]))
         .await?;
-    assert!(a.title_set_by_user && !b.title_set_by_user && b.title == "New chat");
+    assert!(a.title_set_by_user && !b.title_set_by_user && b.title == "New thread");
     assert!(is_code(
         &client
             .chat_create(None, Some("codex".to_owned()), None, None, None, None)

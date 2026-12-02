@@ -46,7 +46,7 @@ impl Section {
             Section::Navigate => "Go to",
             Section::Plan => "Plan",
             Section::Run => "Run",
-            Section::Chat => "Chat",
+            Section::Chat => "Thread",
             Section::Settings => "Settings",
             Section::View => "View",
         }
@@ -545,7 +545,7 @@ mod tests {
         vec![
             plans,
             cmd("open-search", "Open search", &["find"], Section::Navigate),
-            cmd("new-chat", "New chat", &[], Section::Chat),
+            cmd("new-chat", "New thread", &[], Section::Chat),
             start,
             cmd("zoom-in", "Zoom in", &["bigger"], Section::View),
         ]
@@ -806,7 +806,7 @@ mod tests {
             ]
         );
         let titles: Vec<_> = groups.iter().map(|g| g.title.as_str()).collect();
-        assert_eq!(titles, vec!["Recent", "Go to", "Run", "Chat", "View"]);
+        assert_eq!(titles, vec!["Recent", "Go to", "Run", "Thread", "View"]);
         let recent_keys: Vec<_> = groups[0].rows.iter().map(|r| r.key.as_str()).collect();
         assert_eq!(
             recent_keys,
@@ -873,7 +873,7 @@ mod tests {
         let titles: Vec<_> = Section::ALL.iter().map(Section::title).collect();
         assert_eq!(
             titles,
-            vec!["Go to", "Plan", "Run", "Chat", "Settings", "View"]
+            vec!["Go to", "Plan", "Run", "Thread", "Settings", "View"]
         );
     }
 }

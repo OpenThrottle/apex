@@ -378,11 +378,14 @@ pub enum Intent {
     /// Open Settings at its Dictation section: where the speech model is downloaded.
     OpenDictationSettings,
     /// Open or close the session drawer (OT plan 180bae08), and remember it for the current width
-    /// class.
+    /// class (⌘I, Ctrl+I off Apple platforms). Ignored unless a thread is on screen.
     ToggleChatDrawer,
     /// Open or close the plan and task inspector (details and run configuration, OT plan
     /// 2472466d), and remember it for the current width class. One choice covers both screens.
     ToggleInspector,
+    /// Hide the navigation sidebar (the tabs column on a wide window), or show it again (⌘B,
+    /// Ctrl+B off Apple platforms). Not remembered across launches.
+    ToggleSidebar,
     /// The window's width class. The UI sends it at startup and again whenever the window crosses
     /// its wide/narrow breakpoint (macOS is always wide, iOS narrow); until then the app assumes
     /// wide. It picks which remembered drawer state, or default, a chat opens with.
@@ -841,6 +844,9 @@ pub struct AppView {
     pub connection: ConnectionView,
     /// The ⌘K palette, drawn over `screen` while it is open; `None` while it is closed.
     pub commander: Option<CommanderView>,
+    /// The navigation sidebar is hidden (`Intent::ToggleSidebar`). Only a wide layout has one;
+    /// a narrow one keeps its tab bar whatever this says.
+    pub sidebar_hidden: bool,
 }
 
 /// The app model.
@@ -890,6 +896,12 @@ pub struct App {
     conversation_epoch: u64,
     /// What the UI last said about its width, for the session drawer's remembered state.
     width: WidthClass,
+    /// The navigation sidebar is hidden (`Intent::ToggleSidebar`).
+    sidebar_hidden: bool,
+    /// Bumped each time a new thread is asked for; see `ChatView::focus_composer`.
+    composer_focus: u64,
+    /// The `conversation_epoch` of the new thread `composer_focus` was bumped for.
+    composer_focus_epoch: u64,
     /// The newest event id seen, status or entity (one log): where the streams resume.
     cursor: Option<i64>,
     cache: CacheData,
@@ -974,6 +986,9 @@ impl App {
             timezone: config.timezone.clone(),
             conversation_epoch: 0,
             width: WidthClass::default(),
+            sidebar_hidden: false,
+            composer_focus: 0,
+            composer_focus_epoch: 0,
             config,
             link: Link::Connecting,
             stack: vec![Route::Plans],
@@ -2174,8 +2189,8 @@ impl App {
                     .update(settings::Event::RevokeTapped { device_id }),
                 Err(_) => Vec::new(),
             },
-            Intent::OpenChat { chat_id } => self.open_chat(chat_id, true),
-            Intent::SelectChat { chat_id } => self.open_chat(chat_id, false),
+            Intent::OpenChat { chat_id } => self.open_chat_focused(chat_id, true),
+            Intent::SelectChat { chat_id } => self.open_chat_focused(chat_id, false),
             Intent::RenameChat { chat_id, title } => match chat_id.parse() {
                 Ok(chat_id) => self
                     .chat_list
@@ -2347,6 +2362,14 @@ impl App {
                 let activated = self.commander.activate_selection(&commands);
                 self.commander_activated(activated, &screen)
             }
+            // ⌘I comes from the menu too, on any screen: only a thread on screen has a drawer to
+            // toggle, so anywhere else it must not flip the remembered choice behind the user.
+            Intent::ToggleChatDrawer
+                if !matches!(self.stack.last(), Some(Route::Chats | Route::Chat))
+                    || self.conversation.is_none() =>
+            {
+                Vec::new()
+            }
             Intent::ToggleChatDrawer => {
                 let open = self.composer.drawer_open(self.width);
                 self.composer.set_drawer_open(self.width, !open)
@@ -2354,6 +2377,10 @@ impl App {
             Intent::ToggleInspector => {
                 let open = self.composer.inspector_open(self.width);
                 self.composer.set_inspector_open(self.width, !open)
+            }
+            Intent::ToggleSidebar => {
+                self.sidebar_hidden = !self.sidebar_hidden;
+                Vec::new()
             }
             Intent::SetWidthClass { width } => {
                 self.width = width;
@@ -2391,6 +2418,8 @@ impl App {
             can_go_forward: self.history.can_go_forward(),
             online: self.online(),
             pair,
+            wide: self.width == WidthClass::Wide,
+            sidebar_hidden: self.sidebar_hidden,
         })
     }
 
@@ -2798,7 +2827,23 @@ impl App {
             view.drawer = self.composer.drawer(home);
         }
         view.drawer_open = self.composer.drawer_open(self.width);
+        // The conversation on screen is always the newest one, so its epoch is the current one.
+        if self.composer_focus_epoch == self.conversation_epoch {
+            view.focus_composer = self.composer_focus;
+        }
         view
+    }
+
+    /// [`Self::open_chat`], and for a new thread (`chat_id` of `None`) ask the UI to focus its
+    /// composer, even when that new thread is already the one showing.
+    fn open_chat_focused(&mut self, chat_id: Option<String>, push: bool) -> Vec<Effect> {
+        let new = chat_id.is_none();
+        let effects = self.open_chat(chat_id, push);
+        if new {
+            self.composer_focus += 1;
+            self.composer_focus_epoch = self.conversation_epoch;
+        }
+        effects
     }
 
     /// The app as a UI should draw it.
@@ -2819,6 +2864,7 @@ impl App {
             can_go_forward: self.history.can_go_forward(),
             connection,
             commander,
+            sidebar_hidden: self.sidebar_hidden,
         }
     }
 
@@ -2927,7 +2973,7 @@ impl App {
                     view: self.chat_list_view(),
                     selected: self.conversation_view(),
                 },
-                "Chats".to_owned(),
+                "Threads".to_owned(),
             ),
             Route::Scheduled => (
                 ScreenView::Scheduled {
@@ -3666,7 +3712,7 @@ mod tests {
         intent(&mut app, Intent::OpenChat { chat_id: None });
         assert_eq!(screen_name(&app), "chat");
         assert!(app.view().can_go_back);
-        assert_eq!(app.view().title, "New chat");
+        assert_eq!(app.view().title, "New thread");
         assert_eq!(app.view().tab, Tab::Chats);
         intent(&mut app, Intent::Back);
         assert_eq!(screen_name(&app), "chats");
@@ -3914,6 +3960,65 @@ mod tests {
         intent(&mut next, Intent::OpenTab { tab: Tab::Chats });
         intent(&mut next, Intent::SelectChat { chat_id: None });
         assert!(!open(&next));
+    }
+
+    #[test]
+    fn the_session_details_toggle_does_nothing_without_a_thread_on_screen() {
+        let mut app = app();
+        assert_eq!(intent(&mut app, Intent::ToggleChatDrawer), []);
+        intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        assert_eq!(intent(&mut app, Intent::ToggleChatDrawer), []);
+    }
+
+    #[test]
+    fn the_palette_offers_session_details_only_beside_a_thread() {
+        let mut app = app();
+        let row = |app: &App| {
+            app.screen_and_commands()
+                .1
+                .into_iter()
+                .find(|c| c.id.0 == "toggle-session-details")
+                .map(|c| (c.title, c.shortcut.map(|s| s.0)))
+        };
+        assert_eq!(row(&app), None);
+        intent(&mut app, Intent::SelectChat { chat_id: None });
+        assert_eq!(
+            row(&app),
+            Some(("Hide session details".to_owned(), Some("⌘I".to_owned())))
+        );
+        intent(&mut app, Intent::ToggleChatDrawer);
+        assert_eq!(
+            row(&app).map(|(title, _)| title).as_deref(),
+            Some("Show session details")
+        );
+    }
+
+    #[test]
+    fn asking_for_a_new_thread_focuses_its_composer_every_time() {
+        let mut app = app();
+        let focus = |app: &App| match app.view().screen {
+            ScreenView::ChatList {
+                selected: Some(chat),
+                ..
+            } => chat.focus_composer,
+            other => panic!("no thread beside the list: {other:?}"),
+        };
+        intent(&mut app, Intent::SelectChat { chat_id: None });
+        let first = focus(&app);
+        assert_ne!(first, 0);
+        // Again while that new thread is showing: nothing to open, but focus is asked for again.
+        intent(&mut app, Intent::SelectChat { chat_id: None });
+        assert!(focus(&app) > first);
+    }
+
+    #[test]
+    fn the_sidebar_toggle_flips_and_touches_nothing_else() {
+        let mut app = app();
+        assert!(!app.view().sidebar_hidden);
+        assert_eq!(intent(&mut app, Intent::ToggleSidebar), []);
+        assert!(app.view().sidebar_hidden);
+        intent(&mut app, Intent::ToggleSidebar);
+        assert!(!app.view().sidebar_hidden);
     }
 
     #[test]

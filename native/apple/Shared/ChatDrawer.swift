@@ -154,7 +154,7 @@ private struct CostSection: View {
     var body: some View {
         DrawerSection(title: "Cost") {
             if let last = cost.lastTurn { DrawerRow(label: "Last turn", value: last) }
-            if let total = cost.total { DrawerRow(label: "This chat", value: total) }
+            if let total = cost.total { DrawerRow(label: "This thread", value: total) }
         }
     }
 }
@@ -207,7 +207,10 @@ struct ChatDrawerToggle: View {
         Button(action: toggle) {
             Label(open ? "Hide session details" : "Show session details", systemImage: "sidebar.right")
         }
-        .help(open ? "Hide session details" : "Show session details")
-        .keyboardShortcut("d", modifiers: [.command, .shift])
+        .help(open ? "Hide session details (⌘I)" : "Show session details (⌘I)")
+        #if os(iOS)
+        // On the Mac the View menu carries ⌘I.
+        .keyboardShortcut("i", modifiers: .command)
+        #endif
     }
 }

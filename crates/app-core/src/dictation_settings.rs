@@ -95,7 +95,7 @@ pub fn view(
         DictationModelStatus::Installed => (
             "Installed".to_owned(),
             Tone::Success,
-            Some("Use the microphone in the chat composer to dictate.".to_owned()),
+            Some("Use the microphone in the composer to dictate.".to_owned()),
             None,
         ),
         DictationModelStatus::Unsupported => (

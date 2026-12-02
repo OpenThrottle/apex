@@ -107,7 +107,7 @@ extension Tab {
     var label: String {
         switch self {
         case .plans: "Plans"
-        case .chats: "Chats"
+        case .chats: "Threads"
         case .scheduled: "Scheduled"
         case .projects: "Projects"
         case .repositories: "Repositories"
@@ -163,6 +163,19 @@ private struct MacShell: View {
         .navigationSplitViewColumnWidth(min: 160, ideal: 190, max: 260)
     }
 
+    /// The split view's columns, from the model's `sidebarHidden` (⌘B). Hiding the sidebar leaves
+    /// `hidden` showing: the content and detail of a three-column split, the detail of a two-column
+    /// one. The toolbar's own sidebar button writes through, so both stay in step.
+    private func columns(hidden: NavigationSplitViewVisibility) -> Binding<NavigationSplitViewVisibility> {
+        Binding(
+            get: { model.view?.sidebarHidden == true ? hidden : .all },
+            set: { new in
+                let wantHidden = new == hidden || new == .detailOnly
+                if wantHidden != (model.view?.sidebarHidden == true) { model.send(.toggleSidebar) }
+            }
+        )
+    }
+
     private var editor: ScheduleEditorView? {
         if case let .scheduleEditor(view) = model.view?.screen { view } else { nil }
     }
@@ -170,7 +183,7 @@ private struct MacShell: View {
     var body: some View {
         if model.view?.tab == .scheduled, let list = model.scheduleList {
             // Scheduled: tabs, then the schedule list, then the open schedule. The editor is a sheet.
-            NavigationSplitView {
+            NavigationSplitView(columnVisibility: columns(hidden: .doubleColumn)) {
                 tabs
             } content: {
                 ScheduledScreen(view: list, send: model.send, selectedId: model.scheduleDetail?.scheduleId, wide: true)
@@ -203,8 +216,8 @@ private struct MacShell: View {
                 }
             }
         } else if let chats {
-            // Chats get a column of their own: tabs, then the chat list, then the conversation.
-            NavigationSplitView {
+            // Threads get a column of their own: tabs, then the thread list, then the conversation.
+            NavigationSplitView(columnVisibility: columns(hidden: .doubleColumn)) {
                 tabs
             } content: {
                 ChatListScreen(view: chats.list, send: model.send, wide: true)
@@ -213,7 +226,7 @@ private struct MacShell: View {
                 ChatDetail(model: model, list: chats.list, chat: chats.selected)
             }
         } else {
-            NavigationSplitView {
+            NavigationSplitView(columnVisibility: columns(hidden: .detailOnly)) {
                 tabs
             } detail: {
                 ScreenContainer(model: model)
@@ -248,11 +261,11 @@ private struct ChatDetail: View {
             if let chat {
                 ChatScreen(view: chat, send: model.send, online: model.view?.connection.online ?? true)
             } else {
-                EmptyState(icon: "bubble.left.and.bubble.right", text: "Select a chat, or start a new one.")
+                EmptyState(icon: "bubble.left.and.bubble.right", text: "Select a thread, or start a new one.")
                     .frame(maxHeight: .infinity)
             }
         }
-        .navigationTitle(chat?.title ?? "Chats")
+        .navigationTitle(chat?.title ?? "Threads")
         .inspector(isPresented: drawerOpen) {
             if let drawer = chat?.drawer {
                 ChatDrawer(view: drawer)

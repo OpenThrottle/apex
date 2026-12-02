@@ -8,6 +8,9 @@ import SwiftUI
 struct ChatComposer: View {
     let composer: ComposerView
     let send: (Intent) -> Void
+    /// The view's `focusComposer`: the field takes focus whenever it appears or changes while not
+    /// 0 (a new thread was asked for).
+    var focusRequest: UInt64 = 0
 
     /// The text being typed. The model's draft only feeds it when it is cleared (after a send) or
     /// restored into an empty field, so a late echo of the draft never overwrites fresh typing.
@@ -15,9 +18,10 @@ struct ChatComposer: View {
     @State private var showTargets = false
     @FocusState private var focused: Bool
 
-    init(composer: ComposerView, send: @escaping (Intent) -> Void) {
+    init(composer: ComposerView, send: @escaping (Intent) -> Void, focusRequest: UInt64 = 0) {
         self.composer = composer
         self.send = send
+        self.focusRequest = focusRequest
         _text = State(initialValue: composer.draft)
     }
 
@@ -61,6 +65,7 @@ struct ChatComposer: View {
             .textFieldStyle(.plain)
             .lineLimit(1...8)
             .focused($focused)
+            .task(id: focusRequest) { if focusRequest != 0 { focused = true } }
             .disabled(!composer.canEdit)
             .otPadding(.md)
             .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
@@ -104,7 +109,8 @@ struct ChatComposer: View {
                     set: { send(.setChatRemember(remember: $0)) }
                 ))
                 .otFont(.caption)
-                .help("Keep this access level for new chats")
+                .fixedSize()
+                .help("Keep this access level for new threads")
             }
             DictationButton(dictation: composer.dictation, send: send)
             Button(action: submit) {
@@ -117,7 +123,12 @@ struct ChatComposer: View {
             .help(composer.sendDisabledReason ?? composer.sendLabel)
         }
         #if os(macOS)
-        .menuStyle(.borderlessButton)
+        // A borderless-button menu is an AppKit pop-up that draws its label in the fixed system
+        // font, so it ignored the user's text size while the targets button and Send followed it.
+        // A button-style menu draws the SwiftUI label, so every control here uses the `.body` token.
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         #endif
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -147,8 +158,7 @@ struct ChatComposer: View {
                     }
                 }
             } label: {
-                Label(composer.driverName, systemImage: "sparkles")
-                    .otFont(.body)
+                MenuLabel(composer.driverName, icon: "sparkles")
                     .foregroundStyle(composer.driverWarning == nil ? Tokens.Colors.text : Tokens.Colors.toneDanger)
             }
             .help("Agent")
@@ -177,11 +187,10 @@ struct ChatComposer: View {
                 Text("\(mode.label): \(mode.description)")
             }
         } label: {
-            Label(
+            MenuLabel(
                 current?.label ?? "Access",
-                systemImage: current?.elevated == true ? "exclamationmark.shield" : "lock.shield"
+                icon: current?.elevated == true ? "exclamationmark.shield" : "lock.shield"
             )
-            .otFont(.body)
             .foregroundStyle(current?.elevated == true ? Tokens.Colors.toneWarning : Tokens.Colors.text)
         }
         .help(current?.description ?? "Access")
@@ -193,12 +202,7 @@ struct ChatComposer: View {
         let missing = composer.targetRequired
             && !composer.targetGroups.contains { $0.selectedCount > 0 }
         return Button { showTargets.toggle() } label: {
-            OTHStack(spacing: .sm) {
-                Image(systemName: "folder")
-                Text(title).lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
-            }
-            .otFont(.body)
+            MenuLabel(title, icon: "folder", chevron: "chevron.up.chevron.down", truncates: true)
             .foregroundStyle(missing ? Tokens.Colors.toneWarning : Tokens.Colors.text)
         }
         .buttonStyle(.plain)
@@ -207,6 +211,37 @@ struct ChatComposer: View {
         .popover(isPresented: $showTargets, arrowEdge: .top) {
             TargetsPopover(composer: composer, send: send, close: { showTargets = false })
         }
+    }
+}
+
+/// A composer control's label: icon, title and a chevron, all in the `.body` token so they follow
+/// the user's text size together (the targets button and every menu share it).
+private struct MenuLabel: View {
+    let title: String
+    let icon: String
+    var chevron = "chevron.down"
+    /// Only the targets summary gives way when the bar is short of room; a menu's choice keeps
+    /// its full width, as the system pop-up it replaced did.
+    var truncates = false
+
+    init(_ title: String, icon: String, chevron: String = "chevron.down", truncates: Bool = false) {
+        self.title = title
+        self.icon = icon
+        self.chevron = chevron
+        self.truncates = truncates
+    }
+
+    var body: some View {
+        OTHStack(spacing: .xs) {
+            Label(title, systemImage: icon)
+                .lineLimit(1)
+                .fixedSize(horizontal: !truncates, vertical: false)
+            Image(systemName: chevron)
+                .otFont(.caption, weight: .semibold)
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .accessibilityHidden(true)
+        }
+        .otFont(.body)
     }
 }
 
@@ -225,8 +260,7 @@ private struct ChoiceMenu: View {
             }
             .pickerStyle(.inline)
         } label: {
-            Label(current?.label ?? title, systemImage: icon)
-                .otFont(.body)
+            MenuLabel(current?.label ?? title, icon: icon)
                 .foregroundStyle(Tokens.Colors.text)
         }
         .help(title)

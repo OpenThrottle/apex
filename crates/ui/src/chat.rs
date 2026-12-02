@@ -46,7 +46,7 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
         div { class: "chat",
             Thread { view: view.clone() }
             if !online {
-                div { class: "chat-offline", "You are offline. Chats are read-only until the daemon is back." }
+                div { class: "chat-offline", "You are offline. Threads are read-only until the daemon is back." }
             }
             if view.phase != ChatPhase::Idle || view.can_stop {
                 PhaseStrip { view: view.clone() }
@@ -55,7 +55,7 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
                 QueueStrip { view: view.clone() }
             }
             // Keyed by chat, so switching chats starts the composer's typing state afresh.
-            Composer { key: "{key}", composer: view.composer.clone(), online }
+            Composer { key: "{key}", composer: view.composer.clone(), online, focus: view.focus_composer }
         }
     }
 }

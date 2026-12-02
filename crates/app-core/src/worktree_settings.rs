@@ -290,7 +290,7 @@ pub struct WorktreeScopeGroupView {
 pub struct WorktreePreviewRowView {
     pub path: String,
     pub branch: Option<String>,
-    /// "Plan or chat deleted", "Merged" or "Inactive".
+    /// "Plan or thread deleted", "Merged" or "Inactive".
     pub policy_label: String,
     /// "Would remove", "Removed" or "Kept".
     pub action_label: String,
@@ -1093,8 +1093,8 @@ impl WorktreesSettings {
             cleanup_note: "Cleanup only touches worktrees OpenThrottle created. Worktrees you made yourself are never removed.".to_owned(),
             delete_with_deleted: toggle(
                 WorktreeField::DeleteWithDeleted,
-                "Delete worktrees with deleted plans or chats",
-                "Remove worktrees no plan or chat uses any more. Worktrees with local changes are kept.",
+                "Delete worktrees with deleted plans or threads",
+                "Remove worktrees no plan or thread uses any more. Worktrees with local changes are kept.",
                 effective.delete_with_deleted,
             ),
             delete_merged: toggle(
@@ -1243,7 +1243,7 @@ impl WorktreesSettings {
                 path: entry.path.clone(),
                 branch: entry.branch.clone(),
                 policy_label: match entry.policy {
-                    CleanupPolicy::Deleted => "Plan or chat deleted",
+                    CleanupPolicy::Deleted => "Plan or thread deleted",
                     CleanupPolicy::Merged => "Merged",
                     CleanupPolicy::Inactive => "Inactive",
                 }
@@ -2421,7 +2421,7 @@ mod tests {
         assert_eq!(preview.rows[0].action_label, "Would remove");
         assert_eq!(preview.rows[0].policy_label, "Merged");
         assert_eq!(preview.rows[2].action_label, "Kept");
-        assert_eq!(preview.rows[2].policy_label, "Plan or chat deleted");
+        assert_eq!(preview.rows[2].policy_label, "Plan or thread deleted");
 
         rig.input(WorktreeInput::DryRunToggled { on: true });
         let preview = rig.view().preview;
