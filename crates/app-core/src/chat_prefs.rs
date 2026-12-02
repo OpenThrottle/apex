@@ -71,6 +71,10 @@ pub struct ChatPrefs {
     /// The same for a narrow window.
     #[serde(default)]
     pub inspector_narrow: Option<bool>,
+    /// The composer is a plain text field: the live Markdown editor (styling while typing, list,
+    /// quote and code-block keys, chips) is off. Off by default, so the live editor is on.
+    #[serde(default)]
+    pub plain_composer: bool,
 }
 
 impl ChatPrefs {

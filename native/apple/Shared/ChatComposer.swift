@@ -60,7 +60,29 @@ struct ChatComposer: View {
         }
     }
 
+    @State private var liveFocused = false
+
+    @ViewBuilder
     private var field: some View {
+        if composer.liveMarkdown {
+            LiveMarkdownField(
+                text: $text, placeholder: "Message \(composer.driverName)", chatRefs: composer.chatRefs,
+                enabled: composer.canEdit, focusRequest: focusRequest, focused: $liveFocused,
+                submit: submit
+            )
+            .otPadding(.md)
+            .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+            .overlay(
+                RoundedRectangle(cornerRadius: Tokens.Radius.md)
+                    .stroke(liveFocused ? Tokens.Colors.toneActive : Tokens.Colors.border)
+            )
+            .onChange(of: text) { _, new in send(.setChatDraft(text: new)) }
+        } else {
+            plainField
+        }
+    }
+
+    private var plainField: some View {
         TextField("Message \(composer.driverName)", text: $text, axis: .vertical)
             .otFont(.body)
             .textFieldStyle(.plain)

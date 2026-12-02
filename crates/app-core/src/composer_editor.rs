@@ -1,0 +1,757 @@
+//! The live Markdown composer's editing model, shared by both UIs (ADR-22): how the draft draws
+//! while it is typed ([`highlight`]), and what Enter, Tab and Shift-Tab do to it
+//! ([`handle_key`]).
+//!
+//! The draft stays Markdown text: the editor only styles it, never rewrites what was typed except
+//! through the key rules below, so the message sent is the same text with the live editor on or off.
+//!
+//! Positions are UTF-16 code units, because that is what both text fields count in (an
+//! `NSTextView`'s ranges and a browser textarea's `selectionStart`). Out-of-range or mid-character
+//! positions are clamped, never trusted.
+//!
+//! Key rules:
+//! - **Enter** inside a fenced code block inserts a newline (keeping the line's indent) instead of
+//!   sending. On a line that opens a fence with no closing fence after it, it also adds the closing
+//!   fence and leaves the caret on the empty line between.
+//! - **Enter** in a list item continues the list with the next bullet or number (and an empty task
+//!   box after a task item); in a quote it continues the quote. On an item or quote line with
+//!   nothing after its marker, it removes the marker instead, which ends the list or quote.
+//! - **Enter** anywhere else sends. Shift-Enter (a plain newline) and Cmd/Ctrl-Enter (always send)
+//!   are the UIs' own and never reach here.
+//! - **Tab** and **Shift-Tab** indent and outdent every list line the selection touches. Outside a
+//!   list they are left to the platform.
+//! - **Backspace** at a chip's end and **Delete** at its start remove the whole chip; elsewhere they
+//!   are the platform's.
+//!
+//! Pasting a chat link inserts a titled chip instead ([`paste`]).
+
+use std::ops::Range;
+
+use ot_markdown::{SourceStyle, highlight as source_runs, is_fence, list_marker_len};
+
+use crate::chat_ref::{self, ChatRefView};
+
+/// How a run of the draft draws. Mirrors `ot_markdown::SourceStyle` for the views.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EditorStyle {
+    /// 1 to 6 inside a heading, 0 elsewhere.
+    pub heading: u8,
+    pub strong: bool,
+    pub emphasis: bool,
+    pub strikethrough: bool,
+    /// An inline code span.
+    pub code: bool,
+    /// A fenced or indented code block, fences included.
+    pub code_block: bool,
+    pub link: bool,
+    pub quote: bool,
+    /// A list bullet, number or task box.
+    pub list_marker: bool,
+    /// Markdown punctuation (`#`, `**`, `` ` ``, `>`, `](url)`): draw it dimmed.
+    pub syntax: bool,
+    /// Part of a chat chip (see [`crate::chat_ref`]): draw the chip's runs as one pill.
+    pub chip: bool,
+}
+
+impl From<SourceStyle> for EditorStyle {
+    fn from(style: SourceStyle) -> Self {
+        Self {
+            heading: style.heading,
+            strong: style.strong,
+            emphasis: style.emphasis,
+            strikethrough: style.strikethrough,
+            code: style.code,
+            code_block: style.code_block,
+            link: style.link,
+            quote: style.quote,
+            list_marker: style.list_marker,
+            syntax: style.syntax,
+            chip: false,
+        }
+    }
+}
+
+/// One contiguous run of the draft. The runs of a draft cover it in order with no gaps, so a UI
+/// can draw them one after another (the Dioxus mirror) or style each range in place (Swift).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorRun {
+    pub text: String,
+    /// Where the run starts and ends, in UTF-16 code units.
+    pub start: u32,
+    pub end: u32,
+    pub style: EditorStyle,
+}
+
+/// The draft cut into styled runs, covering all of it. Empty for an empty draft.
+#[must_use]
+pub fn highlight(text: &str) -> Vec<EditorRun> {
+    let chips = chat_ref::chips(text);
+    // Cut the source runs at every chip edge, so a run is wholly inside a chip or outside all.
+    let mut pieces: Vec<(Range<usize>, EditorStyle)> = Vec::new();
+    for run in source_runs(text) {
+        let mut cuts: Vec<usize> = chips
+            .iter()
+            .flat_map(|chip| [chip.start, chip.end])
+            .filter(|&cut| run.range.start < cut && cut < run.range.end)
+            .collect();
+        cuts.sort_unstable();
+        let mut at = run.range.start;
+        for cut in cuts.into_iter().chain([run.range.end]) {
+            let mut style = EditorStyle::from(run.style);
+            style.chip = chips.iter().any(|chip| chip.start <= at && cut <= chip.end);
+            pieces.push((at..cut, style));
+            at = cut;
+        }
+    }
+    let mut utf16 = 0u32;
+    pieces
+        .into_iter()
+        .map(|(range, style)| {
+            let piece = &text[range];
+            let start = utf16;
+            utf16 = utf16.saturating_add(utf16_len(piece));
+            EditorRun {
+                text: piece.to_owned(),
+                start,
+                end: utf16,
+                style,
+            }
+        })
+        .collect()
+}
+
+/// What pasting `pasted` over the selection does: a chat link becomes a titled chip (see
+/// [`crate::chat_ref`]), named after the matching entry of `chats`. `None` pastes as usual.
+#[must_use]
+pub fn paste(
+    text: &str,
+    selection_start: u32,
+    selection_end: u32,
+    pasted: &str,
+    chats: &[ChatRefView],
+) -> Option<EditorEdit> {
+    let a = byte_offset(text, selection_start);
+    let b = byte_offset(text, selection_end);
+    let (out, caret) = chat_ref::paste_chip(text, a.min(b), a.max(b), pasted, chats)?;
+    match edit(out, caret, caret) {
+        KeyOutcome::Edit(edit) => Some(edit),
+        KeyOutcome::Send | KeyOutcome::Ignore => None,
+    }
+}
+
+/// A key the editor may take over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorKey {
+    /// Return, with no modifier.
+    Enter,
+    Tab,
+    ShiftTab,
+    /// Delete backward: at a chip's end it removes the whole chip.
+    Backspace,
+    /// Delete forward: at a chip's start it removes the whole chip.
+    Delete,
+}
+
+/// The draft after a key, with the selection to put back (UTF-16 code units).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorEdit {
+    pub text: String,
+    pub selection_start: u32,
+    pub selection_end: u32,
+}
+
+/// What a key does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyOutcome {
+    /// Send the draft (Enter outside a list, quote or code block).
+    Send,
+    /// Replace the draft and the selection with these.
+    Edit(EditorEdit),
+    /// Not the editor's: let the platform handle the key as it normally would.
+    Ignore,
+}
+
+/// What `key` does to `text` with the selection at `selection_start..selection_end`.
+#[must_use]
+pub fn handle_key(
+    text: &str,
+    selection_start: u32,
+    selection_end: u32,
+    key: EditorKey,
+) -> KeyOutcome {
+    let a = byte_offset(text, selection_start);
+    let b = byte_offset(text, selection_end);
+    let (start, end) = (a.min(b), a.max(b));
+    match key {
+        EditorKey::Enter => enter(text, start, end),
+        EditorKey::Tab => indent(text, start, end, true),
+        EditorKey::ShiftTab => indent(text, start, end, false),
+        EditorKey::Backspace | EditorKey::Delete => {
+            let forward = key == EditorKey::Delete;
+            let chip = (start == end)
+                .then(|| {
+                    chat_ref::chips(text).into_iter().find(|chip| {
+                        if forward {
+                            chip.start == start
+                        } else {
+                            chip.end == start
+                        }
+                    })
+                })
+                .flatten();
+            match chip {
+                Some(chip) => {
+                    let mut out = String::with_capacity(text.len());
+                    out.push_str(&text[..chip.start]);
+                    out.push_str(&text[chip.end..]);
+                    edit(out, chip.start, chip.start)
+                }
+                None => KeyOutcome::Ignore,
+            }
+        }
+    }
+}
+
+fn enter(text: &str, start: usize, end: usize) -> KeyOutcome {
+    let line_start = line_start(text, start);
+    let line_end = line_end(text, start);
+    let line = &text[line_start..line_end];
+    let before = &text[line_start..start];
+
+    match fence_state(text, line_start) {
+        Fence::Inside => {
+            if !is_fence(line) {
+                let indent = &line[..leading_spaces(line)];
+                let indent = &indent[..indent.len().min(before.len())];
+                return insert(text, start, end, &format!("\n{indent}"), None);
+            }
+        }
+        Fence::Outside => {
+            if is_fence_open(line) && start == line_end {
+                let closed = text[line_end..]
+                    .split('\n')
+                    .skip(1)
+                    .any(|later| is_fence(later) && fence_char(later) == fence_char(line));
+                let indent = &line[..leading_spaces(line)];
+                return if closed {
+                    insert(text, start, end, &format!("\n{indent}"), None)
+                } else {
+                    let fence = fence_run(line);
+                    let caret = format!("\n{indent}");
+                    insert(
+                        text,
+                        start,
+                        end,
+                        &format!("{caret}\n{indent}{fence}"),
+                        Some(caret.len()),
+                    )
+                };
+            }
+        }
+    }
+
+    let Some(prefix) = Prefix::parse(line) else {
+        return KeyOutcome::Send;
+    };
+    if before.len() < prefix.len {
+        // The caret is in or before the marker: nothing to continue from.
+        return KeyOutcome::Send;
+    }
+    if line[prefix.len..].trim().is_empty() && start == end {
+        // An empty item or quote line: Enter ends the list or quote by dropping its marker.
+        let kept = prefix.without_last_marker(line);
+        let mut out = String::with_capacity(text.len());
+        out.push_str(&text[..line_start]);
+        out.push_str(&kept);
+        let caret = out.len();
+        out.push_str(&text[line_end..]);
+        return edit(out, caret, caret);
+    }
+    insert(text, start, end, &format!("\n{}", prefix.next(line)), None)
+}
+
+/// Replaces `start..end` with `insertion`; the caret lands after `caret` bytes of it (the end when
+/// `None`).
+fn insert(
+    text: &str,
+    start: usize,
+    end: usize,
+    insertion: &str,
+    caret: Option<usize>,
+) -> KeyOutcome {
+    let mut out = String::with_capacity(text.len() + insertion.len());
+    out.push_str(&text[..start]);
+    out.push_str(insertion);
+    out.push_str(&text[end..]);
+    let caret = start + caret.unwrap_or(insertion.len());
+    edit(out, caret, caret)
+}
+
+fn edit(text: String, start: usize, end: usize) -> KeyOutcome {
+    KeyOutcome::Edit(EditorEdit {
+        selection_start: utf16_len(&text[..start]),
+        selection_end: utf16_len(&text[..end]),
+        text,
+    })
+}
+
+/// Tab and Shift-Tab: shift every list line the selection touches by one level. A level is the
+/// line's own marker width (`- ` is 2, `10. ` is 4), which is where CommonMark wants a nested
+/// item's marker to start.
+fn indent(text: &str, start: usize, end: usize, deeper: bool) -> KeyOutcome {
+    // A selection ending at the start of a line does not touch that line.
+    let last = if end > start && text[..end].ends_with('\n') {
+        end - 1
+    } else {
+        end
+    };
+    // (line start, spaces added, spaces removed) for each list line touched.
+    let mut shifts: Vec<(usize, usize, usize)> = Vec::new();
+    let mut at = line_start(text, start);
+    loop {
+        let stop = line_end(text, at);
+        let line = &text[at..stop];
+        if let Some(item) = Prefix::parse(line).and_then(|p| p.item) {
+            if deeper {
+                shifts.push((at, item.marker_len, 0));
+            } else {
+                shifts.push((at, 0, leading_spaces(line).min(item.marker_len)));
+            }
+        }
+        if stop >= last || stop >= text.len() {
+            break;
+        }
+        at = stop + 1;
+    }
+    if shifts.is_empty() {
+        return KeyOutcome::Ignore;
+    }
+    let mut out = String::with_capacity(text.len() + shifts.len() * 4);
+    let mut cursor = 0;
+    for &(line, added, removed) in &shifts {
+        out.push_str(&text[cursor..line]);
+        out.extend(std::iter::repeat_n(' ', added));
+        cursor = line + removed;
+    }
+    out.push_str(&text[cursor..]);
+    // A position moves with the text it sits in: past an indented line's start it gains the
+    // spaces; inside removed spaces it lands where they were.
+    let map = |pos: usize| -> usize {
+        shifts.iter().fold(pos, |moved, &(line, added, removed)| {
+            if pos < line {
+                moved
+            } else if pos < line + removed {
+                moved - (pos - line)
+            } else {
+                moved + added - removed
+            }
+        })
+    };
+    edit(out, map(start), map(end))
+}
+
+/// A line's quote and list prefix: `> > - [ ] ` and friends.
+#[derive(Debug)]
+struct Prefix {
+    /// Bytes from the line start to the end of the prefix (content starts here).
+    len: usize,
+    /// The list item, when the line is one.
+    item: Option<Item>,
+}
+
+#[derive(Debug)]
+struct Item {
+    /// Where the marker starts (after quotes and indent).
+    start: usize,
+    /// The marker's width with the spaces after it (`- ` is 2, `10. ` is 4).
+    marker_len: usize,
+    /// The item's number and delimiter, for an ordered list.
+    number: Option<(u64, char)>,
+    task: bool,
+}
+
+impl Prefix {
+    fn parse(line: &str) -> Option<Self> {
+        let mut at = 0;
+        loop {
+            let spaces = leading_spaces(&line[at..]);
+            if spaces <= 3 && line[at + spaces..].starts_with('>') {
+                at += spaces + 1;
+                at += usize::from(line[at..].starts_with(' '));
+            } else {
+                break;
+            }
+        }
+        let start = at + leading_spaces(&line[at..]);
+        let rest = &line[start..];
+        let marker_len = list_marker_len(rest);
+        if marker_len == 0 {
+            return (at > 0).then_some(Self {
+                len: at,
+                item: None,
+            });
+        }
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let number = rest[..digits]
+            .parse::<u64>()
+            .ok()
+            .zip(rest[digits..].chars().next());
+        let mut len = start + marker_len;
+        let after = &line[len..];
+        let task = ["[ ] ", "[x] ", "[X] "]
+            .iter()
+            .any(|b| after.starts_with(b))
+            || ["[ ]", "[x]", "[X]"].contains(&after);
+        if task {
+            len += after.len().min(4);
+        }
+        Some(Self {
+            len,
+            item: Some(Item {
+                start,
+                marker_len,
+                number,
+                task,
+            }),
+        })
+    }
+
+    /// The prefix the next line starts with: the same quotes and indent, the next number, a fresh
+    /// task box.
+    fn next(&self, line: &str) -> String {
+        let Some(item) = &self.item else {
+            return line[..self.len].to_owned();
+        };
+        let marker = &line[item.start..item.start + item.marker_len];
+        let bullet = marker.trim_end();
+        let spacing = match &marker[bullet.len()..] {
+            "" => " ",
+            spacing => spacing,
+        };
+        let bullet = match item.number {
+            Some((n, delim)) => format!("{}{delim}", n.saturating_add(1)),
+            None => bullet.to_owned(),
+        };
+        let task = if item.task { "[ ] " } else { "" };
+        format!("{}{bullet}{spacing}{task}", &line[..item.start])
+    }
+
+    /// The line with its innermost marker removed: an item loses its bullet, a quote its last `>`.
+    fn without_last_marker(&self, line: &str) -> String {
+        if let Some(item) = &self.item {
+            return line[..item.start].trim_end_matches(' ').to_owned();
+        }
+        let head = line[..self.len].trim_end();
+        head.strip_suffix('>').unwrap_or(head).trim_end().to_owned()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fence {
+    Inside,
+    Outside,
+}
+
+/// Whether the line starting at `line_start` sits inside a fenced code block opened above it.
+fn fence_state(text: &str, line_start: usize) -> Fence {
+    let mut open: Option<char> = None;
+    for line in text[..line_start].split('\n') {
+        match open {
+            None if is_fence_open(line) => open = fence_char(line),
+            Some(c) if is_fence(line) && fence_char(line) == Some(c) => open = None,
+            _ => {}
+        }
+    }
+    if open.is_some() {
+        Fence::Inside
+    } else {
+        Fence::Outside
+    }
+}
+
+/// A line that opens a fence: a fence, optionally followed by an info string (` ```rust `).
+fn is_fence_open(line: &str) -> bool {
+    let run = fence_run(line);
+    if run.len() < 3 {
+        return false;
+    }
+    let indent = leading_spaces(line);
+    // A backtick fence's info string may not contain a backtick.
+    indent <= 3 && !(run.starts_with('`') && line[indent + run.len()..].contains('`'))
+}
+
+/// The fence characters at the start of `line` (after up to three spaces): "```", "~~~~".
+fn fence_run(line: &str) -> &str {
+    let indent = leading_spaces(line);
+    let rest = &line[indent..];
+    match rest.chars().next() {
+        Some(c @ ('`' | '~')) => &rest[..rest.chars().take_while(|&x| x == c).count()],
+        _ => "",
+    }
+}
+
+fn fence_char(line: &str) -> Option<char> {
+    fence_run(line).chars().next()
+}
+
+fn leading_spaces(text: &str) -> usize {
+    text.bytes().take_while(|&b| b == b' ').count()
+}
+
+fn line_start(text: &str, at: usize) -> usize {
+    text[..at].rfind('\n').map_or(0, |i| i + 1)
+}
+
+fn line_end(text: &str, at: usize) -> usize {
+    text[at..].find('\n').map_or(text.len(), |i| at + i)
+}
+
+fn utf16_len(text: &str) -> u32 {
+    u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
+}
+
+/// The byte offset of the `utf16`th code unit, clamped to the text and to a char boundary (a
+/// position inside a surrogate pair lands before the character).
+fn byte_offset(text: &str, utf16: u32) -> usize {
+    let mut units = 0u32;
+    for (byte, c) in text.char_indices() {
+        let next = units + c.len_utf16() as u32;
+        if next > utf16 {
+            return byte;
+        }
+        units = next;
+    }
+    text.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `key` on `text`, whose caret (or selection, two of them) is marked with `|`, and
+    /// returns the outcome with the result's selection marked the same way.
+    fn press(marked: &str, key: EditorKey) -> Result<String, KeyOutcome> {
+        let first = marked.find('|').map(|i| utf16_len(&marked[..i]));
+        let text: String = marked.replace('|', "");
+        let second = marked
+            .rfind('|')
+            .map(|i| utf16_len(&marked[..i]) - u32::from(marked.matches('|').count() == 2));
+        let (a, b) = (first.unwrap_or(0), second.unwrap_or(0));
+        match handle_key(&text, a, b, key) {
+            KeyOutcome::Edit(edit) => {
+                let s = byte_offset(&edit.text, edit.selection_start);
+                let e = byte_offset(&edit.text, edit.selection_end);
+                let mut out = edit.text.clone();
+                if s == e {
+                    out.insert(s, '|');
+                } else {
+                    out.insert(e, '|');
+                    out.insert(s, '|');
+                }
+                Ok(out)
+            }
+            other => Err(other),
+        }
+    }
+
+    fn enter(marked: &str) -> Result<String, KeyOutcome> {
+        press(marked, EditorKey::Enter)
+    }
+
+    #[test]
+    fn enter_sends_plain_text() {
+        assert_eq!(enter("hello|"), Err(KeyOutcome::Send));
+        assert_eq!(enter("# Title|"), Err(KeyOutcome::Send));
+        assert_eq!(enter(""), Err(KeyOutcome::Send));
+    }
+
+    #[test]
+    fn enter_continues_bullets_numbers_and_tasks() {
+        assert_eq!(enter("- one|").as_deref(), Ok("- one\n- |"));
+        assert_eq!(enter("* one|").as_deref(), Ok("* one\n* |"));
+        assert_eq!(enter("  - nested|").as_deref(), Ok("  - nested\n  - |"));
+        assert_eq!(enter("1. one|").as_deref(), Ok("1. one\n2. |"));
+        assert_eq!(enter("9) nine|").as_deref(), Ok("9) nine\n10) |"));
+        assert_eq!(enter("- [x] done|").as_deref(), Ok("- [x] done\n- [ ] |"));
+        assert_eq!(enter("> - quoted|").as_deref(), Ok("> - quoted\n> - |"));
+    }
+
+    #[test]
+    fn enter_splits_an_item_at_the_caret() {
+        assert_eq!(enter("- one|two").as_deref(), Ok("- one\n- |two"));
+    }
+
+    #[test]
+    fn enter_replaces_a_selection() {
+        assert_eq!(enter("- one |big| two").as_deref(), Ok("- one \n- | two"));
+    }
+
+    #[test]
+    fn enter_on_an_empty_item_ends_the_list() {
+        assert_eq!(enter("- one\n- |").as_deref(), Ok("- one\n|"));
+        assert_eq!(enter("- one\n- [ ] |").as_deref(), Ok("- one\n|"));
+        assert_eq!(enter("- one\n  - |").as_deref(), Ok("- one\n|"));
+        assert_eq!(enter("> - a\n> - |").as_deref(), Ok("> - a\n>|"));
+    }
+
+    #[test]
+    fn enter_before_the_marker_sends() {
+        assert_eq!(enter("|- one"), Err(KeyOutcome::Send));
+    }
+
+    #[test]
+    fn enter_continues_and_ends_quotes() {
+        assert_eq!(enter("> said|").as_deref(), Ok("> said\n> |"));
+        assert_eq!(enter("> > deep|").as_deref(), Ok("> > deep\n> > |"));
+        assert_eq!(enter("> said\n> |").as_deref(), Ok("> said\n|"));
+        assert_eq!(enter("> > a\n> > |").as_deref(), Ok("> > a\n>|"));
+    }
+
+    #[test]
+    fn enter_inside_a_code_block_is_a_newline() {
+        assert_eq!(
+            enter("```\nlet a|\n```").as_deref(),
+            Ok("```\nlet a\n|\n```")
+        );
+        assert_eq!(
+            enter("```\n    indented|\n```").as_deref(),
+            Ok("```\n    indented\n    |\n```")
+        );
+        // A list marker inside code is just code.
+        assert_eq!(enter("```\n- x|\n```").as_deref(), Ok("```\n- x\n|\n```"));
+        // After the closing fence, Enter sends again.
+        assert_eq!(enter("```\nx\n```|"), Err(KeyOutcome::Send));
+        assert_eq!(enter("~~~\nx\n~~~\nafter|"), Err(KeyOutcome::Send));
+        // A ``` line inside a ~~~ block does not close it.
+        assert_eq!(enter("~~~\n```\nx|").as_deref(), Ok("~~~\n```\nx\n|"));
+    }
+
+    #[test]
+    fn enter_on_an_opening_fence_closes_it() {
+        assert_eq!(enter("```|").as_deref(), Ok("```\n|\n```"));
+        assert_eq!(enter("```rust|").as_deref(), Ok("```rust\n|\n```"));
+        assert_eq!(enter("~~~~|").as_deref(), Ok("~~~~\n|\n~~~~"));
+        // Already closed below: only a newline.
+        assert_eq!(enter("```|\nx\n```").as_deref(), Ok("```\n|\nx\n```"));
+    }
+
+    #[test]
+    fn tab_indents_and_outdents_list_lines() {
+        assert_eq!(
+            press("- a\n- b|", EditorKey::Tab).as_deref(),
+            Ok("- a\n  - b|")
+        );
+        assert_eq!(
+            press("- a\n  - b|", EditorKey::ShiftTab).as_deref(),
+            Ok("- a\n- b|")
+        );
+        assert_eq!(
+            press("1. a\n2. b|", EditorKey::Tab).as_deref(),
+            Ok("1. a\n   2. b|")
+        );
+        assert_eq!(press("- b|", EditorKey::ShiftTab).as_deref(), Ok("- b|"));
+    }
+
+    #[test]
+    fn tab_moves_every_selected_item() {
+        assert_eq!(
+            press("|- a\n- b|\ntext", EditorKey::Tab).as_deref(),
+            Ok("  |- a\n  - b|\ntext")
+        );
+        assert_eq!(
+            press("  - |a\n  - b|", EditorKey::ShiftTab).as_deref(),
+            Ok("- |a\n- b|")
+        );
+    }
+
+    #[test]
+    fn tab_outside_a_list_is_the_platforms() {
+        assert_eq!(press("plain|", EditorKey::Tab), Err(KeyOutcome::Ignore));
+        assert_eq!(
+            press("> quote|", EditorKey::ShiftTab),
+            Err(KeyOutcome::Ignore)
+        );
+    }
+
+    #[test]
+    fn positions_are_utf16_and_clamped() {
+        // "é" is one unit, "👍" two: the caret after "👍" is unit 4.
+        let text = "- é👍";
+        assert_eq!(
+            handle_key(text, 5, 5, EditorKey::Enter),
+            KeyOutcome::Edit(EditorEdit {
+                text: "- é👍\n- ".to_owned(),
+                selection_start: 8,
+                selection_end: 8,
+            })
+        );
+        // Past the end clamps to the end; inside the surrogate pair lands before it.
+        assert!(matches!(
+            handle_key(text, 99, 99, EditorKey::Enter),
+            KeyOutcome::Edit(_)
+        ));
+        assert_eq!(byte_offset(text, 4), "- é".len());
+    }
+
+    #[test]
+    fn chips_are_styled_and_deleted_whole() {
+        let chip = "[Fix it](openthrottle://chat/01a2344c-9c46-7d8e-8b63-3a266532109f)";
+        let text = format!("see {chip} ok");
+        let runs = highlight(&text);
+        let chip_text: String = runs
+            .iter()
+            .filter(|r| r.style.chip)
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(chip_text, chip);
+        assert!(
+            runs.iter()
+                .filter(|r| !r.style.chip)
+                .all(|r| !r.text.contains("openthrottle"))
+        );
+
+        let after = format!("see {chip}| ok");
+        assert_eq!(
+            press(&after, EditorKey::Backspace).as_deref(),
+            Ok("see | ok")
+        );
+        let before = format!("see |{chip} ok");
+        assert_eq!(press(&before, EditorKey::Delete).as_deref(), Ok("see | ok"));
+        assert_eq!(
+            press("plain|", EditorKey::Backspace),
+            Err(KeyOutcome::Ignore)
+        );
+        assert_eq!(
+            press(&before, EditorKey::Backspace),
+            Err(KeyOutcome::Ignore)
+        );
+    }
+
+    #[test]
+    fn pasting_a_chat_link_makes_a_chip() {
+        let chats = [ChatRefView {
+            id: "01a2344c-9c46-7d8e-8b63-3a266532109f".to_owned(),
+            title: "Fix it".to_owned(),
+        }];
+        let link = "openthrottle://chat/01a2344c-9c46-7d8e-8b63-3a266532109f";
+        let edit = paste("👍 ", 3, 3, link, &chats).expect("a chip");
+        assert_eq!(edit.text, format!("👍 [Fix it]({link})"));
+        assert_eq!(edit.selection_start, utf16_len(&edit.text));
+        assert_eq!(paste("x", 1, 1, "just text", &chats), None);
+    }
+
+    #[test]
+    fn highlight_reports_utf16_ranges_covering_the_draft() {
+        let text = "👍 **b**";
+        let runs = highlight(text);
+        assert_eq!(runs.first().map(|r| r.start), Some(0));
+        assert_eq!(runs.last().map(|r| r.end), Some(utf16_len(text)));
+        assert_eq!(
+            runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+            text
+        );
+        let bold = runs.iter().find(|r| r.text == "b");
+        assert_eq!(bold.map(|r| (r.start, r.style.strong)), Some((5, true)));
+        assert!(highlight("").is_empty());
+    }
+}

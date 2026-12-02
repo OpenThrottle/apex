@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use self::apps::{AppAskView, AppDecidedView, AppSurfaceView, OpenLinkView};
+use crate::chat_ref::{self, CopyActionView};
 use crate::client::ClientFailure;
 
 mod apps;
@@ -516,6 +517,9 @@ pub struct ChatView {
     pub banner: Option<String>,
     pub banner_tone: Tone,
     pub composer: ComposerView,
+    /// The chat's "Copy …" actions (PR link when its agent opened one, chat link, id), for its
+    /// header menu and inspector; empty for a chat not started yet.
+    pub copy_actions: Vec<CopyActionView>,
     /// The session drawer's sections (OT plan 180bae08). None until the daemon has sent the chat's
     /// session (and for a chat not started yet, until the composer's capabilities have loaded).
     pub drawer: Option<DrawerView>,
@@ -2121,6 +2125,17 @@ impl ConversationScreen {
         }
     }
 
+    /// The last pull request link in the agent's messages, newest turn first.
+    #[must_use]
+    pub fn pr_url(&self) -> Option<String> {
+        self.turns.iter().rev().find_map(|turn| {
+            turn.items.iter().rev().find_map(|item| match item {
+                Item::Text { doc, .. } => chat_ref::last_pr_url_in(doc),
+                _ => None,
+            })
+        })
+    }
+
     /// The conversation as a UI draws it. `list_title` is the sidebar's current title for the
     /// chat (a rename shows at once); `composer` is the composer's view.
     #[must_use]
@@ -2193,6 +2208,10 @@ impl ConversationScreen {
             banner: self.error.clone(),
             banner_tone: Tone::Danger,
             composer,
+            copy_actions: self
+                .chat_id
+                .map(|id| chat_ref::copy_actions(&id, self.pr_url().as_deref()))
+                .unwrap_or_default(),
             drawer: self
                 .session
                 .as_ref()

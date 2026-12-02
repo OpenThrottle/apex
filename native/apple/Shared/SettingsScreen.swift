@@ -70,6 +70,15 @@ struct SettingsScreen: View {
                     "Saved", value: view.cacheSavedAtMs.map(formatDate(ms:)) ?? "Never"
                 )
             }
+            Section("Composer") {
+                Toggle(isOn: Binding(
+                    get: { view.liveMarkdown },
+                    set: { send(.setLiveMarkdown(enabled: $0)) }
+                )) {
+                    Text(view.liveMarkdownLabel)
+                    Text(view.liveMarkdownDescription)
+                }
+            }
             DictationSettingsSection(view: view.dictation, send: send)
             if let phone = view.phoneAccess {
                 // A phone cannot change phone access, so only the desktop shows the section.

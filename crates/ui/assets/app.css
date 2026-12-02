@@ -341,6 +341,28 @@ details > summary::-webkit-details-marker { display: none; }
 .composer-input { width: 100%; resize: none; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); color: inherit; font: inherit; padding: var(--ot-space-sm) var(--ot-space-md); outline: none; line-height: var(--ot-line-height-body); }
 .composer-input:focus { border-color: var(--ot-color-tone-active); }
 .composer-input:disabled { opacity: 0.6; }
+.drawer-copy { display: flex; flex-wrap: wrap; gap: var(--ot-space-xs); }
+/* The live Markdown composer: the textarea's text is transparent over a mirror that draws the styled runs.
+   Both share one box model, font, line height and wrapping, so the glyphs line up under the caret. Styles
+   may change colour, shadow, background and decoration only: never size, family, weight, slant or spacing. */
+.composer-field.live { position: relative; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); }
+.composer-field.live:focus-within { border-color: var(--ot-color-tone-active); }
+.composer-input.live, .composer-mirror { display: block; box-sizing: border-box; width: 100%; margin: 0; border: 0; padding: var(--ot-space-sm) var(--ot-space-md); font: inherit; letter-spacing: normal; line-height: var(--ot-line-height-body); white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; tab-size: 4; }
+.composer-input.live { position: relative; background: transparent; color: transparent; caret-color: var(--ot-color-text); overflow-y: auto; }
+.composer-input.live::placeholder { color: var(--ot-color-text-muted); }
+.composer-input.live::selection { background: color-mix(in srgb, var(--ot-color-tone-active) 35%, transparent); color: transparent; }
+.composer-mirror { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; pointer-events: none; color: var(--ot-color-text); }
+.composer-mirror .md-heading, .composer-mirror .md-strong { text-shadow: 0.5px 0 0 currentColor, -0.5px 0 0 currentColor; }
+.composer-mirror .md-h1, .composer-mirror .md-h2 { color: var(--ot-color-tone-active); }
+.composer-mirror .md-em { color: var(--ot-color-tone-warning); }
+.composer-mirror .md-strike { text-decoration: line-through; color: var(--ot-color-text-muted); }
+.composer-mirror .md-code, .composer-mirror .md-code-block { background: var(--ot-color-code-background); border-radius: var(--ot-radius-sm); }
+.composer-mirror .md-link { color: var(--ot-color-tone-active); text-decoration: underline; }
+.composer-mirror .md-quote { color: var(--ot-color-text-muted); }
+.composer-mirror .md-list-marker { color: var(--ot-color-tone-active); }
+.composer-mirror .md-syntax { color: var(--ot-color-text-muted); }
+.composer-mirror .md-chip { background: color-mix(in srgb, var(--ot-color-tone-active) 18%, transparent); color: var(--ot-color-tone-active); border-radius: var(--ot-radius-sm); }
+.composer-mirror .md-chip.md-syntax { color: color-mix(in srgb, var(--ot-color-tone-active) 55%, transparent); text-decoration: none; }
 .composer-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ot-space-sm); }
 .select { border: 1px solid transparent; border-radius: var(--ot-radius-sm); background: none; color: var(--ot-color-text); font: inherit; padding: var(--ot-space-xs) 0; max-width: 150px; }
 .select:hover:not(:disabled) { background: var(--ot-color-surface-raised); border-color: var(--ot-color-border); }

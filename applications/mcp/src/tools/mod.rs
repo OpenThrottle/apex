@@ -1,6 +1,7 @@
 //! The tool surface, one module per area.
 
 mod activity;
+mod chats;
 mod messages;
 mod notes;
 mod output;
@@ -20,6 +21,7 @@ use crate::support::ToolDef;
 pub(crate) fn all() -> Vec<ToolDef> {
     [
         activity::tools(),
+        chats::tools(),
         plans::tools(),
         projects::tools(),
         repositories::tools(),

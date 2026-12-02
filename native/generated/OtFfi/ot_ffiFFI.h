@@ -497,6 +497,21 @@ RustBuffer uniffi_ot_ffi_fn_method_pairflow_submit(uint64_t ptr, RustCallStatus 
 RustBuffer uniffi_ot_ffi_fn_method_pairflow_view(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_COMPOSER_HANDLE_KEY
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_COMPOSER_HANDLE_KEY
+RustBuffer uniffi_ot_ffi_fn_func_composer_handle_key(RustBuffer text, uint32_t selection_start, uint32_t selection_end, RustBuffer key, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_COMPOSER_HIGHLIGHT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_COMPOSER_HIGHLIGHT
+RustBuffer uniffi_ot_ffi_fn_func_composer_highlight(RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_COMPOSER_PASTE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_COMPOSER_PASTE
+RustBuffer uniffi_ot_ffi_fn_func_composer_paste(RustBuffer text, uint32_t selection_start, uint32_t selection_end, RustBuffer pasted, RustBuffer chats, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CORE_VERSION
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CORE_VERSION
 RustBuffer uniffi_ot_ffi_fn_func_core_version(RustCallStatus *_Nonnull out_status
@@ -828,6 +843,24 @@ void ffi_ot_ffi_rust_future_free_void(uint64_t handle
 #ifndef UNIFFI_FFIDEF_FFI_OT_FFI_RUST_FUTURE_COMPLETE_VOID
 #define UNIFFI_FFIDEF_FFI_OT_FFI_RUST_FUTURE_COMPLETE_VOID
 void ffi_ot_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_COMPOSER_HANDLE_KEY
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_COMPOSER_HANDLE_KEY
+uint16_t uniffi_ot_ffi_checksum_func_composer_handle_key(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_COMPOSER_HIGHLIGHT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_COMPOSER_HIGHLIGHT
+uint16_t uniffi_ot_ffi_checksum_func_composer_highlight(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_COMPOSER_PASTE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_COMPOSER_PASTE
+uint16_t uniffi_ot_ffi_checksum_func_composer_paste(void
+    
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CORE_VERSION

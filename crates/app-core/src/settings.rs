@@ -215,6 +215,13 @@ pub struct SettingsView {
     pub dictation: DictationSettingsView,
     /// A section to scroll to, when another screen sent the user to it.
     pub reveal: Option<SettingsReveal>,
+    /// Settings › Composer: the live Markdown editor is on (the app fills it from the composer's
+    /// preferences; change it with `Intent::SetLiveMarkdown`).
+    pub live_markdown: bool,
+    /// The switch's label: "Live Markdown".
+    pub live_markdown_label: String,
+    /// What the switch does, under its label.
+    pub live_markdown_description: String,
 }
 
 /// A request to scroll Settings to one section. `token` changes with every request, so a UI scrolls
@@ -762,6 +769,12 @@ impl SettingsScreen {
                 self.dictation_usage.clone(),
             ),
             reveal: self.reveal.clone(),
+            live_markdown: true,
+            live_markdown_label: "Live Markdown".to_owned(),
+            live_markdown_description: "Style Markdown as you type, continue lists and quotes on \
+                Return, and turn pasted chat links into chips. Off, the composer is a plain text \
+                field. Either way the message sent is the same Markdown."
+                .to_owned(),
         }
     }
 }

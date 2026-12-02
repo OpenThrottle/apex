@@ -193,7 +193,7 @@ fn ChatsLayout(list: ChatListView, chat: Option<ChatView>, open: bool, online: b
                     && let Some(drawer) = &chat.drawer
                 {
                     aside { class: "drawer", aria_label: "Session details",
-                        Drawer { view: drawer.clone(), sheet: false }
+                        Drawer { view: drawer.clone(), sheet: false, copy: chat.copy_actions.clone() }
                     }
                 }
             }
@@ -205,7 +205,7 @@ fn ChatsLayout(list: ChatListView, chat: Option<ChatView>, open: bool, online: b
                     Some(view) if open => rsx! {
                         ChatScreen { view: view.clone(), online }
                         if view.drawer_open && let Some(drawer) = view.drawer {
-                            DrawerSheet { view: drawer }
+                            DrawerSheet { view: drawer, copy: view.copy_actions.clone() }
                         }
                     },
                     _ => rsx! { ChatListScreen { view: list, wide: false } },
