@@ -2,7 +2,7 @@
 //! Inputs come from a fixed-seed generator over Markdown's punctuation, so failures reproduce.
 
 use ot_markdown::{
-    Block, Document, Inline, MAX_BLOCK_DEPTH, MAX_INLINE_DEPTH, parse, to_plain_text,
+    Block, Document, Inline, MAX_BLOCK_DEPTH, MAX_INLINE_DEPTH, highlight, parse, to_plain_text,
 };
 
 /// Fragments that exercise every construct and its edge cases, including broken ones.
@@ -149,6 +149,32 @@ fn any_input_parses_and_keeps_the_invariants() {
         let json = serde_json::to_string(&doc).unwrap();
         let back: Document = serde_json::from_str(&json).unwrap();
         assert_eq!(back, doc, "round trip failed for {source:?}");
+    }
+}
+
+#[test]
+fn any_input_highlights_into_contiguous_runs() {
+    let mut rng = Rng(0x0FED_CBA9_8765_4321);
+    for _ in 0..10_000 {
+        let source = input(&mut rng);
+        let runs = highlight(&source);
+        let mut at = 0;
+        for (n, run) in runs.iter().enumerate() {
+            assert_eq!(run.range.start, at, "a gap or overlap in {source:?}");
+            assert!(
+                run.range.start < run.range.end,
+                "an empty run in {source:?}"
+            );
+            assert!(
+                source.get(run.range.clone()).is_some(),
+                "a run off a char boundary"
+            );
+            if n > 0 {
+                assert_ne!(runs[n - 1].style, run.style, "unmerged runs in {source:?}");
+            }
+            at = run.range.end;
+        }
+        assert_eq!(at, source.len(), "runs stop short in {source:?}");
     }
 }
 

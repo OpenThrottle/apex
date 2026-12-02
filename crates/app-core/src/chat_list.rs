@@ -16,6 +16,7 @@ use ot_client::domain::{Chat, ChatAttention, ChatId, ChatListItem, DriverCapabil
 use ot_client::{Cursor, Page};
 use serde::{Deserialize, Serialize};
 
+use crate::chat_ref::{self, ChatRefView, CopyActionView};
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
@@ -248,6 +249,8 @@ pub struct ChatRowView {
     pub selected: bool,
     /// The context menu, in order.
     pub actions: Vec<RowActionView>,
+    /// The menu's "Copy …" entries, after `actions`: the UI copies their text itself.
+    pub copy_actions: Vec<CopyActionView>,
     pub can_rename: bool,
     pub can_pin: bool,
     pub can_delete: bool,
@@ -968,6 +971,18 @@ impl ChatListScreen {
         }
     }
 
+    /// Every chat in the list, by id and title, for naming the chips pasted into a composer.
+    #[must_use]
+    pub fn chat_refs(&self) -> Vec<ChatRefView> {
+        self.rows
+            .iter()
+            .map(|item| ChatRefView {
+                id: item.chat.id.to_string(),
+                title: item.chat.title.clone(),
+            })
+            .collect()
+    }
+
     /// The sidebar as a UI draws it; `selected` is the conversation open beside it.
     #[must_use]
     pub fn view(&self, selected: Option<ChatId>) -> ChatListView {
@@ -991,6 +1006,7 @@ impl ChatListScreen {
                 schedule_name: None,
                 selected: selected == Some(item.chat.id),
                 actions: self.row_actions(item),
+                copy_actions: chat_ref::copy_actions(&item.chat.id, None),
                 can_rename: self.online,
                 can_pin: self.online,
                 can_delete: self.online && !item.running,

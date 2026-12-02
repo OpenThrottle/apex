@@ -42,6 +42,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "delete_task",
     "end_session",
     "get_activity_by_date",
+    "get_chat",
     "get_last_activity",
     "get_note",
     "get_plan",
@@ -228,7 +229,7 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
             ..NewRepository::default()
         })
         .await?;
-    direct
+    let checkout = direct
         .checkout_register(NewCheckout {
             repository_id: repo.id,
             kind: CheckoutKind::Primary,
@@ -759,6 +760,40 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
     assert_eq!(str_at(&changed, "/note/content")?, "remember the narwhal");
     assert!(changed["note"]["author"].is_null());
     assert_eq!(changed["note"]["tags"], json!(["c"]));
+
+    // --- chats (get_chat resolves the links pasted into a composer) ---------------------------
+    let chat = direct
+        .chat_create(
+            Some("Fix flaky test".to_owned()),
+            None,
+            None,
+            None,
+            None,
+            Some(vec![checkout.id]),
+        )
+        .await?;
+    let by_link = s
+        .ok(
+            "get_chat",
+            json!({ "id": format!("openthrottle://chat/{}", chat.id) }),
+        )
+        .await?;
+    assert_eq!(str_at(&by_link, "/chat/title")?, "Fix flaky test");
+    assert!(array_at(&by_link, "/turns")?.is_empty());
+    let by_id = s
+        .ok("get_chat", json!({ "id": chat.id.to_string(), "turns": 1 }))
+        .await?;
+    assert_eq!(by_id["chat"]["id"], by_link["chat"]["id"]);
+    s.err(
+        "get_chat",
+        json!({ "id": "openthrottle://chat/not-a-uuid" }),
+    )
+    .await?;
+    s.err(
+        "get_chat",
+        json!({ "id": "00000000-0000-4000-8000-000000000000" }),
+    )
+    .await?;
 
     // --- search (full text; changes are indexed a moment after they are written) -------------
     let mut hits = Value::Null;

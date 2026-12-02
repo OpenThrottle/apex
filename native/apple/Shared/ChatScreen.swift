@@ -60,6 +60,18 @@ struct ChatScreen: View {
                     SessionMenu(actions: view.sessionActions, send: send)
                 }
             }
+            if !view.copyActions.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        ForEach(view.copyActions, id: \.label) { action in
+                            Button(action.label) { copyToPasteboard(action.text) }
+                        }
+                    } label: {
+                        Label("Copy link", systemImage: "link")
+                    }
+                    .help("Copy a link to this thread")
+                }
+            }
         }
         #if os(iOS)
         .toolbar {

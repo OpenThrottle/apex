@@ -2,8 +2,17 @@
 //! the full-access warning, a Remember toggle, the dictation mic and the Send / Queue button. Enter
 //! sends and Shift+Enter adds a newline; Cmd/Ctrl+Shift+M dictates (the shell's hotkeys). What the
 //! controls offer, and whether they work, comes from `ComposerView`.
+//!
+//! With `live_markdown` the textarea sits over a highlight mirror (see [`Mirror`]): the textarea's
+//! text is transparent and the mirror, which has the same metrics and scroll, draws the styled
+//! runs `composer_editor::highlight` returns. A page script sends the editor's keys and pastes of
+//! chat links to Rust with the value and selection of that very event (a selection reported
+//! earlier can lag the last keystroke), and keeps the mirror's scroll equal to the textarea's.
 
 use dioxus::prelude::*;
+use ot_app_core::composer_editor::{
+    self, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
+};
 use ot_app_core::{
     ChoiceView, ComposerView, DictationModelStatus, DictationPhase, DictationView,
     DriverChoiceView, Intent,
@@ -21,6 +30,132 @@ const ICON_MIC: &str =
 const ICON_MIC_SETUP: &str = "M10 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM17 10v2a7 7 0 0 1-14 0v-2M10 19v3M20 2v6M17 5h6";
 const ICON_WAVE: &str = "M3 12h1M7 8v8M11 5v14M15 8v8M19 10v4";
 const ICON_DISCARD: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM15 9l-6 6M9 9l6 6";
+
+/// Installed once per textarea: sends the editor's keys as `["key", name, start, end, value]` and
+/// a pasted chat link as `["paste", start, end, text]` (each with its default prevented; Rust
+/// decides what it becomes), and keeps the mirror scrolled with the textarea.
+const FIELD_SCRIPT: &str = r"
+const el = document.getElementById('composer-input');
+const mirror = document.getElementById('composer-mirror');
+if (el) {
+  const sync = () => { const m = document.getElementById('composer-mirror'); if (m) m.scrollTop = el.scrollTop; };
+  el.addEventListener('scroll', sync);
+  el.addEventListener('paste', (event) => {
+    if (el.dataset.live !== 'true') return;
+    const text = event.clipboardData ? event.clipboardData.getData('text/plain') : '';
+    if (/^\s*openthrottle:\/\/chat\//i.test(text)) {
+      event.preventDefault();
+      dioxus.send(['paste', el.selectionStart, el.selectionEnd, text]);
+    }
+  });
+  // The editor's keys go to Rust with the value and selection as they are now: a selection
+  // reported earlier may lag the last keystroke. A Backspace or Delete only goes when it could
+  // remove a chip, so ordinary deleting stays native (and undoable).
+  el.addEventListener('keydown', (event) => {
+    if (el.dataset.live !== 'true' || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+    const start = el.selectionStart, end = el.selectionEnd, value = el.value;
+    let key = null;
+    if (event.key === 'Enter' && !event.shiftKey) key = 'enter';
+    else if (event.key === 'Tab') key = event.shiftKey ? 'shift-tab' : 'tab';
+    else if (event.key === 'Backspace' && !event.shiftKey && start === end
+      && /openthrottle:\/\/chat\/[0-9a-f-]{36}\)?$/i.test(value.slice(Math.max(0, start - 64), start))) key = 'backspace';
+    else if (event.key === 'Delete' && !event.shiftKey && start === end
+      && /^(\[|openthrottle:\/\/chat\/)/i.test(value.slice(start))) key = 'delete';
+    if (key === null) return;
+    event.preventDefault();
+    dioxus.send(['key', key, start, end, value]);
+  });
+  // The mirror grows after the text changes: scroll it again then.
+  if (mirror) new MutationObserver(sync).observe(mirror, { childList: true, subtree: true, characterData: true });
+}
+await new Promise(() => {});
+";
+
+/// Puts an edit into the textarea (its value, then the selection and the mirror's scroll), which
+/// the page does itself so the caret is right before the next key arrives.
+fn put_in_field(edit: &EditorEdit) {
+    let text = serde_json::to_string(&edit.text).unwrap_or_else(|_| "\"\"".to_owned());
+    document::eval(&format!(
+        "const el = document.getElementById('composer-input'); if (el) {{ el.value = {text}; \
+         el.setSelectionRange({}, {}); const m = document.getElementById('composer-mirror'); \
+         if (m) m.scrollTop = el.scrollTop; }}",
+        edit.selection_start, edit.selection_end
+    ));
+}
+
+/// What the page's key listener sent back unhandled: do what the key would have done.
+fn native_key(key: EditorKey) {
+    let command = match key {
+        EditorKey::Backspace => "delete",
+        EditorKey::Delete => "forwardDelete",
+        // Tab outside a list does nothing in the composer (it never moves focus mid-sentence).
+        EditorKey::Enter | EditorKey::Tab | EditorKey::ShiftTab => return,
+    };
+    document::eval(&format!(
+        "const el = document.getElementById('composer-input'); \
+         if (el) {{ el.focus(); document.execCommand('{command}'); }}"
+    ));
+}
+
+/// What the page's paste listener could not hand to `paste`: insert the text as the browser would.
+fn insert_in_field(pasted: &str) {
+    let text = serde_json::to_string(pasted).unwrap_or_else(|_| "\"\"".to_owned());
+    document::eval(&format!(
+        "const el = document.getElementById('composer-input'); \
+         if (el) {{ el.focus(); document.execCommand('insertText', false, {text}); }}"
+    ));
+}
+
+/// The CSS classes of a mirror run: one per set `EditorStyle` field.
+fn run_class(style: &EditorStyle) -> String {
+    let mut class = String::new();
+    let mut add = |name: &str| {
+        if !class.is_empty() {
+            class.push(' ');
+        }
+        class.push_str(name);
+    };
+    match style.heading {
+        0 => {}
+        level @ 1..=6 => {
+            add("md-heading");
+            add(&format!("md-h{level}"));
+        }
+        _ => add("md-heading"),
+    }
+    for (on, name) in [
+        (style.strong, "md-strong"),
+        (style.emphasis, "md-em"),
+        (style.strikethrough, "md-strike"),
+        (style.code, "md-code"),
+        (style.code_block, "md-code-block"),
+        (style.link, "md-link"),
+        (style.quote, "md-quote"),
+        (style.list_marker, "md-list-marker"),
+        (style.syntax, "md-syntax"),
+        (style.chip, "md-chip"),
+    ] {
+        if on {
+            add(name);
+        }
+    }
+    class
+}
+
+/// The highlight layer behind the textarea: the draft's styled runs, drawn with the textarea's own
+/// metrics so every glyph sits under the real one. Hidden from assistive tech (the textarea is the
+/// control). The trailing space keeps a last empty line's height.
+#[component]
+fn Mirror(runs: Vec<EditorRun>) -> Element {
+    rsx! {
+        div { id: "composer-mirror", class: "composer-mirror", aria_hidden: "true",
+            for run in runs.iter() {
+                span { key: "{run.start}", class: run_class(&run.style), "{run.text}" }
+            }
+            " "
+        }
+    }
+}
 
 /// `focus` is the view's `focus_composer`: the text field takes focus whenever it appears or
 /// changes while not 0 (a new thread was asked for).
@@ -59,14 +194,34 @@ pub fn Composer(composer: ComposerView, online: bool, focus: u64) -> Element {
             });
         }
     }));
+    let live = composer.live_markdown;
+    let chat_refs = composer.chat_refs.clone();
+    let mut refs = use_signal(|| chat_refs.clone());
+    // Whether a send goes through, for the page script's Enter (its loop outlives a render).
+    let mut sendable = use_signal(|| false);
+    use_effect(use_reactive!(|chat_refs| {
+        if *refs.peek() != chat_refs {
+            refs.set(chat_refs);
+        }
+    }));
     let editable = composer.can_edit && online;
     let can_send = composer.can_send && online;
+    if *sendable.peek() != can_send {
+        sendable.set(can_send);
+    }
     let rows = text.read().lines().count().clamp(1, 8);
     let mut submit = move || {
         if can_send {
             send(Intent::SendChat);
             text.set(String::new());
         }
+    };
+    let mut apply = move |edit: EditorEdit| {
+        put_in_field(&edit);
+        send(Intent::SetChatDraft {
+            text: edit.text.clone(),
+        });
+        text.set(edit.text);
     };
     let send_title = if online {
         composer
@@ -105,25 +260,100 @@ pub fn Composer(composer: ComposerView, online: bool, focus: u64) -> Element {
                     }
                 }
             }
-            textarea {
-                class: "composer-input",
-                rows: "{rows}",
-                onmounted: move |event| field.set(Some(event.data())),
-                placeholder: "Message {composer.driver_name}",
-                value: "{text}",
-                disabled: !editable,
-                oninput: move |event| {
-                    let value = event.value();
-                    text.set(value.clone());
-                    send(Intent::SetChatDraft { text: value });
-                },
-                onkeydown: move |event| {
-                    let plain = !event.modifiers().shift() && !event.is_composing();
-                    if event.key() == Key::Enter && plain {
-                        event.prevent_default();
-                        submit();
-                    }
-                },
+            div { class: if live { "composer-field live" } else { "composer-field" },
+                if live {
+                    Mirror { runs: composer_editor::highlight(&text.read()) }
+                }
+                textarea {
+                    id: "composer-input",
+                    class: if live { "composer-input live" } else { "composer-input" },
+                    "data-live": "{live}",
+                    rows: "{rows}",
+                    onmounted: move |event| {
+                        field.set(Some(event.data()));
+                        spawn(async move {
+                            let mut listener = document::eval(FIELD_SCRIPT);
+                            while let Ok(message) = listener.recv::<serde_json::Value>().await {
+                                let number = |n: usize| {
+                                    message
+                                        .get(n)
+                                        .and_then(serde_json::Value::as_u64)
+                                        .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
+                                };
+                                match message.get(0).and_then(serde_json::Value::as_str) {
+                                    Some("key") => {
+                                        let key = match message.get(1).and_then(serde_json::Value::as_str) {
+                                            Some("enter") => EditorKey::Enter,
+                                            Some("tab") => EditorKey::Tab,
+                                            Some("shift-tab") => EditorKey::ShiftTab,
+                                            Some("backspace") => EditorKey::Backspace,
+                                            Some("delete") => EditorKey::Delete,
+                                            _ => continue,
+                                        };
+                                        let value = message
+                                            .get(4)
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or_default()
+                                            .to_owned();
+                                        match composer_editor::handle_key(&value, number(2), number(3), key) {
+                                            KeyOutcome::Send => {
+                                                if *sendable.peek() {
+                                                    send(Intent::SendChat);
+                                                    text.set(String::new());
+                                                }
+                                            }
+                                            KeyOutcome::Edit(edit) => apply(edit),
+                                            KeyOutcome::Ignore => native_key(key),
+                                        }
+                                    }
+                                    Some("paste") => {
+                                        let pasted = message
+                                            .get(3)
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or_default();
+                                        let current = text.peek().clone();
+                                        match composer_editor::paste(
+                                            &current,
+                                            number(1),
+                                            number(2),
+                                            pasted,
+                                            &refs.peek(),
+                                        ) {
+                                            Some(edit) => apply(edit),
+                                            None => insert_in_field(pasted),
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        });
+                    },
+                    placeholder: "Message {composer.driver_name}",
+                    value: "{text}",
+                    disabled: !editable,
+                    oninput: move |event| {
+                        let value = event.value();
+                        text.set(value.clone());
+                        send(Intent::SetChatDraft { text: value });
+                    },
+                    onkeydown: move |event| {
+                        if event.is_composing() {
+                            return;
+                        }
+                        let modifiers = event.modifiers();
+                        let command = modifiers.meta() || modifiers.ctrl();
+                        if event.key() == Key::Enter && command && !modifiers.alt() {
+                            event.prevent_default();
+                            submit();
+                            return;
+                        }
+                        // The live editor's other keys are the page script's.
+                        if !live && event.key() == Key::Enter && !modifiers.shift() {
+                            event.prevent_default();
+                            submit();
+                        }
+                    },
+                }
             }
             div { class: "composer-bar",
                 DriverPicker {

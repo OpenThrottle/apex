@@ -10,6 +10,13 @@ pub(crate) fn send(intent: Intent) {
     controller.intent(intent);
 }
 
+/// Writes `text` to the system clipboard. The text goes to the page as a JSON string, so nothing in
+/// it can end the script.
+pub(crate) fn copy_text(text: &str) {
+    let json = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned());
+    document::eval(&format!("navigator.clipboard.writeText({json});"));
+}
+
 /// The CSS class that colours something by tone.
 pub(crate) const fn tone(tone: Tone) -> &'static str {
     match tone {

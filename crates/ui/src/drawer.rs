@@ -6,16 +6,17 @@ use dioxus::prelude::*;
 use ot_app_core::drawer::{
     ActivityView, ContextView, CostView, DrawerView, EnvironmentRow, SessionView,
 };
-use ot_app_core::{Intent, Tone};
+use ot_app_core::{CopyActionView, Intent, Tone};
 
-use crate::common::{Banner, Dot, Icon, send};
+use crate::common::{Banner, Dot, Icon, copy_text, send};
 
 const ICON_BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9";
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
 
-/// The drawer's sections, in a column. `sheet` adds a title bar with a close button.
+/// The drawer's sections, in a column. `sheet` adds a title bar with a close button; `copy` are the
+/// chat's "Copy …" actions, drawn as a first section when there are any.
 #[component]
-pub fn Drawer(view: DrawerView, sheet: bool) -> Element {
+pub fn Drawer(view: DrawerView, sheet: bool, copy: Vec<CopyActionView>) -> Element {
     rsx! {
         div { class: "drawer-body",
             if sheet {
@@ -27,6 +28,21 @@ pub fn Drawer(view: DrawerView, sheet: bool) -> Element {
                         title: "Hide session details",
                         onclick: move |_| send(Intent::ToggleChatDrawer),
                         Icon { d: ICON_CLOSE }
+                    }
+                }
+            }
+            if !copy.is_empty() {
+                Section { title: "Share",
+                    div { class: "drawer-copy",
+                        for action in copy.iter().cloned() {
+                            button {
+                                key: "{action.label}",
+                                class: "btn",
+                                title: "{action.text}",
+                                onclick: move |_| copy_text(&action.text),
+                                "{action.label}"
+                            }
+                        }
                     }
                 }
             }
@@ -188,11 +204,11 @@ fn Activity(activity: ActivityView) -> Element {
 
 /// The drawer as a sheet over a narrow window: a backdrop that closes it, then the panel.
 #[component]
-pub fn DrawerSheet(view: DrawerView) -> Element {
+pub fn DrawerSheet(view: DrawerView, copy: Vec<CopyActionView>) -> Element {
     rsx! {
         div { class: "drawer-backdrop", onclick: move |_| send(Intent::ToggleChatDrawer) }
         aside { class: "drawer sheet", role: "dialog", aria_label: "Session details",
-            Drawer { view, sheet: true }
+            Drawer { view, sheet: true, copy }
         }
     }
 }

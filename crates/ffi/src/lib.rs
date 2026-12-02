@@ -55,6 +55,9 @@ use ot_app_core::{
     WorktreeToggleView,
 };
 use ot_app_core::{
+    ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
+};
+use ot_app_core::{
     DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink,
     ModelAvailability as CoreModelAvailability, ModelSink as CoreModelSink,
 };
@@ -182,6 +185,98 @@ pub enum Inline {
     },
     SoftBreak,
     HardBreak,
+}
+
+// The live Markdown composer's editing model (`ot_app_core::composer_editor`): both UIs style the
+// draft with the same runs and give Enter, Tab and Shift-Tab the same rules.
+
+#[uniffi::remote(Record)]
+pub struct EditorStyle {
+    pub heading: u8,
+    pub strong: bool,
+    pub emphasis: bool,
+    pub strikethrough: bool,
+    pub code: bool,
+    pub code_block: bool,
+    pub link: bool,
+    pub quote: bool,
+    pub list_marker: bool,
+    pub syntax: bool,
+    pub chip: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct EditorRun {
+    pub text: String,
+    pub start: u32,
+    pub end: u32,
+    pub style: EditorStyle,
+}
+
+#[uniffi::remote(Enum)]
+pub enum EditorKey {
+    Enter,
+    Tab,
+    ShiftTab,
+    Backspace,
+    Delete,
+}
+
+#[uniffi::remote(Record)]
+pub struct EditorEdit {
+    pub text: String,
+    pub selection_start: u32,
+    pub selection_end: u32,
+}
+
+#[uniffi::remote(Enum)]
+pub enum KeyOutcome {
+    Send,
+    Edit(EditorEdit),
+    Ignore,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChatRefView {
+    pub id: String,
+    pub title: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct CopyActionView {
+    pub label: String,
+    pub text: String,
+}
+
+/// What pasting `pasted` over the selection does: a chat link becomes a chip titled from `chats`
+/// (the composer view's `chat_refs`). `None` pastes as usual.
+#[uniffi::export]
+pub fn composer_paste(
+    text: String,
+    selection_start: u32,
+    selection_end: u32,
+    pasted: String,
+    chats: Vec<ChatRefView>,
+) -> Option<EditorEdit> {
+    ot_app_core::composer_editor::paste(&text, selection_start, selection_end, &pasted, &chats)
+}
+
+/// The composer draft cut into styled runs (UTF-16 ranges), for drawing it while it is typed.
+#[uniffi::export]
+pub fn composer_highlight(text: String) -> Vec<EditorRun> {
+    ot_app_core::composer_editor::highlight(&text)
+}
+
+/// What Enter, Tab or Shift-Tab does to the draft with the selection at `selection_start..
+/// selection_end` (UTF-16 code units).
+#[uniffi::export]
+pub fn composer_handle_key(
+    text: String,
+    selection_start: u32,
+    selection_end: u32,
+    key: EditorKey,
+) -> KeyOutcome {
+    ot_app_core::composer_editor::handle_key(&text, selection_start, selection_end, key)
 }
 
 /// Parses Markdown into the tree the views carry, for previews and the Swift smoke test. Views get
@@ -490,6 +585,9 @@ pub enum Intent {
     },
     SetChatRemember {
         remember: bool,
+    },
+    SetLiveMarkdown {
+        enabled: bool,
     },
     SendChat,
     RunSessionCommand {
@@ -918,6 +1016,7 @@ pub struct ChatRowView {
     pub schedule_name: Option<String>,
     pub selected: bool,
     pub actions: Vec<RowActionView>,
+    pub copy_actions: Vec<CopyActionView>,
     pub can_rename: bool,
     pub can_pin: bool,
     pub can_delete: bool,
@@ -1279,6 +1378,8 @@ pub struct ComposerView {
     pub error: Option<String>,
     pub dictation: DictationView,
     pub slash_commands: Vec<SlashCommandView>,
+    pub chat_refs: Vec<ChatRefView>,
+    pub live_markdown: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -1301,6 +1402,7 @@ pub struct ChatView {
     pub banner: Option<String>,
     pub banner_tone: Tone,
     pub composer: ComposerView,
+    pub copy_actions: Vec<CopyActionView>,
     pub drawer: Option<DrawerView>,
     pub drawer_open: bool,
     pub focus_composer: u64,
@@ -2089,6 +2191,9 @@ pub struct SettingsView {
     pub mcp: McpSettingsView,
     pub dictation: DictationSettingsView,
     pub reveal: Option<SettingsReveal>,
+    pub live_markdown: bool,
+    pub live_markdown_label: String,
+    pub live_markdown_description: String,
 }
 
 #[uniffi::remote(Enum)]

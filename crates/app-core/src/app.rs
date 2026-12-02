@@ -390,6 +390,10 @@ pub enum Intent {
     SetChatRemember {
         remember: bool,
     },
+    /// Settings › Composer: style Markdown while typing (on) or use a plain text field (off).
+    SetLiveMarkdown {
+        enabled: bool,
+    },
     /// Send the draft (the return key): it queues while a turn runs. A draft that is exactly a
     /// session command (`/clear`, `/compact`, `/restart`) runs it instead.
     SendChat,
@@ -2420,6 +2424,9 @@ impl App {
             Intent::SetChatRemember { remember } => self
                 .composer
                 .update(composer::Event::RememberChanged(remember)),
+            Intent::SetLiveMarkdown { enabled } => self
+                .composer
+                .update(composer::Event::LiveMarkdownChanged(enabled)),
             Intent::SendChat => match SessionCommand::parse(self.composer.draft()) {
                 Some(command) if self.conversation_chat_id().is_some() => {
                     self.session_command(command)
@@ -2956,9 +2963,16 @@ impl App {
             .and_then(|id| self.chat_list.chat(id))
             .map(|item| item.chat.title.as_str());
         Some(self.chat_view(
-            conversation.view(title, self.composer.view(conversation.has_open_turn())),
+            conversation.view(title, self.composer_view(conversation.has_open_turn())),
             conversation.home(),
         ))
+    }
+
+    /// The composer's view, with the chats a pasted chat link can be named after.
+    fn composer_view(&self, busy: bool) -> crate::composer::ComposerView {
+        let mut view = self.composer.view(busy);
+        view.chat_refs = self.chat_list.chat_refs();
+        view
     }
 
     /// A conversation's view with the drawer's open state, and for a chat not started yet the
@@ -3122,16 +3136,15 @@ impl App {
                 },
                 "Usage".to_owned(),
             ),
-            Route::Settings => (
-                ScreenView::Settings {
-                    view: self.settings.view((
-                        &connection.label,
-                        connection.tone,
-                        connection.detail.as_deref(),
-                    )),
-                },
-                "Settings".to_owned(),
-            ),
+            Route::Settings => {
+                let mut view = self.settings.view((
+                    &connection.label,
+                    connection.tone,
+                    connection.detail.as_deref(),
+                ));
+                view.live_markdown = self.composer.live_markdown();
+                (ScreenView::Settings { view }, "Settings".to_owned())
+            }
             Route::Chats => (
                 ScreenView::ChatList {
                     view: self.chat_list_view(),
@@ -3175,7 +3188,7 @@ impl App {
             Route::Chat => {
                 let view = self.conversation_view().unwrap_or_else(|| {
                     self.chat_view(
-                        ConversationScreen::new(None, None).view(None, self.composer.view(false)),
+                        ConversationScreen::new(None, None).view(None, self.composer_view(false)),
                         self.config.home.as_deref(),
                     )
                 });

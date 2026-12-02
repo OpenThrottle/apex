@@ -3,10 +3,10 @@
 //! ends) comes from the `ChatListView`; this file draws it and sends intents.
 
 use dioxus::prelude::*;
-use ot_app_core::RowActionView;
 use ot_app_core::{ChatListView, ChatRowView, Intent, UndoView};
+use ot_app_core::{CopyActionView, RowActionView};
 
-use crate::common::{Banner, Dot, Empty, Icon, now_ms, relative_time, send};
+use crate::common::{Banner, Dot, Empty, Icon, copy_text, now_ms, relative_time, send};
 use ot_app_core::Tone;
 
 pub(crate) const ICON_PIN: &str = "M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z";
@@ -208,6 +208,12 @@ fn ChatRow(row: ChatRowView, wide: bool, renaming: bool, menu: Signal<Option<Str
                     for action in row.actions.iter().cloned() {
                         MenuItem { key: "{action.label}", chat_id: id.clone(), action, menu }
                     }
+                    if !row.copy_actions.is_empty() {
+                        hr {}
+                        for copy in row.copy_actions.iter().cloned() {
+                            CopyItem { key: "{copy.label}", copy, menu }
+                        }
+                    }
                 }
             }
         }
@@ -229,6 +235,21 @@ fn MenuItem(chat_id: String, action: RowActionView, menu: Signal<Option<String>>
             },
             span { class: "menu-label", "{action.label}" }
             span { class: "menu-shortcut", "{action.shortcut}" }
+        }
+    }
+}
+
+/// A "Copy …" entry of the row menu: writes its text to the clipboard and closes the menu.
+#[component]
+fn CopyItem(copy: CopyActionView, menu: Signal<Option<String>>) -> Element {
+    rsx! {
+        button {
+            role: "menuitem",
+            onclick: move |_| {
+                menu.set(None);
+                copy_text(&copy.text);
+            },
+            span { class: "menu-label", "{copy.label}" }
         }
     }
 }

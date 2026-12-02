@@ -9,11 +9,13 @@
 //! images become links so a renderer never fetches anything. Parsing never fails and never panics.
 
 mod ast;
+mod highlight;
 mod linkify;
 mod parse;
 mod plain;
 
 pub use ast::{Block, ColumnAlignment, Document, Inline, ListItem, TableCell, TableRow};
+pub use highlight::{SourceRun, SourceStyle, highlight, is_fence, list_marker_len};
 pub use parse::{MAX_BLOCK_DEPTH, MAX_INLINE_DEPTH, parse};
 pub use plain::to_plain_text;
 

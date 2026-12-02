@@ -74,11 +74,13 @@ pub mod cache;
 pub mod catalog;
 pub mod chat_list;
 pub mod chat_prefs;
+pub mod chat_ref;
 pub mod client;
 pub mod commander;
 pub mod commander_prefs;
 pub mod common;
 pub mod composer;
+pub mod composer_editor;
 pub mod conversation;
 pub mod detail;
 pub mod dictation;
@@ -127,6 +129,7 @@ pub use chat_list::{
     ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, RowAction, RowActionView, UndoView,
 };
 pub use chat_prefs::{ChatPrefs, WidthClass};
+pub use chat_ref::{ChatRefView, CopyActionView};
 pub use commander::{
     CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderScreen, CommanderView,
     HighlightRange,
@@ -134,6 +137,7 @@ pub use commander::{
 pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{AccessChoiceView, ChoiceView, ComposerView, TargetChoiceView, TargetGroupView};
+pub use composer_editor::{EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome};
 pub use conversation::{
     AppAskView, AppDecidedView, AppSurfaceView, ChatPhase, ChatView, OpenLinkView,
     PermissionOutcome, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView,

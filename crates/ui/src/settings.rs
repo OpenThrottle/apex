@@ -89,6 +89,11 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
                     }
                 }
             }
+            ComposerSection {
+                on: view.live_markdown,
+                label: view.live_markdown_label.clone(),
+                description: view.live_markdown_description.clone(),
+            }
             DictationSection { view: view.dictation.clone() }
             if let Some(phone) = view.phone_access.clone() {
                 PhoneAccessSection { view: phone }
@@ -331,6 +336,32 @@ fn AgentRow(agent: AgentRowView) -> Element {
             }
             if let Some(fix) = &agent.fix {
                 div { class: "caption warn", "{fix}" }
+            }
+        }
+    }
+}
+
+/// Settings › Composer: the live Markdown editor's switch.
+#[component]
+fn ComposerSection(on: bool, label: String, description: String) -> Element {
+    rsx! {
+        h3 { class: "section", "Composer" }
+        section { class: "card pad",
+            div { class: "ws-row",
+                div { class: "ws-row-text",
+                    div { id: "composer-live-markdown-title", class: "ws-row-title", "{label}" }
+                    div { id: "composer-live-markdown-desc", class: "ws-row-desc", "{description}" }
+                }
+                input {
+                    r#type: "checkbox",
+                    role: "switch",
+                    class: "ws-switch",
+                    checked: on,
+                    aria_checked: if on { "true" } else { "false" },
+                    aria_labelledby: "composer-live-markdown-title",
+                    aria_describedby: "composer-live-markdown-desc",
+                    onchange: move |event| send(Intent::SetLiveMarkdown { enabled: event.checked() }),
+                }
             }
         }
     }

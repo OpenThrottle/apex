@@ -13,6 +13,7 @@ use ot_client::domain::{
 
 use crate::agents::{self, DriverChoiceView};
 use crate::chat_prefs::{ChatPrefs, DriverPrefs, WidthClass};
+use crate::chat_ref::ChatRefView;
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON};
 use crate::dictation::{self, DictationScreen, DictationView};
@@ -63,6 +64,8 @@ pub enum Event {
     /// kept until the app restarts.
     TargetGroupToggled(Option<RepositoryId>),
     RememberChanged(bool),
+    /// Turn the live Markdown editor on or off (Settings), and remember it.
+    LiveMarkdownChanged(bool),
     SendTapped,
     /// The send with `token` went through; `chat` is the chat it went to.
     Sent {
@@ -193,6 +196,11 @@ pub struct ComposerView {
     /// The `/` menu: the session commands the draft's `/word` matches, on a chat that has started.
     /// Send or pick one to run it instead of sending the draft.
     pub slash_commands: Vec<SlashCommandView>,
+    /// The chats a pasted chat link can be named after (see `composer_editor::paste`).
+    pub chat_refs: Vec<ChatRefView>,
+    /// Draw the draft with the live Markdown editor (`composer_editor`); when false, a plain text
+    /// field where Enter sends. The text sent is the same either way.
+    pub live_markdown: bool,
 }
 
 /// How many characters of a folder the picker shows before cutting the middle out.
@@ -738,6 +746,15 @@ impl ComposerScreen {
                 }
                 Vec::new()
             }
+            Event::LiveMarkdownChanged(live) => {
+                if self.prefs.plain_composer == !live {
+                    return Vec::new();
+                }
+                self.prefs.plain_composer = !live;
+                vec![Effect::SaveChatPrefs {
+                    prefs: self.prefs.clone(),
+                }]
+            }
             Event::SendTapped => {
                 if self.blocker().is_some() {
                     return Vec::new();
@@ -1082,6 +1099,12 @@ impl ComposerScreen {
         }]
     }
 
+    /// Whether the live Markdown editor is on.
+    #[must_use]
+    pub(crate) fn live_markdown(&self) -> bool {
+        !self.prefs.plain_composer
+    }
+
     pub(crate) fn inspector_open(&self, width: WidthClass) -> bool {
         self.prefs.inspector_open(width)
     }
@@ -1199,6 +1222,8 @@ impl ComposerScreen {
                     .map(SlashCommandView::of)
                     .collect()
             },
+            chat_refs: Vec::new(),
+            live_markdown: !self.prefs.plain_composer,
         }
     }
 
@@ -2426,5 +2451,21 @@ mod tests {
         let v = screen.view(false);
         assert!(!v.can_pick_driver);
         assert_eq!(v.driver_disabled_reason.as_deref(), Some(OFFLINE_REASON));
+    }
+
+    #[test]
+    fn the_live_markdown_editor_is_on_until_turned_off_and_remembered() {
+        let mut screen = ComposerScreen::new(ChatPrefs::default());
+        assert!(screen.view(false).live_markdown);
+        assert!(screen.update(Event::LiveMarkdownChanged(true)).is_empty());
+
+        let effects = screen.update(Event::LiveMarkdownChanged(false));
+        assert!(!screen.view(false).live_markdown);
+        let [Effect::SaveChatPrefs { prefs }] = effects.as_slice() else {
+            panic!("expected one save, got {effects:?}");
+        };
+        assert!(prefs.plain_composer);
+        // The next launch reads it back.
+        assert!(!ComposerScreen::new(prefs.clone()).view(false).live_markdown);
     }
 }
