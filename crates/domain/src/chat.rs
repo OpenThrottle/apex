@@ -242,6 +242,10 @@ pub struct Chat {
     /// The chat this one was forked from, when it was.
     #[serde(default)]
     pub forked_from_chat_id: Option<ChatId>,
+    /// The pull request the chat's agent last opened (`https://github.com/<owner>/<repo>/pull/<n>`),
+    /// detected by the daemon when a turn settles. None until one has.
+    #[serde(default)]
+    pub pr_url: Option<String>,
     pub created_at: UnixMillis,
     /// Moves only when a turn starts or ends.
     pub updated_at: UnixMillis,
@@ -823,6 +827,27 @@ impl ChatAgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_without_pr_url_reads_back_with_none() -> serde_json::Result<()> {
+        let chat: Chat = serde_json::from_value(serde_json::json!({
+            "id": "01a23586-0000-7000-8000-000000000001",
+            "title": "old",
+            "titleSetByUser": false,
+            "pinned": false,
+            "driver": "claude",
+            "model": null,
+            "effort": null,
+            "access": "supervised",
+            "targets": [],
+            "resumeSessionId": null,
+            "deletedAt": null,
+            "createdAt": 1,
+            "updatedAt": 1
+        }))?;
+        assert_eq!(chat.pr_url, None);
+        Ok(())
+    }
 
     #[test]
     fn access_and_status_round_trip() -> Result<(), ChatParseError> {

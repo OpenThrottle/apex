@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET pr_url = ?2 WHERE id = ?1 AND pr_url IS NOT ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "e560e0063e9eef698d6872a34b15a74bf27f22f56b8550cf04b216f2268215ee"
+}

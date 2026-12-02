@@ -51,6 +51,14 @@ impl Script {
         })
     }
 
+    /// Every stdout line with `from` replaced by `to`: a recording bent to another scenario.
+    fn replacing(mut self, from: &str, to: &str) -> Self {
+        for line in &mut self.lines {
+            *line = line.replace(from, to);
+        }
+        self
+    }
+
     fn delayed(mut self, delay: Duration) -> Self {
         self.delay = delay;
         self
@@ -1556,5 +1564,73 @@ async fn a_restart_with_a_request_pending_interrupts_the_turn_and_the_request() 
         .context("the request")?;
     assert_eq!(request.decided_by, Some(PermissionResolvedBy::Interrupted));
     assert!(h.prompt.requests().is_empty(), "the prompt is never re-run");
+    h.stop(worker).await
+}
+
+/// `tool-use` with its `Read` turned into `gh pr create`, whose output is the pull request.
+fn opens_pr(number: u32) -> anyhow::Result<Script> {
+    Ok(Script::scenario("tool-use")?
+        .replacing(r#""name":"Read""#, r#""name":"Bash""#)
+        .replacing(
+            r#""file_path":"#,
+            r#""command":"gh pr create --fill","file_path":"#,
+        )
+        .replacing(
+            "This file exists so a tool-use scenario has something to read.",
+            &format!("https://github.com/acme/app/pull/{number}"),
+        ))
+}
+
+#[tokio::test]
+async fn a_turn_that_opens_a_pr_leaves_it_on_the_chat_until_a_later_one_replaces_it()
+-> anyhow::Result<()> {
+    let h = Harness::new(
+        vec![
+            opens_pr(7)?,
+            Script::scenario("resume.turn-2")?,
+            opens_pr(8)?,
+        ],
+        Duration::from_secs(30),
+    )
+    .await?;
+    let mut list = h.store.subscribe_chat_list();
+    let worker = h.start_worker();
+    let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
+    let pr_url = |n: u32| Some(format!("https://github.com/acme/app/pull/{n}"));
+    let stored = || async {
+        anyhow::Ok(
+            h.store
+                .get_chat(chat.id)
+                .await?
+                .context("the chat is gone")?
+                .pr_url,
+        )
+    };
+
+    let one = h.send(&chat, "open a pr").await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    assert_eq!(stored().await?, pr_url(7));
+    // The sidebar heard about it.
+    let mut heard = false;
+    while let Ok(item) = list.try_recv() {
+        if let ot_store::ChatStreamItem::ListChanged(item) = item {
+            heard |= item.chat.id == chat.id && item.chat.pr_url == pr_url(7);
+        }
+    }
+    assert!(
+        heard,
+        "the chat list delivered the row with its pull request"
+    );
+
+    // A turn that opens none leaves it alone.
+    let two = h.send(&chat, "anything else?").await?;
+    h.wait_status(two.id, TurnStatus::Completed).await?;
+    assert_eq!(stored().await?, pr_url(7));
+
+    // The latest wins.
+    let three = h.send(&chat, "open another").await?;
+    h.wait_status(three.id, TurnStatus::Completed).await?;
+    assert_eq!(stored().await?, pr_url(8));
+
     h.stop(worker).await
 }

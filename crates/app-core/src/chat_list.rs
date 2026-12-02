@@ -1006,7 +1006,7 @@ impl ChatListScreen {
                 schedule_name: None,
                 selected: selected == Some(item.chat.id),
                 actions: self.row_actions(item),
-                copy_actions: chat_ref::copy_actions(&item.chat.id, None),
+                copy_actions: chat_ref::copy_actions(&item.chat.id, item.chat.pr_url.as_deref()),
                 can_rename: self.online,
                 can_pin: self.online,
                 can_delete: self.online && !item.running,
@@ -1104,6 +1104,7 @@ pub(crate) mod tests {
             archived_at: None,
             unread: false,
             forked_from_chat_id: None,
+            pr_url: None,
             created_at: UnixMillis(updated),
             updated_at: UnixMillis(updated),
         }
@@ -1148,6 +1149,26 @@ pub(crate) mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_row_with_a_stored_pr_offers_its_link_without_being_opened() {
+        let mut screen = screen();
+        let mut with_pr = item("Shipped", NOW - HOUR, false, false);
+        with_pr.chat.pr_url = Some("https://github.com/o/r/pull/7".to_owned());
+        let without = item("Talked", NOW - 2 * HOUR, false, false);
+        load(&mut screen, vec![with_pr, without], None);
+        let view = screen.view(None);
+        let labels = |title: &str| -> Vec<String> {
+            view.sections
+                .iter()
+                .flat_map(|s| &s.rows)
+                .find(|row| row.title == title)
+                .map(|row| row.copy_actions.iter().map(|a| a.label.clone()).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(labels("Shipped"), ["Copy PR Link", "Copy Link", "Copy ID"]);
+        assert_eq!(labels("Talked"), ["Copy Link", "Copy ID"]);
     }
 
     #[test]

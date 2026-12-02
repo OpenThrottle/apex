@@ -27,18 +27,6 @@ impl App {
                 .and_then(|id| self.scheduled.name_of(id))
                 .map(str::to_owned);
         }
-        // The open chat's agent text is loaded: its row's menu can offer the PR link too.
-        if let Some(conversation) = &self.conversation
-            && let Some(id) = conversation.chat_id()
-            && let Some(pr_url) = conversation.pr_url()
-        {
-            let key = id.to_string();
-            for row in view.sections.iter_mut().flat_map(|s| s.rows.iter_mut()) {
-                if row.id == key {
-                    row.copy_actions = crate::chat_ref::copy_actions(&id, Some(&pr_url));
-                }
-            }
-        }
         view
     }
 

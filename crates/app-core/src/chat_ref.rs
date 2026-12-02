@@ -12,7 +12,7 @@
 
 use std::ops::Range;
 
-use ot_client::domain::ChatId;
+use ot_client::domain::{ChatId, last_pr_url};
 use ot_markdown::{Block, Document, Inline};
 
 /// What every chat link starts with.
@@ -69,27 +69,6 @@ pub fn copy_actions(id: &ChatId, pr_url: Option<&str>) -> Vec<CopyActionView> {
         .collect()
 }
 
-/// The pull request a chat produced: the last GitHub pull request URL in its agent's text, if
-/// any (`https://github.com/<owner>/<repo>/pull/<n>`). Trailing punctuation is not part of it.
-#[must_use]
-pub fn last_pr_url(text: &str) -> Option<String> {
-    const START: &str = "https://github.com/";
-    let mut found = None;
-    let mut rest = text;
-    while let Some(at) = rest.find(START) {
-        let candidate = &rest[at..];
-        let end = candidate
-            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'' | '`'))
-            .unwrap_or(candidate.len());
-        let url = candidate[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
-        if is_pr_url(url) {
-            found = Some(url.to_owned());
-        }
-        rest = &candidate[START.len()..];
-    }
-    found
-}
-
 /// [`last_pr_url`] over a parsed message: its text and its links' targets, in order.
 #[must_use]
 pub fn last_pr_url_in(doc: &Document) -> Option<String> {
@@ -137,21 +116,6 @@ pub fn last_pr_url_in(doc: &Document) -> Option<String> {
     let mut text = String::new();
     blocks(&doc.blocks, &mut text);
     last_pr_url(&text)
-}
-
-fn is_pr_url(url: &str) -> bool {
-    let Some(path) = url.strip_prefix("https://github.com/") else {
-        return false;
-    };
-    let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
-    matches!(
-        parts.as_slice(),
-        [owner, repo, "pull", number]
-            if !owner.is_empty()
-                && !repo.is_empty()
-                && !number.is_empty()
-                && number.bytes().all(|b| b.is_ascii_digit())
-    )
 }
 
 /// A chat the composer can name a chip after.
@@ -305,23 +269,6 @@ mod tests {
         assert_eq!(with_pr[0].text, "https://github.com/o/r/pull/7");
         assert_eq!(with_pr[1].text, chat_link(&id()));
         assert_eq!(with_pr[2].text, ID);
-    }
-
-    #[test]
-    fn the_last_pr_url_wins() {
-        let text = "Opened https://github.com/o/r/pull/12. Then (https://github.com/o/r/pull/13).";
-        assert_eq!(
-            last_pr_url(text).as_deref(),
-            Some("https://github.com/o/r/pull/13")
-        );
-        assert_eq!(
-            last_pr_url("[PR](https://github.com/OpenThrottle/apex/pull/35)").as_deref(),
-            Some("https://github.com/OpenThrottle/apex/pull/35")
-        );
-        assert_eq!(last_pr_url("https://github.com/o/r/issues/3"), None);
-        assert_eq!(last_pr_url("https://github.com/o/r/pull/3/files"), None);
-        assert_eq!(last_pr_url("https://github.com/o/r/pull/x"), None);
-        assert_eq!(last_pr_url("nothing"), None);
     }
 
     #[test]
