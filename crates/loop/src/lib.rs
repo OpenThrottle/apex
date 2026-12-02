@@ -19,6 +19,7 @@ mod routing;
 mod runner;
 mod search;
 mod stub;
+mod summary;
 mod worktree;
 
 use ot_jobs::{Jobs, JobsError};

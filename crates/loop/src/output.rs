@@ -52,8 +52,10 @@ impl Lines {
                 output, is_error, ..
             } if *is_error => {
                 self.flush_into(&mut lines);
-                let first = output.lines().next().unwrap_or("").trim();
-                lines.push(format!("[tool] failed: {}", cut(first, MAX_DETAIL)));
+                lines.push(format!(
+                    "[tool] failed: {}",
+                    cut(failure_line(output), MAX_DETAIL)
+                ));
             }
             AgentEvent::PermissionDenied { tool, message } => {
                 self.flush_into(&mut lines);
@@ -125,6 +127,53 @@ fn push_line(lines: &mut Vec<String>, line: &str) {
     if !line.trim().is_empty() {
         lines.push(cut(line, MAX_LINE));
     }
+}
+
+/// Words that mark a line of a failed tool's output as its error, matched case-insensitively.
+const ERROR_MARKS: [&str; 10] = [
+    "error",
+    "fatal",
+    "failed",
+    "failure",
+    "illegal",
+    "invalid",
+    "not found",
+    "no such",
+    "denied",
+    "panicked",
+];
+
+/// The line of a failed tool's output that says why it failed. Output often starts with stdout
+/// (`?? hello.txt`) and only later reaches the error, so the first line that reads as one wins;
+/// failing that, the last line, where an error usually ends up. Claude's `Exit code N` header
+/// says that it failed, not why, so it is passed over while anything else is left.
+fn failure_line(output: &str) -> &str {
+    let lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let telling: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| !is_exit_code(line))
+        .collect();
+    let candidates = if telling.is_empty() { &lines } else { &telling };
+    candidates
+        .iter()
+        .copied()
+        .find(|line| {
+            let lower = line.to_lowercase();
+            ERROR_MARKS.iter().any(|mark| lower.contains(mark))
+        })
+        .or_else(|| candidates.last().copied())
+        .unwrap_or("")
+}
+
+/// Whether `line` is Claude's `Exit code N` header.
+fn is_exit_code(line: &str) -> bool {
+    line.strip_prefix("Exit code ")
+        .is_some_and(|code| code.trim_start_matches('-').parse::<i64>().is_ok())
 }
 
 /// `text` cut to at most `max` characters, marked when cut.
@@ -252,5 +301,39 @@ mod tests {
                 "[agent] finished: success, 3 turns, $0.0100",
             ]
         );
+    }
+
+    fn failed(output: &str) -> Vec<String> {
+        Lines::default().push(&AgentEvent::ToolResult {
+            id: "1".to_owned(),
+            output: output.to_owned(),
+            is_error: true,
+        })
+    }
+
+    #[test]
+    fn a_failure_shows_its_error_line_not_the_first_stdout_line() {
+        assert_eq!(
+            failed("?? hello.txt\ncat: illegal option -- A\nusage: cat [-belnstuv] [file ...]"),
+            ["[tool] failed: cat: illegal option -- A"]
+        );
+    }
+
+    #[test]
+    fn a_failure_skips_claudes_exit_code_header() {
+        assert_eq!(
+            failed("Exit code 101\n   Compiling x\nerror[E0425]: cannot find value `y`"),
+            ["[tool] failed: error[E0425]: cannot find value `y`"]
+        );
+    }
+
+    #[test]
+    fn a_failure_without_an_error_word_shows_its_last_line() {
+        assert_eq!(
+            failed("Exit code 1\nchecking a\nchecking b\n"),
+            ["[tool] failed: checking b"]
+        );
+        assert_eq!(failed("Exit code 2"), ["[tool] failed: Exit code 2"]);
+        assert_eq!(failed(""), ["[tool] failed: "]);
     }
 }
