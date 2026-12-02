@@ -1,9 +1,93 @@
-// Settings: connection, search, agents, cache, dictation, phone access, worktrees, MCP servers, and phone pairing
-// with the paired devices, as a grouped Form.
+// Settings, one page at a time (app-core's `SettingsPage`): General (connection, search, offline
+// cache, dictation), Agents, Worktrees, MCP Servers and Devices (phone access and paired devices),
+// each a grouped Form. The Mac lists the pages under Settings in its sidebar; iOS, which has no
+// sidebar, shows them as an index list that pushes each page, the iOS Settings convention.
 
 import SwiftUI
 
 struct SettingsScreen: View {
+    let view: SettingsView
+    let send: (Intent) -> Void
+
+    var body: some View {
+        #if os(iOS)
+        SettingsIndex(view: view, send: send)
+        #else
+        SettingsPageForm(page: view.page, view: view, send: send)
+        #endif
+    }
+}
+
+extension SettingsPage {
+    /// The symbol beside the page in the iOS index.
+    var icon: String {
+        switch self {
+        case .general: "gearshape"
+        case .agents: "cpu"
+        case .worktrees: "arrow.triangle.branch"
+        case .mcp: "puzzlepiece.extension"
+        case .devices: "iphone"
+        }
+    }
+}
+
+#if os(iOS)
+/// The five pages as a list; tapping one shows it, with a back button to the list. Like the rest of
+/// the shell it keeps no NavigationStack path: the page replaces the list in place, which also
+/// works under the tab bar's More list, whose own navigation controller swallows nested pushes.
+/// Settings opened from another screen (the composer's mic to Dictation, a repository to MCP
+/// Servers) arrives on that page already shown.
+private struct SettingsIndex: View {
+    let view: SettingsView
+    let send: (Intent) -> Void
+    @State private var shown: SettingsPage?
+
+    var body: some View {
+        Group {
+            if let page = shown {
+                SettingsPageForm(page: page, view: view, send: send)
+                    .navigationTitle(view.pages.first { $0.page == page }?.label ?? "Settings")
+                    .toolbar {
+                        ToolbarItem(placement: .navigation) {
+                            Button { shown = nil } label: {
+                                Label("Settings", systemImage: "chevron.backward")
+                            }
+                        }
+                    }
+            } else {
+                List(view.pages, id: \.page) { entry in
+                    Button {
+                        shown = entry.page
+                        send(.openSettingsPage(page: entry.page))
+                    } label: {
+                        OTHStack(spacing: .sm) {
+                            Label(entry.label, systemImage: entry.page.icon)
+                                .foregroundStyle(Tokens.Colors.text)
+                            OTSpacer(minLength: .sm)
+                            Image(systemName: "chevron.right")
+                                .otFont(.caption, weight: .semibold)
+                                .foregroundStyle(Tokens.Colors.textMuted)
+                        }
+                    }
+                }
+                .otFont(.body)
+            }
+        }
+        .onChange(of: view.page, initial: true) { _, page in
+            // Tab › Settings opens General, which shows the list; any other page, or a scroll
+            // request, came from a deep link and is shown at once.
+            if shown == nil, page != .general || view.reveal != nil { shown = page }
+        }
+        .onChange(of: view.reveal?.token) { _, token in
+            if token != nil { shown = view.page }
+        }
+    }
+}
+#endif
+
+/// One page of Settings as a grouped Form.
+private struct SettingsPageForm: View {
+    let page: SettingsPage
     let view: SettingsView
     let send: (Intent) -> Void
     @Environment(\.forgetPairing) private var forgetPairing: (() -> Void)?
@@ -22,114 +106,12 @@ struct SettingsScreen: View {
 
     private var form: some View {
         Form {
-            Section("Connection") {
-                LabeledContent("Status") {
-                    OTHStack(spacing: .sm) {
-                        Circle().fill(view.connectionTone.color).frame(width: 8, height: 8)
-                        Text(view.connectionLabel)
-                    }
-                }
-                if let detail = view.connectionDetail { LabeledContent("Detail", value: detail) }
-                LabeledContent("Socket") {
-                    Text(view.socketPath).textSelection(.enabled).multilineTextAlignment(.trailing)
-                }
-                LabeledContent("Latency", value: view.latencyMs.map { "\($0) ms" } ?? "n/a")
-                Button("Refresh") { send(.refresh) }
-                if let forgetPairing {
-                    Button("Forget this daemon", role: .destructive, action: forgetPairing)
-                }
-            }
-            Section("Search") {
-                LabeledContent("Mode", value: view.searchMode ?? "n/a")
-                if let note = view.searchNote {
-                    Text(note).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-                }
-            }
-            Section("Agents") {
-                if !view.agentsLoaded {
-                    Text(view.agentsError ?? "Checking the agent CLIs…")
-                        .foregroundStyle(Tokens.Colors.textMuted)
-                }
-                ForEach(view.agents, id: \.id) { agent in AgentRow(agent: agent) }
-                if view.agentsLoaded, let error = view.agentsError {
-                    Text(error).otFont(.caption).foregroundStyle(Tokens.Colors.toneDanger)
-                }
-                OTHStack(spacing: .sm) {
-                    Button("Refresh") { send(.refreshAgents) }
-                        .disabled(!view.canRefreshAgents)
-                        .help(view.refreshAgentsDisabledReason ?? "Read the agent CLIs again")
-                    if view.agentsRefreshing { ProgressView().controlSize(.small) }
-                }
-            }
-            Section("Offline cache") {
-                LabeledContent("Path") {
-                    Text(view.cachePath ?? "Not configured")
-                        .textSelection(.enabled).multilineTextAlignment(.trailing)
-                }
-                LabeledContent(
-                    "Saved", value: view.cacheSavedAtMs.map(formatDate(ms:)) ?? "Never"
-                )
-            }
-            Section("Composer") {
-                Toggle(isOn: Binding(
-                    get: { view.liveMarkdown },
-                    set: { send(.setLiveMarkdown(enabled: $0)) }
-                )) {
-                    Text(view.liveMarkdownLabel)
-                    Text(view.liveMarkdownDescription)
-                }
-            }
-            DictationSettingsSection(view: view.dictation, send: send)
-            if let phone = view.phoneAccess {
-                // A phone cannot change phone access, so only the desktop shows the section.
-                PhoneAccessSection(phone: phone, send: send)
-            }
-            WorktreesSettingsSection(view: view.worktrees, send: send)
-            McpServersSettingsSection(view: view.mcp, send: send)
-            Section("Paired devices") {
-                if let pairing = view.pairing {
-                    PairingCode(pairing: pairing) { send(.dismissPairing) }
-                } else if forgetPairing == nil {
-                    // A phone cannot pair other phones, so only the Mac shows the button.
-                    HStack {
-                        Button("Pair a phone…") { send(.startPairing) }
-                            .disabled(!view.canPair)
-                        if view.pairNeedsPhoneAccess, let phone = view.phoneAccess {
-                            Button("Turn on phone access") { send(.setPhoneAccess(enabled: true)) }
-                                .disabled(!phone.canChange)
-                        }
-                        if view.pairingBusy { ProgressView().controlSize(.small) }
-                    }
-                    if view.pairNeedsPhoneAccess {
-                        Text("A phone can pair only while phone access is on: it is what lets a phone reach this Mac. Turn it on here or above, then pair.")
-                            .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-                    } else if let reason = view.pairDisabledReason {
-                        Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-                    }
-                }
-                if let error = view.devicesError {
-                    Text(error).otFont(.body).foregroundStyle(Tokens.Colors.toneDanger)
-                }
-                if let notice = view.devicesNotice {
-                    Label(notice, systemImage: "checkmark.circle")
-                        .otFont(.body).foregroundStyle(Tokens.Colors.toneSuccess)
-                }
-                if view.devices.isEmpty {
-                    Text(view.devicesEmptyMessage).foregroundStyle(Tokens.Colors.textMuted)
-                } else {
-                    ForEach(view.devices, id: \.id) { device in
-                        HStack {
-                            LabeledContent(
-                                device.name,
-                                value: device.lastSeenMs.map { "Seen \(formatDate(ms: $0))" }
-                                    ?? "Never connected"
-                            )
-                            if device.canRevoke {
-                                Button("Revoke", role: .destructive) { revoking = device }
-                            }
-                        }
-                    }
-                }
+            switch page {
+            case .general: general
+            case .agents: agents
+            case .worktrees: WorktreesSettingsSection(view: view.worktrees, send: send)
+            case .mcp: McpServersSettingsSection(view: view.mcp, send: send)
+            case .devices: devices
             }
         }
         .otFont(.body)
@@ -143,6 +125,124 @@ struct SettingsScreen: View {
             Button("Revoke", role: .destructive) { send(.revokeDevice(deviceId: device.id)) }
         } message: { _ in
             Text("It is disconnected at once and has to pair again to come back.")
+        }
+    }
+
+    /// Connection, search, the offline cache and dictation.
+    @ViewBuilder private var general: some View {
+        Section("Connection") {
+            LabeledContent("Status") {
+                OTHStack(spacing: .sm) {
+                    Circle().fill(view.connectionTone.color).frame(width: 8, height: 8)
+                    Text(view.connectionLabel)
+                }
+            }
+            if let detail = view.connectionDetail { LabeledContent("Detail", value: detail) }
+            LabeledContent("Socket") {
+                Text(view.socketPath).textSelection(.enabled).multilineTextAlignment(.trailing)
+            }
+            LabeledContent("Latency", value: view.latencyMs.map { "\($0) ms" } ?? "n/a")
+            Button("Refresh") { send(.refresh) }
+            if let forgetPairing {
+                Button("Forget this daemon", role: .destructive, action: forgetPairing)
+            }
+        }
+        Section("Search") {
+            LabeledContent("Mode", value: view.searchMode ?? "n/a")
+            if let note = view.searchNote {
+                Text(note).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+        }
+        Section("Offline cache") {
+            LabeledContent("Path") {
+                Text(view.cachePath ?? "Not configured")
+                    .textSelection(.enabled).multilineTextAlignment(.trailing)
+            }
+            LabeledContent(
+                "Saved", value: view.cacheSavedAtMs.map(formatDate(ms:)) ?? "Never"
+            )
+        }
+        Section("Composer") {
+            Toggle(isOn: Binding(
+                get: { view.liveMarkdown },
+                set: { send(.setLiveMarkdown(enabled: $0)) }
+            )) {
+                Text(view.liveMarkdownLabel)
+                Text(view.liveMarkdownDescription)
+            }
+        }
+        DictationSettingsSection(view: view.dictation, send: send)
+    }
+
+    /// Each agent CLI: version, login and the billed account.
+    @ViewBuilder private var agents: some View {
+        Section("Agents") {
+            if !view.agentsLoaded {
+                Text(view.agentsError ?? "Checking the agent CLIs…")
+                    .foregroundStyle(Tokens.Colors.textMuted)
+            }
+            ForEach(view.agents, id: \.id) { agent in AgentRow(agent: agent) }
+            if view.agentsLoaded, let error = view.agentsError {
+                Text(error).otFont(.caption).foregroundStyle(Tokens.Colors.toneDanger)
+            }
+            OTHStack(spacing: .sm) {
+                Button("Refresh") { send(.refreshAgents) }
+                    .disabled(!view.canRefreshAgents)
+                    .help(view.refreshAgentsDisabledReason ?? "Read the agent CLIs again")
+                if view.agentsRefreshing { ProgressView().controlSize(.small) }
+            }
+        }
+    }
+
+    /// Phone access (the Mac only: a phone cannot change it), pairing and the paired devices.
+    @ViewBuilder private var devices: some View {
+        if let phone = view.phoneAccess {
+            PhoneAccessSection(phone: phone, send: send)
+        }
+        Section("Paired devices") {
+            if let pairing = view.pairing {
+                PairingCode(pairing: pairing) { send(.dismissPairing) }
+            } else if forgetPairing == nil {
+                // A phone cannot pair other phones, so only the Mac shows the button.
+                HStack {
+                    Button("Pair a phone…") { send(.startPairing) }
+                        .disabled(!view.canPair)
+                    if view.pairNeedsPhoneAccess, let phone = view.phoneAccess {
+                        Button("Turn on phone access") { send(.setPhoneAccess(enabled: true)) }
+                            .disabled(!phone.canChange)
+                    }
+                    if view.pairingBusy { ProgressView().controlSize(.small) }
+                }
+                if view.pairNeedsPhoneAccess {
+                    Text("A phone can pair only while phone access is on: it is what lets a phone reach this Mac. Turn it on here or above, then pair.")
+                        .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                } else if let reason = view.pairDisabledReason {
+                    Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+            }
+            if let error = view.devicesError {
+                Text(error).otFont(.body).foregroundStyle(Tokens.Colors.toneDanger)
+            }
+            if let notice = view.devicesNotice {
+                Label(notice, systemImage: "checkmark.circle")
+                    .otFont(.body).foregroundStyle(Tokens.Colors.toneSuccess)
+            }
+            if view.devices.isEmpty {
+                Text(view.devicesEmptyMessage).foregroundStyle(Tokens.Colors.textMuted)
+            } else {
+                ForEach(view.devices, id: \.id) { device in
+                    HStack {
+                        LabeledContent(
+                            device.name,
+                            value: device.lastSeenMs.map { "Seen \(formatDate(ms: $0))" }
+                                ?? "Never connected"
+                        )
+                        if device.canRevoke {
+                            Button("Revoke", role: .destructive) { revoking = device }
+                        }
+                    }
+                }
+            }
         }
     }
 }

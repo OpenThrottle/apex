@@ -1,10 +1,12 @@
-//! Settings: connection, search, agents, cache, dictation, phone access, MCP servers, worktrees and
-//! paired devices.
+//! Settings, one page at a time (app-core's `SettingsPage`): General (connection, search, offline
+//! cache, dictation), Agents, Worktrees, MCP Servers and Devices (phone access and paired devices).
+//! A wide window lists the pages under Settings in the sidebar; a narrow one shows them as a
+//! segmented control at the top of the screen.
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AgentRowView, DictationModelStatus, DictationSettingsView, Intent, SettingsView, Tone,
-    WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    AgentRowView, DictationModelStatus, DictationSettingsView, Intent, SettingsPage, SettingsView,
+    Tone, WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
 use crate::common::{ActionButton, Banner, Field, Pill, Progress, date_time, send};
@@ -36,71 +38,117 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
     }));
     rsx! {
         div { class: "screen",
-            h3 { class: "section", "Connection" }
-            section { class: "card pad",
-                div { class: "title-row",
-                    Pill { label: view.connection_label.clone(), tone: view.connection_tone }
-                    if let Some(ms) = view.latency_ms {
-                        span { class: "muted", "{ms} ms" }
+            PagePicker { view: view.clone() }
+            match view.page {
+                SettingsPage::General => rsx! { GeneralPage { view } },
+                SettingsPage::Agents => rsx! { AgentsPage { view } },
+                SettingsPage::Worktrees => rsx! { WorktreesSection { view: view.worktrees } },
+                SettingsPage::Mcp => rsx! { McpSection { view: view.mcp } },
+                SettingsPage::Devices => rsx! {
+                    if let Some(phone) = view.phone_access.clone() {
+                        PhoneAccessSection { view: phone }
                     }
-                }
-                if let Some(detail) = &view.connection_detail {
-                    div { class: "subtitle", "{detail}" }
-                }
-                div { class: "fields",
-                    Field { label: "Daemon", value: view.socket_path.clone() }
-                }
+                    DevicesSection { view }
+                },
             }
-            h3 { class: "section", "Search" }
-            section { class: "card pad",
-                div { class: "fields",
-                    Field { label: "Mode", value: view.search_mode.clone().unwrap_or_else(|| "Unknown".to_owned()) }
-                }
-                if let Some(note) = &view.search_note {
-                    div { class: "subtitle", "{note}" }
-                }
-            }
-            h3 { class: "section", "Agents" }
-            section { class: "card pad",
-                if !view.agents_loaded {
-                    div { class: "subtitle", "{view.agents_error.clone().unwrap_or_else(|| \"Checking the agent CLIs…\".to_owned())}" }
-                }
-                for agent in view.agents.iter() {
-                    AgentRow { key: "{agent.id}", agent: agent.clone() }
-                }
-                if view.agents_loaded && let Some(error) = &view.agents_error {
-                    div { class: "composer-error", "{error}" }
-                }
-                div { class: "actions",
-                    ActionButton {
-                        label: if view.agents_refreshing { "Refreshing…" } else { "Refresh" },
-                        enabled: view.can_refresh_agents,
-                        reason: view.refresh_agents_disabled_reason.clone(),
-                        onclick: move |()| send(Intent::RefreshAgents),
+        }
+    }
+}
+
+/// The pages as a segmented control, for a narrow window, whose bottom tab bar has no room for
+/// them. A wide window hides it: its sidebar lists them under Settings.
+#[component]
+fn PagePicker(view: SettingsView) -> Element {
+    rsx! {
+        div { class: "segmented settings-pages", role: "tablist", aria_label: "Settings pages",
+            for entry in view.pages.iter() {
+                {
+                    let page = entry.page;
+                    rsx! {
+                        button {
+                            key: "{entry.label}",
+                            class: if entry.selected { "seg selected" } else { "seg" },
+                            role: "tab",
+                            aria_selected: "{entry.selected}",
+                            onclick: move |_| send(Intent::OpenSettingsPage { page }),
+                            "{entry.label}"
+                        }
                     }
                 }
             }
-            h3 { class: "section", "Offline cache" }
-            section { class: "card pad",
-                div { class: "fields",
-                    Field { label: "Location", value: view.cache_path.clone().unwrap_or_else(|| "Not cached".to_owned()) }
-                    if let Some(ms) = view.cache_saved_at_ms {
-                        Field { label: "Saved", value: date_time(ms) }
-                    }
+        }
+    }
+}
+
+/// General: the connection, search, the offline cache and dictation.
+#[component]
+fn GeneralPage(view: SettingsView) -> Element {
+    rsx! {
+        h3 { class: "section", "Connection" }
+        section { class: "card pad",
+            div { class: "title-row",
+                Pill { label: view.connection_label.clone(), tone: view.connection_tone }
+                if let Some(ms) = view.latency_ms {
+                    span { class: "muted", "{ms} ms" }
                 }
             }
-            ComposerSection {
-                on: view.live_markdown,
-                label: view.live_markdown_label.clone(),
-                description: view.live_markdown_description.clone(),
+            if let Some(detail) = &view.connection_detail {
+                div { class: "subtitle", "{detail}" }
             }
-            DictationSection { view: view.dictation.clone() }
-            if let Some(phone) = view.phone_access.clone() {
-                PhoneAccessSection { view: phone }
+            div { class: "fields",
+                Field { label: "Daemon", value: view.socket_path.clone() }
             }
-            McpSection { view: view.mcp.clone() }
-            WorktreesSection { view: view.worktrees.clone() }
-            DevicesSection { view: view.clone() }
+        }
+        h3 { class: "section", "Search" }
+        section { class: "card pad",
+            div { class: "fields",
+                Field { label: "Mode", value: view.search_mode.clone().unwrap_or_else(|| "Unknown".to_owned()) }
+            }
+            if let Some(note) = &view.search_note {
+                div { class: "subtitle", "{note}" }
+            }
+        }
+        h3 { class: "section", "Offline cache" }
+        section { class: "card pad",
+            div { class: "fields",
+                Field { label: "Location", value: view.cache_path.clone().unwrap_or_else(|| "Not cached".to_owned()) }
+                if let Some(ms) = view.cache_saved_at_ms {
+                    Field { label: "Saved", value: date_time(ms) }
+                }
+            }
+        }
+        ComposerSection {
+            on: view.live_markdown,
+            label: view.live_markdown_label.clone(),
+            description: view.live_markdown_description.clone(),
+        }
+        DictationSection { view: view.dictation.clone() }
+    }
+}
+
+/// Agents: each CLI's version, login and billed account.
+#[component]
+fn AgentsPage(view: SettingsView) -> Element {
+    rsx! {
+        h3 { class: "section", "Agents" }
+        section { class: "card pad",
+            if !view.agents_loaded {
+                div { class: "subtitle", "{view.agents_error.clone().unwrap_or_else(|| \"Checking the agent CLIs…\".to_owned())}" }
+            }
+            for agent in view.agents.iter() {
+                AgentRow { key: "{agent.id}", agent: agent.clone() }
+            }
+            if view.agents_loaded && let Some(error) = &view.agents_error {
+                div { class: "composer-error", "{error}" }
+            }
+            div { class: "actions",
+                ActionButton {
+                    label: if view.agents_refreshing { "Refreshing…" } else { "Refresh" },
+                    enabled: view.can_refresh_agents,
+                    reason: view.refresh_agents_disabled_reason.clone(),
+                    onclick: move |()| send(Intent::RefreshAgents),
+                }
+            }
         }
     }
 }

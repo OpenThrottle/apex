@@ -191,7 +191,10 @@ pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
 pub use session_commands::{
     SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SlashCommandView,
 };
-pub use settings::{DeviceRowView, PairingView, PhoneAccessView, SettingsReveal, SettingsView};
+pub use settings::{
+    DeviceRowView, PairingView, PhoneAccessView, SettingsPage, SettingsPageEntry, SettingsReveal,
+    SettingsView,
+};
 pub use source::{SourceError, source_from_env};
 pub use task::TaskDetailView;
 pub use text_scale::{TEXT_SCALE_STEPS, TextScale};

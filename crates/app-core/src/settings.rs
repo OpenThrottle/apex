@@ -13,9 +13,12 @@
 //! it has no model-cache status call, so the only hint of the embedding model is how the last
 //! search was answered.
 //!
-//! The Worktrees section (OT plan 4ae66d2c) is a sub-model of this screen, [`WorktreesSettings`]: Settings
-//! is one long page of sections, so it is one more section of `SettingsView` (its `worktrees`
-//! field) rather than a route of its own. See [`crate::worktree_settings`].
+//! Settings is split into pages (OT plan a276701b), [`SettingsPage`]: General (connection, search,
+//! offline cache and dictation), Agents, Worktrees, MCP Servers and Devices (phone access and
+//! pairing). The page is part of the route; this screen keeps the one on show so that opening or
+//! refreshing a page loads only what that page shows, and so the pairing poll runs only while
+//! Devices is showing. The Worktrees (OT plan 4ae66d2c) and MCP servers sections are sub-models of
+//! this screen, [`WorktreesSettings`] and [`McpSettings`]. See [`crate::worktree_settings`].
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -31,10 +34,78 @@ use crate::effect::Effect;
 use crate::mcp_settings::{self, McpSettings, McpSettingsView};
 use crate::worktree_settings::{self, WorktreeSettingsView, WorktreesSettings};
 
+/// One page of Settings. The order of [`SettingsPage::ALL`] is the order both UIs list them in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SettingsPage {
+    /// Connection, search, the offline cache and dictation: what opening Settings shows.
+    #[default]
+    General,
+    /// The agent CLIs: versions, login and the billed account.
+    Agents,
+    /// Where worktrees go, how their branches are named and when they are cleaned up.
+    Worktrees,
+    /// The MCP servers agent runs can use.
+    Mcp,
+    /// Phone access, pairing and the paired devices.
+    Devices,
+}
+
+impl SettingsPage {
+    /// Every page, in the order they are listed.
+    pub const ALL: [Self; 5] = [
+        Self::General,
+        Self::Agents,
+        Self::Worktrees,
+        Self::Mcp,
+        Self::Devices,
+    ];
+
+    /// The page's name, as the sidebar and the page's title show it.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Agents => "Agents",
+            Self::Worktrees => "Worktrees",
+            Self::Mcp => "MCP Servers",
+            Self::Devices => "Devices",
+        }
+    }
+
+    /// The entries to list, with `selected` marked.
+    #[must_use]
+    pub fn entries(selected: Self) -> Vec<SettingsPageEntry> {
+        Self::ALL
+            .into_iter()
+            .map(|page| SettingsPageEntry {
+                page,
+                label: page.label().to_owned(),
+                selected: page == selected,
+            })
+            .collect()
+    }
+}
+
+/// A page of Settings as a list shows it: the sidebar's sub-items under Settings, a narrow
+/// layout's page picker and the phone's index list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsPageEntry {
+    pub page: SettingsPage,
+    pub label: String,
+    /// It is the page on show.
+    pub selected: bool,
+}
+
 /// What can happen to the settings screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    Opened,
+    /// `page` came on screen: load what it shows.
+    Opened {
+        page: SettingsPage,
+    },
+    /// Settings went off screen: the pairing poll stops.
+    Left,
+    /// Reload the page on show.
     Refresh,
     /// A ping round trip took this long.
     Pinged {
@@ -154,9 +225,14 @@ pub struct PhoneAccessView {
     pub explanation: String,
 }
 
-/// The settings screen, ready to draw.
+/// The settings screen, ready to draw. A UI draws only the sections of `page`; every field is
+/// filled whatever the page, so switching pages never shows an empty frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsView {
+    /// The page on show.
+    pub page: SettingsPage,
+    /// Every page, in order, with `page` selected.
+    pub pages: Vec<SettingsPageEntry>,
     /// Where the app connects: the daemon's socket path (or "Demo data").
     pub socket_path: String,
     /// "Connected", "Connecting…" or "Offline".
@@ -283,6 +359,10 @@ pub struct SettingsScreen {
     /// often dictated text was edited before sending.
     dictation_usage: Option<String>,
     reveal: Option<SettingsReveal>,
+    /// The page on show, or last on show while Settings is off screen.
+    page: SettingsPage,
+    /// Settings is on screen (between `Opened` and `Left`).
+    showing: bool,
 }
 
 impl SettingsScreen {
@@ -317,7 +397,15 @@ impl SettingsScreen {
             dictation_model: DictationModelView::default(),
             dictation_usage: None,
             reveal: None,
+            page: SettingsPage::General,
+            showing: false,
         }
+    }
+
+    /// The page on show, or last on show.
+    #[must_use]
+    pub const fn page(&self) -> SettingsPage {
+        self.page
     }
 
     pub(crate) fn set_dictation_usage(&mut self, line: Option<String>) {
@@ -411,23 +499,21 @@ impl SettingsScreen {
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
         match event {
-            Event::Opened | Event::Refresh => {
-                if self.online {
-                    let mut effects = vec![
-                        Effect::Ping,
-                        self.load(Duration::ZERO, 0),
-                        Effect::LoadAgents,
-                    ];
-                    if self.pairing_unavailable.is_none() {
-                        effects.push(Effect::LoadPhoneAccess);
-                    }
-                    effects.extend(self.worktrees.update(worktree_settings::Event::Opened));
-                    effects.extend(self.mcp.update(mcp_settings::Event::Opened));
-                    effects
-                } else {
-                    Vec::new()
+            Event::Opened { page } => {
+                if page != SettingsPage::Devices {
+                    // Off Devices nothing watches for a new device, so a running poll stops.
+                    self.poll_generation += 1;
                 }
+                self.page = page;
+                self.showing = true;
+                self.load_page()
             }
+            Event::Left => {
+                self.showing = false;
+                self.poll_generation += 1;
+                Vec::new()
+            }
+            Event::Refresh => self.load_page(),
             Event::Pinged { millis } => {
                 self.latency = Some(millis);
                 Vec::new()
@@ -479,7 +565,12 @@ impl SettingsScreen {
                 self.baseline = self.devices.iter().map(|device| device.id).collect();
                 self.pairing = Some(invite);
                 self.poll_generation += 1;
-                vec![self.load(self.poll, self.poll_generation)]
+                if self.watching_devices() {
+                    vec![self.load(self.poll, self.poll_generation)]
+                } else {
+                    // The user left Devices meanwhile: the poll starts when it shows again.
+                    Vec::new()
+                }
             }
             Event::PairingFailed { message } => {
                 self.busy = false;
@@ -602,6 +693,38 @@ impl SettingsScreen {
         }
     }
 
+    /// Devices is on screen, so the pairing poll may run.
+    fn watching_devices(&self) -> bool {
+        self.showing && self.page == SettingsPage::Devices
+    }
+
+    /// What the page on show needs from the daemon, and nothing it does not show.
+    fn load_page(&mut self) -> Vec<Effect> {
+        if !self.online {
+            return Vec::new();
+        }
+        match self.page {
+            SettingsPage::General => vec![Effect::Ping],
+            SettingsPage::Agents => vec![Effect::LoadAgents],
+            SettingsPage::Worktrees => self.worktrees.update(worktree_settings::Event::Opened),
+            SettingsPage::Mcp => self.mcp.update(mcp_settings::Event::Opened),
+            SettingsPage::Devices => {
+                // A code still on show from an earlier visit is watched again.
+                let generation = if self.pairing.is_some() {
+                    self.poll_generation += 1;
+                    self.poll_generation
+                } else {
+                    0
+                };
+                let mut effects = vec![self.load(Duration::ZERO, generation)];
+                if self.pairing_unavailable.is_none() {
+                    effects.push(Effect::LoadPhoneAccess);
+                }
+                effects
+            }
+        }
+    }
+
     fn can_pair(&self) -> bool {
         self.online && self.pairing_unavailable.is_none() && !self.phone_is_off()
     }
@@ -699,6 +822,8 @@ impl SettingsScreen {
         };
         let can_revoke = self.online && self.pairing_unavailable.is_none();
         SettingsView {
+            page: self.page,
+            pages: SettingsPage::entries(self.page),
             socket_path: self.socket_path.clone(),
             connection_label: connection.0.to_owned(),
             connection_tone: connection.1,
@@ -783,27 +908,125 @@ impl SettingsScreen {
 mod tests {
     use super::*;
 
+    fn open(screen: &mut SettingsScreen, page: SettingsPage) -> Vec<Effect> {
+        screen.update(Event::Opened { page })
+    }
+
     #[test]
-    fn opening_pings_only_when_online() {
+    fn each_page_loads_only_what_it_shows_and_only_when_online() {
         let mut screen = SettingsScreen::new("/tmp/otd.sock".to_owned(), None);
-        assert_eq!(screen.update(Event::Opened), []);
+        assert_eq!(open(&mut screen, SettingsPage::General), []);
         screen.set_online(true);
+        assert_eq!(open(&mut screen, SettingsPage::General), [Effect::Ping]);
         assert_eq!(
-            screen.update(Event::Opened),
+            open(&mut screen, SettingsPage::Agents),
+            [Effect::LoadAgents]
+        );
+        assert_eq!(
+            open(&mut screen, SettingsPage::Worktrees),
+            [Effect::LoadWorktreeSettings {
+                scope: ot_client::domain::SettingsScope::Global
+            }]
+        );
+        assert_eq!(
+            open(&mut screen, SettingsPage::Mcp),
+            [Effect::LoadMcpServers]
+        );
+        assert_eq!(
+            open(&mut screen, SettingsPage::Devices),
             [
-                Effect::Ping,
                 Effect::LoadDevices {
                     delay: Duration::ZERO,
                     generation: 0
                 },
-                Effect::LoadAgents,
-                Effect::LoadPhoneAccess,
-                Effect::LoadWorktreeSettings {
-                    scope: ot_client::domain::SettingsScope::Global
-                },
-                Effect::LoadMcpServers
+                Effect::LoadPhoneAccess
             ]
         );
+        // Refresh reloads the page on show, nothing else.
+        assert_eq!(
+            screen.update(Event::Refresh),
+            open(&mut screen, SettingsPage::Devices)
+        );
+        open(&mut screen, SettingsPage::Agents);
+        assert_eq!(screen.update(Event::Refresh), [Effect::LoadAgents]);
+    }
+
+    #[test]
+    fn the_view_lists_every_page_with_the_one_on_show_selected() {
+        let fresh = SettingsScreen::new("/tmp/otd.sock".to_owned(), None);
+        assert_eq!(view(&fresh).page, SettingsPage::General);
+        let mut screen = online();
+        open(&mut screen, SettingsPage::Mcp);
+        let view = view(&screen);
+        assert_eq!(view.page, SettingsPage::Mcp);
+        let labels: Vec<_> = view.pages.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["General", "Agents", "Worktrees", "MCP Servers", "Devices"]
+        );
+        let selected: Vec<_> = view.pages.iter().filter(|e| e.selected).collect();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].page, SettingsPage::Mcp);
+    }
+
+    #[test]
+    fn the_pairing_poll_stops_off_devices_and_resumes_on_return() {
+        let mut screen = online();
+        open(&mut screen, SettingsPage::Devices);
+        screen.update(Event::PairTapped);
+        let effects = screen.update(Event::PairingStarted(invite()));
+        let [Effect::LoadDevices { generation, .. }] = effects.as_slice() else {
+            panic!("expected a poll, got {effects:?}");
+        };
+        let first = *generation;
+
+        // Another page: the chain's next answer schedules nothing.
+        open(&mut screen, SettingsPage::General);
+        assert_eq!(
+            screen.update(Event::DevicesLoaded {
+                generation: first,
+                devices: vec![]
+            }),
+            []
+        );
+
+        // Back on Devices with the code still on show: a new chain starts.
+        let effects = open(&mut screen, SettingsPage::Devices);
+        let Some(Effect::LoadDevices { generation, .. }) = effects.first() else {
+            panic!("expected a poll, got {effects:?}");
+        };
+        assert_ne!(*generation, first);
+        let second = *generation;
+        assert_eq!(
+            screen.update(Event::DevicesLoaded {
+                generation: second,
+                devices: vec![]
+            }),
+            [Effect::LoadDevices {
+                delay: Duration::from_millis(5),
+                generation: second
+            }]
+        );
+
+        // Leaving Settings altogether stops it too.
+        screen.update(Event::Left);
+        assert_eq!(
+            screen.update(Event::DevicesLoaded {
+                generation: second,
+                devices: vec![]
+            }),
+            []
+        );
+    }
+
+    #[test]
+    fn a_code_that_arrives_after_leaving_devices_is_not_polled() {
+        let mut screen = online();
+        open(&mut screen, SettingsPage::Devices);
+        screen.update(Event::PairTapped);
+        open(&mut screen, SettingsPage::Agents);
+        assert_eq!(screen.update(Event::PairingStarted(invite())), []);
+        assert!(view(&screen).pairing.is_some());
     }
 
     #[test]
@@ -858,6 +1081,10 @@ mod tests {
         let mut screen = SettingsScreen::new("/tmp/otd.sock".to_owned(), None);
         screen.set_poll(Duration::from_millis(5));
         screen.set_online(true);
+        // Most tests are about Devices: pairing polls only while it shows.
+        screen.update(Event::Opened {
+            page: SettingsPage::Devices,
+        });
         screen
     }
 
@@ -1148,19 +1375,13 @@ mod tests {
         phone_app.set_pairing_unavailable(Some("Pair phones from the Mac".to_owned()));
         assert!(view(&phone_app).phone_access.is_none());
         assert_eq!(
-            phone_app.update(Event::Refresh),
-            [
-                Effect::Ping,
-                Effect::LoadDevices {
-                    delay: Duration::ZERO,
-                    generation: 0
-                },
-                Effect::LoadAgents,
-                Effect::LoadWorktreeSettings {
-                    scope: ot_client::domain::SettingsScope::Global
-                },
-                Effect::LoadMcpServers
-            ]
+            phone_app.update(Event::Opened {
+                page: SettingsPage::Devices
+            }),
+            [Effect::LoadDevices {
+                delay: Duration::ZERO,
+                generation: 0
+            }]
         );
         // The section is read-only there: the daemon refuses MCP writes from a phone.
         assert!(!view(&phone_app).mcp.can_change);

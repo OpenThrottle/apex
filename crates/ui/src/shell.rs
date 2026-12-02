@@ -2,7 +2,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AppView, ConnectionView, Intent, ScreenView, SessionActionView, Tab, WidthClass,
+    AppView, ConnectionView, Intent, ScreenView, SessionActionView, SettingsPageEntry, Tab,
+    WidthClass,
 };
 
 use crate::chat::ChatScreen;
@@ -344,7 +345,7 @@ pub fn Shell(view: AppView) -> Element {
                 task: task_keys,
                 can_dictate,
             }
-            TabBar { selected: view.tab }
+            TabBar { selected: view.tab, settings_pages: view.settings_pages.clone() }
             div { class: "main",
                 Header {
                     title: view.title.clone(),
@@ -463,7 +464,7 @@ fn Header(
 }
 
 #[component]
-fn TabBar(selected: Tab) -> Element {
+fn TabBar(selected: Tab, settings_pages: Vec<SettingsPageEntry>) -> Element {
     rsx! {
         nav { class: "tabs",
             div { class: "brand", "OpenThrottle" }
@@ -479,6 +480,25 @@ fn TabBar(selected: Tab) -> Element {
                 selected,
                 label: "Settings",
                 icon: "M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2",
+            }
+            // Settings' pages, only while it is selected (empty otherwise).
+            if !settings_pages.is_empty() {
+                div { class: "tab-subitems", role: "group", aria_label: "Settings pages",
+                    for entry in settings_pages {
+                        {
+                            let page = entry.page;
+                            rsx! {
+                                button {
+                                    key: "{entry.label}",
+                                    class: if entry.selected { "tab-sub selected" } else { "tab-sub" },
+                                    aria_current: if entry.selected { "page" } else { "false" },
+                                    onclick: move |_| send(Intent::OpenSettingsPage { page }),
+                                    "{entry.label}"
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

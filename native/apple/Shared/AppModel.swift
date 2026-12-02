@@ -47,7 +47,7 @@ final class AppModel: ObservableObject {
         if let startTab {
             send(.openTab(tab: startTab))
         }
-        // `OT_APP_SETTINGS_SECTION=mcp` opens Settings scrolled to the MCP servers section, as the
+        // `OT_APP_SETTINGS_SECTION=mcp` opens Settings on its MCP Servers page, as the
         // Dioxus app does (screenshots).
         if let section = ProcessInfo.processInfo.environment["OT_APP_SETTINGS_SECTION"] {
             if section == "mcp" {

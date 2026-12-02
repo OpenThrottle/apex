@@ -21,6 +21,7 @@ use crate::common::{OFFLINE_REASON, Tone, work_label};
 use crate::effect::Effect;
 use crate::plans::PlanFilter;
 use crate::search::lexical_notice;
+use crate::settings::SettingsPage;
 
 /// How long typing must pause before the lookups are sent.
 pub const DEBOUNCE: Duration = Duration::from_millis(120);
@@ -1063,7 +1064,12 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
         Action::NewChat => vec![Intent::OpenChat { chat_id: None }],
         Action::ToggleSessionDetails => vec![Intent::ToggleChatDrawer],
         Action::ToggleSidebar => vec![Intent::ToggleSidebar],
-        Action::PairPhone => vec![Intent::OpenTab { tab: Tab::Settings }, Intent::StartPairing],
+        Action::PairPhone => vec![
+            Intent::OpenSettingsPage {
+                page: SettingsPage::Devices,
+            },
+            Intent::StartPairing,
+        ],
     }
 }
 

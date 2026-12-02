@@ -146,19 +146,55 @@ private struct MacShell: View {
         }
     }
 
-    private var tabs: some View {
-        List(Tab.all, id: \.self, selection: Binding<Tab?>(
-            get: { model.view?.tab ?? .plans },
-            set: { if let tab = $0 { model.send(.openTab(tab: tab)) } }
-        )) { tab in
-            // The sidebar's system font ignores the user's text size; the token font follows it,
-            // and the symbol follows the font. The system label spacing does not grow with it.
-            OTHStack(spacing: .sm) {
-                Image(systemName: tab.icon)
-                Text(tab.label)
+    /// What a sidebar row opens: a tab, or one of Settings' pages, listed under it while it is
+    /// selected.
+    private enum SidebarItem: Hashable {
+        case tab(Tab)
+        case settingsPage(SettingsPage)
+    }
+
+    /// The selected row: the page on show while Settings is selected, the tab otherwise.
+    private var selection: Binding<SidebarItem?> {
+        Binding(
+            get: {
+                guard let view = model.view else { return .tab(.plans) }
+                if let page = view.settingsPages.first(where: \.selected)?.page {
+                    return .settingsPage(page)
+                }
+                return .tab(view.tab)
+            },
+            set: { item in
+                switch item {
+                case let .tab(tab): model.send(.openTab(tab: tab))
+                case let .settingsPage(page): model.send(.openSettingsPage(page: page))
+                case nil: break
+                }
             }
-            .otFont(.body)
-            .accessibilityElement(children: .combine)
+        )
+    }
+
+    private var tabs: some View {
+        List(selection: selection) {
+            ForEach(Tab.all, id: \.self) { tab in
+                // The sidebar's system font ignores the user's text size; the token font follows it,
+                // and the symbol follows the font. The system label spacing does not grow with it.
+                OTHStack(spacing: .sm) {
+                    Image(systemName: tab.icon)
+                    Text(tab.label)
+                }
+                .otFont(.body)
+                .accessibilityElement(children: .combine)
+                .tag(SidebarItem.tab(tab))
+                if tab == .settings {
+                    // Empty unless Settings is selected (app-core's `settingsPages`).
+                    ForEach(model.view?.settingsPages ?? [], id: \.page) { entry in
+                        Text(entry.label)
+                            .otFont(.body)
+                            .otPadding(.leading, .xl)
+                            .tag(SidebarItem.settingsPage(entry.page))
+                    }
+                }
+            }
         }
         .navigationSplitViewColumnWidth(min: 160, ideal: 190, max: 260)
     }

@@ -51,7 +51,7 @@ use crate::schedule_editor::{self, ScheduleEditorScreen, ScheduleEditorView, Sch
 use crate::scheduled::{self, ScheduleSetup, ScheduleWritten, ScheduledScreen, ScheduledView};
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::session_commands::SessionCommand;
-use crate::settings::{self, SettingsScreen, SettingsView};
+use crate::settings::{self, SettingsPage, SettingsPageEntry, SettingsScreen, SettingsView};
 use crate::task::{self, TaskDetailView};
 use crate::usage::{self, UsageBreakdown, UsageMetric, UsageScreen, UsageScreenView};
 use crate::worktree_settings::{self, WorktreeInput};
@@ -415,10 +415,16 @@ pub enum Intent {
     CheckDictationModel,
     /// Download the speech model (Settings › Dictation).
     InstallDictationModel,
-    /// Open Settings at its Dictation section: where the speech model is downloaded.
+    /// Open Settings at its Dictation section, on the General page: where the speech model is
+    /// downloaded.
     OpenDictationSettings,
-    /// Open Settings at its MCP servers section.
+    /// Open Settings on its MCP Servers page.
     OpenMcpSettings,
+    /// Show one page of Settings. It replaces the page on show rather than stacking on it, so
+    /// history Back does not walk through settings pages.
+    OpenSettingsPage {
+        page: SettingsPage,
+    },
     /// Open or close the session drawer (OT plan 180bae08), and remember it for the current width
     /// class (⌘I, Ctrl+I off Apple platforms). Ignored unless a thread is on screen.
     ToggleChatDrawer,
@@ -741,7 +747,8 @@ enum Route {
     Repository(RepositoryId),
     Search,
     Usage,
-    Settings,
+    /// One page of Settings; `Tab::Settings` opens General.
+    Settings(SettingsPage),
     /// The chat list; on a wide layout it also shows the selected conversation.
     Chats,
     /// One conversation (the chat on the app's conversation screen, or a new one) over the list.
@@ -767,7 +774,7 @@ impl Route {
             Self::Repositories | Self::Repository(_) => Tab::Repositories,
             Self::Search => Tab::Search,
             Self::Usage => Tab::Usage,
-            Self::Settings => Tab::Settings,
+            Self::Settings(_) => Tab::Settings,
             Self::Chats | Self::Chat => Tab::Chats,
             Self::Scheduled | Self::Schedule(_) | Self::ScheduleEditor => Tab::Scheduled,
         }
@@ -886,6 +893,9 @@ pub struct AppView {
     pub connection: ConnectionView,
     /// The ⌘K palette, drawn over `screen` while it is open; `None` while it is closed.
     pub commander: Option<CommanderView>,
+    /// The pages of Settings, to list as sub-items under the Settings tab in the sidebar, with
+    /// the one on show selected. Empty while another tab is selected.
+    pub settings_pages: Vec<SettingsPageEntry>,
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`). Only a wide layout has one;
     /// a narrow one keeps its tab bar whatever this says.
     pub sidebar_hidden: bool,
@@ -966,18 +976,22 @@ impl App {
         dictation_usage_text(self.config.dictation_available, &self.dictation_usage)
     }
 
-    /// Settings, scrolled to Dictation: the mic's answer while the model is missing.
+    /// Settings' General page, scrolled to Dictation: the mic's answer while the model is
+    /// missing.
     fn open_dictation_settings(&mut self) -> Vec<Effect> {
-        let effects = self.intent(Intent::OpenTab { tab: Tab::Settings });
+        let effects = self.open_settings_page(SettingsPage::General);
         self.settings.reveal(dictation_settings::ANCHOR);
         effects
     }
 
-    /// Settings, scrolled to MCP servers.
-    fn open_mcp_settings(&mut self) -> Vec<Effect> {
-        let effects = self.intent(Intent::OpenTab { tab: Tab::Settings });
-        self.settings.reveal(mcp_settings::ANCHOR);
-        effects
+    /// Show `page` of Settings. From another page of Settings it replaces the one on show and
+    /// is no step in the history; from anywhere else it is opening the tab on that page.
+    fn open_settings_page(&mut self, page: SettingsPage) -> Vec<Effect> {
+        if matches!(self.stack.as_slice(), [Route::Settings(_)]) {
+            self.history.replace_current();
+        }
+        self.stack = vec![Route::Settings(page)];
+        self.enter()
     }
 
     /// Hand the speech model's state to the screens that show it.
@@ -1161,7 +1175,12 @@ impl App {
         self.history.moved = false;
         let effects = self.apply(event);
         if !self.history.moved && self.stack != before {
-            self.history.record(before);
+            self.history.record(before.clone());
+        }
+        let was_in_settings = matches!(before.last(), Some(Route::Settings(_)));
+        if was_in_settings && !matches!(self.stack.last(), Some(Route::Settings(_))) {
+            // Nothing on screen watches for a new device any more.
+            self.settings.update(settings::Event::Left);
         }
         if let Some(route) = deleted {
             self.history.forget(&route);
@@ -1482,7 +1501,7 @@ impl App {
             effects.extend(self.usage.update(usage::Event::Refresh));
         }
         effects.extend(self.commander_event(commander::Event::Refresh));
-        if self.stack.last() == Some(&Route::Settings) {
+        if matches!(self.stack.last(), Some(Route::Settings(_))) {
             effects.extend(self.settings.update(settings::Event::Refresh));
         }
         if self.chat_list.is_open() {
@@ -1970,7 +1989,7 @@ impl App {
                     Tab::Repositories => Route::Repositories,
                     Tab::Search => Route::Search,
                     Tab::Usage => Route::Usage,
-                    Tab::Settings => Route::Settings,
+                    Tab::Settings => Route::Settings(SettingsPage::General),
                     Tab::Chats => Route::Chats,
                     Tab::Scheduled => Route::Scheduled,
                 }];
@@ -2105,7 +2124,7 @@ impl App {
                 }
                 Some(Route::Search) => self.search.update(search::Event::Refresh),
                 Some(Route::Usage) => self.usage.update(usage::Event::Refresh),
-                Some(Route::Settings) => self.settings.update(settings::Event::Refresh),
+                Some(Route::Settings(_)) => self.settings.update(settings::Event::Refresh),
                 Some(Route::Chats) => self.chat_list.update(chat_list::Event::Refresh),
                 Some(Route::Scheduled) => self.scheduled.update(scheduled::Event::Refresh),
                 Some(Route::Schedule(_)) => self
@@ -2440,7 +2459,8 @@ impl App {
                 self.open_dictation_settings()
             }
             Intent::OpenDictationSettings => self.open_dictation_settings(),
-            Intent::OpenMcpSettings => self.open_mcp_settings(),
+            Intent::OpenMcpSettings => self.open_settings_page(SettingsPage::Mcp),
+            Intent::OpenSettingsPage { page } => self.open_settings_page(page),
             Intent::StartDictation => self.composer.update(composer::Event::DictationStart),
             Intent::StopDictation => self.composer.update(composer::Event::DictationStop),
             Intent::CancelDictation => self.composer.update(composer::Event::DictationCancel),
@@ -2864,11 +2884,13 @@ impl App {
             }
             Some(Route::Search) => Vec::new(),
             Some(Route::Usage) => self.usage.update(usage::Event::Opened),
-            Some(Route::Settings) => {
+            Some(Route::Settings(page)) => {
                 // Opened on its own it starts at the top; `open_dictation_settings` asks again.
                 self.settings.clear_reveal();
-                let mut effects = self.settings.update(settings::Event::Opened);
-                effects.extend(self.dictation_model.check());
+                let mut effects = self.settings.update(settings::Event::Opened { page });
+                if page == SettingsPage::General {
+                    effects.extend(self.dictation_model.check());
+                }
                 effects
             }
             Some(Route::Chats) => {
@@ -3010,10 +3032,16 @@ impl App {
             self.commander
                 .view(&self.commands_for(&screen, &connection))
         });
+        let tab = self.stack.first().map_or(Tab::Plans, Route::tab);
         AppView {
+            settings_pages: if tab == Tab::Settings {
+                SettingsPage::entries(self.settings.page())
+            } else {
+                Vec::new()
+            },
             screen,
             title,
-            tab: self.stack.first().map_or(Tab::Plans, Route::tab),
+            tab,
             can_go_back: self.stack.len() > 1,
             can_go_history_back: self.history.can_go_back(),
             can_go_forward: self.history.can_go_forward(),
@@ -3136,7 +3164,7 @@ impl App {
                 },
                 "Usage".to_owned(),
             ),
-            Route::Settings => {
+            Route::Settings(_) => {
                 let mut view = self.settings.view((
                     &connection.label,
                     connection.tone,
@@ -3258,6 +3286,13 @@ impl History {
                 list.remove(0);
             }
         }
+    }
+
+    /// The navigation replaces what is on show (another page of Settings): it is no step back,
+    /// and what was forward no longer follows from it.
+    fn replace_current(&mut self) {
+        self.forward.clear();
+        self.moved = true;
     }
 
     /// The stack was `previous` before a navigation: remember it and forget anything forward.
@@ -3586,19 +3621,8 @@ mod tests {
         assert_eq!(screen_name(&app), "search");
         assert_eq!(
             intent(&mut app, Intent::OpenTab { tab: Tab::Settings }),
-            [
-                Effect::Ping,
-                Effect::LoadDevices {
-                    delay: Duration::ZERO,
-                    generation: 0
-                },
-                Effect::LoadAgents,
-                Effect::LoadPhoneAccess,
-                Effect::LoadWorktreeSettings {
-                    scope: ot_client::domain::SettingsScope::Global
-                },
-                Effect::LoadMcpServers
-            ]
+            [Effect::Ping],
+            "Settings opens on General, which needs only the round trip"
         );
         assert!(
             intent(
@@ -4593,10 +4617,145 @@ mod tests {
         let ScreenView::Settings { view } = app.view().screen else {
             panic!("settings");
         };
+        // A page of its own: no scrolling within it.
+        assert_eq!((view.page, view.reveal), (SettingsPage::Mcp, None));
+    }
+
+    fn settings_view(app: &App) -> SettingsView {
+        let ScreenView::Settings { view } = app.view().screen else {
+            panic!("settings, got {}", screen_name(app));
+        };
+        view
+    }
+
+    #[test]
+    fn settings_opens_on_general_and_the_sidebar_lists_its_pages_only_while_it_is_selected() {
+        let mut app = app();
+        assert!(app.view().settings_pages.is_empty());
+        intent(&mut app, Intent::OpenTab { tab: Tab::Settings });
+        assert_eq!(settings_view(&app).page, SettingsPage::General);
+        let pages = app.view().settings_pages;
+        assert_eq!(pages.len(), SettingsPage::ALL.len());
+        assert!(pages[0].selected && pages[0].page == SettingsPage::General);
+
+        intent(
+            &mut app,
+            Intent::OpenSettingsPage {
+                page: SettingsPage::Worktrees,
+            },
+        );
+        let view = app.view();
+        assert_eq!(view.tab, Tab::Settings);
+        assert!(
+            !view.can_go_back,
+            "a page replaces the route, it is not stacked"
+        );
+        let selected: Vec<_> = view.settings_pages.iter().filter(|e| e.selected).collect();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].page, SettingsPage::Worktrees);
+        assert_eq!(settings_view(&app).page, SettingsPage::Worktrees);
+
+        intent(&mut app, Intent::OpenTab { tab: Tab::Plans });
+        assert!(app.view().settings_pages.is_empty());
+    }
+
+    #[test]
+    fn history_back_skips_settings_pages() {
+        let mut app = app();
+        intent(&mut app, Intent::OpenTab { tab: Tab::Usage });
+        intent(&mut app, Intent::OpenTab { tab: Tab::Settings });
+        for page in [
+            SettingsPage::Agents,
+            SettingsPage::Mcp,
+            SettingsPage::Devices,
+        ] {
+            intent(&mut app, Intent::OpenSettingsPage { page });
+        }
+        intent(&mut app, Intent::HistoryBack);
+        assert_eq!(screen_name(&app), "usage");
+        // Forward returns to the page the user left, not to each one in turn.
+        intent(&mut app, Intent::HistoryForward);
+        assert_eq!(settings_view(&app).page, SettingsPage::Devices);
+        assert!(!app.view().can_go_forward);
+    }
+
+    #[test]
+    fn opening_a_settings_page_loads_only_that_page() {
+        let mut app = app();
+        let effects = intent(
+            &mut app,
+            Intent::OpenSettingsPage {
+                page: SettingsPage::Agents,
+            },
+        );
+        assert!(effects.contains(&Effect::LoadAgents), "{effects:?}");
+        assert!(
+            !effects.iter().any(|e| matches!(
+                e,
+                Effect::Ping
+                    | Effect::LoadDevices { .. }
+                    | Effect::LoadPhoneAccess
+                    | Effect::LoadMcpServers
+                    | Effect::LoadWorktreeSettings { .. }
+            )),
+            "{effects:?}"
+        );
+        let effects = intent(&mut app, Intent::Refresh);
+        assert!(effects.contains(&Effect::LoadAgents), "{effects:?}");
+        assert!(!effects.contains(&Effect::LoadMcpServers), "{effects:?}");
+    }
+
+    #[test]
+    fn the_dictation_deep_link_opens_general_scrolled_to_dictation() {
+        let mut app = app();
+        intent(
+            &mut app,
+            Intent::OpenSettingsPage {
+                page: SettingsPage::Devices,
+            },
+        );
+        intent(&mut app, Intent::OpenDictationSettings);
+        let view = settings_view(&app);
+        assert_eq!(view.page, SettingsPage::General);
         assert_eq!(
             view.reveal.as_ref().map(|r| r.anchor.as_str()),
-            Some(mcp_settings::ANCHOR)
+            Some(dictation_settings::ANCHOR)
         );
+    }
+
+    #[test]
+    fn leaving_devices_stops_the_pairing_poll() {
+        let mut app = app();
+        intent(
+            &mut app,
+            Intent::OpenSettingsPage {
+                page: SettingsPage::Devices,
+            },
+        );
+        intent(&mut app, Intent::StartPairing);
+        let effects = app.update(Event::Settings(settings::Event::PairingStarted(
+            ot_client::PairingInvite {
+                payload: "ot-pair://secret".to_owned(),
+                expires_at: ot_client::domain::UnixMillis(300_000),
+                fingerprint: "ab".repeat(32),
+                addresses: vec![],
+            },
+        )));
+        let Some(Effect::LoadDevices { generation, .. }) = effects.first() else {
+            panic!("expected a poll, got {effects:?}");
+        };
+        let generation = *generation;
+        let polled = |app: &mut App| {
+            app.update(Event::Settings(settings::Event::DevicesLoaded {
+                generation,
+                devices: vec![],
+            }))
+            .iter()
+            .any(|e| matches!(e, Effect::LoadDevices { .. }))
+        };
+        assert!(polled(&mut app), "the chain goes on while Devices shows");
+        intent(&mut app, Intent::OpenTab { tab: Tab::Plans });
+        assert!(!polled(&mut app), "and stops once it is left");
     }
 
     #[test]
@@ -4617,7 +4776,12 @@ mod tests {
                 .any(|e| matches!(e, Effect::LoadWorktreeSettings { .. })),
             "nothing is read for a section nobody opened: {effects:?}"
         );
-        intent(&mut app, Intent::OpenTab { tab: Tab::Settings });
+        intent(
+            &mut app,
+            Intent::OpenSettingsPage {
+                page: SettingsPage::Worktrees,
+            },
+        );
         let state = ot_client::WorktreeSettingsState::new(
             SettingsScope::Global,
             ot_client::domain::WorktreeOverrides::default(),
