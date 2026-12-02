@@ -53,6 +53,7 @@ use crate::hooks::{self, HookConfig, RUN_ID_ENV, SOCKET_ENV};
 use crate::output::{Lines, PlanOutput};
 use crate::prompt::{PromptInput, build_prompt, commit_fix_prompt, tail, validation_fix_prompt};
 use crate::routing;
+use crate::summary;
 use crate::worktree::{self, Committed, Workspace};
 use crate::{PLAN_RUN, PlanRunPayload, STUB_DRIVER, StubPlanRunner};
 use ot_git::{Git, GitError, slug};
@@ -912,9 +913,11 @@ impl Inner {
         };
 
         self.store.end_session(session.id).await?;
-        let summary = summary
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "Done.".to_owned());
+        // The summary outlives the worktree, so links into it are made repo-relative.
+        let summary = summary.filter(|s| !s.trim().is_empty()).map_or_else(
+            || "Done.".to_owned(),
+            |s| summary::relativize(&s, &ctx.ws.path),
+        );
         self.store
             .update_task(task.id, summary_patch(WorkStatus::Completed, &summary))
             .await?;
@@ -1020,7 +1023,8 @@ impl Inner {
         reason: &str,
     ) -> Result<TaskEnd, Stop> {
         let name = format!("ot-loop {}", task.id);
-        let mut summary = reason.to_owned();
+        // Relative before the stash note goes on, which names the worktree on purpose.
+        let mut summary = summary::relativize(reason, &ctx.ws.path);
         if ctx.ws.stash(&self.git, &name, ctx.cancel).await? {
             summary.push_str(&format!(
                 "\n\nIts uncommitted changes were not kept in the branch: they are stashed as \
