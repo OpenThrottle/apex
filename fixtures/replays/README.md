@@ -20,7 +20,7 @@ values (below). Re-apply the sanitizer to a folder without a CLI run with `--res
 
 | Folder | CLI | Recorded | Notes |
 | --- | --- | --- | --- |
-| `claude/` | Claude Code 2.1.332 | by apex, 2026-11-30 | see above |
+| `claude/` | Claude Code 2.1.332 | by apex, 2026-11-30 (`compact`, native `/compact` between two turns, 2026-12-02) | see above; `<CLAUDE_PROJECT>` is Claude Code's project folder name for the cwd |
 | `codex/` | `codex exec --json`, codex-cli 0.172.0 | by apex, 2026-12-01 (`multi-tool` too, once the sanitizer scrubbed the login name its `ls -la` prints) | spec for the Codex driver |
 | `antigravity/` | `agy -p … --output-format stream-json`, agy 1.5.21 | by apex, 2026-12-01 | spec for the Antigravity driver (a `"model": null` header means the CLI's own default model) |
 | `cursor/` | `cursor-agent --print --output-format stream-json`, 2026.11.22 | by apex, 2026-12-01 | spec for the Cursor driver; no `fork` (cursor-agent cannot fork a chat) |

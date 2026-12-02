@@ -7,23 +7,23 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentAccountId, AgentAccountRecord, AgentStatus, AvatarMime, Chat, ChatId, ChatListItem,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities,
-    IdQuery, MAX_AVATAR_BYTES, McpField, McpScope, NewProject, NewSchedule, Note, NoteId,
-    OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project,
-    ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RunId,
-    RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode,
-    SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry,
-    UsageRange, WorkStatus, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
-    project_color_for, resolve_worktree_settings,
+    AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, AvatarMime, Chat, ChatId,
+    ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId,
+    DriverCapabilities, IdQuery, MAX_AVATAR_BYTES, McpField, McpScope, NewProject, NewSchedule,
+    Note, NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanListItem, PlanPatch,
+    PlanRun, Project, ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId,
+    RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec,
+    SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit,
+    UnixMillis, UsageEntry, UsageRange, WorkStatus, WorktreeOverrides, WorktreeSettings,
+    WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
-    Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict, Cursor, EntityChanged,
-    IdMatch, McpCatalogEntry, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
-    McpSecretSaved, NewMcpInstance, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
-    ProjectSummary, ResolvedItem, ResolvedKind, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, TaskStatusChanged, TurnSettings, UsageSummary, WorktreeCleanupEntry,
-    WorktreeSettingsState, id_resolve_limit, plan_page_limit,
+    AgentSessionChange, Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict,
+    Cursor, EntityChanged, IdMatch, McpCatalogEntry, McpInstancePatch, McpInstanceRef,
+    McpInstanceState, McpOAuthStarted, McpSecretSaved, NewMcpInstance, Page, PhoneAccess,
+    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem, ResolvedKind,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings,
+    UsageSummary, WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -2014,6 +2014,21 @@ impl AppClient for MemoryDaemon {
         self.chat_fork_now(chat_id)
     }
 
+    async fn chat_clear(&self, chat_id: ChatId) -> Fallible<AgentSessionChange> {
+        self.reach()?;
+        self.chat_next_session_now(chat_id, AgentSessionEnd::Cleared)
+    }
+
+    async fn chat_compact(&self, _chat_id: ChatId) -> Fallible<ChatTurn> {
+        self.reach()?;
+        Err(demo_has_no_agent())
+    }
+
+    async fn chat_restart(&self, chat_id: ChatId) -> Fallible<AgentSessionChange> {
+        self.reach()?;
+        self.chat_next_session_now(chat_id, AgentSessionEnd::Restarted)
+    }
+
     async fn chat_turns(
         &self,
         chat_id: ChatId,
@@ -2413,4 +2428,9 @@ fn worktree_row(state: &mut State, id: RepositoryId) -> &mut WorktreeOverrides {
         }
     };
     &mut state.worktree_repositories[at].1
+}
+
+/// The demo plays canned replies: it has no agent to compact.
+fn demo_has_no_agent() -> ClientFailure {
+    ClientFailure::new(FailureKind::Invalid, "the demo cannot compact a session")
 }

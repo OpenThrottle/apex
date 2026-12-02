@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_sessions SET session_id = ?2\n             WHERE chat_id = ?1\n               AND seq = (SELECT MAX(seq) FROM chat_sessions WHERE chat_id = ?1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "37d64a535e39f6072fc55dc9b7e3bc8097922123519ac681ba755a5a03391ee5"
+}

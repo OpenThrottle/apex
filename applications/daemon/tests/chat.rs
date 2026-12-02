@@ -1047,3 +1047,111 @@ async fn a_fork_copies_the_thread_and_its_first_turn_forks_the_session() -> anyh
     assert!(!third.contains("--fork-session"), "{third}");
     Ok(())
 }
+
+/// `/clear` and a restart over the wire, with the Claude driver: a clear makes the next turn open a
+/// new session (`--session-id`, no `--resume`); a restart makes it resume the same one in a new
+/// process; and `chat.turns` lists every session with why it ended.
+#[tokio::test]
+async fn clear_starts_a_new_session_and_restart_resumes_the_same_one() -> anyhow::Result<()> {
+    use ot_client::domain::AgentSessionEnd;
+
+    let dir = tempfile::tempdir()?;
+    let otd = start_scripted(dir.path()).await?;
+    let client = otd.unix().await?;
+    let target = checkout(&client, dir.path()).await?;
+
+    // Nothing to restart before a session exists; clearing is always allowed.
+    let fresh = new_chat(&client, "fresh", target).await?;
+    assert!(is_code(
+        &client.chat_restart(fresh.id).await,
+        codes::INVALID
+    ));
+    assert!(is_code(
+        &client.chat_clear(ot_client::domain::ChatId::new_v7()).await,
+        codes::NOT_FOUND
+    ));
+
+    let sent = client
+        .chat_send(None, "Remember the word heron".to_owned(), None, on(target))
+        .await?;
+    let chat = sent.chat.id;
+    wait_for_statuses(&client, chat, &[TurnStatus::Completed]).await?;
+    wait_for_resume(&client, chat, PLAIN_SESSION).await?;
+
+    let cleared = client.chat_clear(chat).await?;
+    assert_eq!(cleared.ended.end_reason, Some(AgentSessionEnd::Cleared));
+    assert_eq!(cleared.ended.session_id.as_deref(), Some(PLAIN_SESSION));
+    assert_eq!(
+        (cleared.started.seq, cleared.started.after_turn_seq),
+        (2, 1)
+    );
+    assert!(
+        client
+            .chat_get(chat)
+            .await?
+            .and_then(|i| i.chat.resume_session_id)
+            .is_none()
+    );
+    client
+        .chat_send(
+            Some(chat),
+            "What was the word?".to_owned(),
+            None,
+            on(target),
+        )
+        .await?;
+    wait_for_statuses(
+        &client,
+        chat,
+        &[TurnStatus::Completed, TurnStatus::Completed],
+    )
+    .await?;
+    wait_for_resume(&client, chat, PLAIN_SESSION).await?;
+    let after_clear = argv_log(dir.path())?
+        .last()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("claude never ran"))?;
+    assert!(
+        after_clear.contains("--session-id ") && !after_clear.contains("--resume"),
+        "{after_clear}"
+    );
+
+    let restarted = client.chat_restart(chat).await?;
+    assert_eq!(restarted.ended.end_reason, Some(AgentSessionEnd::Restarted));
+    assert_eq!(restarted.started.session_id.as_deref(), Some(PLAIN_SESSION));
+    client
+        .chat_send(Some(chat), "And now?".to_owned(), None, on(target))
+        .await?;
+    wait_for_statuses(
+        &client,
+        chat,
+        &[
+            TurnStatus::Completed,
+            TurnStatus::Completed,
+            TurnStatus::Completed,
+        ],
+    )
+    .await?;
+    let after_restart = argv_log(dir.path())?
+        .last()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("claude never ran"))?;
+    assert!(
+        after_restart.contains(&format!("--resume {PLAIN_SESSION}")),
+        "{after_restart}"
+    );
+
+    let page = client.chat_turns(chat, None, None).await?;
+    assert_eq!(
+        page.agent_sessions
+            .iter()
+            .map(|s| (s.seq, s.after_turn_seq, s.end_reason))
+            .collect::<Vec<_>>(),
+        [
+            (1, 0, Some(AgentSessionEnd::Cleared)),
+            (2, 1, Some(AgentSessionEnd::Restarted)),
+            (3, 2, None)
+        ]
+    );
+    Ok(())
+}

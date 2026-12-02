@@ -36,10 +36,10 @@ use ot_domain::{
 };
 
 pub use chat::{
-    CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, ChatAppResource,
-    ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, SessionActivity,
-    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, TurnSettings,
-    chat_page_limit, chat_turns_limit,
+    AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
+    ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
+    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
+    TurnSettings, chat_page_limit, chat_turns_limit,
 };
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
 pub use error::{ApiError, Conflict, FieldError, ScheduleField, codes};
@@ -688,7 +688,33 @@ pub trait OtApi {
     #[method(name = "chat.fork", param_kind = map)]
     async fn chat_fork(&self, chat_id: ChatId) -> RpcResult<Chat>;
 
-    /// A window of a chat's turns, each with its events, oldest first. Without `before` it is the
+    /// `/clear`: end the chat's agent session and begin a fresh one, so the next turn starts with
+    /// no context. Earlier turns stay in the transcript, under a "Context cleared" divider, but are
+    /// not sent. Works with every driver. Refused while a turn is in flight; a queued follow-up
+    /// runs in the new session. Subscribers get it as an `agentSessionStarted` event.
+    #[method(name = "chat.clear", param_kind = map)]
+    async fn chat_clear(&self, chat_id: ChatId) -> RpcResult<AgentSessionChange>;
+
+    /// Restart the agent session: the next turn resumes the same driver session in a new CLI
+    /// process, so skills, plugins and MCP servers added since load. The daemon runs the CLI once
+    /// per turn, so between turns there is no process to end; this records the boundary (a
+    /// "Session restarted" divider) and the next turn's process is the new one. Refused while a
+    /// turn is in flight (cancel it first) and when the chat has no session yet.
+    #[method(name = "chat.restart", param_kind = map)]
+    async fn chat_restart(&self, chat_id: ChatId) -> RpcResult<AgentSessionChange>;
+
+    /// `/compact`: shrink the chat's agent context to a summary. Sends a compaction turn with the
+    /// chat's current settings, which runs now: `/compact` itself for a driver that compacts
+    /// natively (`nativeCompact`, Claude Code), which goes on under the same session; otherwise a
+    /// request for a summary, from which the next turn starts a new session. When that turn
+    /// succeeds the session ends `compacted` and an `agentSessionStarted` event carries the
+    /// summary; when it fails the session is left as it was. Refused while a turn is in flight and
+    /// when the chat has no session yet.
+    #[method(name = "chat.compact", param_kind = map)]
+    async fn chat_compact(&self, chat_id: ChatId) -> RpcResult<ChatTurn>;
+
+    /// A window of a chat's turns, each with its events, oldest first, and every agent session of
+    /// the chat (for the dividers between them). Without `before` it is the
     /// newest turns; pass the previous window's `earlier` as `before` to load earlier ones.
     /// `limit` defaults to [`CHAT_TURNS_DEFAULT`] and is clamped to `1..=`[`CHAT_TURNS_MAX`].
     #[method(name = "chat.turns", param_kind = map)]

@@ -19,6 +19,7 @@ use crate::dictation::{self, DictationScreen, DictationView};
 use crate::dictation_usage::{DictationOutcome, DictationRecord, FIELD_CHAT_COMPOSER, count_words};
 use crate::drawer::{self, DrawerView};
 use crate::effect::Effect;
+use crate::session_commands::{SessionCommand, SlashCommandView};
 
 /// The driver a new chat uses when nothing says otherwise.
 pub const DEFAULT_DRIVER: &str = "claude";
@@ -189,6 +190,9 @@ pub struct ComposerView {
     pub error: Option<String>,
     /// The dictation control: speak into the draft.
     pub dictation: DictationView,
+    /// The `/` menu: the session commands the draft's `/word` matches, on a chat that has started.
+    /// Send or pick one to run it instead of sending the draft.
+    pub slash_commands: Vec<SlashCommandView>,
 }
 
 /// How many characters of a folder the picker shows before cutting the middle out.
@@ -1187,7 +1191,21 @@ impl ComposerScreen {
             dictation: self
                 .dictation
                 .view(self.online, (!self.online).then_some(OFFLINE_REASON)),
+            slash_commands: if new_chat {
+                Vec::new()
+            } else {
+                SessionCommand::matching(&self.draft)
+                    .into_iter()
+                    .map(SlashCommandView::of)
+                    .collect()
+            },
         }
+    }
+
+    /// The draft as typed.
+    #[must_use]
+    pub fn draft(&self) -> &str {
+        &self.draft
     }
 }
 
@@ -1226,6 +1244,7 @@ mod tests {
             target_required: true,
             fork: false,
             permission_prompts: false,
+            native_compact: true,
         }
     }
 
@@ -2220,6 +2239,7 @@ mod tests {
             target_required: false,
             fork: false,
             permission_prompts: false,
+            native_compact: false,
         }
     }
 

@@ -52,6 +52,7 @@ impl Tagged for System {
         "permission_denied",
         "task_summary",
         "post_turn_summary",
+        "compact_boundary",
     ];
 }
 
@@ -174,6 +175,27 @@ pub enum System {
     TaskSummary(TaskSummary),
     /// Claude Code 2.1.332: a status line after a turn ends.
     PostTurnSummary(PostTurnSummary),
+    /// Claude Code 2.1.332: `/compact` replaced the conversation so far with a summary. The summary
+    /// follows as a synthetic `user` message.
+    CompactBoundary(CompactBoundary),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompactBoundary {
+    pub compact_metadata: CompactMetadata,
+    pub session_id: String,
+}
+
+/// Left out: `cumulative_dropped_tokens`, `duration_ms`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompactMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_tokens: Option<u64>,
+    /// `manual` for `/compact`, `auto` when the CLI compacted on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -210,7 +232,11 @@ pub struct Init {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
-    pub status: String,
+    /// `requesting`, `compacting` …; `null` on the status that reports a compaction's result.
+    pub status: Option<String>,
+    /// `success` once a compaction finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_result: Option<String>,
     pub session_id: String,
 }
 
@@ -239,6 +265,13 @@ pub struct MessageEvent {
     /// Set on an assistant message the CLI wrote itself to report a failure (`model_not_found`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// A `user` message the CLI wrote, not the person: the summary after a `compact_boundary`.
+    #[serde(
+        default,
+        rename = "isSynthetic",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub is_synthetic: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

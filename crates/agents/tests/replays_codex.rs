@@ -404,3 +404,15 @@ fn a_question_under_full_access_ends_the_turn_and_the_reply_resumes_it() -> anyh
     assert_eq!(finished(&answered).and_then(|f| f.1), Some("BLUE"));
     Ok(())
 }
+
+/// Codex compacts only in its TUI, so `chat.compact` falls back to summarise-and-reseed: the
+/// driver says so, and a turn's answer comes back whole, as `Finished`'s result, to seed from.
+#[test]
+fn codex_cannot_compact_natively_and_reports_the_answer_to_reseed_from() -> anyhow::Result<()> {
+    assert!(!CodexDriver::default().capabilities().native_compact);
+    let turn = decode(&recording("resume.turn-1")?);
+    assert!(
+        matches!(finished(&turn), Some((Outcome::Success, Some(answer))) if !answer.trim().is_empty())
+    );
+    Ok(())
+}

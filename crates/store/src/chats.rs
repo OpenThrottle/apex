@@ -239,7 +239,10 @@ pub(crate) async fn get_chat_in(
         ChatRow,
         r#"SELECT id AS "id!", title AS "title!", title_set_by_user AS "title_set_by_user!: bool",
                   pinned AS "pinned!: bool", driver AS "driver!", model, effort,
-                  access AS "access!", targets AS "targets!", resume_session_id, schedule_id,
+                  access AS "access!", targets AS "targets!",
+                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
+                           ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
+                          schedule_id,
                   deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
@@ -513,7 +516,10 @@ impl Store {
                 r#"SELECT id AS "id!", title AS "title!",
                           title_set_by_user AS "title_set_by_user!: bool",
                           pinned AS "pinned!: bool", driver AS "driver!", model, effort,
-                          access AS "access!", targets AS "targets!", resume_session_id, schedule_id,
+                          access AS "access!", targets AS "targets!",
+                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
+                           ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
+                          schedule_id,
                           deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
@@ -533,7 +539,10 @@ impl Store {
                 r#"SELECT id AS "id!", title AS "title!",
                           title_set_by_user AS "title_set_by_user!: bool",
                           pinned AS "pinned!: bool", driver AS "driver!", model, effort,
-                          access AS "access!", targets AS "targets!", resume_session_id, schedule_id,
+                          access AS "access!", targets AS "targets!",
+                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
+                           ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
+                          schedule_id,
                           deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
@@ -847,28 +856,6 @@ impl Store {
         tx.commit().await?;
         self.publish_chat_changed(chat.id).await;
         Ok(chat)
-    }
-
-    /// Record the driver's session id the next turn resumes, and end a fork's wait: the session
-    /// it forked from is no longer needed. Leaves `updated_at` alone.
-    pub async fn set_chat_resume_session(
-        &self,
-        id: ChatId,
-        session_id: &str,
-    ) -> Result<(), StoreError> {
-        let id = id.to_string();
-        let changed = sqlx::query!(
-            "UPDATE chats SET resume_session_id = ?2, fork_session_id = NULL WHERE id = ?1",
-            id,
-            session_id,
-        )
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
-        if changed == 0 {
-            return Err(StoreError::NotFound("chat"));
-        }
-        Ok(())
     }
 
     /// Append a turn at the end of the chat (`seq` = last + 1), `QUEUED`. With `enqueue`, its

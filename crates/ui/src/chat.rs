@@ -6,7 +6,8 @@ use dioxus::prelude::*;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
     AppSurfaceView, ChatPhase, ChatView, Intent, PermissionOutcome, QuestionOutcome, QuestionReply,
-    QuestionView, QueuedTurnView, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView,
+    QuestionView, QueuedTurnView, SessionActionView, SessionDividerView, Tone, ToolCallView,
+    ToolCategory, TurnItemView, TurnView,
 };
 
 use crate::common::{Banner, Dot, Empty, Icon, Pill, send};
@@ -24,6 +25,8 @@ const ICON_NOW: &str = "M12 19V5M5 12l7-7 7 7";
 const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
 const ICON_ASK: &str =
     "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6M12 17h.01";
+const ICON_SESSION: &str =
+    "M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5";
 
 /// How a settled permission request or app ask reads: its verb and its icon.
 const fn outcome_mark(outcome: PermissionOutcome) -> (&'static str, &'static str) {
@@ -114,7 +117,71 @@ fn Thread(view: ChatView) -> Element {
                     }
                 }
                 for turn in view.turns.iter() {
-                    Turn { key: "{turn.id}", turn: turn.clone() }
+                    Fragment { key: "{turn.id}",
+                        if let Some(divider) = &turn.divider {
+                            SessionDivider { divider: divider.clone() }
+                        }
+                        Turn { turn: turn.clone() }
+                    }
+                }
+                if let Some(divider) = &view.trailing_divider {
+                    SessionDivider { divider: divider.clone() }
+                }
+            }
+        }
+    }
+}
+
+/// A line across the thread where a new agent session begins; a compaction's summary folds away
+/// beneath it.
+#[component]
+fn SessionDivider(divider: SessionDividerView) -> Element {
+    rsx! {
+        div { class: "session-divider", role: "separator", aria_label: "{divider.label}",
+            div { class: "session-divider-line",
+                span { class: "session-divider-label", "{divider.label}" }
+            }
+            if let Some(summary) = &divider.summary {
+                details { class: "thinking session-summary",
+                    summary { "Summary" }
+                    div { class: "thinking-text", "{summary}" }
+                }
+            }
+        }
+    }
+}
+
+/// The chat menu's agent-session entries (clear, compact, restart), opened from the header. A
+/// disabled entry stays in the menu and says why on hover.
+#[component]
+pub fn SessionMenu(actions: Vec<SessionActionView>) -> Element {
+    let mut open = use_signal(|| false);
+    rsx! {
+        div { class: "session-menu",
+            button {
+                class: if open() { "icon-btn pressed" } else { "icon-btn" },
+                aria_label: "Agent session",
+                aria_expanded: "{open()}",
+                title: "Clear, compact or restart the agent session",
+                onclick: move |_| open.toggle(),
+                Icon { d: ICON_SESSION }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div { class: "menu", role: "menu",
+                    for action in actions.iter().cloned() {
+                        button {
+                            key: "{action.label}",
+                            role: "menuitem",
+                            disabled: !action.enabled,
+                            title: action.disabled_reason.clone().unwrap_or_default(),
+                            onclick: move |_| {
+                                open.set(false);
+                                send(Intent::RunSessionCommand { command: action.command });
+                            },
+                            span { class: "menu-label", "{action.label}" }
+                        }
+                    }
                 }
             }
         }

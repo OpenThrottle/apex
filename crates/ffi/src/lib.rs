@@ -42,7 +42,8 @@ use ot_app_core::{
     ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
     ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView,
     ScheduleWorkspaceChoiceView, ScheduledView, ScreenView, SearchGroupView, SearchHitView,
-    SearchView, SessionView, SettingsReveal, SettingsView, SourceKind, SwatchView, Tab,
+    SearchView, SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView,
+    SessionView, SettingsReveal, SettingsView, SlashCommandView, SourceKind, SwatchView, Tab,
     TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale,
     TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown,
     UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView,
@@ -491,6 +492,9 @@ pub enum Intent {
         remember: bool,
     },
     SendChat,
+    RunSessionCommand {
+        command: SessionCommand,
+    },
     StartDictation,
     StopDictation,
     CancelDictation,
@@ -1115,6 +1119,43 @@ pub struct TurnView {
     pub retry_disabled_reason: Option<String>,
     pub created_at_ms: i64,
     pub billed_account: Option<String>,
+    pub divider: Option<SessionDividerView>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SessionCommand {
+    Clear,
+    Compact,
+    Restart,
+}
+
+#[uniffi::remote(Record)]
+pub struct SlashCommandView {
+    pub command: SessionCommand,
+    pub name: String,
+    pub description: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SessionActionView {
+    pub command: SessionCommand,
+    pub label: String,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SessionDividerKind {
+    Cleared,
+    Restarted,
+    Compacted,
+}
+
+#[uniffi::remote(Record)]
+pub struct SessionDividerView {
+    pub kind: SessionDividerKind,
+    pub label: String,
+    pub summary: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -1237,6 +1278,7 @@ pub struct ComposerView {
     pub sending: bool,
     pub error: Option<String>,
     pub dictation: DictationView,
+    pub slash_commands: Vec<SlashCommandView>,
 }
 
 #[uniffi::remote(Record)]
@@ -1262,6 +1304,8 @@ pub struct ChatView {
     pub drawer: Option<DrawerView>,
     pub drawer_open: bool,
     pub focus_composer: u64,
+    pub trailing_divider: Option<SessionDividerView>,
+    pub session_actions: Vec<SessionActionView>,
     pub open_link: Option<OpenLinkView>,
 }
 

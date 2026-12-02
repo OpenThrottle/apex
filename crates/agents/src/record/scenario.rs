@@ -217,6 +217,18 @@ pub fn scenarios() -> Vec<Scenario> {
                 },
             ],
         ),
+        Scenario {
+            drivers: &["claude"],
+            ..Scenario::new(
+                "compact",
+                "Native compaction (`/compact`) between two turns of one session; the third resumes it.",
+                vec![
+                    Turn::new("Remember the code word: heron. Reply with: OK."),
+                    Turn::new("/compact"),
+                    Turn::new("What was the code word? Reply with the word only."),
+                ],
+            )
+        },
         Scenario::new(
             "full-access",
             "Full access in chat: a shell command writes a file without approval.",
@@ -349,10 +361,11 @@ mod tests {
             .iter()
             .flat_map(|s| (0..s.turns.len()).map(|i| s.stem(i)))
             .collect();
-        assert_eq!(stems.len(), 22, "{stems:?}");
+        assert_eq!(stems.len(), 25, "{stems:?}");
         assert!(stems.contains(&"mcp-strict".to_owned()));
         assert!(stems.contains(&"question-full-access".to_owned()));
         assert!(stems.contains(&"question.turn-2".to_owned()));
+        assert!(stems.contains(&"compact.turn-2".to_owned()));
         assert!(stems.contains(&"permission-prompt-allow".to_owned()));
         assert!(stems.contains(&"permission-prompt-deny".to_owned()));
         assert!(stems.contains(&"fork.turn-2".to_owned()));

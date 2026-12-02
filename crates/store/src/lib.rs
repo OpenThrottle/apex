@@ -7,6 +7,7 @@
 
 mod activity;
 mod agent_accounts;
+mod agent_sessions;
 mod chat_hub;
 mod chat_permissions;
 pub use chat_permissions::DECLINED as QUESTION_DECLINED;
@@ -44,8 +45,8 @@ use sqlx::SqlitePool;
 use tokio::sync::{Notify, broadcast};
 
 pub use chat_hub::{
-    BufferedText, ChatJoin, ChatStreamItem, KIND_TEXT, KIND_TURN_ADDED, KIND_TURN_REMOVED,
-    KIND_TURN_UPDATED,
+    BufferedText, ChatJoin, ChatStreamItem, KIND_AGENT_SESSION_STARTED, KIND_TEXT, KIND_TURN_ADDED,
+    KIND_TURN_REMOVED, KIND_TURN_UPDATED,
 };
 pub use chat_session::{ChatSessionRows, ChatToolCallRow, ChatUsageRow};
 pub use chats::{CHAT_TURN_JOB, ChatPageKey, ChatPageRows, ChatTurnsPageRows};

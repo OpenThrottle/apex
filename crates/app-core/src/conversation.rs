@@ -15,13 +15,13 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentAccountRecord, Chat, ChatAgentEvent, ChatEvent, ChatId, ChatListItem, ChatRunOutcome,
-    ChatTurn, ChatTurnId, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Question,
-    QuestionAnswers, TurnStatus, Visual, is_visual_tool, mcp_tool_parts,
+    AgentAccountRecord, AgentSession, Chat, ChatAgentEvent, ChatEvent, ChatId, ChatListItem,
+    ChatRunOutcome, ChatTurn, ChatTurnId, PermissionAnswer, PermissionChoice, PermissionResolvedBy,
+    Question, QuestionAnswers, TurnStatus, Visual, is_visual_tool, mcp_tool_parts,
 };
 use ot_client::{
-    ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
-    TurnSettings,
+    AgentSessionChange, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
+    ChatTurnsPage, TurnSettings,
 };
 use ot_markdown::Document;
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,9 @@ use crate::common::{Clock, OFFLINE_REASON, Tone, clip};
 use crate::composer::ComposerView;
 use crate::drawer::{self, DrawerView};
 use crate::effect::Effect;
+use crate::session_commands::{
+    SessionActionView, SessionCommand, SessionDividerView, place_dividers,
+};
 
 /// How long before a stream that ended on its own is followed again.
 pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
@@ -62,6 +65,9 @@ pub struct ConversationSnapshot {
     pub cursor: i64,
     /// The drawer's data as last read.
     pub session: Option<ChatSession>,
+    /// The chat's agent sessions, for the dividers.
+    #[serde(default)]
+    pub agent_sessions: Vec<AgentSession>,
 }
 
 /// The longest tool input or output a view carries.
@@ -260,6 +266,13 @@ pub enum Event {
         call_id: String,
         request_id: Option<Value>,
         result: Result<String, String>,
+    },
+    /// A chat menu entry or `/` command: clear, compact or restart the agent session.
+    SessionCommandTapped(SessionCommand),
+    /// The command went through: clear and restart answer with the session change (compact with
+    /// none: its turn runs, and the change follows on the stream).
+    SessionCommandDone {
+        change: Option<AgentSessionChange>,
     },
 }
 
@@ -464,6 +477,8 @@ pub struct TurnView {
     /// What the turn was billed to, ready to draw: `Claude Max: you@org`, `Codex (ChatGPT Plus):
     /// you@org` or `API key`. `None` while the turn is queued, and when its login could not be told.
     pub billed_account: Option<String>,
+    /// A new agent session begins with this turn: draw this line above it.
+    pub divider: Option<SessionDividerView>,
 }
 
 /// A follow-up waiting behind the running turn.
@@ -510,6 +525,10 @@ pub struct ChatView {
     /// new thread is asked for (⌘N, New Thread, the palette) and is 0 on every other thread, so
     /// selecting an existing one never takes focus from the list.
     pub focus_composer: u64,
+    /// A new agent session began after the last turn and has none yet: draw this line below it.
+    pub trailing_divider: Option<SessionDividerView>,
+    /// The chat menu's session entries: clear, compact and restart.
+    pub session_actions: Vec<SessionActionView>,
     /// A link a sandboxed surface asked to open (plan 01a2344c): open it in the browser each time
     /// its token changes.
     pub open_link: Option<OpenLinkView>,
@@ -801,7 +820,8 @@ impl TurnState {
                 }
                 self.resolutions.insert(request_id, resolved);
             }
-            ChatAgentEvent::SessionStarted { .. } => {}
+            // The divider a compaction draws comes from the session change that follows it.
+            ChatAgentEvent::SessionStarted { .. } | ChatAgentEvent::Compacted { .. } => {}
             ChatAgentEvent::Finished {
                 outcome,
                 cost_usd,
@@ -893,6 +913,18 @@ pub struct ConversationScreen {
     from_cache: bool,
     /// The MCP Apps the thread's tool calls show, and its surfaces' links.
     apps: apps::Apps,
+    /// The chat's agent sessions, oldest first: from `chat.turns`, then the stream.
+    agent_sessions: Vec<AgentSession>,
+    /// A session command is on its way to the daemon.
+    session_command: Option<SessionCommand>,
+}
+
+/// Put `session` in its place by `seq`, replacing an older copy.
+fn upsert_session(sessions: &mut Vec<AgentSession>, session: AgentSession) {
+    match sessions.binary_search_by_key(&session.seq, |s| s.seq) {
+        Ok(at) => sessions[at] = session,
+        Err(at) => sessions.insert(at, session),
+    }
 }
 
 fn upsert_by_seq(turns: &mut Vec<TurnState>, turn: ChatTurn) {
@@ -935,6 +967,8 @@ impl ConversationScreen {
             ticking: false,
             from_cache: false,
             apps: apps::Apps::default(),
+            agent_sessions: Vec::new(),
+            session_command: None,
         }
     }
 
@@ -954,6 +988,7 @@ impl ConversationScreen {
         self.earlier = snapshot.earlier;
         self.cursor = snapshot.cursor;
         self.session = snapshot.session;
+        self.agent_sessions = snapshot.agent_sessions;
         self.from_cache = true;
     }
 
@@ -983,6 +1018,7 @@ impl ConversationScreen {
             earlier,
             cursor: self.cursor,
             session: self.session.clone(),
+            agent_sessions: self.agent_sessions.clone(),
         })
     }
 
@@ -1098,6 +1134,17 @@ impl ConversationScreen {
                     upsert_by_seq(&mut self.turns, turn);
                 }
             }
+            "agentSessionStarted" => {
+                for key in ["ended", "started"] {
+                    if let Some(session) = event
+                        .payload
+                        .get(key)
+                        .and_then(|s| serde_json::from_value::<AgentSession>(s.clone()).ok())
+                    {
+                        upsert_session(&mut self.agent_sessions, session);
+                    }
+                }
+            }
             "turnRemoved" => {
                 if let Some(id) = event
                     .payload
@@ -1119,6 +1166,30 @@ impl ConversationScreen {
                 ) else {
                     return;
                 };
+                // The open session takes the id the CLI reported, as the daemon records it.
+                if let ChatAgentEvent::SessionStarted { session_id, .. } = &agent {
+                    match self.agent_sessions.last_mut() {
+                        Some(open) if open.ended_at.is_none() => {
+                            open.session_id = Some(session_id.clone());
+                        }
+                        Some(_) => {}
+                        None => {
+                            if let Some(chat_id) = self.chat_id {
+                                self.agent_sessions.push(AgentSession {
+                                    chat_id,
+                                    seq: 1,
+                                    session_id: Some(session_id.clone()),
+                                    after_turn_seq: 0,
+                                    started_at: event.at,
+                                    ended_at: None,
+                                    end_reason: None,
+                                    summary: None,
+                                    compact_turn_seq: None,
+                                });
+                            }
+                        }
+                    }
+                }
                 if let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id) {
                     turn.push(event.id, agent);
                     let at = turn.events.partition_point(|e| e.id < event.id);
@@ -1295,6 +1366,13 @@ impl ConversationScreen {
                 }
                 if let Some(item) = chat {
                     self.chat = Some(item.chat);
+                }
+                if before.is_none() {
+                    self.agent_sessions = page.agent_sessions;
+                } else {
+                    for session in page.agent_sessions {
+                        upsert_session(&mut self.agent_sessions, session);
+                    }
                 }
                 for turn in page.turns {
                     upsert_by_seq(&mut self.turns, turn.turn);
@@ -1569,10 +1647,87 @@ impl ConversationScreen {
             }
             Event::ActionFailed { message } => {
                 self.retrying = false;
+                self.session_command = None;
                 self.error = message;
                 Vec::new()
             }
+            Event::SessionCommandTapped(command) => {
+                let enabled = self
+                    .session_actions()
+                    .iter()
+                    .any(|a| a.command == command && a.enabled);
+                match self.chat_id {
+                    Some(chat_id) if enabled => {
+                        self.session_command = Some(command);
+                        self.error = None;
+                        vec![Effect::RunSessionCommand { chat_id, command }]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            Event::SessionCommandDone { change } => {
+                self.session_command = None;
+                if let Some(change) = change {
+                    upsert_session(&mut self.agent_sessions, change.ended);
+                    upsert_session(&mut self.agent_sessions, change.started);
+                }
+                Vec::new()
+            }
         }
+    }
+
+    /// The driver session the next turn resumes: the open session's, else the chat row's.
+    fn resume_session(&self) -> Option<&str> {
+        match self.agent_sessions.last() {
+            Some(open) => open.session_id.as_deref(),
+            None => self.chat.as_ref()?.resume_session_id.as_deref(),
+        }
+    }
+
+    /// The chat menu's session entries, each enabled or with the reason it is not.
+    #[must_use]
+    pub fn session_actions(&self) -> Vec<SessionActionView> {
+        if self.chat_id.is_none() {
+            return Vec::new();
+        }
+        let blocked = if !self.online {
+            Some(OFFLINE_REASON)
+        } else if self.session_command.is_some() {
+            Some("Working on the last one…")
+        } else if self.has_open_turn() {
+            Some("Wait for the running turn to finish, or stop it")
+        } else {
+            None
+        };
+        let has_session = self.resume_session().is_some();
+        let has_turns = self.turns.iter().any(|t| !t.is_waiting());
+        SessionCommand::ALL
+            .into_iter()
+            .map(|command| {
+                let reason = blocked.or(match command {
+                    SessionCommand::Clear if !has_turns && !has_session => {
+                        Some("Nothing to clear yet")
+                    }
+                    SessionCommand::Compact | SessionCommand::Restart if !has_session => {
+                        Some("Send a prompt first")
+                    }
+                    _ => None,
+                });
+                SessionActionView {
+                    command,
+                    label: command.label().to_owned(),
+                    enabled: reason.is_none(),
+                    disabled_reason: reason.map(str::to_owned),
+                }
+            })
+            .collect()
+    }
+
+    /// The turn `chat.compact` sent, shown by its command rather than its (long) prompt.
+    fn is_compaction_turn(&self, seq: i64) -> bool {
+        self.agent_sessions
+            .iter()
+            .any(|s| s.compact_turn_seq == Some(seq))
     }
 
     /// Ask for a refresh in a second while a tool call runs, so its elapsed time moves.
@@ -1938,7 +2093,11 @@ impl ConversationScreen {
             billed_account: turn.agent_account.as_ref().map(AgentAccountRecord::label),
             id: turn.id.to_string(),
             seq: turn.seq,
-            prompt: turn.prompt.clone(),
+            prompt: if self.is_compaction_turn(turn.seq) {
+                format!("/{}", SessionCommand::Compact.slash_name())
+            } else {
+                turn.prompt.clone()
+            },
             status_label: status_label.to_owned(),
             tone,
             is_running: state.is_open(),
@@ -1958,6 +2117,7 @@ impl ConversationScreen {
                 && !self.online)
                 .then(|| OFFLINE_REASON.to_owned()),
             created_at_ms: turn.created_at.0,
+            divider: None,
         }
     }
 
@@ -1993,12 +2153,17 @@ impl ConversationScreen {
             "Queued messages are paused: send a message or choose Send now to continue".to_owned()
         });
         let can_stop = self.online && self.can_stop();
-        let thread: Vec<TurnView> = self
+        let mut thread: Vec<TurnView> = self
             .turns
             .iter()
             .filter(|t| !t.is_waiting())
             .map(|t| self.turn_view(t))
             .collect();
+        let seqs: Vec<i64> = thread.iter().map(|t| t.seq).collect();
+        let (dividers, trailing_divider) = place_dividers(&self.agent_sessions, &seqs);
+        for (turn, divider) in thread.iter_mut().zip(dividers) {
+            turn.divider = divider;
+        }
         let empty_message = (thread.is_empty() && queued.is_empty() && !self.loading).then(|| {
             if self.chat_id.is_none() {
                 "What would you like to work on?".to_owned()
@@ -2035,6 +2200,8 @@ impl ConversationScreen {
             drawer_open: false,
             focus_composer: 0,
             open_link: self.apps.link(),
+            trailing_divider,
+            session_actions: self.session_actions(),
         }
     }
 }
@@ -2261,6 +2428,7 @@ pub(crate) mod tests {
                 .collect(),
             earlier,
             last_event_id: last,
+            agent_sessions: Vec::new(),
         }
     }
 
@@ -3972,6 +4140,144 @@ pub(crate) mod tests {
         assert_eq!(snapshot.map(|s| s.turns.len()), Some(CACHED_TURNS));
         assert_eq!(snapshot.and_then(|s| s.earlier), Some(6));
         assert_eq!(snapshot.map(|s| s.turns[0].turn.seq), Some(6));
+    }
+
+    fn agent_session(
+        chat: &Chat,
+        seq: i64,
+        after_turn_seq: i64,
+        session_id: Option<&str>,
+        end: Option<ot_client::domain::AgentSessionEnd>,
+    ) -> AgentSession {
+        AgentSession {
+            chat_id: chat.id,
+            seq,
+            session_id: session_id.map(str::to_owned),
+            after_turn_seq,
+            started_at: UnixMillis(seq),
+            ended_at: end.map(|_| UnixMillis(seq + 1)),
+            end_reason: end,
+            summary: None,
+            compact_turn_seq: None,
+        }
+    }
+
+    #[test]
+    fn a_new_session_draws_a_divider_and_the_menu_follows_what_can_run() {
+        use crate::session_commands::SessionDividerKind;
+        use ot_client::domain::AgentSessionEnd;
+
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let one = turn(chat.id, 1, TurnStatus::Completed, "hello");
+        let mut first = page(vec![(one.clone(), Vec::new())], None, 1);
+        first.agent_sessions = vec![agent_session(&chat, 1, 0, Some("s-1"), None)];
+        open(&mut screen, first);
+        started(&mut screen);
+        let enabled = |screen: &ConversationScreen| {
+            view(screen)
+                .session_actions
+                .iter()
+                .map(|a| (a.command, a.enabled))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            enabled(&screen),
+            [
+                (SessionCommand::Clear, true),
+                (SessionCommand::Compact, true),
+                (SessionCommand::Restart, true)
+            ]
+        );
+
+        // Clearing asks the daemon once, and nothing else runs meanwhile.
+        let effects = screen.update(Event::SessionCommandTapped(SessionCommand::Clear));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::RunSessionCommand {
+                command: SessionCommand::Clear,
+                ..
+            }]
+        ));
+        assert!(enabled(&screen).iter().all(|(_, on)| !on));
+        assert!(
+            screen
+                .update(Event::SessionCommandTapped(SessionCommand::Restart))
+                .is_empty()
+        );
+
+        // The change arrives (as the answer, then again on the stream): one divider, trailing.
+        let ended = agent_session(&chat, 1, 0, Some("s-1"), Some(AgentSessionEnd::Cleared));
+        let begun = agent_session(&chat, 2, 1, None, None);
+        screen.update(Event::SessionCommandDone {
+            change: Some(AgentSessionChange {
+                ended: ended.clone(),
+                started: begun.clone(),
+            }),
+        });
+        stream(
+            &mut screen,
+            ChatStreamEvent::Event {
+                event: ChatEvent {
+                    id: 2,
+                    chat_id: chat.id,
+                    turn_id: None,
+                    kind: "agentSessionStarted".to_owned(),
+                    payload: json!({"ended": ended, "started": begun}),
+                    at: UnixMillis(2),
+                },
+            },
+        );
+        let shown = view(&screen);
+        assert_eq!(shown.turns[0].divider, None);
+        assert_eq!(
+            shown
+                .trailing_divider
+                .as_ref()
+                .map(|d| (d.kind, d.label.as_str())),
+            Some((SessionDividerKind::Cleared, "Context cleared"))
+        );
+        // A fresh session has nothing to compact or restart until a turn reports its id.
+        assert_eq!(
+            enabled(&screen),
+            [
+                (SessionCommand::Clear, true),
+                (SessionCommand::Compact, false),
+                (SessionCommand::Restart, false)
+            ]
+        );
+
+        // The next turn moves the divider above it and gives the session its id.
+        let two = turn(chat.id, 2, TurnStatus::Running, "fresh");
+        for (id, kind, payload) in [
+            (3, "turnAdded", json!({"turn": two})),
+            (
+                4,
+                "sessionStarted",
+                json!({"kind": "sessionStarted", "sessionId": "s-2"}),
+            ),
+        ] {
+            stream(
+                &mut screen,
+                ChatStreamEvent::Event {
+                    event: event(id, &two, kind, payload),
+                },
+            );
+        }
+        let shown = view(&screen);
+        assert_eq!(shown.trailing_divider, None);
+        assert_eq!(
+            shown.turns[1].divider.as_ref().map(|d| d.kind),
+            Some(SessionDividerKind::Cleared)
+        );
+        assert_eq!(screen.resume_session(), Some("s-2"));
+        // While it runs, the menu says why it waits.
+        assert!(
+            view(&screen)
+                .session_actions
+                .iter()
+                .all(|a| !a.enabled && a.disabled_reason.is_some())
+        );
     }
 
     fn session_of(chat: &Chat) -> ChatSession {

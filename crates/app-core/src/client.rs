@@ -13,13 +13,13 @@ use ot_client::domain::{
 };
 use ot_client::domain::{McpField, McpScope, SettingsScope, WorktreeSettingsPatch};
 use ot_client::{
-    Base64Bytes, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnsPage, Conflict,
-    Cursor, EntityChanged, FieldError, IdMatch, McpCatalogEntry, McpInstancePatch, McpInstanceRef,
-    McpInstanceState, McpOAuthStarted, McpSecretSaved, NewMcpInstance, OtApiClient, Page,
-    PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    ResolvedItem, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    TaskStatusChanged, TurnSettings, UsageSummary, WorktreeCleanupEntry, WorktreeSettingsState,
-    codes,
+    AgentSessionChange, Base64Bytes, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
+    ChatTurnsPage, Conflict, Cursor, EntityChanged, FieldError, IdMatch, McpCatalogEntry,
+    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved,
+    NewMcpInstance, OtApiClient, Page, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage,
+    ProjectAvatar, ProjectSummary, ResolvedItem, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings, UsageSummary,
+    WorktreeCleanupEntry, WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -357,6 +357,18 @@ pub trait AppClient: Send + Sync + 'static {
     fn chat_mark_unread(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     /// A new chat holding a copy of `chat_id`'s history (`chat.fork`).
     fn chat_fork(&self, chat_id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Begin a fresh agent session in the chat (`chat.clear`).
+    fn chat_clear(
+        &self,
+        chat_id: ChatId,
+    ) -> impl Future<Output = Fallible<AgentSessionChange>> + Send;
+    /// Send the turn that compacts the chat's agent session (`chat.compact`).
+    fn chat_compact(&self, chat_id: ChatId) -> impl Future<Output = Fallible<ChatTurn>> + Send;
+    /// Resume the chat's agent session in a new CLI process (`chat.restart`).
+    fn chat_restart(
+        &self,
+        chat_id: ChatId,
+    ) -> impl Future<Output = Fallible<AgentSessionChange>> + Send;
     /// A window of a chat's turns with their events, oldest first.
     fn chat_turns(
         &self,
@@ -936,6 +948,24 @@ impl AppClient for ot_client::Client {
 
     async fn chat_fork(&self, chat_id: ChatId) -> Fallible<Chat> {
         OtApiClient::chat_fork(self, chat_id).await.map_err(failure)
+    }
+
+    async fn chat_clear(&self, chat_id: ChatId) -> Fallible<AgentSessionChange> {
+        OtApiClient::chat_clear(self, chat_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_compact(&self, chat_id: ChatId) -> Fallible<ChatTurn> {
+        OtApiClient::chat_compact(self, chat_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_restart(&self, chat_id: ChatId) -> Fallible<AgentSessionChange> {
+        OtApiClient::chat_restart(self, chat_id)
+            .await
+            .map_err(failure)
     }
 
     async fn chat_turns(

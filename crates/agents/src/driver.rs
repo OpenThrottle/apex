@@ -285,6 +285,13 @@ pub enum AgentEvent {
         output: String,
         is_error: bool,
     },
+    /// The CLI compacted the conversation natively (Claude Code's `/compact`): the session goes on
+    /// under the same id from `summary`. Token counts are the context before and after.
+    Compacted {
+        summary: Option<String>,
+        pre_tokens: Option<u64>,
+        post_tokens: Option<u64>,
+    },
     /// The CLI refused a tool call for lack of permission.
     PermissionDenied {
         tool: String,

@@ -266,6 +266,7 @@ impl AgentDriver for ClaudeDriver {
             target_required: true,
             fork: true,
             permission_prompts: true,
+            native_compact: true,
         }
     }
 
@@ -350,6 +351,17 @@ pub struct ClaudeDecoder {
     model: Option<String>,
     /// The usage of the latest top-level assistant message: the last model call so far.
     last_call: Option<TokenUsage>,
+    /// A `compact_boundary` whose summary message has not come yet: `(pre, post)` tokens.
+    compacting: Option<(Option<u64>, Option<u64>)>,
+}
+
+/// The summary Claude Code writes after `/compact`: the text after its `Summary:` line, or the
+/// whole message when it has none.
+fn compact_summary(text: &str) -> String {
+    text.split_once("\nSummary:\n")
+        .map_or(text, |(_, summary)| summary)
+        .trim()
+        .to_owned()
 }
 
 fn other(kind: &str, raw: impl serde::Serialize) -> AgentEvent {
@@ -458,6 +470,25 @@ impl ClaudeDecoder {
                 vec![AgentEvent::PermissionDenied {
                     tool: denied.tool_name,
                     message: denied.message,
+                }]
+            }
+            StreamJson::System(Open::Known(System::CompactBoundary(boundary))) => {
+                let meta = boundary.compact_metadata;
+                self.compacting = Some((meta.pre_tokens, meta.post_tokens));
+                Vec::new()
+            }
+            StreamJson::User(event) if event.is_synthetic && self.compacting.is_some() => {
+                let (pre_tokens, post_tokens) = self.compacting.take().unwrap_or_default();
+                let text = match &event.message.content {
+                    Content::Text(text) => text.clone(),
+                    Content::Blocks(_) => text_of(
+                        &serde_json::to_value(&event.message.content).unwrap_or(Value::Null),
+                    ),
+                };
+                vec![AgentEvent::Compacted {
+                    summary: Some(compact_summary(&text)).filter(|s| !s.is_empty()),
+                    pre_tokens,
+                    post_tokens,
                 }]
             }
             StreamJson::System(Open::Known(
@@ -577,7 +608,18 @@ impl ClaudeDecoder {
                 } else {
                     Outcome::Success
                 };
-                vec![AgentEvent::Finished {
+                // A compaction whose summary never came still happened.
+                let mut events: Vec<AgentEvent> = self
+                    .compacting
+                    .take()
+                    .map(|(pre_tokens, post_tokens)| AgentEvent::Compacted {
+                        summary: None,
+                        pre_tokens,
+                        post_tokens,
+                    })
+                    .into_iter()
+                    .collect();
+                events.push(AgentEvent::Finished {
                     outcome,
                     result: result.result.map(|r| r.trim().to_owned()),
                     cost_usd: result.total_cost_usd,
@@ -585,7 +627,8 @@ impl ClaudeDecoder {
                     usage: result.usage.as_ref().map(TokenUsage::from),
                     last_call_usage: self.last_call.take(),
                     context_window: self.context_window(&result.model_usage),
-                }]
+                });
+                events
             }
         }
     }

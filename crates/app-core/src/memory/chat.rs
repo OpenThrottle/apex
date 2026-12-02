@@ -8,15 +8,16 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentAccount, AgentAccountIdentity, AgentStatus, Chat, ChatAccess, ChatAttention, ChatEvent,
-    ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CredentialKind,
-    DriverCapabilities, JobId, LoginStatus, ModelOption, Repository, RepositoryId, ScheduleId,
-    TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis, derive_title,
+    AgentAccount, AgentAccountIdentity, AgentSession, AgentSessionEnd, AgentStatus, Chat,
+    ChatAccess, ChatAttention, ChatEvent, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
+    CheckoutId, CheckoutKind, CredentialKind, DriverCapabilities, JobId, LoginStatus, ModelOption,
+    Repository, RepositoryId, ScheduleId, TokenUsage, TurnEdit, TurnStatus, UnattributedReason,
+    UnixMillis, derive_title,
 };
 use ot_client::{
-    ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Cursor, Page,
-    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
-    TurnSettings, chat_page_limit, chat_turns_limit,
+    AgentSessionChange, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
+    Cursor, Page, SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget,
+    SessionToolCall, TurnSettings, chat_page_limit, chat_turns_limit,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -50,6 +51,8 @@ pub(super) struct ChatState {
     usage: HashMap<ChatId, (TokenUsage, u64)>,
     /// MCP Apps by tool call id (`chat.app.resolve`), as tests set them.
     apps: HashMap<String, ot_client::ChatAppResource>,
+    /// Each chat's agent sessions, oldest first, once one has been cleared, restarted or compacted.
+    sessions: HashMap<ChatId, Vec<AgentSession>>,
 }
 
 fn sort_key(chat: &Chat, archived: bool) -> (Reverse<bool>, Reverse<i64>, Reverse<ChatId>) {
@@ -132,6 +135,82 @@ impl ChatState {
         self.turns.push(turn.clone());
         self.publish_chat(chat.id);
         (chat, turn)
+    }
+
+    /// End the chat's agent session for `reason` and begin the next, as `chat.clear` and
+    /// `chat.restart` do: the new session carries the driver id only for a restart.
+    fn next_session(
+        &mut self,
+        chat_id: ChatId,
+        reason: AgentSessionEnd,
+        summary: Option<String>,
+    ) -> Fallible<AgentSessionChange> {
+        let chat = self
+            .chats
+            .iter()
+            .find(|c| c.id == chat_id && c.deleted_at.is_none())
+            .cloned()
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "chat not found"))?;
+        if self.running(chat_id) {
+            return Err(ClientFailure::new(
+                FailureKind::Invalid,
+                "a turn is in flight; wait for it or cancel it first",
+            ));
+        }
+        let now = UnixMillis::now();
+        let after_turn_seq = self
+            .turns
+            .iter()
+            .filter(|t| t.chat_id == chat_id && t.status != TurnStatus::Queued)
+            .map(|t| t.seq)
+            .max()
+            .unwrap_or(0);
+        let sessions = self.sessions.entry(chat_id).or_default();
+        if sessions.is_empty() {
+            sessions.push(AgentSession {
+                chat_id,
+                seq: 1,
+                session_id: chat.resume_session_id.clone(),
+                after_turn_seq: 0,
+                started_at: chat.created_at,
+                ended_at: None,
+                end_reason: None,
+                summary: None,
+                compact_turn_seq: None,
+            });
+        }
+        let Some(ended) = sessions.last_mut() else {
+            return Err(ClientFailure::new(FailureKind::Other, "no session"));
+        };
+        ended.ended_at = Some(now);
+        ended.end_reason = Some(reason);
+        let ended = ended.clone();
+        let started = AgentSession {
+            chat_id,
+            seq: ended.seq + 1,
+            session_id: ended
+                .session_id
+                .clone()
+                .filter(|_| reason == AgentSessionEnd::Restarted),
+            after_turn_seq,
+            started_at: now,
+            ended_at: None,
+            end_reason: None,
+            summary,
+            compact_turn_seq: None,
+        };
+        sessions.push(started.clone());
+        if let Some(record) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+            record.resume_session_id.clone_from(&started.session_id);
+        }
+        self.append(
+            chat_id,
+            None,
+            "agentSessionStarted",
+            json!({"ended": ended, "started": started}),
+        );
+        self.publish_chat(chat_id);
+        Ok(AgentSessionChange { ended, started })
     }
 
     fn is_open(turn: &ChatTurn) -> bool {
@@ -290,6 +369,7 @@ fn other_capabilities(id: &str, name: &str, models: &[(&str, &str)]) -> DriverCa
         target_required: true,
         fork: false,
         permission_prompts: false,
+        native_compact: false,
     }
 }
 
@@ -326,6 +406,7 @@ fn capabilities() -> DriverCapabilities {
         target_required: true,
         fork: true,
         permission_prompts: false,
+        native_compact: true,
     }
 }
 
@@ -723,6 +804,51 @@ impl MemoryDaemon {
             record.unread = unread;
             record.archived_at = archived.then_some(UnixMillis(now - day));
         }
+        // One thread was compacted after its first turn, so the demo shows a divider with a summary.
+        let compacted = chat.chats.iter().find_map(|c| {
+            let mut seqs: Vec<i64> = chat
+                .turns
+                .iter()
+                .filter(|t| t.chat_id == c.id && t.status.is_settled())
+                .map(|t| t.seq)
+                .collect();
+            seqs.sort_unstable();
+            (c.resume_session_id.is_some() && seqs.len() >= 2).then(|| (c.clone(), seqs[0]))
+        });
+        if let Some((record, first)) = compacted {
+            chat.sessions.insert(
+                record.id,
+                vec![
+                    AgentSession {
+                        chat_id: record.id,
+                        seq: 1,
+                        session_id: record.resume_session_id.clone(),
+                        after_turn_seq: 0,
+                        started_at: record.created_at,
+                        ended_at: Some(record.created_at),
+                        end_reason: Some(AgentSessionEnd::Compacted),
+                        summary: None,
+                        compact_turn_seq: None,
+                    },
+                    AgentSession {
+                        chat_id: record.id,
+                        seq: 2,
+                        session_id: record.resume_session_id.clone(),
+                        after_turn_seq: first,
+                        started_at: record.created_at,
+                        ended_at: None,
+                        end_reason: None,
+                        summary: Some(
+                            "The user asked for the failing build to be fixed. The agent found a \
+                             missing feature flag in the workspace manifest, added it, and the \
+                             build passed. Next: rerun the test suite."
+                                .to_owned(),
+                        ),
+                        compact_turn_seq: None,
+                    },
+                ],
+            );
+        }
         let ids: Vec<ChatId> = chat.chats.iter().map(|c| c.id).collect();
         // Seeds carry their last activity as `updated_at`; keep the sidebar consistent.
         for chat_id in ids {
@@ -1044,6 +1170,28 @@ impl MemoryDaemon {
         })
     }
 
+    /// `chat.clear` and `chat.restart` on the demo's chats.
+    pub(super) fn chat_next_session_now(
+        &self,
+        chat_id: ChatId,
+        reason: AgentSessionEnd,
+    ) -> Fallible<AgentSessionChange> {
+        if reason == AgentSessionEnd::Restarted
+            && self
+                .state()
+                .chat
+                .chats
+                .iter()
+                .any(|c| c.id == chat_id && c.resume_session_id.is_none())
+        {
+            return Err(ClientFailure::new(
+                FailureKind::Invalid,
+                "the chat has no agent session to restart yet; send a prompt first",
+            ));
+        }
+        self.state().chat.next_session(chat_id, reason, None)
+    }
+
     /// A new chat with the source's settings and a copy of its turns, as `chat.fork` makes one.
     pub(super) fn chat_fork_now(&self, chat_id: ChatId) -> Fallible<Chat> {
         let mut state = self.state();
@@ -1119,6 +1267,12 @@ impl MemoryDaemon {
             turns,
             earlier,
             last_event_id: state.chat.next_event,
+            agent_sessions: state
+                .chat
+                .sessions
+                .get(&chat_id)
+                .cloned()
+                .unwrap_or_default(),
         })
     }
 
@@ -1668,6 +1822,38 @@ mod tests {
         let plain = session("Draft the release notes")?;
         assert_eq!(plain.context.and_then(|c| c.used), None);
         assert!(!plain.settings.full_access_on_primary);
+        Ok(())
+    }
+
+    #[test]
+    fn one_thread_was_compacted_and_a_clear_or_restart_begins_the_next_session()
+    -> anyhow::Result<()> {
+        let daemon = MemoryDaemon::new(Demo::default());
+        let (compacted, sessions) = {
+            let state = daemon.state();
+            let (id, sessions) = state
+                .chat
+                .sessions
+                .iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("no compacted thread"))?;
+            (*id, sessions.clone())
+        };
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].end_reason, Some(AgentSessionEnd::Compacted));
+        assert!(sessions[1].summary.is_some());
+
+        let change = daemon
+            .chat_next_session_now(compacted, AgentSessionEnd::Cleared)
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        assert_eq!(change.started.seq, 3);
+        assert_eq!(change.started.session_id, None);
+        // With no session left, there is nothing to restart.
+        assert!(
+            daemon
+                .chat_next_session_now(compacted, AgentSessionEnd::Restarted)
+                .is_err()
+        );
         Ok(())
     }
 }

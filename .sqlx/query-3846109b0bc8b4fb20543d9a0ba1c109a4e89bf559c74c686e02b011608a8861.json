@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_sessions SET ended_at = ?3, end_reason = ?4\n             WHERE chat_id = ?1 AND seq = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "3846109b0bc8b4fb20543d9a0ba1c109a4e89bf559c74c686e02b011608a8861"
+}

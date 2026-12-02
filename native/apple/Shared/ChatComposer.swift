@@ -33,6 +33,7 @@ struct ChatComposer: View {
                     .foregroundStyle(Tokens.Colors.toneDanger)
             }
             DictationStrip(dictation: composer.dictation, send: send)
+            if !composer.slashCommands.isEmpty { slashMenu }
             field
             toolbar
             if let warning = composer.driverWarning {
@@ -81,6 +82,34 @@ struct ChatComposer: View {
                 return .handled
             }
             #endif
+    }
+
+    /// The `/` menu: session commands matching the draft. Picking one runs it.
+    private var slashMenu: some View {
+        OTVStack(alignment: .leading, spacing: .xs) {
+            ForEach(composer.slashCommands, id: \.name) { command in
+                Button {
+                    send(.runSessionCommand(command: command.command))
+                    text = ""
+                } label: {
+                    OTHStack(spacing: .sm) {
+                        Text(command.name)
+                            .otFont(.mono, weight: .medium)
+                            .foregroundStyle(Tokens.Colors.text)
+                        Text(command.description)
+                            .otFont(.caption)
+                            .foregroundStyle(Tokens.Colors.textMuted)
+                            .lineLimit(1)
+                        OTSpacer(minLength: .sm)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .otPadding(.sm)
+        .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.border))
     }
 
     private func submit() {

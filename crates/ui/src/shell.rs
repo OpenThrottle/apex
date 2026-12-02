@@ -1,7 +1,9 @@
 //! The chrome around every screen: tabs (sidebar wide, bottom bar narrow), header, banners.
 
 use dioxus::prelude::*;
-use ot_app_core::{AppView, ConnectionView, Intent, ScreenView, Tab, WidthClass};
+use ot_app_core::{
+    AppView, ConnectionView, Intent, ScreenView, SessionActionView, Tab, WidthClass,
+};
 
 use crate::chat::ChatScreen;
 use crate::chat_list::{ChatListScreen, open_chat};
@@ -294,6 +296,10 @@ pub fn Shell(view: AppView) -> Element {
         dictation.can_start || dictation.can_stop
     });
     let drawer_open = shown.is_some_and(|chat| chat.drawer_open);
+    let session_actions = shown
+        .filter(|_| view.connection.online)
+        .map(|chat| chat.session_actions.clone())
+        .filter(|actions| !actions.is_empty());
     let sheet_open = !wide() && shown.is_some_and(|chat| chat.drawer_open && chat.drawer.is_some());
     let on_chats = matches!(
         view.screen,
@@ -346,6 +352,7 @@ pub fn Shell(view: AppView) -> Element {
                     connection: view.connection.clone(),
                     drawer: can_drawer.then_some(drawer_open),
                     inspector,
+                    session_actions,
                 }
                 if stale {
                     div { class: "stale",
@@ -410,6 +417,7 @@ fn Header(
     connection: ConnectionView,
     drawer: Option<bool>,
     inspector: Option<bool>,
+    session_actions: Option<Vec<SessionActionView>>,
 ) -> Element {
     rsx! {
         header { class: "header",
@@ -417,6 +425,9 @@ fn Header(
                 button { class: "back", aria_label: "Back", onclick: move |_| send(Intent::Back), "‹" }
             }
             h1 { class: "title", "{title}" }
+            if let Some(actions) = session_actions {
+                crate::chat::SessionMenu { actions }
+            }
             if let Some(open) = drawer {
                 button {
                     class: if open { "icon-btn pressed" } else { "icon-btn" },

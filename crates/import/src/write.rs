@@ -1049,7 +1049,7 @@ fn account_record(row: &sqlx::sqlite::SqliteRow) -> anyhow::Result<AgentAccountR
 /// - The driver is the backend whose `<name>SessionId` the metadata holds, else v1's provider,
 ///   else `claude`, never relabelled. `claudeSessionId`, `codexSessionId` (Codex's `thread_id`),
 ///   `antigravitySessionId` (the agy conversation id), `cursorSessionId` (the cursor-agent chat id)
-///   and `opencodeSessionId` become `resume_session_id` for their own driver; a chat from a driver
+///   and `opencodeSessionId` become the chat's one agent session (`chat_sessions`) for their own driver; a chat from a driver
 ///   apex lacks (grok) keeps its driver id with no resume id, and the app shows it read-only.
 /// - Each `user` message and the `assistant` messages after it make one turn, whose id is the user
 ///   message's v1 id, `seq` its order, status `COMPLETED` (`FAILED` when a reply records an error,
@@ -1123,27 +1123,43 @@ async fn chats(
 
         sqlx::query(
             "INSERT INTO chats (id, title, title_set_by_user, pinned, driver, model, effort, access,
-                 targets, resume_session_id, deleted_at, created_at, updated_at)
-             VALUES (?1, ?2, 1, ?3, ?4, ?5, NULL, 'supervised', '[]', ?6, ?7, ?8, ?9)
+                 targets, deleted_at, created_at, updated_at)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, NULL, 'supervised', '[]', ?6, ?7, ?8)
              ON CONFLICT (id) DO UPDATE SET title = excluded.title,
                  title_set_by_user = excluded.title_set_by_user, pinned = excluded.pinned,
                  driver = excluded.driver, model = excluded.model, effort = excluded.effort,
                  access = excluded.access, targets = excluded.targets,
-                 resume_session_id = excluded.resume_session_id, deleted_at = excluded.deleted_at,
-                 created_at = excluded.created_at, updated_at = excluded.updated_at",
+                 deleted_at = excluded.deleted_at, created_at = excluded.created_at,
+                 updated_at = excluded.updated_at",
         )
         .bind(&conversation.id)
         .bind(&title)
         .bind(i64::from(conversation.pinned))
         .bind(&driver)
         .bind(model)
-        .bind(&resume)
         .bind(deleted_at)
         .bind(conversation.created_at)
         .bind(conversation.updated_at)
         .execute(&mut *conn)
         .await
         .with_context(|| format!("chat {}", conversation.id))?;
+        // The v1 session is the chat's one agent session; a re-run replaces it.
+        sqlx::query("DELETE FROM chat_sessions WHERE chat_id = ?1")
+            .bind(&conversation.id)
+            .execute(&mut *conn)
+            .await?;
+        if let Some(resume) = &resume {
+            sqlx::query(
+                "INSERT INTO chat_sessions (chat_id, seq, session_id, after_turn_seq, started_at)
+                 VALUES (?1, 1, ?2, 0, ?3)",
+            )
+            .bind(&conversation.id)
+            .bind(resume)
+            .bind(conversation.created_at)
+            .execute(&mut *conn)
+            .await
+            .with_context(|| format!("chat {} session", conversation.id))?;
+        }
         chats.imported += 1;
         imported.insert(&conversation.id);
 

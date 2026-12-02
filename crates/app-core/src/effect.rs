@@ -22,6 +22,7 @@ use crate::repositories::RepositoryWrite;
 use crate::run_config::RunSettings;
 use crate::schedule_editor::ScheduleSave;
 use crate::scheduled::ScheduleWrite;
+use crate::session_commands::SessionCommand;
 use crate::worktree_settings::WorktreeField;
 
 /// Every effect any screen can ask for.
@@ -277,6 +278,12 @@ pub enum Effect {
     /// Fork a chat: the new chat comes back as `chat_list::Event::Forked`.
     ForkChat {
         chat_id: ChatId,
+    },
+    /// Clear, compact or restart a chat's agent session; the answer comes back as
+    /// `conversation::Event::SessionCommandDone`.
+    RunSessionCommand {
+        chat_id: ChatId,
+        command: SessionCommand,
     },
     /// After `delay`, report that the undo window `token` is over.
     ExpireUndo {

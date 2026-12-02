@@ -282,6 +282,17 @@ details > summary::-webkit-details-marker { display: none; }
 .thinking > summary::before, .tool > summary::before { content: "›"; display: inline-block; width: 0.8em; color: var(--ot-color-text-muted); transition: transform 120ms ease; }
 .thinking[open] > summary::before, .tool[open] > summary::before { transform: rotate(90deg); }
 .thinking-text { margin-top: var(--ot-space-xs); padding-left: var(--ot-space-md); border-left: 2px solid var(--ot-color-border); color: var(--ot-color-text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.session-divider { display: flex; flex-direction: column; gap: var(--ot-space-xs); }
+.session-divider-line { display: flex; align-items: center; gap: var(--ot-space-sm); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); font-weight: 500; }
+.session-divider-line::before, .session-divider-line::after { content: ""; flex: 1; border-top: 1px solid var(--ot-color-border); }
+.session-divider-label { white-space: nowrap; }
+.session-summary { font-size: var(--ot-font-size-caption); }
+.session-menu { position: relative; }
+.slash-menu { display: flex; flex-direction: column; gap: var(--ot-space-xxs); padding: var(--ot-space-xs); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); }
+.slash-menu button { display: flex; align-items: baseline; gap: var(--ot-space-sm); border: 0; background: none; text-align: left; padding: var(--ot-space-xs) var(--ot-space-md); border-radius: var(--ot-radius-sm); }
+.slash-menu button:hover { background: var(--ot-color-border); }
+.slash-name { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: var(--ot-font-size-mono); font-weight: 500; }
+.slash-description { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tools { display: flex; flex-direction: column; gap: var(--ot-space-xs); }
 .tool { border-radius: var(--ot-radius-sm); background: var(--ot-color-surface-raised); padding: var(--ot-space-xs) var(--ot-space-md); }
 .tool > summary { padding: var(--ot-space-xs) 0; min-width: 0; }

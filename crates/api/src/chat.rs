@@ -1,8 +1,8 @@
 //! Wire types of the `chat.*` methods (ADR-24).
 
 use ot_domain::{
-    Chat, ChatAccess, ChatEvent, ChatId, ChatTurn, ChatTurnId, CheckoutId, CheckoutKind,
-    TokenUsage, UnixMillis,
+    AgentSession, Chat, ChatAccess, ChatEvent, ChatId, ChatTurn, ChatTurnId, CheckoutId,
+    CheckoutKind, TokenUsage, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +63,20 @@ pub struct ChatTurnsPage {
     /// The chat's latest event id as of before the turns were read: subscribe with it as `since`
     /// and merge by event id, so nothing falls between the load and the stream.
     pub last_event_id: i64,
+    /// Every agent session of the chat, oldest first, whatever the window: a client draws a divider
+    /// before the first turn of each session after the first (its `afterTurnSeq` + 1). Sessions
+    /// begun later arrive as `agentSessionStarted` events.
+    #[serde(default)]
+    pub agent_sessions: Vec<AgentSession>,
+}
+
+/// What `chat.clear`, `chat.compact` and `chat.restart` return: the session that ended and the one
+/// that began. The same pair reaches subscribers as an `agentSessionStarted` event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSessionChange {
+    pub ended: AgentSession,
+    pub started: AgentSession,
 }
 
 /// What `chat.app.resolve` returns (plan 01a2344c): the MCP App a tool call shows, to render below

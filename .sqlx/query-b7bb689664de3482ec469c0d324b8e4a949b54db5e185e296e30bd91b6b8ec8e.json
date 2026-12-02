@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_sessions SET compact_turn_seq = ?3 WHERE chat_id = ?1 AND seq = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "b7bb689664de3482ec469c0d324b8e4a949b54db5e185e296e30bd91b6b8ec8e"
+}

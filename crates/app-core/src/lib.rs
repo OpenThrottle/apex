@@ -105,6 +105,7 @@ pub mod schedule_detail;
 pub mod schedule_editor;
 pub mod scheduled;
 pub mod search;
+pub mod session_commands;
 pub mod settings;
 pub mod source;
 pub mod task;
@@ -183,6 +184,9 @@ pub use schedule_editor::{
 };
 pub use scheduled::{LastRunView, ScheduleRowView, ScheduledScreen, ScheduledView};
 pub use search::{SearchGroupView, SearchHitView, SearchView, SourceKind};
+pub use session_commands::{
+    SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView, SlashCommandView,
+};
 pub use settings::{DeviceRowView, PairingView, PhoneAccessView, SettingsReveal, SettingsView};
 pub use source::{SourceError, source_from_env};
 pub use task::TaskDetailView;

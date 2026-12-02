@@ -26,4 +26,4 @@ mod runner;
 pub mod worktrees;
 
 pub use ot_store::CHAT_TURN_JOB;
-pub use runner::{ChatConfig, ChatRunner, ChatTurnPayload};
+pub use runner::{ChatConfig, ChatRunner, ChatTurnPayload, SUMMARY_PROMPT};

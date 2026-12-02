@@ -138,6 +138,7 @@ impl AgentDriver for CopilotDriver {
             target_required: true,
             fork: false,
             permission_prompts: false,
+            native_compact: false,
         }
     }
 

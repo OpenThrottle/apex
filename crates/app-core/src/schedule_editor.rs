@@ -1359,6 +1359,7 @@ mod tests {
             target_required: true,
             fork: true,
             permission_prompts: false,
+            native_compact: true,
         }
     }
 
