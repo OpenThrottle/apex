@@ -12,7 +12,7 @@ use ot_agents::{
     AccountResolver, AgentDriver, CommandSpec, Decoder, DriverCapabilities, RunRequest,
 };
 use ot_jobs::{Handler, Jobs};
-use ot_loop::{Drivers, FakeForge, PlanRunner, PlanRuns, RunnerConfig, StartOptions};
+use ot_loop::{Drivers, ForgeRegistry, PlanRunner, PlanRuns, RunnerConfig, StartOptions};
 use ot_store::Store;
 use ot_store::domain::{
     AgentAccount, AgentAccountIdentity, CheckoutKind, CredentialKind, NewCheckout, NewPlan,
@@ -158,7 +158,7 @@ async fn a_lost_lease_kills_the_agent() -> anyhow::Result<()> {
                 pid_file: pid_file.clone(),
             }),
         ),
-        Arc::new(FakeForge::default()),
+        Arc::new(ForgeRegistry::fake(store.clone(), None)),
     )
     .with_account_resolver(AccountResolver::fixed(AgentAccount::Identified(
         AgentAccountIdentity {

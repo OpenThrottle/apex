@@ -2,13 +2,15 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 
-use ot_loop::{HarvestRunner, LEDGER_HARVEST, LedgerHarvests};
+use ot_loop::{ForgeRegistry, HarvestRunner, LEDGER_HARVEST, LedgerHarvests};
 use ot_store::Store;
 use ot_store::domain::{
     ArtifactKind, CheckoutKind, NewCheckout, NewPlan, NewRepository, NewTask, PlanId, Repository,
-    RunStatus,
+    RunStatus, SettingKey, SettingsScope,
 };
+use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 const HEAD_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -52,6 +54,17 @@ struct Fixture {
 }
 
 async fn fixture() -> anyhow::Result<Fixture> {
+    fixture_with(None).await
+}
+
+fn runner(store: &Store) -> HarvestRunner {
+    HarvestRunner::new(
+        store.clone(),
+        Arc::new(ForgeRegistry::fake(store.clone(), None)),
+    )
+}
+
+async fn fixture_with(remote_url: Option<&str>) -> anyhow::Result<Fixture> {
     let db = tempfile::tempdir()?;
     let repo_dir = tempfile::tempdir()?;
     git(repo_dir.path(), &["init", "-b", "main"])?;
@@ -59,6 +72,7 @@ async fn fixture() -> anyhow::Result<Fixture> {
     let repository = store
         .register_repository(NewRepository {
             name: "app".to_owned(),
+            remote_url: remote_url.map(str::to_owned),
             default_branch: Some("main".to_owned()),
             ..NewRepository::default()
         })
@@ -101,7 +115,7 @@ async fn footers_are_harvested_unknown_ids_skipped_and_the_cursor_advances() -> 
     let plan_id = plan(&fx.store).await?;
     let other_plan = plan(&fx.store).await?;
     let task = fx.store.create_task(NewTask::new(plan_id, "t")).await?;
-    let runner = HarvestRunner::new(fx.store.clone());
+    let runner = runner(&fx.store);
     let cancel = CancellationToken::new();
 
     commit(dir, "chore: no footers")?;
@@ -153,7 +167,7 @@ async fn a_squash_commit_links_to_the_run_that_opened_its_pull_request() -> anyh
     let fx = fixture().await?;
     let dir = fx.repo_dir.path();
     let plan_id = plan(&fx.store).await?;
-    let runner = HarvestRunner::new(fx.store.clone());
+    let runner = runner(&fx.store);
     let cancel = CancellationToken::new();
 
     let run = fx
@@ -201,7 +215,7 @@ async fn the_job_runs_the_harvest_and_a_repository_without_a_primary_checkout_is
     )?;
     let jobs = Jobs::new(fx.store.pool().clone(), std::time::Duration::from_secs(30));
     let harvests = LedgerHarvests::new(fx.store.clone(), jobs);
-    let runner = HarvestRunner::new(fx.store.clone());
+    let runner = runner(&fx.store);
 
     let bare = fx
         .store
@@ -224,5 +238,135 @@ async fn the_job_runs_the_harvest_and_a_repository_without_a_primary_checkout_is
             .await
             .is_err()
     );
+    Ok(())
+}
+
+/// A plan with a settled run that opened pull request 12, in the fixture's repository.
+async fn plan_with_run_for_pr_12(
+    fx: &Fixture,
+) -> anyhow::Result<(PlanId, ot_store::domain::RunId)> {
+    let plan_id = plan(&fx.store).await?;
+    let run = fx
+        .store
+        .register_run(plan_id, "claude".to_owned(), "m".to_owned(), "b".to_owned())
+        .await?;
+    fx.store
+        .set_run_checkout(run.id, &fx.repo_dir.path().to_string_lossy())
+        .await?;
+    fx.store
+        .settle_run(run.id, RunStatus::Completed, Some(HEAD_SHA), Some(12), None)
+        .await?;
+    Ok((plan_id, run.id))
+}
+
+fn run_of(
+    artifacts: &[ot_store::domain::WorkArtifact],
+    sha: &str,
+) -> Option<Option<ot_store::domain::RunId>> {
+    artifacts
+        .iter()
+        .find(|a| a.sha.as_deref() == Some(sha))
+        .map(|a| a.run_id)
+}
+
+#[tokio::test]
+async fn each_forges_squash_form_attributes_its_pull_request_and_no_other_does()
+-> anyhow::Result<()> {
+    // (remote, a squash message in that forge's form, a message in another forge's form)
+    let cases = [
+        (
+            "https://github.com/acme/app.git",
+            "feat: x (#12)",
+            "Merged PR 12: feat x",
+        ),
+        (
+            "https://gitlab.com/g/p.git",
+            "feat: x\n\nSee merge request g/p!12",
+            "feat: x (#12)",
+        ),
+        (
+            "https://gitlab.com/g/p.git",
+            "feat: x (!12)",
+            "Merged in feat/x (pull request #12)",
+        ),
+        (
+            "https://codeberg.org/acme/app.git",
+            "feat: x (#12)",
+            "feat: x (!12)",
+        ),
+        (
+            "https://bitbucket.org/acme/app.git",
+            "Merged in feat/x (pull request #12)",
+            "feat: x (#12)",
+        ),
+        (
+            "https://dev.azure.com/org/proj/_git/app",
+            "Merged PR 12: feat x",
+            "feat: x (#12)",
+        ),
+    ];
+    for (remote, matching, mismatched) in cases {
+        let fx = fixture_with(Some(remote)).await?;
+        let (plan_id, run_id) = plan_with_run_for_pr_12(&fx).await?;
+        let dir = fx.repo_dir.path();
+        let footer = format!("\n\nPlan-Id: {plan_id}");
+        let good = commit(
+            dir,
+            &format!("{}{footer}", matching.replace("\n\n", "\n\nbody\n\n")),
+        )?;
+        let bad = commit(dir, &format!("{mismatched}{footer}"))?;
+        let report = runner(&fx.store)
+            .harvest(fx.repository.id, &CancellationToken::new())
+            .await?;
+        assert_eq!((report.commits, report.recorded), (2, 2), "{remote}");
+        assert!(!report.forge_unresolved, "{remote}");
+        let artifacts = fx.store.list_artifacts(plan_id).await?;
+        assert_eq!(
+            run_of(&artifacts, &good),
+            Some(Some(run_id)),
+            "{remote}: {matching}"
+        );
+        assert_eq!(
+            run_of(&artifacts, &bad),
+            Some(None),
+            "{remote}: {mismatched}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unknown_host_or_a_disabled_forge_harvests_footers_with_no_pull_request()
+-> anyhow::Result<()> {
+    for disabled in [false, true] {
+        let remote = if disabled {
+            "https://github.com/acme/app.git"
+        } else {
+            "https://git.example.com/acme/app.git"
+        };
+        let fx = fixture_with(Some(remote)).await?;
+        if disabled {
+            fx.store
+                .set_setting(
+                    SettingsScope::Repository(fx.repository.id),
+                    SettingKey::ForgeGithubEnabled,
+                    &json!(false),
+                )
+                .await?;
+        }
+        let (plan_id, _) = plan_with_run_for_pr_12(&fx).await?;
+        let dir = fx.repo_dir.path();
+        let first = commit(dir, &format!("feat: x (#12)\n\nPlan-Id: {plan_id}"))?;
+        let second = commit(dir, &format!("feat: y (#12)\n\nPlan-Id: {plan_id}"))?;
+        let report = runner(&fx.store)
+            .harvest(fx.repository.id, &CancellationToken::new())
+            .await?;
+        // Both commits are recorded; the reason is reported once for the sweep, not per commit.
+        assert_eq!((report.commits, report.recorded), (2, 2), "{remote}");
+        assert!(report.forge_unresolved, "{remote}");
+        let artifacts = fx.store.list_artifacts(plan_id).await?;
+        assert_eq!(run_of(&artifacts, &first), Some(None), "{remote}");
+        assert_eq!(run_of(&artifacts, &second), Some(None), "{remote}");
+    }
     Ok(())
 }

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use ot_store::domain::{Submodules, TaskId, parse_commit_footers};
 use tokio_util::sync::CancellationToken;
 
+use crate::forge::ResolvedForge;
 use crate::hooks::{MANAGED_EXCLUDE, SETTINGS_FILE};
 use ot_git::{Git, GitError, branch_of, resolves, slug};
 
@@ -21,6 +22,8 @@ pub(crate) struct Workspace {
     pub(crate) branch: String,
     /// The ref the branch started from and the pull request targets (the default branch).
     pub(crate) base: String,
+    /// The forge the run's pull request goes to, and the settings it is opened under.
+    pub(crate) forge: ResolvedForge,
     /// Whether a gitignore already ignores the runner's settings file. Then the exclude pathspec
     /// must not be used: git refuses a pathspec naming an ignored file.
     pub(crate) managed_ignored: bool,

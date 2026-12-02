@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use ot_client::domain::{Patch, PlanId, PlanPatch, ProjectPatch, Repository};
+use ot_client::domain::{Patch, PlanId, PlanPatch, ProjectPatch, Repository, SettingsScope};
 use ot_client::{McpInstanceRef, ProjectSummary};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -32,6 +32,7 @@ use crate::scheduled::{self, ScheduleWrite, ScheduleWritten};
 use crate::search;
 use crate::session_commands::SessionCommand;
 use crate::settings;
+use crate::source_control;
 use crate::usage;
 use crate::worktree_settings as worktrees;
 
@@ -449,6 +450,75 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Worktrees(event)));
+        }
+        Effect::LoadSourceControl { scope, refresh } => {
+            let repository_id = match scope {
+                SettingsScope::Global => None,
+                SettingsScope::Repository(id) => Some(id),
+            };
+            let event = match client.source_control_status(repository_id, refresh).await {
+                Ok(status) => source_control::Event::Loaded { status },
+                Err(failure) => {
+                    out.failed(&failure);
+                    source_control::Event::LoadFailed { scope, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::SourceControl(event)));
+        }
+        Effect::WriteSourceControl { scope, key, value } => {
+            let result = match value {
+                Some(value) => client.set_setting(scope, key, value).await,
+                None => client.clear_setting(scope, key).await,
+            };
+            let event = match result {
+                Ok(_) => source_control::Event::Written { scope },
+                Err(failure) => {
+                    out.failed(&failure);
+                    source_control::Event::WriteFailed {
+                        scope,
+                        key,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::SourceControl(event)));
+        }
+        Effect::SaveForgeCredential { scope, update } => {
+            let kind = update.kind;
+            let event = match client.set_forge_credential(update).await {
+                Ok(status) => source_control::Event::CredentialChanged { scope, status },
+                Err(failure) => {
+                    out.failed(&failure);
+                    source_control::Event::CredentialFailed {
+                        scope,
+                        kind,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::SourceControl(event)));
+        }
+        Effect::ClearForgeCredential {
+            scope,
+            kind,
+            host,
+            repository_id,
+        } => {
+            let event = match client
+                .clear_forge_credential(kind, host, repository_id)
+                .await
+            {
+                Ok(status) => source_control::Event::CredentialChanged { scope, status },
+                Err(failure) => {
+                    out.failed(&failure);
+                    source_control::Event::CredentialFailed {
+                        scope,
+                        kind,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::SourceControl(event)));
         }
         Effect::LoadMcpServers => {
             let event = match client.mcp_list_servers().await {

@@ -7,6 +7,7 @@ mod activity;
 mod agent;
 mod chat;
 mod device;
+mod forge;
 mod id_query;
 mod ids;
 mod ledger;
@@ -23,6 +24,7 @@ mod run;
 mod schedule;
 mod search;
 mod session;
+mod settings;
 mod status;
 mod task;
 mod time;
@@ -47,6 +49,7 @@ pub use chat::{
     TurnEdit, TurnStatus, derive_title,
 };
 pub use device::Device;
+pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
     AgentAccountId, ArtifactId, ChatId, ChatTurnId, CheckoutId, DeviceId, IdParseError, JobId,
@@ -55,7 +58,6 @@ pub use ids::{
 };
 pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,
-    squash_pr_number,
 };
 pub use mcp::{
     BUILTIN_MCP_NAME, MCP_NAME_MAX, McpAuth, McpAuthMethod, McpField, McpInstance, McpName,
@@ -91,6 +93,10 @@ pub use schedule::{
 };
 pub use search::{SearchHit, SearchMode, SearchResults, SearchSource, SearchSourceParseError};
 pub use session::WorkSession;
+pub use settings::{
+    FORGE_KINDS, ResolvedSetting, SettingError, SettingKey, SettingType, host_mappings,
+    resolve_setting,
+};
 pub use status::{StatusParseError, WorkStatus};
 pub use task::{NewTask, Requirement, Task, TaskDraft, TaskPatch, requirement_text};
 pub use time::UnixMillis;

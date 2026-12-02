@@ -15,6 +15,7 @@ mod phone;
 mod project;
 mod scheduling;
 mod settings;
+mod source_control;
 mod system;
 mod usage;
 
@@ -24,15 +25,15 @@ use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
     Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn,
-    ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, JobId, LastActivity,
-    McpField, McpScope, MessageKind, MessageStatus, NewCheckout, NewNote, NewPlan, NewProject,
-    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice,
-    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch,
-    QuestionAnswers, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId,
-    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId,
-    TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
-    WorktreeSettingsPatch,
+    ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, ForgeKind, JobId,
+    LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewCheckout, NewNote, NewPlan,
+    NewProject, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
+    PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId,
+    ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
+    ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId,
+    ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
+    SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange,
+    WorkArtifact, WorkSession, WorkStatus, WorktreeSettingsPatch,
 };
 
 pub use chat::{
@@ -63,7 +64,10 @@ pub use scheduling::{
     SCHEDULE_RUNS_DEFAULT, SCHEDULE_RUNS_MAX, ScheduleListChanged, ScheduleListItem,
     SchedulePreview, ScheduleRunStarted, schedule_runs_limit,
 };
-pub use settings::WorktreeSettingsState;
+pub use settings::{
+    ForgeCredentialStatus, ForgeCredentialUpdate, SettingEntry, WorktreeSettingsState,
+};
+pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, VcsRow, VcsState};
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
 pub use usage::{UsageCostByType, UsageSummary};
 pub use uuid::Uuid;
@@ -906,6 +910,74 @@ pub trait OtApi {
         &self,
         scope: SettingsScope,
     ) -> RpcResult<WorktreeSettingsState>;
+
+    /// A scoped setting (typed keys with built-in defaults; see `SettingKey`): `isSet` says
+    /// whether `scope` overrides it, and `value` is that override or the default. An unknown key
+    /// or a repository that does not exist is `INVALID` / `NOT_FOUND`.
+    #[method(name = "settings.get", param_kind = map)]
+    async fn settings_get(&self, scope: SettingsScope, key: SettingKey) -> RpcResult<SettingEntry>;
+
+    /// Override a setting at a scope. The value must match the key's type (`INVALID` otherwise,
+    /// and nothing is saved); `forge.kind` cannot be set globally. Local clients only: a paired
+    /// phone gets `FORBIDDEN`.
+    #[method(name = "settings.set", param_kind = map)]
+    async fn settings_set(
+        &self,
+        scope: SettingsScope,
+        key: SettingKey,
+        value: serde_json::Value,
+    ) -> RpcResult<SettingEntry>;
+
+    /// Remove a scope's override so the key inherits again. Local clients only.
+    #[method(name = "settings.clear", param_kind = map)]
+    async fn settings_clear(
+        &self,
+        scope: SettingsScope,
+        key: SettingKey,
+    ) -> RpcResult<SettingEntry>;
+
+    /// Save a forge login (an API token or app password with its username) in the daemon's secret
+    /// store, under the host's credential, or a repository's own when `repositoryId` is given.
+    /// Only Bitbucket takes one today; other kinds are `INVALID`, as are an empty username or
+    /// secret and a platform with no secure store. Write-only: the reply carries a masked hint.
+    /// Local clients only: a paired phone gets `FORBIDDEN`.
+    #[method(name = "forge.setCredential", param_kind = map)]
+    async fn forge_set_credential(
+        &self,
+        update: ForgeCredentialUpdate,
+    ) -> RpcResult<ForgeCredentialStatus>;
+
+    /// Delete a forge credential. Deleting one that is not there is not an error. Local clients
+    /// only.
+    #[method(name = "forge.clearCredential", param_kind = map)]
+    async fn forge_clear_credential(
+        &self,
+        kind: ForgeKind,
+        host: String,
+        repository_id: Option<RepositoryId>,
+    ) -> RpcResult<ForgeCredentialStatus>;
+
+    /// What Settings > Source control shows for a scope: the version control systems (Git with its
+    /// version, Jujutsu as `comingSoon`) and each forge's CLI, sign-in and resolved `enabled`
+    /// flag, plus the resolved host mappings, forge kind, remote, draft and base branch, each
+    /// with where it came from. Omit `repositoryId` for All repositories. Probing is cached for
+    /// a few seconds; `refresh` asks the CLIs again. A read, so a phone may call it. An unknown
+    /// repository is `NOT_FOUND`.
+    #[method(name = "sourceControl.status", param_kind = map)]
+    async fn source_control_status(
+        &self,
+        repository_id: Option<RepositoryId>,
+        refresh: Option<bool>,
+    ) -> RpcResult<SourceControlStatus>;
+
+    /// The effective value of a key and where it came from: the repository's override, else the
+    /// global one, else the default. Omit `repositoryId` for the global view.
+    #[method(name = "settings.resolve", param_kind = map)]
+    async fn settings_resolve(
+        &self,
+        key: SettingKey,
+        repository_id: Option<RepositoryId>,
+    ) -> RpcResult<ResolvedSetting>;
 
     /// What worktree cleanup (OT plan 4ae66d2c) would do right now, never removing anything. `scope` is
     /// `global` (every repository, each with its effective settings) or one repository. One entry

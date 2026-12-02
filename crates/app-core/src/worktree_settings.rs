@@ -1168,69 +1168,8 @@ impl WorktreesSettings {
         }
     }
 
-    /// The picker: All repositories, then each project's repositories (one that is in several
-    /// projects is listed under each), then the repositories in no project. Archived repositories
-    /// are hidden, except the one on show.
     fn scope_picker(&self) -> (Vec<WorktreeScopeGroupView>, String) {
-        let shown = match self.scope {
-            SettingsScope::Global => None,
-            SettingsScope::Repository(id) => Some(id),
-        };
-        let visible = |id: RepositoryId| {
-            self.catalog
-                .repository(id)
-                .filter(|r| r.archived_at.is_none() || Some(r.id) == shown)
-        };
-        let option_of = |group: usize, id: RepositoryId, name: &str| WorktreeScopeOptionView {
-            key: format!("{group}:{id}"),
-            repository_id: Some(id.to_string()),
-            label: name.to_owned(),
-            selected: Some(id) == shown,
-        };
-        let mut groups = vec![WorktreeScopeGroupView {
-            heading: None,
-            options: vec![WorktreeScopeOptionView {
-                key: "all".to_owned(),
-                repository_id: None,
-                label: "All repositories".to_owned(),
-                selected: shown.is_none(),
-            }],
-        }];
-        let mut in_a_project = BTreeSet::new();
-        for summary in self.catalog.projects() {
-            in_a_project.extend(summary.repository_ids.iter().copied());
-            let index = groups.len();
-            let options: Vec<_> = self
-                .catalog
-                .project_repositories(summary.project.id)
-                .into_iter()
-                .filter_map(|r| visible(r.id).map(|r| option_of(index, r.id, &r.name)))
-                .collect();
-            if !options.is_empty() {
-                groups.push(WorktreeScopeGroupView {
-                    heading: Some(summary.project.name.clone()),
-                    options,
-                });
-            }
-        }
-        let index = groups.len();
-        let others: Vec<_> = self
-            .catalog
-            .repositories()
-            .iter()
-            .filter(|r| !in_a_project.contains(&r.id))
-            .filter_map(|r| visible(r.id).map(|r| option_of(index, r.id, &r.name)))
-            .collect();
-        if !others.is_empty() {
-            groups.push(WorktreeScopeGroupView {
-                heading: Some("Other repositories".to_owned()),
-                options: others,
-            });
-        }
-        let selected = shown
-            .and_then(|id| self.catalog.repository(id))
-            .map_or_else(|| "All repositories".to_owned(), |r| r.name.clone());
-        (groups, selected)
+        scope_picker(&self.catalog, self.scope)
     }
 
     fn preview_view(&self, can_change: bool) -> WorktreePreviewView {
@@ -1365,6 +1304,72 @@ fn clearing(field: WorktreeField) -> WorktreeSettingsPatch {
         WorktreeField::DryRun => patch.dry_run = Patch::Clear,
     }
     patch
+}
+
+/// The picker: All repositories, then each project's repositories (one that is in several
+/// projects is listed under each), then the repositories in no project. Archived repositories
+/// are hidden, except the one on show.
+pub(crate) fn scope_picker(
+    catalog: &Catalog,
+    scope: SettingsScope,
+) -> (Vec<WorktreeScopeGroupView>, String) {
+    let shown = match scope {
+        SettingsScope::Global => None,
+        SettingsScope::Repository(id) => Some(id),
+    };
+    let visible = |id: RepositoryId| {
+        catalog
+            .repository(id)
+            .filter(|r| r.archived_at.is_none() || Some(r.id) == shown)
+    };
+    let option_of = |group: usize, id: RepositoryId, name: &str| WorktreeScopeOptionView {
+        key: format!("{group}:{id}"),
+        repository_id: Some(id.to_string()),
+        label: name.to_owned(),
+        selected: Some(id) == shown,
+    };
+    let mut groups = vec![WorktreeScopeGroupView {
+        heading: None,
+        options: vec![WorktreeScopeOptionView {
+            key: "all".to_owned(),
+            repository_id: None,
+            label: "All repositories".to_owned(),
+            selected: shown.is_none(),
+        }],
+    }];
+    let mut in_a_project = BTreeSet::new();
+    for summary in catalog.projects() {
+        in_a_project.extend(summary.repository_ids.iter().copied());
+        let index = groups.len();
+        let options: Vec<_> = catalog
+            .project_repositories(summary.project.id)
+            .into_iter()
+            .filter_map(|r| visible(r.id).map(|r| option_of(index, r.id, &r.name)))
+            .collect();
+        if !options.is_empty() {
+            groups.push(WorktreeScopeGroupView {
+                heading: Some(summary.project.name.clone()),
+                options,
+            });
+        }
+    }
+    let index = groups.len();
+    let others: Vec<_> = catalog
+        .repositories()
+        .iter()
+        .filter(|r| !in_a_project.contains(&r.id))
+        .filter_map(|r| visible(r.id).map(|r| option_of(index, r.id, &r.name)))
+        .collect();
+    if !others.is_empty() {
+        groups.push(WorktreeScopeGroupView {
+            heading: Some("Other repositories".to_owned()),
+            options: others,
+        });
+    }
+    let selected = shown
+        .and_then(|id| catalog.repository(id))
+        .map_or_else(|| "All repositories".to_owned(), |r| r.name.clone());
+    (groups, selected)
 }
 
 #[cfg(test)]

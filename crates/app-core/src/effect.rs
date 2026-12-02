@@ -4,11 +4,14 @@
 use std::time::Duration;
 
 use ot_client::domain::{
-    ChatId, ChatTurnId, DeviceId, McpField, McpInstanceId, McpScope, PermissionChoice, PlanId,
-    ProjectId, QuestionAnswers, RepositoryId, RunId, ScheduleId, ScheduleRunId, ScheduleSpec,
-    SettingsScope, UsageRange, WorktreeSettingsPatch,
+    ChatId, ChatTurnId, DeviceId, ForgeKind, McpField, McpInstanceId, McpScope, PermissionChoice,
+    PlanId, ProjectId, QuestionAnswers, RepositoryId, RunId, ScheduleId, ScheduleRunId,
+    ScheduleSpec, SettingKey, SettingsScope, UsageRange, WorktreeSettingsPatch,
 };
-use ot_client::{Cursor, McpInstancePatch, NewMcpInstance, PhoneAccessUpdate, TurnSettings};
+use ot_client::{
+    Cursor, ForgeCredentialUpdate, McpInstancePatch, NewMcpInstance, PhoneAccessUpdate,
+    TurnSettings,
+};
 use uuid::Uuid;
 
 use crate::chat_prefs::ChatPrefs;
@@ -169,6 +172,29 @@ pub enum Effect {
     PreviewWorktreeCleanup {
         scope: SettingsScope,
         token: u64,
+    },
+    /// Read what Settings > Source control shows for a scope; `refresh` asks the forge CLIs again.
+    LoadSourceControl {
+        scope: SettingsScope,
+        refresh: bool,
+    },
+    /// Override (`Some`) or clear (`None`) one setting at a scope.
+    WriteSourceControl {
+        scope: SettingsScope,
+        key: SettingKey,
+        value: Option<serde_json::Value>,
+    },
+    /// Save a forge login; its secret is never shown, even by `Debug`.
+    SaveForgeCredential {
+        scope: SettingsScope,
+        update: ForgeCredentialUpdate,
+    },
+    /// Delete a forge login.
+    ClearForgeCredential {
+        scope: SettingsScope,
+        kind: ForgeKind,
+        host: String,
+        repository_id: Option<RepositoryId>,
     },
     /// Read the MCP servers and the preset catalog (OT plan c95247a4).
     LoadMcpServers,

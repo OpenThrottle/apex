@@ -32,6 +32,7 @@ mod settings;
 mod settings_rows;
 mod shell;
 mod shortcuts;
+mod source_control;
 mod target_picker;
 mod task;
 mod text_scale;

@@ -142,15 +142,6 @@ pub fn parse_commit_footers(message: &str) -> CommitFooters {
     footers
 }
 
-/// The pull request number a GitHub squash commit's subject ends with: `feat: x (#123)` is 123.
-#[must_use]
-pub fn squash_pr_number(subject: &str) -> Option<i64> {
-    let digits = subject.trim_end().strip_suffix(')')?;
-    let (_, number) = digits.rsplit_once("(#")?;
-    let number: i64 = number.parse().ok()?;
-    (number >= 1).then_some(number)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,16 +161,6 @@ mod tests {
         assert_eq!(footers.plan_ids[0].to_string(), PLAN);
         let tasks: Vec<_> = footers.task_ids.iter().map(ToString::to_string).collect();
         assert_eq!(tasks, [TASK_A, TASK_B]);
-    }
-
-    #[test]
-    fn squash_subjects() {
-        assert_eq!(squash_pr_number("feat(x): thing (#42)"), Some(42));
-        assert_eq!(squash_pr_number("feat: thing (#42)  "), Some(42));
-        assert_eq!(squash_pr_number("feat: thing (#42) more"), None);
-        assert_eq!(squash_pr_number("feat: thing (#0)"), None);
-        assert_eq!(squash_pr_number("feat: thing (#x)"), None);
-        assert_eq!(squash_pr_number("feat: thing"), None);
     }
 
     #[test]

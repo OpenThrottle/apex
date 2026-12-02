@@ -16,8 +16,8 @@ use common::{Daemon, Timing};
 use ot_agents::replay::Recording;
 use ot_client::domain::{
     ArtifactKind, CheckoutKind, NewCheckout, NewPlan, NewProject, NewRepository, NewTask,
-    OutputChunk, Plan, PlanRun, Repository, RunId, RunStatus, Task, WorkStatus,
-    parse_commit_footers,
+    OutputChunk, Plan, PlanRun, Repository, RunId, RunStatus, SettingKey, SettingsScope, Task,
+    WorkStatus, parse_commit_footers,
 };
 use ot_client::{Client, OtApiClient};
 use serde_json::{Value, json};
@@ -1101,6 +1101,260 @@ async fn a_red_final_gate_restores_the_branch_and_opens_no_pull_request() -> any
     );
     assert_eq!(uncommitted(&worktree)?, "");
     assert_eq!(run.branch.as_deref(), Some(branch.as_str()));
+    Ok(())
+}
+
+/// A second scratch repository next to the first, on `main` with one commit.
+fn second_repo(scratch: &Scratch) -> anyhow::Result<PathBuf> {
+    extra_repo(scratch, "repo2")
+}
+
+/// A scratch repository called `dir` next to the first, on `main` with one commit.
+fn extra_repo(scratch: &Scratch, dir: &str) -> anyhow::Result<PathBuf> {
+    let repo = scratch.repo.parent().context("no scratch root")?.join(dir);
+    std::fs::create_dir_all(&repo)?;
+    git(&repo, &["init", "-q", "-b", "main"])?;
+    for (key, value) in [
+        ("user.name", "Loop Test"),
+        ("user.email", "loop@example.com"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&repo, &["config", key, value])?;
+    }
+    std::fs::write(repo.join("README.md"), "scratch\n")?;
+    git(&repo, &["add", "README.md"])?;
+    git(&repo, &["commit", "-q", "-m", "chore: start"])?;
+    Ok(repo)
+}
+
+/// Register a repository called `name` that lives at `path` and whose remote is `remote_url`.
+async fn register_remote(
+    client: &Client,
+    name: &str,
+    remote_url: &str,
+    path: &Path,
+) -> anyhow::Result<Repository> {
+    let repository = client
+        .repository_register(NewRepository {
+            name: name.to_owned(),
+            remote_url: Some(remote_url.to_owned()),
+            default_branch: Some("main".to_owned()),
+            ..NewRepository::default()
+        })
+        .await?;
+    client
+        .checkout_register(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Primary,
+            path: path.to_string_lossy().into_owned(),
+            branch: Some("main".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    Ok(repository)
+}
+
+#[tokio::test]
+async fn each_repository_gets_the_forge_remote_and_draft_its_settings_choose() -> anyhow::Result<()>
+{
+    let scratch = Scratch::new()?;
+    let claude =
+        scratch.fake_claude(r#"printf 'x\n' > "$OT_TASK_ID.txt"; cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let app = register_remote(&client, "app", "git@github.com:acme/app.git", &scratch.repo).await?;
+    let other = second_repo(&scratch)?;
+    let lib = register_remote(
+        &client,
+        "lib",
+        "https://git.example.com/acme/lib.git",
+        &other,
+    )
+    .await?;
+    client
+        .settings_set(
+            SettingsScope::Global,
+            SettingKey::SourceControlRemote,
+            json!("mirror"),
+        )
+        .await?;
+    let scope = SettingsScope::Repository(lib.id);
+    for (key, value) in [
+        (
+            SettingKey::ForgeHostMappings,
+            json!({"git.example.com": "gitlab"}),
+        ),
+        (SettingKey::SourceControlRemote, json!("upstream")),
+        (SettingKey::SourceControlDraft, json!(false)),
+    ] {
+        client.settings_set(scope, key, value).await?;
+    }
+
+    let (app_plan, _) = loop_plan(&client, &app, &["Greet from app"], None).await?;
+    let app_run = start(&client, &app_plan).await?;
+    let app_run = wait_until_settled(&client, app_run.id).await?;
+    assert_eq!(app_run.status, RunStatus::Completed, "{app_run:?}");
+    let (lib_plan, _) = loop_plan(&client, &lib, &["Greet from lib"], None).await?;
+    let lib_run = start(&client, &lib_plan).await?;
+    let lib_run = wait_until_settled(&client, lib_run.id).await?;
+    assert_eq!(lib_run.status, RunStatus::Completed, "{lib_run:?}");
+
+    let prs = scratch.pull_requests()?;
+    assert_eq!(prs.len(), 2, "{prs:?}");
+    // Both runs may share a branch name; the worktree tells the repositories apart.
+    let by_branch = |run: &PlanRun| {
+        let worktree = run.checkout.as_deref().unwrap_or_default();
+        prs.iter().find(|pr| pr["worktree"] == worktree)
+    };
+    let app_pr = by_branch(&app_run).context("no PR for app")?;
+    assert_eq!(app_pr["kind"], "github", "{app_pr}");
+    assert_eq!(app_pr["remote"], "mirror", "the global remote setting");
+    assert_eq!(app_pr["draft"], true);
+    assert_eq!(app_pr["base"], "main");
+    let lib_pr = by_branch(&lib_run).context("no PR for lib")?;
+    assert_eq!(lib_pr["kind"], "gitlab", "{lib_pr}");
+    assert_eq!(
+        lib_pr["remote"], "upstream",
+        "the repository's remote setting"
+    );
+    assert_eq!(lib_pr["draft"], false);
+    Ok(())
+}
+
+#[tokio::test]
+async fn five_forges_each_open_their_pull_request_with_their_own_resolved_settings()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude =
+        scratch.fake_claude(r#"printf 'x\n' > "$OT_TASK_ID.txt"; cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let github = register_remote(&client, "gh", "git@github.com:acme/a.git", &scratch.repo).await?;
+    let others = [
+        ("gl", "https://gitlab.example/acme/b.git", "gitlab"),
+        ("bb", "https://bitbucket.org/acme/c.git", "bitbucket"),
+        ("cb", "https://codeberg.org/acme/d.git", "forgejo"),
+        ("az", "https://dev.azure.com/acme/p/_git/e", "azureDevOps"),
+    ];
+    // (repository, expected kind, expected remote, expected draft)
+    let mut expected = vec![(github, "github", "mirror", true)];
+    for (name, url, kind) in others {
+        let path = extra_repo(&scratch, name)?;
+        let repository = register_remote(&client, name, url, &path).await?;
+        // The Bitbucket repository overrides the draft setting; the others take the global one.
+        let draft = kind != "bitbucket";
+        expected.push((repository, kind, "mirror", draft));
+    }
+    for (key, value) in [
+        (
+            SettingKey::ForgeHostMappings,
+            json!({"gitlab.example": "gitlab"}),
+        ),
+        (SettingKey::SourceControlRemote, json!("mirror")),
+    ] {
+        client
+            .settings_set(SettingsScope::Global, key, value)
+            .await?;
+    }
+    let bitbucket = &expected[2].0;
+    client
+        .settings_set(
+            SettingsScope::Repository(bitbucket.id),
+            SettingKey::SourceControlDraft,
+            json!(false),
+        )
+        .await?;
+    // The per-repository override of the remote, on the Azure DevOps repository.
+    client
+        .settings_set(
+            SettingsScope::Repository(expected[4].0.id),
+            SettingKey::SourceControlRemote,
+            json!("upstream"),
+        )
+        .await?;
+    expected[4].2 = "upstream";
+
+    let mut runs = Vec::new();
+    for (repository, ..) in &expected {
+        let (plan, _) = loop_plan(&client, repository, &["Greet"], None).await?;
+        let run = start(&client, &plan).await?;
+        let run = wait_until_settled(&client, run.id).await?;
+        assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+        runs.push(run);
+    }
+
+    let prs = scratch.pull_requests()?;
+    assert_eq!(prs.len(), 5, "{prs:?}");
+    for ((repository, kind, remote, draft), run) in expected.iter().zip(&runs) {
+        let worktree = run.checkout.as_deref().unwrap_or_default();
+        let pr = prs
+            .iter()
+            .find(|pr| pr["worktree"] == worktree)
+            .with_context(|| format!("no PR for {}", repository.name))?;
+        assert_eq!(pr["kind"], *kind, "{}: {pr}", repository.name);
+        assert_eq!(pr["remote"], *remote, "{}: {pr}", repository.name);
+        assert_eq!(pr["draft"], *draft, "{}: {pr}", repository.name);
+        assert_eq!(pr["base"], "main", "{}: {pr}", repository.name);
+        // The daemon reports the same resolved kind to `ot doctor` and Settings.
+        let status = client
+            .source_control_status(Some(repository.id), None)
+            .await?;
+        assert_eq!(
+            status.detected_kind.map(|found| found.as_str()),
+            Some(*kind),
+            "{}",
+            repository.name
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_host_no_forge_claims_settles_the_run_failed_without_running_the_agent()
+-> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(r#"cat "$FAKE/success.out""#)?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register_remote(
+        &client,
+        "app",
+        "https://git.example.com/acme/app.git",
+        &scratch.repo,
+    )
+    .await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Greet"], None).await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains("No forge is known for host git.example.com")
+            && reason.contains("map it in Source control settings"),
+        "{reason}"
+    );
+    assert!(scratch.calls()?.is_empty(), "the agent never ran");
+    assert!(scratch.pull_requests()?.is_empty());
+
+    // Mapping the host (and turning that forge off) changes the answer, never GitHub by default.
+    let scope = SettingsScope::Repository(repository.id);
+    client
+        .settings_set(
+            scope,
+            SettingKey::ForgeHostMappings,
+            json!({"git.example.com": "gitlab"}),
+        )
+        .await?;
+    client
+        .settings_set(scope, SettingKey::ForgeGitlabEnabled, json!(false))
+        .await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Failed, "{run:?}");
+    let reason = run.settled_reason.clone().unwrap_or_default();
+    assert!(reason.contains("GitLab is turned off"), "{reason}");
     Ok(())
 }
 

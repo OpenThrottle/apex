@@ -5,6 +5,7 @@
 //! tokens (ADR-10, ADR-15), both speaking JSON-RPC over WebSocket so subscriptions work on each.
 
 mod dispatch;
+mod forge;
 mod mcp;
 mod oauth;
 mod pairing;
@@ -27,8 +28,8 @@ use ot_chat::{CHAT_TURN_JOB, ChatConfig, ChatRunner};
 use ot_jobs::KindFilter;
 use ot_jobs::{Jobs, JobsError, Worker, WorkerConfig};
 use ot_loop::{
-    FakeForge, Forge, GhForge, HarvestRunner, LedgerHarvests, PlanRunner, PlanRuns, Reaper,
-    ReaperConfig, RunnerConfig, SEARCH_INDEX, Search, SearchError, SearchQueue, WORKTREE_REAP,
+    ForgeRegistry, HarvestRunner, LedgerHarvests, PlanRunner, PlanRuns, Reaper, ReaperConfig,
+    RunnerConfig, SEARCH_INDEX, Search, SearchError, SearchQueue, WORKTREE_REAP,
 };
 use ot_store::domain::UnixMillis;
 use ot_store::{EVENT_RETENTION_DAYS, Store, StoreError};
@@ -61,14 +62,15 @@ async fn run_lanes<H: ot_jobs::Handler>(workers: Vec<Worker<H>>, shutdown: watch
     while lanes.join_next().await.is_some() {}
 }
 
-/// Where finished runs' branches go.
+/// How finished runs' branches reach a forge.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ForgeChoice {
-    /// GitHub, through `git push` and `gh pr create --draft`.
+    /// The real forges, chosen per repository at run time from its settings and remote host.
     #[default]
-    Gh,
-    /// Pushes nothing and opens nothing; numbers pull requests from 1. With a path, each one is
-    /// appended there as a JSON line. For tests and local checks.
+    Detect,
+    /// Every repository gets a fake that pushes nothing and opens nothing; it numbers pull
+    /// requests from 1. With a path, each one (with the forge kind, remote, draft and base it was
+    /// asked to use) is appended there as a JSON line. For tests and local checks.
     Fake(Option<PathBuf>),
 }
 
@@ -105,6 +107,9 @@ pub struct Config {
     /// The `ot` binary and daemon socket the agent hooks use; `None` registers no hooks.
     pub hooks: Option<HookConfig>,
     pub forge: ForgeChoice,
+    /// The `PATH` the forge CLIs are probed on for `sourceControl.status`; `None` is the user's
+    /// `PATH` plus the usual install directories. Tests point it at a folder of stub CLIs.
+    pub forge_probe_path: Option<std::ffi::OsString>,
     /// The embedding model's folder (nomic-embed-text-v1.5). Need not exist: search is then
     /// full-text only.
     pub model_dir: PathBuf,
@@ -191,6 +196,7 @@ impl Default for Config {
             worktrees_override: None,
             hooks: None,
             forge: ForgeChoice::default(),
+            forge_probe_path: None,
             model_dir: default_model_dir(),
             embedder_idle: Duration::from_secs(10 * 60),
             log_dir: None,
@@ -247,7 +253,9 @@ pub struct Service {
     /// The agent drivers; `chat.capabilities` reads what they declare.
     drivers: Drivers,
     /// Where finished runs' branches go, and what the cleanup's merged check asks.
-    forge: Arc<dyn Forge>,
+    forges: Arc<ForgeRegistry>,
+    /// Which forge CLIs are installed and signed in, cached, for `sourceControl.status`.
+    forge_probe: Arc<ot_loop::Probe>,
     /// Worktree cleanup (OT plan 4ae66d2c): the `worktree_reap` job's handler, and `worktrees.cleanup*`.
     reaper: Reaper,
     config: Config,
@@ -299,14 +307,21 @@ impl Service {
             config.oauth_sign_in_timeout,
         ));
         let mcp = McpContext {
-            secrets,
+            secrets: Arc::clone(&secrets),
             builtin: config.builtin_mcp.clone(),
             oauth: Some(Arc::clone(&oauth) as Arc<dyn ot_agents::mcp::McpAuthRefresher>),
         };
-        let forge: Arc<dyn Forge> = match &config.forge {
-            ForgeChoice::Gh => Arc::new(GhForge::default()),
-            ForgeChoice::Fake(log) => Arc::new(FakeForge::new(log.clone())),
-        };
+        let forges = Arc::new(match &config.forge {
+            ForgeChoice::Detect => ForgeRegistry::new(store.clone(), Arc::clone(&secrets)),
+            ForgeChoice::Fake(log) => ForgeRegistry::fake(store.clone(), log.clone()),
+        });
+        let forge_probe = Arc::new(
+            config
+                .forge_probe_path
+                .clone()
+                .map_or_else(ot_loop::Probe::system, ot_loop::Probe::new)
+                .with_secrets(Arc::clone(&secrets)),
+        );
         let worktree_defaults = config
             .worktrees_override
             .as_ref()
@@ -315,7 +330,7 @@ impl Service {
             });
         let reaper = Reaper::new(
             store.clone(),
-            Arc::clone(&forge),
+            Arc::clone(&forges),
             ReaperConfig::new(worktree_defaults),
         );
         Ok(Self {
@@ -326,7 +341,8 @@ impl Service {
             search,
             search_queue,
             drivers: config.drivers.clone().unwrap_or_else(Drivers::standard),
-            forge,
+            forges,
+            forge_probe,
             reaper,
             usage,
             usage_queue,
@@ -491,7 +507,7 @@ impl Service {
         &self,
         shutdown: watch::Receiver<bool>,
     ) -> Result<tokio::task::JoinHandle<()>, JobsError> {
-        let forge = Arc::clone(&self.forge);
+        let forges = Arc::clone(&self.forges);
         // Shutdown stops a usage scan between files, so quitting never waits out a long first one.
         let usage_stop = CancellationToken::new();
         let mcp = self.mcp.clone();
@@ -507,7 +523,7 @@ impl Service {
                 self.store.clone(),
                 runner_config,
                 self.drivers.clone(),
-                forge,
+                forges,
             ),
             chats: ChatRunner::new(
                 self.store.clone(),
@@ -518,7 +534,7 @@ impl Service {
                     ..ChatConfig::default()
                 },
             ),
-            harvests: HarvestRunner::new(self.store.clone()),
+            harvests: HarvestRunner::new(self.store.clone(), Arc::clone(&self.forges)),
             reaper: self.reaper.clone(),
             search: self.search.clone(),
             usage: self.usage.clone().stop_on(usage_stop.clone()),

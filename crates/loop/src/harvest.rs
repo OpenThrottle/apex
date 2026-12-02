@@ -10,11 +10,13 @@
 
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::Arc;
 
+use crate::forge::ForgeRegistry;
 use ot_jobs::{Handler, HandlerError, Job, Jobs, JobsError};
 use ot_store::domain::{
-    ArtifactKind, CheckoutKind, NewArtifact, PlanId, RepositoryId, TaskId, is_commit_sha,
-    parse_commit_footers, squash_pr_number,
+    ArtifactKind, CheckoutKind, ForgeKind, NewArtifact, PlanId, RepositoryId, TaskId,
+    is_commit_sha, parse_commit_footers,
 };
 use ot_store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -78,6 +80,9 @@ pub struct HarvestReport {
     pub recorded: usize,
     /// Footer ids that named no plan or task here.
     pub skipped: usize,
+    /// The repository's forge could not be resolved (unknown host, or turned off), so no commit
+    /// was given a pull request number. Logged once per harvest.
+    pub forge_unresolved: bool,
 }
 
 /// Why a harvest stopped.
@@ -98,21 +103,23 @@ pub enum HarvestError {
 pub struct HarvestRunner {
     store: Store,
     git: Git,
+    forges: Arc<ForgeRegistry>,
 }
 
 impl HarvestRunner {
     /// A runner that runs `git` from the `PATH`.
     #[must_use]
-    pub fn new(store: Store) -> Self {
-        Self::with_git(store, "git")
+    pub fn new(store: Store, forges: Arc<ForgeRegistry>) -> Self {
+        Self::with_git(store, forges, "git")
     }
 
     /// A runner that runs the given git program.
     #[must_use]
-    pub fn with_git(store: Store, git: impl Into<OsString>) -> Self {
+    pub fn with_git(store: Store, forges: Arc<ForgeRegistry>, git: impl Into<OsString>) -> Self {
         Self {
             store,
             git: Git::new(git),
+            forges,
         }
     }
 
@@ -149,6 +156,21 @@ impl HarvestRunner {
             )));
         }
 
+        // Which forge's squash form to read, once per sweep: a repository on an unknown or
+        // disabled forge still has its footers harvested, just with no pull request number.
+        let forge = match self.forges.squash_kind(&repository).await {
+            Ok(kind) => Some(kind),
+            Err(reason) => {
+                tracing::info!(
+                    %repository_id,
+                    reason = %reason,
+                    "harvest: no forge for this repository; commits get no pull request number"
+                );
+                report.forge_unresolved = true;
+                None
+            }
+        };
+
         let range = match self.store.harvest_cursor(repository_id).await? {
             Some(cursor) if self.has_commit(dir, &cursor, cancel).await? => {
                 format!("{cursor}..{branch}")
@@ -179,7 +201,7 @@ impl HarvestRunner {
         for record in log.split(RECORD) {
             let record = record.trim_start_matches('\n');
             let mut fields = record.splitn(3, FIELD);
-            let (Some(sha), Some(subject), Some(message)) =
+            let (Some(sha), Some(_subject), Some(message)) =
                 (fields.next(), fields.next(), fields.next())
             else {
                 continue;
@@ -192,7 +214,7 @@ impl HarvestRunner {
             }
             report.commits += 1;
             newest = Some(sha);
-            self.record_commit(repository_id, sha, subject, message, &mut report)
+            self.record_commit(repository_id, forge, sha, message, &mut report)
                 .await?;
         }
         if let Some(sha) = newest {
@@ -212,8 +234,8 @@ impl HarvestRunner {
     async fn record_commit(
         &self,
         repository_id: RepositoryId,
+        forge: Option<ForgeKind>,
         sha: &str,
-        subject: &str,
         message: &str,
         report: &mut HarvestReport,
     ) -> Result<(), HarvestError> {
@@ -239,9 +261,9 @@ impl HarvestRunner {
                 subjects.push((plan_id, None));
             }
         }
-        let pr_number = squash_pr_number(subject);
+        let pr_number = forge.and_then(|kind| ForgeRegistry::parse_squash(kind, message));
         for (plan_id, task_id) in subjects {
-            // GitHub's squash commit is titled `... (#N)`: if this plan has a settled run that
+            // A forge's squash commit names its pull request N (`... (#N)` on GitHub): if this plan has a settled run that
             // opened pull request N, that run is what shipped this commit.
             let run_id = match pr_number {
                 Some(number) => {

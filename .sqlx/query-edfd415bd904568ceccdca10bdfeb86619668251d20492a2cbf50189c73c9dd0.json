@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT value_json FROM settings WHERE scope = ?1 AND key = ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "value_json",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "settings",
+            "name": "value_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "edfd415bd904568ceccdca10bdfeb86619668251d20492a2cbf50189c73c9dd0"
+}

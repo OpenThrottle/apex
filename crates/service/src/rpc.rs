@@ -7,28 +7,30 @@ use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AgentSessionEnd, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatAgentEvent,
     ChatAttention, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind,
-    Device, DeviceId, DriverCapabilities, IdQuery, JobId, LastActivity, McpField, McpScope,
-    MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewNote, NewPlan,
-    NewProject, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
+    Device, DeviceId, DriverCapabilities, ForgeKind, IdQuery, JobId, LastActivity, McpField,
+    McpScope, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewNote,
+    NewPlan, NewProject, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
     PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage,
     PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, QuestionAnswers, Repository,
-    RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunMcpServer, RunSkill, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId, TaskPatch,
-    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
-    WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
+    RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer,
+    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
+    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task,
+    TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact,
+    WorkSession, WorkStatus, WorktreeSettingsPatch, activity_window, derive_title,
+    describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, Change, ChatAppResource, ChatSent, ChatSession,
-    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Conflict, Cursor, DaemonInfo, IdMatch,
-    McpCatalogEntry, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
-    McpResolved, McpSecretSaved, ModelCacheInfo, NewMcpInstance, OtApiServer, Page, PairedDevice,
-    PairedDevices, PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
-    ProjectSummary, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, TurnSettings, UsageSummary, Uuid,
-    WorktreeCleanupEntry, WorktreeSettingsState, chat_page_limit, chat_turns_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Conflict, Cursor, DaemonInfo,
+    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpInstancePatch,
+    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
+    NewMcpInstance, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PhoneAccess,
+    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem, RpcResult, RunTarget,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    SourceControlStatus, TurnSettings, UsageSummary, Uuid, WorktreeCleanupEntry,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, id_resolve_limit, item_resolve_ids,
+    plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
@@ -192,6 +194,35 @@ impl Service {
                     ApiError::Internal("cleanup was cancelled".to_owned()).into()
                 }
             })
+    }
+
+    /// A scoped setting as the API shows it.
+    async fn setting_entry(
+        &self,
+        scope: SettingsScope,
+        key: SettingKey,
+    ) -> RpcResult<SettingEntry> {
+        if let SettingsScope::Repository(id) = scope
+            && self
+                .store
+                .get_repository(id)
+                .await
+                .map_err(store_error)?
+                .is_none()
+        {
+            return Err(ApiError::NotFound("repository".to_owned()).into());
+        }
+        let stored = self
+            .store
+            .get_setting(scope, key)
+            .await
+            .map_err(store_error)?;
+        Ok(SettingEntry {
+            scope,
+            key,
+            is_set: stored.is_some(),
+            value: stored.unwrap_or_else(|| key.default_value()),
+        })
     }
 
     /// A scope's stored overrides, effective values and sources, for the three settings methods.
@@ -2083,6 +2114,82 @@ impl OtApiServer for Service {
                 () = sink.closed() => return Ok(()),
             }
         }
+    }
+
+    async fn settings_get(&self, scope: SettingsScope, key: SettingKey) -> RpcResult<SettingEntry> {
+        self.setting_entry(scope, key).await
+    }
+
+    async fn settings_set(
+        &self,
+        scope: SettingsScope,
+        key: SettingKey,
+        value: serde_json::Value,
+    ) -> RpcResult<SettingEntry> {
+        self.local_only("change settings")?;
+        self.store
+            .set_setting(scope, key, &value)
+            .await
+            .map_err(store_error)?;
+        self.setting_entry(scope, key).await
+    }
+
+    async fn settings_clear(
+        &self,
+        scope: SettingsScope,
+        key: SettingKey,
+    ) -> RpcResult<SettingEntry> {
+        self.local_only("change settings")?;
+        self.store
+            .clear_setting(scope, key)
+            .await
+            .map_err(store_error)?;
+        self.setting_entry(scope, key).await
+    }
+
+    async fn forge_set_credential(
+        &self,
+        update: ForgeCredentialUpdate,
+    ) -> RpcResult<ForgeCredentialStatus> {
+        Self::forge_set_credential(self, update).await
+    }
+
+    async fn forge_clear_credential(
+        &self,
+        kind: ForgeKind,
+        host: String,
+        repository_id: Option<RepositoryId>,
+    ) -> RpcResult<ForgeCredentialStatus> {
+        Self::forge_clear_credential(self, kind, host, repository_id).await
+    }
+
+    async fn source_control_status(
+        &self,
+        repository_id: Option<RepositoryId>,
+        refresh: Option<bool>,
+    ) -> RpcResult<SourceControlStatus> {
+        Self::source_control_status(self, repository_id, refresh.unwrap_or(false)).await
+    }
+
+    async fn settings_resolve(
+        &self,
+        key: SettingKey,
+        repository_id: Option<RepositoryId>,
+    ) -> RpcResult<ResolvedSetting> {
+        if let Some(id) = repository_id
+            && self
+                .store
+                .get_repository(id)
+                .await
+                .map_err(store_error)?
+                .is_none()
+        {
+            return Err(ApiError::NotFound("repository".to_owned()).into());
+        }
+        self.store
+            .resolve_setting(key, repository_id)
+            .await
+            .map_err(store_error)
     }
 
     async fn settings_worktrees_get(

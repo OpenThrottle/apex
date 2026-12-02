@@ -1,8 +1,8 @@
 //! Wire types for the settings methods (OT plan 4ae66d2c).
 
 use ot_domain::{
-    ResolvedWorktreeSettings, SettingsScope, WorktreeOverrides, WorktreeSettingSources,
-    WorktreeSettings,
+    ForgeKind, RepositoryId, ResolvedWorktreeSettings, SettingKey, SettingsScope,
+    WorktreeOverrides, WorktreeSettingSources, WorktreeSettings,
 };
 use serde::{Deserialize, Serialize};
 
@@ -39,4 +39,58 @@ impl WorktreeSettingsState {
             defaults,
         }
     }
+}
+
+/// One scoped setting as `settings.get`, `.set` and `.clear` return it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingEntry {
+    pub scope: SettingsScope,
+    pub key: SettingKey,
+    /// Whether this scope overrides the key (a row exists, even one equal to the default).
+    pub is_set: bool,
+    /// The scope's own value when `isSet`, else the key's built-in default.
+    pub value: serde_json::Value,
+}
+
+/// What `forge.setCredential` takes: a forge login. Write-only: `secret` is saved in the daemon's
+/// secret store (the macOS Keychain) and never comes back.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeCredentialUpdate {
+    pub kind: ForgeKind,
+    /// The forge's host (`bitbucket.org`).
+    pub host: String,
+    /// Set to give one repository its own credential; omit for the host's.
+    #[serde(default)]
+    pub repository_id: Option<RepositoryId>,
+    /// The account name or email the token belongs to.
+    pub username: String,
+    /// The API token or app password.
+    pub secret: String,
+}
+
+impl std::fmt::Debug for ForgeCredentialUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ForgeCredentialUpdate")
+            .field("kind", &self.kind)
+            .field("host", &self.host)
+            .field("repository_id", &self.repository_id)
+            .field("username", &self.username)
+            .field("secret", &"<redacted>")
+            .finish()
+    }
+}
+
+/// What `forge.setCredential` and `forge.clearCredential` report: whether the credential exists
+/// now, and a masked hint of its token. Never the secret itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeCredentialStatus {
+    pub kind: ForgeKind,
+    pub host: String,
+    pub repository_id: Option<RepositoryId>,
+    pub is_set: bool,
+    pub username: Option<String>,
+    pub hint: Option<String>,
 }

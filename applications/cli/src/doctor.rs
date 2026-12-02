@@ -2,11 +2,13 @@
 
 use std::path::Path;
 
+use std::collections::BTreeMap;
+
 use clap::Parser;
 use ot_client::domain::{
-    AgentAccount, AgentStatus, CredentialKind, LoginStatus, UnattributedReason,
+    AgentAccount, AgentStatus, CredentialKind, ForgeKind, LoginStatus, UnattributedReason,
 };
-use ot_client::{DaemonInfo, OtApiClient};
+use ot_client::{DaemonInfo, ForgeAuth, ForgeRow, OtApiClient};
 use serde_json::json;
 
 use crate::daemon::{Where, probe};
@@ -17,7 +19,8 @@ pub(crate) struct Args {
     at: Where,
     /// Machine-readable output: one JSON object with `ok`, `problems`, `warnings`, `socket` and
     /// `daemon` (the daemon's `system.info`, or null) and `agents` (`agents.list`: empty when the
-    /// daemon is unreachable).
+    /// daemon is unreachable) and `forges` (one entry per forge: its `sourceControl.status` row and
+    /// the number of repositories that use it).
     #[arg(long)]
     json: bool,
 }
@@ -90,6 +93,113 @@ async fn agents(socket: &Path) -> Vec<AgentStatus> {
         .unwrap_or_default()
 }
 
+/// One forge's `sourceControl.status` row and how many repositories resolve to it.
+#[derive(Debug)]
+struct ForgeReport {
+    row: ForgeRow,
+    repositories: usize,
+}
+
+/// The forges (`sourceControl.status`) with the number of repositories each one serves, resolved
+/// per repository by the daemon (`detectedKind`). Empty when the daemon cannot say.
+async fn forges(socket: &Path) -> Vec<ForgeReport> {
+    let call = async {
+        let client = ot_client::connect_unix(socket).await.ok()?;
+        let status = client.source_control_status(None, None).await.ok()?;
+        let mut counts: BTreeMap<ForgeKind, usize> = BTreeMap::new();
+        for repository in client.repository_list(None).await.ok()? {
+            let one = client
+                .source_control_status(Some(repository.id), None)
+                .await
+                .ok()?;
+            if let Some(kind) = one.detected_kind {
+                *counts.entry(kind).or_default() += 1;
+            }
+        }
+        Some(
+            status
+                .forges
+                .into_iter()
+                .map(|row| ForgeReport {
+                    repositories: counts.get(&row.kind).copied().unwrap_or(0),
+                    row,
+                })
+                .collect(),
+        )
+    };
+    tokio::time::timeout(AGENTS_WAIT, call)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// `(3 repositories)`, `(1 repository)` or `(no repositories)`.
+fn repositories_note(count: usize) -> String {
+    match count {
+        0 => "(no repositories)".to_owned(),
+        1 => "(1 repository)".to_owned(),
+        n => format!("({n} repositories)"),
+    }
+}
+
+/// One line per forge, marked `ok`, `warn` or `--`: `ok   GitHub: gh 2.60.1, signed in as octo (3
+/// repositories)`. A forge that cannot be used but has repositories is a `warn`; one nobody uses
+/// is only `--`. The second value is the warning to list, if any.
+fn forge_line(report: &ForgeReport) -> (String, Option<String>) {
+    let row = &report.row;
+    let used = report.repositories > 0;
+    let name = &row.display_name;
+    let note = repositories_note(report.repositories);
+    let (usable, text) = if !row.enabled.value {
+        (false, "disabled in Source control settings".to_owned())
+    } else if row.needs_credential {
+        if row.credential_set {
+            (true, "signed in with a saved login".to_owned())
+        } else {
+            (
+                false,
+                "no saved login: add one in Source control settings".to_owned(),
+            )
+        }
+    } else if let Some(cli) = &row.cli {
+        let version = row.version.as_deref().unwrap_or("version unknown");
+        match (&row.authenticated, &row.account) {
+            (ForgeAuth::Yes, Some(account)) => {
+                (true, format!("{cli} {version}, signed in as {account}"))
+            }
+            (ForgeAuth::Yes, None) => (true, format!("{cli} {version}, signed in")),
+            (ForgeAuth::No, _) => (
+                false,
+                format!(
+                    "{cli} {version}, not authenticated: {}",
+                    row.reason
+                        .clone()
+                        .unwrap_or_else(|| format!("run `{cli} auth login`"))
+                ),
+            ),
+            (ForgeAuth::Unknown, _) => (
+                false,
+                format!("{cli} {version}, sign-in could not be checked"),
+            ),
+        }
+    } else {
+        (
+            false,
+            row.reason
+                .clone()
+                .unwrap_or_else(|| "not installed".to_owned()),
+        )
+    };
+    let marker = match (usable, used) {
+        (true, _) => "ok  ",
+        (false, true) => "warn",
+        (false, false) => "--  ",
+    };
+    let warning = (!usable && used).then(|| format!("{name}: {text} {note}"));
+    (format!("{marker} {name}: {text} {note}"), warning)
+}
+
 const AGENTS_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// One line per agent: `claude  2.1.0  logged in (subscription, max)`, or the fix.
@@ -137,7 +247,14 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         Some(_) => runtime.block_on(agents(&socket)),
         None => Vec::new(),
     };
-    let found = findings(info.as_ref(), &socket);
+    let forges = match info {
+        Some(_) => runtime.block_on(forges(&socket)),
+        None => Vec::new(),
+    };
+    let mut found = findings(info.as_ref(), &socket);
+    found
+        .warnings
+        .extend(forges.iter().filter_map(|forge| forge_line(forge).1));
     let ok = found.problems.is_empty();
 
     if args.json {
@@ -148,10 +265,14 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
             "socket": socket.display().to_string(),
             "daemon": info,
             "agents": agents,
+            "forges": forges
+                .iter()
+                .map(|forge| json!({"forge": forge.row, "repositories": forge.repositories}))
+                .collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        print_report(&socket, info.as_ref(), &agents, &found);
+        print_report(&socket, info.as_ref(), &agents, &forges, &found);
     }
     if ok {
         Ok(())
@@ -164,6 +285,7 @@ fn print_report(
     socket: &Path,
     info: Option<&DaemonInfo>,
     agents: &[AgentStatus],
+    forges: &[ForgeReport],
     found: &Findings,
 ) {
     println!("ot doctor");
@@ -256,6 +378,12 @@ fn print_report(
             println!("    {}", agent_line(agent));
         }
     }
+    if !forges.is_empty() {
+        println!("  forges:");
+        for forge in forges {
+            println!("    {}", forge_line(forge).0);
+        }
+    }
     for warning in &found.warnings {
         println!("warning: {warning}");
     }
@@ -296,9 +424,75 @@ fn bytes(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::AgentAccountIdentity;
+    use ot_client::Resolved;
+    use ot_client::domain::{AgentAccountIdentity, SettingSource};
 
     use super::*;
+
+    fn forge(
+        kind: ForgeKind,
+        cli: Option<&str>,
+        auth: ForgeAuth,
+        repositories: usize,
+    ) -> ForgeReport {
+        ForgeReport {
+            row: ForgeRow {
+                kind,
+                display_name: kind.display_name().to_owned(),
+                cli: cli.map(str::to_owned),
+                version: cli.map(|_| "2.60.1".to_owned()),
+                authenticated: auth,
+                account: matches!(auth, ForgeAuth::Yes).then(|| "octo".to_owned()),
+                reason: None,
+                needs_credential: kind == ForgeKind::Bitbucket,
+                credential_set: false,
+                enabled: Resolved {
+                    value: true,
+                    source: SettingSource::Default,
+                },
+            },
+            repositories,
+        }
+    }
+
+    #[test]
+    fn a_signed_in_forge_is_ok_with_its_repository_count() {
+        let (line, warning) = forge_line(&forge(ForgeKind::GitHub, Some("gh"), ForgeAuth::Yes, 3));
+        assert_eq!(
+            line,
+            "ok   GitHub: gh 2.60.1, signed in as octo (3 repositories)"
+        );
+        assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn a_signed_out_forge_warns_only_when_a_repository_uses_it() {
+        let used = forge(ForgeKind::GitLab, Some("glab"), ForgeAuth::No, 1);
+        let (line, warning) = forge_line(&used);
+        assert_eq!(
+            line,
+            "warn GitLab: glab 2.60.1, not authenticated: run `glab auth login` (1 repository)"
+        );
+        assert!(warning.is_some());
+        let unused = forge(ForgeKind::GitLab, Some("glab"), ForgeAuth::No, 0);
+        let (line, warning) = forge_line(&unused);
+        assert!(line.starts_with("--   GitLab"), "{line}");
+        assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn a_missing_cli_is_informational_unless_used_and_a_disabled_forge_says_so() {
+        let (line, warning) =
+            forge_line(&forge(ForgeKind::AzureDevOps, None, ForgeAuth::Unknown, 0));
+        assert_eq!(line, "--   Azure DevOps: not installed (no repositories)");
+        assert_eq!(warning, None);
+        let (_, warning) = forge_line(&forge(ForgeKind::AzureDevOps, None, ForgeAuth::Unknown, 2));
+        assert!(warning.is_some());
+        let mut off = forge(ForgeKind::GitHub, Some("gh"), ForgeAuth::Yes, 0);
+        off.row.enabled.value = false;
+        let (line, _) = forge_line(&off);
+        assert!(line.contains("disabled"), "{line}");
+    }
 
     fn agent(id: &str, installed: bool, account: AgentAccount) -> AgentStatus {
         AgentStatus {

@@ -1,0 +1,364 @@
+//! Typed, scoped settings: a closed set of keys, each with a value type and a built-in default.
+//!
+//! A setting has up to three layers: a repository's override, the global value, and the built-in
+//! default ([`SettingKey::default_value`]). No row means "inherit"; a row is an override even when
+//! it equals the default. Adding a setting is one [`SettingKey`] variant, its entry in
+//! [`SettingKey::ALL`], and the three match arms ([`SettingKey::as_str`],
+//! [`SettingKey::value_type`], [`SettingKey::default_value`]).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{ForgeKind, SettingSource};
+
+/// The string forms of the forge kinds a host mapping or `forge.kind` may name: the strings of
+/// [`ForgeKind::ALL`].
+pub const FORGE_KINDS: [&str; 5] = [
+    ForgeKind::ALL[0].as_str(),
+    ForgeKind::ALL[1].as_str(),
+    ForgeKind::ALL[2].as_str(),
+    ForgeKind::ALL[3].as_str(),
+    ForgeKind::ALL[4].as_str(),
+];
+
+/// The shape of a setting's value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingType {
+    Bool,
+    /// A non-empty string.
+    String,
+    /// A non-empty string, or `null` for "none".
+    OptionalString,
+    /// A non-empty string, or `null` for "none"; one of [`FORGE_KINDS`].
+    OptionalForgeKind,
+    /// An object of host to one of [`FORGE_KINDS`].
+    HostMappings,
+}
+
+/// A key a setting can be stored under. Unknown keys are errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SettingKey {
+    ForgeGithubEnabled,
+    ForgeGitlabEnabled,
+    ForgeBitbucketEnabled,
+    ForgeForgejoEnabled,
+    ForgeAzureDevOpsEnabled,
+    ForgeHostMappings,
+    ForgeKind,
+    SourceControlRemote,
+    SourceControlDraft,
+    SourceControlBaseBranch,
+}
+
+/// Why a key or a value was refused.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SettingError {
+    #[error("unknown setting {0:?}")]
+    UnknownKey(String),
+    #[error("{key} {why}")]
+    BadValue { key: &'static str, why: String },
+    #[error("{0} can only be set for a repository, not globally")]
+    RepositoryOnly(&'static str),
+}
+
+impl SettingKey {
+    /// Every key, in a stable order.
+    pub const ALL: [Self; 10] = [
+        Self::ForgeGithubEnabled,
+        Self::ForgeGitlabEnabled,
+        Self::ForgeBitbucketEnabled,
+        Self::ForgeForgejoEnabled,
+        Self::ForgeAzureDevOpsEnabled,
+        Self::ForgeHostMappings,
+        Self::ForgeKind,
+        Self::SourceControlRemote,
+        Self::SourceControlDraft,
+        Self::SourceControlBaseBranch,
+    ];
+
+    /// The stored and wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ForgeGithubEnabled => "forge.github.enabled",
+            Self::ForgeGitlabEnabled => "forge.gitlab.enabled",
+            Self::ForgeBitbucketEnabled => "forge.bitbucket.enabled",
+            Self::ForgeForgejoEnabled => "forge.forgejo.enabled",
+            Self::ForgeAzureDevOpsEnabled => "forge.azureDevOps.enabled",
+            Self::ForgeHostMappings => "forge.hostMappings",
+            Self::ForgeKind => "forge.kind",
+            Self::SourceControlRemote => "sourceControl.remote",
+            Self::SourceControlDraft => "sourceControl.draft",
+            Self::SourceControlBaseBranch => "sourceControl.baseBranch",
+        }
+    }
+
+    /// The key a name stands for, or [`SettingError::UnknownKey`].
+    pub fn parse(name: &str) -> Result<Self, SettingError> {
+        Self::ALL
+            .into_iter()
+            .find(|key| key.as_str() == name)
+            .ok_or_else(|| SettingError::UnknownKey(name.to_owned()))
+    }
+
+    /// What the value must be.
+    #[must_use]
+    pub const fn value_type(self) -> SettingType {
+        match self {
+            Self::ForgeGithubEnabled
+            | Self::ForgeGitlabEnabled
+            | Self::ForgeBitbucketEnabled
+            | Self::ForgeForgejoEnabled
+            | Self::ForgeAzureDevOpsEnabled
+            | Self::SourceControlDraft => SettingType::Bool,
+            Self::ForgeHostMappings => SettingType::HostMappings,
+            Self::ForgeKind => SettingType::OptionalForgeKind,
+            Self::SourceControlRemote => SettingType::String,
+            Self::SourceControlBaseBranch => SettingType::OptionalString,
+        }
+    }
+
+    /// Whether the key may only be set at a repository's scope.
+    #[must_use]
+    pub const fn repository_only(self) -> bool {
+        matches!(self, Self::ForgeKind)
+    }
+
+    /// The built-in default, used when no scope sets the key.
+    #[must_use]
+    pub fn default_value(self) -> Value {
+        match self.value_type() {
+            SettingType::Bool => Value::Bool(true),
+            SettingType::String => Value::String("origin".to_owned()),
+            SettingType::OptionalString | SettingType::OptionalForgeKind => Value::Null,
+            SettingType::HostMappings => Value::Object(serde_json::Map::new()),
+        }
+    }
+
+    /// Check `value` against the key's type and return its normalized form (strings trimmed,
+    /// hosts lower-cased).
+    pub fn validate(self, value: &Value) -> Result<Value, SettingError> {
+        let key = self.as_str();
+        let bad = |why: &str| SettingError::BadValue {
+            key,
+            why: why.to_owned(),
+        };
+        let text = |v: &Value| -> Result<String, SettingError> {
+            let s = v.as_str().ok_or_else(|| bad("must be a string"))?.trim();
+            if s.is_empty() {
+                return Err(bad("must not be empty"));
+            }
+            Ok(s.to_owned())
+        };
+        let forge_kind = |s: &str| -> Result<ForgeKind, SettingError> {
+            s.parse::<ForgeKind>()
+                .map_err(|_| bad(&format!("must be one of {}", FORGE_KINDS.join(", "))))
+        };
+        match self.value_type() {
+            SettingType::Bool => value
+                .is_boolean()
+                .then(|| value.clone())
+                .ok_or_else(|| bad("must be true or false")),
+            SettingType::String => text(value).map(Value::String),
+            SettingType::OptionalString => match value {
+                Value::Null => Ok(Value::Null),
+                other => text(other).map(Value::String),
+            },
+            SettingType::OptionalForgeKind => match value {
+                Value::Null => Ok(Value::Null),
+                other => {
+                    let kind = forge_kind(&text(other)?)?;
+                    Ok(Value::String(kind.as_str().to_owned()))
+                }
+            },
+            SettingType::HostMappings => {
+                let map = value
+                    .as_object()
+                    .ok_or_else(|| bad("must be an object of host to forge kind"))?;
+                let mut out = BTreeMap::new();
+                for (host, kind) in map {
+                    let host = host.trim().to_ascii_lowercase();
+                    if host.is_empty() || host.chars().any(char::is_whitespace) {
+                        return Err(bad("host names must be non-empty and contain no spaces"));
+                    }
+                    let kind = kind
+                        .as_str()
+                        .ok_or_else(|| bad("a forge kind is a string"))?;
+                    let kind = forge_kind(kind)?;
+                    out.insert(host, Value::String(kind.as_str().to_owned()));
+                }
+                Ok(Value::Object(out.into_iter().collect()))
+            }
+        }
+    }
+
+    /// [`Self::validate`], plus the scope rule: a repository-only key is refused at global scope.
+    pub fn validate_for(self, value: &Value, global: bool) -> Result<Value, SettingError> {
+        if global && self.repository_only() {
+            return Err(SettingError::RepositoryOnly(self.as_str()));
+        }
+        self.validate(value)
+    }
+}
+
+impl Serialize for SettingKey {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SettingKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Self::parse(&name).map_err(serde::de::Error::custom)
+    }
+}
+
+/// The typed form of a `forge.hostMappings` value (host to kind). Entries that do not parse are
+/// skipped, which a validated value never has.
+#[must_use]
+pub fn host_mappings(value: &Value) -> BTreeMap<String, ForgeKind> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(host, kind)| {
+            let kind = kind.as_str()?.parse().ok()?;
+            Some((host.trim().to_ascii_lowercase(), kind))
+        })
+        .collect()
+}
+
+/// A setting's effective value and the layer it came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedSetting {
+    pub key: SettingKey,
+    pub value: Value,
+    pub source: SettingSource,
+}
+
+/// Pick the effective value: the repository's override, else the global one, else the default.
+#[must_use]
+pub fn resolve_setting(
+    key: SettingKey,
+    repository: Option<Value>,
+    global: Option<Value>,
+) -> ResolvedSetting {
+    let (value, source) = match (repository, global) {
+        (Some(value), _) => (value, SettingSource::Repository),
+        (None, Some(value)) => (value, SettingSource::Global),
+        (None, None) => (key.default_value(), SettingSource::Default),
+    };
+    ResolvedSetting { key, value, source }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn every_default_is_valid_for_its_key() {
+        for key in SettingKey::ALL {
+            assert_eq!(
+                key.validate(&key.default_value()).as_ref(),
+                Ok(&key.default_value())
+            );
+            assert_eq!(SettingKey::parse(key.as_str()), Ok(key));
+        }
+    }
+
+    #[test]
+    fn unknown_keys_and_mismatched_values_are_errors() {
+        assert!(SettingKey::parse("forge.nope").is_err());
+        assert!(
+            SettingKey::ForgeGithubEnabled
+                .validate(&json!("yes"))
+                .is_err()
+        );
+        assert!(
+            SettingKey::SourceControlRemote
+                .validate(&json!(" "))
+                .is_err()
+        );
+        assert!(SettingKey::ForgeKind.validate(&json!("svn")).is_err());
+        assert!(
+            SettingKey::ForgeHostMappings
+                .validate(&json!({"a.com": "svn"}))
+                .is_err()
+        );
+        assert!(
+            SettingKey::ForgeHostMappings
+                .validate(&json!(["a.com"]))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn values_are_normalized() -> Result<(), SettingError> {
+        assert_eq!(
+            SettingKey::ForgeHostMappings.validate(&json!({" Git.Corp.COM ": "gitlab"}))?,
+            json!({"git.corp.com": "gitlab"})
+        );
+        assert_eq!(
+            SettingKey::SourceControlBaseBranch.validate(&json!(" main "))?,
+            json!("main")
+        );
+        assert_eq!(
+            SettingKey::SourceControlBaseBranch.validate(&Value::Null)?,
+            Value::Null
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn host_mappings_are_typed() -> Result<(), SettingError> {
+        let value = SettingKey::ForgeHostMappings
+            .validate(&json!({"Git.Corp.com": "gitlab", "code.example": "forgejo"}))?;
+        assert_eq!(
+            host_mappings(&value),
+            BTreeMap::from([
+                ("git.corp.com".to_owned(), ForgeKind::GitLab),
+                ("code.example".to_owned(), ForgeKind::Forgejo),
+            ])
+        );
+        assert!(host_mappings(&Value::Null).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn forge_kind_is_repository_only() {
+        assert!(
+            SettingKey::ForgeKind
+                .validate_for(&json!("github"), true)
+                .is_err()
+        );
+        assert!(
+            SettingKey::ForgeKind
+                .validate_for(&json!("github"), false)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn resolution_order() {
+        let key = SettingKey::SourceControlRemote;
+        let both = resolve_setting(key, Some(json!("up")), Some(json!("fork")));
+        assert_eq!(
+            (both.value, both.source),
+            (json!("up"), SettingSource::Repository)
+        );
+        let global = resolve_setting(key, None, Some(json!("fork")));
+        assert_eq!(global.source, SettingSource::Global);
+        let default = resolve_setting(key, None, None);
+        assert_eq!(
+            (default.value, default.source),
+            (json!("origin"), SettingSource::Default)
+        );
+    }
+}

@@ -200,7 +200,22 @@ pub fn normalize_remote_url(raw: &str) -> Option<String> {
     if host.is_empty() || path.is_empty() {
         return None;
     }
-    Some(format!("https://{}/{path}", host.to_lowercase()))
+    let host = host.to_lowercase();
+    // Azure DevOps ssh v3 (`git@ssh.dev.azure.com:v3/org/project/repo`) names the same repository
+    // as `https://dev.azure.com/org/project/_git/repo`.
+    if host == "ssh.dev.azure.com"
+        && let Some(rest) = path.strip_prefix("v3/")
+    {
+        let parts: Vec<&str> = rest.split('/').collect();
+        if let [org, project, repo] = parts[..]
+            && !org.is_empty()
+            && !project.is_empty()
+            && !repo.is_empty()
+        {
+            return Some(format!("https://dev.azure.com/{org}/{project}/_git/{repo}"));
+        }
+    }
+    Some(format!("https://{host}/{path}"))
 }
 
 #[cfg(test)]
@@ -234,6 +249,30 @@ mod tests {
         assert_eq!(normalize_remote_url(""), None);
         assert_eq!(normalize_remote_url("/local/path"), None);
         assert_eq!(normalize_remote_url("https://github.com"), None);
+    }
+
+    #[test]
+    fn azure_devops_remotes_normalize_to_the_https_git_form() {
+        let want = Some("https://dev.azure.com/org/project/_git/repo".to_owned());
+        for raw in [
+            "https://dev.azure.com/org/project/_git/repo",
+            "https://org@dev.azure.com/org/project/_git/repo",
+            "https://user:tok@dev.azure.com/org/project/_git/repo/",
+            "git@ssh.dev.azure.com:v3/org/project/repo",
+            "ssh://git@ssh.dev.azure.com/v3/org/project/repo",
+            "git@SSH.dev.azure.com:v3/org/project/repo.git",
+        ] {
+            assert_eq!(normalize_remote_url(raw), want, "{raw}");
+        }
+        // The legacy host keeps its own form, and a malformed v3 path is left alone.
+        assert_eq!(
+            normalize_remote_url("https://org.visualstudio.com/project/_git/repo"),
+            Some("https://org.visualstudio.com/project/_git/repo".to_owned())
+        );
+        assert_eq!(
+            normalize_remote_url("git@ssh.dev.azure.com:v3/org/repo"),
+            Some("https://ssh.dev.azure.com/v3/org/repo".to_owned())
+        );
     }
 
     #[test]

@@ -4445,11 +4445,15 @@ name = "ot-loop"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "ot-agents",
  "ot-git",
  "ot-jobs",
  "ot-search",
  "ot-store",
+ "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "tempfile",
@@ -4457,6 +4461,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
  "uuid",
 ]
 

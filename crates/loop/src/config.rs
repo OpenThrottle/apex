@@ -19,8 +19,9 @@ pub struct RunConfig {
     pub validation_commands: Vec<String>,
     /// What the agent may do unasked. Defaults to bypass: a run works in its own worktree.
     pub permission: PermissionMode,
-    /// The remote the forge pushes the branch to.
-    pub remote: String,
+    /// The remote the forge pushes the branch to, when the plan names one. It beats the
+    /// `sourceControl.remote` setting; `None` leaves the choice to the setting.
+    pub remote: Option<String>,
     /// Reasoning effort, in the driver's own vocabulary.
     pub effort: Option<String>,
     /// A model pinned for every task of the plan; it beats the run's own and per-task routing.
@@ -32,7 +33,7 @@ impl Default for RunConfig {
         Self {
             validation_commands: Vec::new(),
             permission: PermissionMode::Bypass,
-            remote: "origin".to_owned(),
+            remote: None,
             effort: None,
             model: None,
         }
@@ -100,7 +101,7 @@ impl RunConfig {
             if remote.is_empty() || remote.starts_with('-') {
                 return Err(RunConfigError(format!("{remote:?} is not a remote name")));
             }
-            remote.clone_into(&mut config.remote);
+            config.remote = Some(remote.to_owned());
         }
         config.effort = section.effort.filter(|effort| !effort.trim().is_empty());
         config.model = section
@@ -142,7 +143,7 @@ mod tests {
         })))?;
         assert_eq!(config.validation_commands, ["cargo test"]);
         assert_eq!(config.permission, PermissionMode::AcceptEdits);
-        assert_eq!(config.remote, "upstream");
+        assert_eq!(config.remote.as_deref(), Some("upstream"));
         assert_eq!(config.effort.as_deref(), Some("high"));
         assert_eq!(config.model.as_deref(), Some("opus"));
         Ok(())

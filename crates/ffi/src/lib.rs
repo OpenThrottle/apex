@@ -62,6 +62,12 @@ use ot_app_core::{
     ModelAvailability as CoreModelAvailability, ModelSink as CoreModelSink,
 };
 use ot_app_core::{
+    ForgeChoiceView, ForgeCredentialView, ForgeKindView, ForgeRowView, HostMappingView,
+    HostMappingsView, SourceControlCredential, SourceControlInput, SourceControlRowInfo,
+    SourceControlSourceKind, SourceControlTextView, SourceControlToggleView, SourceControlView,
+    VcsRowView,
+};
+use ot_app_core::{
     McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm, McpInput,
     McpManageView, McpOAuthClientEntry, McpOAuthView, McpOpenUrlView, McpOverrideRowView,
     McpPresetView, McpRepositoryView, McpSecretEntry, McpSecretFieldView, McpSecretRowView,
@@ -485,6 +491,9 @@ pub enum Intent {
     SetPhoneAddresses {
         bind: String,
         advertise: String,
+    },
+    SourceControl {
+        input: SourceControlInput,
     },
     Worktrees {
         input: WorktreeInput,
@@ -2168,6 +2177,7 @@ pub enum SettingsPage {
     General,
     Agents,
     Worktrees,
+    SourceControl,
     Mcp,
     Devices,
 }
@@ -2211,12 +2221,171 @@ pub struct SettingsView {
     pub devices_error: Option<String>,
     pub devices_notice: Option<String>,
     pub worktrees: WorktreeSettingsView,
+    pub source_control: SourceControlView,
     pub mcp: McpSettingsView,
     pub dictation: DictationSettingsView,
     pub reveal: Option<SettingsReveal>,
     pub live_markdown: bool,
     pub live_markdown_label: String,
     pub live_markdown_description: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SourceControlSourceKind {
+    Default,
+    Inherited,
+    Own,
+}
+
+#[uniffi::remote(Record)]
+pub struct SourceControlCredential {
+    pub forge: String,
+    pub username: String,
+    pub token: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SourceControlInput {
+    Open,
+    Refresh,
+    ScopeChanged { repository_id: Option<String> },
+    ForgeToggled { forge: String, on: bool },
+    RemoteCommitted { text: String },
+    DraftToggled { on: bool },
+    BaseBranchCommitted { text: String },
+    ForgeKindChosen { forge: Option<String> },
+    HostMappingAdded { host: String, forge: String },
+    HostMappingRemoved { host: String },
+    Reset { key: String },
+    CredentialSubmitted { credential: SourceControlCredential },
+    CredentialCleared { forge: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct SourceControlRowInfo {
+    pub key: String,
+    pub label: String,
+    pub description: String,
+    pub source: SourceControlSourceKind,
+    pub source_label: String,
+    pub can_reset: bool,
+    pub reset_label: String,
+    pub enabled: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SourceControlToggleView {
+    pub info: SourceControlRowInfo,
+    pub on: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct SourceControlTextView {
+    pub info: SourceControlRowInfo,
+    pub value: String,
+    pub placeholder: String,
+    pub rejected_value: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ForgeChoiceView {
+    pub id: String,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct VcsRowView {
+    pub name: String,
+    pub detail: String,
+    pub tone: Tone,
+    pub available: bool,
+    pub coming_soon: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ForgeCredentialView {
+    pub title: String,
+    pub help: String,
+    pub username_label: String,
+    pub token_label: String,
+    pub save_label: String,
+    pub clear_label: String,
+    pub is_set: bool,
+    pub hint: Option<String>,
+    pub can_edit: bool,
+    pub can_clear: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ForgeRowView {
+    pub forge: String,
+    pub name: String,
+    pub enabled: SourceControlToggleView,
+    pub status_label: String,
+    pub tone: Tone,
+    pub cli_label: Option<String>,
+    pub account: Option<String>,
+    pub reason: Option<String>,
+    pub credential: Option<ForgeCredentialView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct HostMappingView {
+    pub host: String,
+    pub forge: String,
+    pub forge_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct HostMappingsView {
+    pub info: SourceControlRowInfo,
+    pub rows: Vec<HostMappingView>,
+    pub options: Vec<ForgeChoiceView>,
+    pub add_label: String,
+    pub remove_label: String,
+    pub empty_message: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ForgeKindView {
+    pub info: SourceControlRowInfo,
+    pub options: Vec<ForgeChoiceView>,
+    pub selected: Option<String>,
+    pub detect_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SourceControlView {
+    pub title: String,
+    pub scope_label: String,
+    pub scope_groups: Vec<WorktreeScopeGroupView>,
+    pub scope_selected_label: String,
+    pub scope_repository_id: Option<String>,
+    pub scope_enabled: bool,
+    pub loaded: bool,
+    pub stale: bool,
+    pub can_change: bool,
+    pub disabled_reason: Option<String>,
+    pub read_only: bool,
+    pub empty_message: Option<String>,
+    pub busy: bool,
+    pub refresh_label: String,
+    pub can_refresh: bool,
+    pub refreshing: bool,
+    pub error: Option<String>,
+    pub version_control_heading: String,
+    pub version_control: Vec<VcsRowView>,
+    pub forges_heading: String,
+    pub forges: Vec<ForgeRowView>,
+    pub host_mappings: HostMappingsView,
+    pub forge_kind: Option<ForgeKindView>,
+    pub pull_requests_heading: String,
+    pub remote: SourceControlTextView,
+    pub draft: SourceControlToggleView,
+    pub base_branch: SourceControlTextView,
 }
 
 #[uniffi::remote(Enum)]

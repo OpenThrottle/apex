@@ -712,3 +712,25 @@ details > summary::-webkit-details-marker { display: none; }
 .app-surface { min-width: 0; }
 .app-bordered { border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); overflow: hidden; }
 .app-note { display: flex; align-items: center; gap: var(--ot-space-sm); color: var(--ot-color-text-muted); }
+
+/* Settings › Source control (plan 9be2c046). */
+.sc-heading { display: flex; align-items: center; gap: var(--ot-space-sm); }
+.sc-heading .ws-heading { margin: var(--ot-space-sm) 0 0; }
+.sc-heading .btn { margin-left: auto; padding: var(--ot-space-xs) var(--ot-space-md); }
+.sc-vcs, .sc-mapping { justify-content: flex-start; gap: var(--ot-space-md); }
+.sc-spacer { flex: 1; }
+.sc-status { color: var(--tone); }
+.sc-icon, .sc-glyph { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; color: var(--ot-color-text-muted); }
+.sc-glyph { height: 24px; border-radius: var(--ot-radius-sm); border: 1px solid var(--ot-color-border); font-size: var(--ot-font-size-caption); font-weight: 600; color: var(--ot-color-text); }
+.sc-forge + .sc-forge { border-top: 1px solid var(--ot-color-border); }
+.sc-forge-head { justify-content: flex-start; gap: var(--ot-space-md); border-top: none; }
+.sc-forge-head .ws-row-text { flex: 1; }
+.sc-forge-head .ws-row-control { margin-left: auto; }
+.sc-disclosure { display: inline-flex; flex: none; border: none; background: none; padding: 0; color: var(--ot-color-text-muted); cursor: pointer; }
+.sc-name { display: flex; align-items: baseline; gap: var(--ot-space-sm); }
+.sc-status-line { display: flex; align-items: center; gap: var(--ot-space-sm); }
+.sc-details { display: flex; flex-direction: column; gap: var(--ot-space-md); padding: 0 var(--ot-space-lg) var(--ot-space-md) calc(var(--ot-space-lg) + var(--ot-space-xl) + var(--ot-space-md)); }
+.sc-credential { display: flex; flex-direction: column; align-items: flex-start; gap: var(--ot-space-sm); }
+.sc-credential .ws-input { width: calc(320px * var(--ot-text-scale)); }
+.sc-line { align-items: flex-start; }
+.sc-line .ws-row-desc { text-align: right; }
