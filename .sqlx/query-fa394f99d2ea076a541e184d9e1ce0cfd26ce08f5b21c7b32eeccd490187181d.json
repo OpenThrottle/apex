@@ -1,0 +1,40 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE below (root, id, depth) AS (\n               SELECT p.value, c.id, 1 FROM json_each(?1) p\n               JOIN chats c ON c.parent_chat_id = p.value\n               UNION\n               SELECT below.root, c.id, below.depth + 1 FROM chats c\n               JOIN below ON c.parent_chat_id = below.id\n               WHERE below.depth < 32\n           )\n           SELECT below.root AS \"root!: String\",\n                  MAX(r.questions_json IS NULL) AS \"prompt!: bool\",\n                  MAX(r.questions_json IS NOT NULL) AS \"question!: bool\"\n           FROM below\n           JOIN chat_turns t ON t.chat_id = below.id AND t.status = 'RUNNING'\n           JOIN chat_permission_requests r ON r.turn_id = t.id AND r.decision IS NULL\n           GROUP BY below.root",
+  "describe": {
+    "columns": [
+      {
+        "name": "root!: String",
+        "ordinal": 0,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "below",
+            "name": "root"
+          }
+        }
+      },
+      {
+        "name": "prompt!: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "question!: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "fa394f99d2ea076a541e184d9e1ce0cfd26ce08f5b21c7b32eeccd490187181d"
+}

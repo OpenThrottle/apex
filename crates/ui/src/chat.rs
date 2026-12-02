@@ -10,7 +10,8 @@ use ot_app_core::{
     ToolCategory, TurnItemView, TurnView,
 };
 
-use crate::common::{Banner, Dot, Empty, Icon, Pill, send};
+use crate::chat_list::open_chat;
+use crate::common::{Banner, Dot, Empty, Icon, Pill, Wide, send};
 use crate::composer::Composer;
 use crate::markdown::Markdown;
 use crate::sandbox::{FrameMessage, SandboxFrame};
@@ -25,6 +26,8 @@ const ICON_NOW: &str = "M12 19V5M5 12l7-7 7 7";
 const ICON_REMOVE: &str = "M6 6l12 12M18 6L6 18";
 const ICON_ASK: &str =
     "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6M12 17h.01";
+/// A delegated agent: a person with a smaller one beside them.
+const ICON_AGENT: &str = "M9 11a4 4 0 1 0 0-8a4 4 0 0 0 0 8zM2 21v-1a6 6 0 0 1 12 0v1M17 11a3 3 0 1 0 0-6M22 21v-1a5 5 0 0 0-4-4.9";
 const ICON_SESSION: &str =
     "M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5";
 
@@ -364,6 +367,44 @@ fn Item(turn_id: String, item: TurnItemView) -> Element {
                 in_flight,
                 can_respond,
             }
+        },
+        TurnItemView::Child {
+            chat_id,
+            title,
+            detail,
+        } => rsx! {
+            ChildCard { chat_id, title, detail }
+        },
+        TurnItemView::ChildAsk {
+            child_chat_id,
+            child_turn_id,
+            request_id,
+            label,
+            summary,
+            is_question,
+            outcome,
+            in_flight,
+            can_respond,
+            ..
+        } => match outcome {
+            Some(outcome) => rsx! {
+                div { class: "perm-done", role: "note",
+                    Icon { d: if outcome == "Allowed" || outcome == "Answered" { ICON_CHECK } else { ICON_REMOVE } }
+                    span { class: "perm-done-text", "{outcome}: {label} \u{2014} {summary}" }
+                }
+            },
+            None => rsx! {
+                ChildAskCard {
+                    child_chat_id,
+                    child_turn_id,
+                    request_id,
+                    label,
+                    summary,
+                    is_question,
+                    in_flight,
+                    can_respond,
+                }
+            },
         },
         TurnItemView::QuestionResolved { replies, outcome } => {
             let (verb, icon) = match outcome {
@@ -777,6 +818,86 @@ fn PermissionCard(
                     },
                     onclick: move |_| allow_btn(PermissionChoice::Allow),
                     "Allow"
+                }
+            }
+        }
+    }
+}
+
+/// A chat the agent delegated (plan 01a2344c): a card that opens it.
+#[component]
+fn ChildCard(chat_id: String, title: String, detail: String) -> Element {
+    let wide: Wide = use_context();
+    rsx! {
+        button {
+            class: "child-card",
+            aria_label: "Open delegated thread {title}",
+            onclick: move |_| open_chat(wide.0(), Some(chat_id.clone())),
+            Icon { d: ICON_AGENT, class: "tool-icon" }
+            span { class: "child-card-text",
+                span { class: "child-card-title", "{title}" }
+                span { class: "caption", "{detail}" }
+            }
+            span { class: "caption", "Open" }
+        }
+    }
+}
+
+/// A delegated chat's open prompt or question, bubbled up into this thread (plan 01a2344c): a tool
+/// prompt is answered here; a question opens the child, where it is answered.
+#[component]
+fn ChildAskCard(
+    child_chat_id: String,
+    child_turn_id: String,
+    request_id: String,
+    label: String,
+    summary: String,
+    is_question: bool,
+    in_flight: bool,
+    can_respond: bool,
+) -> Element {
+    let wide: Wide = use_context();
+    let open_id = child_chat_id.clone();
+    let answer = move |choice: PermissionChoice| {
+        send(Intent::AnswerChildPermission {
+            child_chat_id: child_chat_id.clone(),
+            child_turn_id: child_turn_id.clone(),
+            request_id: request_id.clone(),
+            choice,
+        });
+    };
+    let (allow, deny) = (answer.clone(), answer);
+    rsx! {
+        div { class: "perm-card", role: "group", aria_label: "{label}",
+            div { class: "perm-title",
+                Icon { d: ICON_WARN }
+                span { "{label}" }
+            }
+            if !summary.is_empty() {
+                pre { class: if is_question { "perm-summary" } else { "perm-summary mono" }, "{summary}" }
+            }
+            div { class: "perm-actions",
+                if in_flight {
+                    span { class: "caption perm-sending", "Sending\u{2026}" }
+                }
+                button {
+                    class: if is_question { "btn primary" } else { "btn" },
+                    onclick: move |_| open_chat(wide.0(), Some(open_id.clone())),
+                    if is_question { "Open to answer" } else { "Open" }
+                }
+                if !is_question {
+                    button {
+                        class: "btn",
+                        disabled: !can_respond,
+                        onclick: move |_| deny(PermissionChoice::Deny),
+                        "Deny"
+                    }
+                    button {
+                        class: "btn primary",
+                        disabled: !can_respond,
+                        onclick: move |_| allow(PermissionChoice::Allow),
+                        "Allow"
+                    }
                 }
             }
         }

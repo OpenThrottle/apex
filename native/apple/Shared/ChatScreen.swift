@@ -84,7 +84,7 @@ struct ChatScreen: View {
         .sheet(isPresented: view.drawer == nil ? .constant(false) : view.drawerBinding(send: send)) {
             if let drawer = view.drawer {
                 NavigationStack {
-                    ChatDrawer(view: drawer)
+                    ChatDrawer(view: drawer, send: send)
                         .navigationTitle("Session details")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
@@ -393,7 +393,120 @@ private struct ItemView: View {
             .id(requestId)
         case let .questionResolved(replies, outcome):
             QuestionResolvedRows(replies: replies, outcome: outcome)
+        case let .child(chatId, title, detail):
+            ChildCard(title: title, detail: detail) { send(openChatIntent(chatId)) }
+        case let .childAsk(childChatId, _, childTurnId, requestId, label, summary, isQuestion, outcome, inFlight, canRespond):
+            if let outcome {
+                Label {
+                    Text("\(outcome): \(label) \u{2014} \(summary)").otFont(.caption).lineLimit(1)
+                } icon: {
+                    Image(systemName: outcome == "Allowed" || outcome == "Answered" ? "checkmark" : "minus.circle")
+                }
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ChildAskCard(
+                    label: label, summary: summary, isQuestion: isQuestion, inFlight: inFlight,
+                    canRespond: canRespond, open: { send(openChatIntent(childChatId)) }
+                ) { choice in
+                    send(.answerChildPermission(
+                        childChatId: childChatId, childTurnId: childTurnId, requestId: requestId, choice: choice
+                    ))
+                }
+            }
         }
+    }
+}
+
+/// Opens a delegated chat (plan 01a2344c): beside the list on the Mac, over it on the phone.
+func openChatIntent(_ chatId: String) -> Intent {
+    #if os(macOS)
+    .selectChat(chatId: chatId)
+    #else
+    .openChat(chatId: chatId)
+    #endif
+}
+
+/// A chat the agent delegated (plan 01a2344c): a card that opens it.
+private struct ChildCard: View {
+    let title: String
+    let detail: String
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            OTHStack(spacing: .sm) {
+                Image(systemName: "person.2")
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                OTVStack(alignment: .leading, spacing: .xxs) {
+                    Text(title).otFont(.body, weight: .semibold).foregroundStyle(Tokens.Colors.text).lineLimit(1)
+                    Text(detail).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted).lineLimit(1)
+                }
+                OTSpacer(minLength: .sm)
+                Text("Open").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                Image(systemName: "chevron.right").foregroundStyle(Tokens.Colors.textMuted)
+            }
+            .otPadding(.vertical, .sm)
+            .otPadding(.horizontal, .md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Tokens.Colors.surface, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+            .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).strokeBorder(Tokens.Colors.border))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open delegated thread \(title)")
+    }
+}
+
+/// A delegated chat's open prompt or question, bubbled up into this thread (plan 01a2344c): a tool
+/// prompt is answered here; a question opens the child, where it is answered.
+private struct ChildAskCard: View {
+    let label: String
+    let summary: String
+    let isQuestion: Bool
+    let inFlight: Bool
+    let canRespond: Bool
+    let open: () -> Void
+    let answer: (PermissionChoice) -> Void
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .sm) {
+            Label {
+                Text(label).otFont(.body, weight: .semibold)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+            }
+            .foregroundStyle(Tokens.Colors.toneWarning)
+            if !summary.isEmpty {
+                Text(summary)
+                    .otFont(.mono, design: isQuestion ? .default : .monospaced)
+                    .foregroundStyle(Tokens.Colors.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .otPadding(.sm)
+                    .background(Tokens.Colors.codeBackground, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
+            }
+            OTHStack(spacing: .sm) {
+                if inFlight {
+                    Text("Sending\u{2026}").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+                OTSpacer(minLength: .sm)
+                if isQuestion {
+                    Button("Open to answer", action: open).buttonStyle(.borderedProminent)
+                } else {
+                    Button("Open", action: open).buttonStyle(.borderless)
+                    Button("Deny") { answer(.deny) }.buttonStyle(.bordered).disabled(!canRespond)
+                    Button("Allow") { answer(.allow) }.buttonStyle(.borderedProminent).disabled(!canRespond)
+                }
+            }
+        }
+        .otPadding(.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Tokens.Colors.toneWarning.opacity(0.06), in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.toneWarning.opacity(0.6)))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
     }
 }
 

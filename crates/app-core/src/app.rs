@@ -344,6 +344,14 @@ pub enum Intent {
         choice: PermissionChoice,
         message: Option<String>,
     },
+    /// Allow or deny a delegated chat's tool prompt shown in its parent's thread (a `ChildAsk`
+    /// item, plan 01a2344c). The answer goes to the child.
+    AnswerChildPermission {
+        child_chat_id: String,
+        child_turn_id: String,
+        request_id: String,
+        choice: PermissionChoice,
+    },
     /// Answer a clarifying question on a running turn: one reply per question, or `None` to
     /// decline. A blank answer keeps the card open.
     AnswerQuestion {
@@ -2453,6 +2461,25 @@ impl App {
                     })
                 }
                 Err(_) => Vec::new(),
+            },
+            Intent::AnswerChildPermission {
+                child_chat_id,
+                child_turn_id,
+                request_id,
+                choice,
+            } => match (
+                child_chat_id.parse::<ChatId>(),
+                child_turn_id.parse::<ChatTurnId>(),
+            ) {
+                (Ok(child_chat_id), Ok(child_turn_id)) => {
+                    self.conversation_intent(conversation::Event::ChildPermissionAnswerTapped {
+                        child_chat_id,
+                        child_turn_id,
+                        request_id,
+                        choice,
+                    })
+                }
+                _ => Vec::new(),
             },
             Intent::AnswerQuestion {
                 turn_id,

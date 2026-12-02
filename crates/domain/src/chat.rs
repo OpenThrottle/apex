@@ -31,6 +31,29 @@ impl ChatAccess {
     /// Every mode, in declaration order.
     pub const ALL: [Self; 3] = [Self::Supervised, Self::AutoAcceptEdits, Self::FullAccess];
 
+    /// How much the mode allows: supervised < autoAcceptEdits < fullAccess.
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Supervised => 0,
+            Self::AutoAcceptEdits => 1,
+            Self::FullAccess => 2,
+        }
+    }
+
+    /// Whether this mode allows more than `ceiling`.
+    #[must_use]
+    pub const fn exceeds(self, ceiling: Self) -> bool {
+        self.rank() > ceiling.rank()
+    }
+
+    /// This mode, lowered to `ceiling` when it allows more (a delegated child's permission
+    /// ceiling is its parent's mode, plan 01a2344c).
+    #[must_use]
+    pub const fn capped_at(self, ceiling: Self) -> Self {
+        if self.exceeds(ceiling) { ceiling } else { self }
+    }
+
     /// The stored and wire form.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -248,6 +271,10 @@ pub struct Chat {
     /// The chat this one was forked from, when it was.
     #[serde(default)]
     pub forked_from_chat_id: Option<ChatId>,
+    /// The chat whose agent delegated this one (`delegate_task`, plan 01a2344c), when one did. A
+    /// child is an ordinary chat otherwise: its own timeline, and the user can type into it.
+    #[serde(default)]
+    pub parent_chat_id: Option<ChatId>,
     /// The pull request the chat's agent last opened (`https://github.com/<owner>/<repo>/pull/<n>`),
     /// detected by the daemon when a turn settles. None until one has.
     #[serde(default)]
@@ -382,6 +409,95 @@ pub struct ChatListItem {
     /// What the chat needs from the user (`chat.list`, `chat.get`, the `chatChanged` stream).
     #[serde(default)]
     pub attention: ChatAttention,
+}
+
+/// Where a delegated child stands, as the parent's Agents list and child card show it (plan
+/// 01a2344c): what it needs from the user while a turn is in flight, else how its latest turn ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChildState {
+    /// No turn has run yet.
+    #[default]
+    Idle,
+    /// A turn is running or about to.
+    Running,
+    /// The running turn waits on the user: a tool prompt or a question.
+    Waiting,
+    /// The latest turn finished.
+    Completed,
+    /// The latest turn failed or was interrupted.
+    Failed,
+    /// The latest turn was stopped.
+    Cancelled,
+}
+
+impl ChildState {
+    /// The state from the child's attention and its latest turn's status.
+    #[must_use]
+    pub const fn derive(attention: ChatAttention, latest: Option<TurnStatus>) -> Self {
+        if attention.is_waiting() {
+            return Self::Waiting;
+        }
+        if !matches!(attention, ChatAttention::Idle) {
+            return Self::Running;
+        }
+        match latest {
+            None | Some(TurnStatus::Queued) => Self::Idle,
+            Some(TurnStatus::Running) => Self::Running,
+            Some(TurnStatus::Completed) => Self::Completed,
+            Some(TurnStatus::Failed | TurnStatus::Interrupted) => Self::Failed,
+            Some(TurnStatus::Cancelled) => Self::Cancelled,
+        }
+    }
+
+    /// Whether the child is still working (running or waiting on the user).
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::Waiting)
+    }
+
+    /// Words for it, as the Agents list shows them.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "Idle",
+            Self::Running => "Running",
+            Self::Waiting => "Needs you",
+            Self::Completed => "Done",
+            Self::Failed => "Failed",
+            Self::Cancelled => "Stopped",
+        }
+    }
+}
+
+/// The event kind a chat gets when a chat it delegated (or one below that) asks for a tool's
+/// permission or a question's answer, or has it answered (plan 01a2344c): the approval bubbles up,
+/// labelled with the child. Its payload is a [`ChildRequest`]. The answer still goes to the child
+/// (`chat.permission.respond` / `chat.question.answer` with the child's chat and turn).
+pub const CHILD_REQUEST_EVENT: &str = "childRequest";
+
+/// The payload of a `childRequest` event.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildRequest {
+    pub child_chat_id: ChatId,
+    /// The child's title when the event was written, to label the prompt with.
+    pub child_title: String,
+    pub child_turn_id: ChatTurnId,
+    /// The child's own `permissionRequested`, `permissionResolved`, `questionAsked` or
+    /// `questionAnswered` event.
+    pub event: ChatAgentEvent,
+}
+
+/// One delegated child of a chat, as `chat.children` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatChild {
+    pub item: ChatListItem,
+    pub state: ChildState,
+    /// How the latest turn ended, in a line (a failure's cause); none while it runs.
+    #[serde(default)]
+    pub outcome: Option<String>,
 }
 
 /// The title a chat gets from its first prompt: whitespace collapsed, cut to at most
@@ -833,6 +949,42 @@ impl ChatAgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mode_is_capped_at_its_ceiling() {
+        use ChatAccess::{AutoAcceptEdits, FullAccess, Supervised};
+        assert_eq!(FullAccess.capped_at(Supervised), Supervised);
+        assert_eq!(Supervised.capped_at(FullAccess), Supervised);
+        assert_eq!(FullAccess.capped_at(AutoAcceptEdits), AutoAcceptEdits);
+        assert!(AutoAcceptEdits.exceeds(Supervised) && !Supervised.exceeds(Supervised));
+    }
+
+    #[test]
+    fn a_child_state_is_what_it_waits_on_else_how_its_latest_turn_ended() {
+        use ChatAttention as A;
+        assert_eq!(
+            ChildState::derive(A::NeedsApproval, Some(TurnStatus::Running)),
+            ChildState::Waiting
+        );
+        assert_eq!(
+            ChildState::derive(A::Working, Some(TurnStatus::Queued)),
+            ChildState::Running
+        );
+        assert_eq!(ChildState::derive(A::Idle, None), ChildState::Idle);
+        assert_eq!(
+            ChildState::derive(A::Idle, Some(TurnStatus::Completed)),
+            ChildState::Completed
+        );
+        assert_eq!(
+            ChildState::derive(A::Idle, Some(TurnStatus::Interrupted)),
+            ChildState::Failed
+        );
+        assert_eq!(
+            ChildState::derive(A::Idle, Some(TurnStatus::Cancelled)),
+            ChildState::Cancelled
+        );
+        assert!(ChildState::Waiting.is_active() && !ChildState::Completed.is_active());
+    }
 
     #[test]
     fn a_chat_without_pr_url_reads_back_with_none() -> serde_json::Result<()> {

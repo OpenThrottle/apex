@@ -1,7 +1,7 @@
 //! Application errors and their JSON-RPC codes.
 
 use jsonrpsee::types::{ErrorObject, ErrorObjectOwned};
-use ot_domain::{ChatTurnId, PlanId, ProjectId, Repository, RepositoryId};
+use ot_domain::{ChatId, ChatTurnId, PlanId, ProjectId, Repository, RepositoryId};
 use serde::{Deserialize, Serialize};
 
 /// Application error codes, in the JSON-RPC server-defined range.
@@ -28,6 +28,9 @@ pub mod codes {
     pub const PERMISSION_TURN_SETTLED: i32 = -32019;
     /// An MCP App's server could not be started or reached, or refused (plan 01a2344c).
     pub const APP_UNAVAILABLE: i32 = -32020;
+    /// Chats this chat delegated are still running: cancel them first, or ask for that (plan
+    /// 01a2344c).
+    pub const CHILDREN_RUNNING: i32 = -32021;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -95,6 +98,11 @@ pub enum Conflict {
     /// `message` says which, for people.
     #[error("{message}")]
     AppUnavailable { server: String, message: String },
+    /// Chats this chat delegated (or theirs) are still running, so it cannot be archived or
+    /// deleted until they are cancelled (plan 01a2344c).
+    #[error("chat {chat_id} has {running} delegated chats still running: cancel them first")]
+    #[serde(rename_all = "camelCase")]
+    ChildrenRunning { chat_id: ChatId, running: u32 },
 }
 
 impl Conflict {
@@ -112,6 +120,7 @@ impl Conflict {
             Self::PermissionAlreadyAnswered { .. } => codes::PERMISSION_ALREADY_ANSWERED,
             Self::PermissionTurnSettled { .. } => codes::PERMISSION_TURN_SETTLED,
             Self::AppUnavailable { .. } => codes::APP_UNAVAILABLE,
+            Self::ChildrenRunning { .. } => codes::CHILDREN_RUNNING,
         }
     }
 

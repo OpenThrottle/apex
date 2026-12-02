@@ -40,6 +40,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "delete_plan",
     "delete_plan_output",
     "delete_task",
+    "delegate_task",
     "end_session",
     "get_activity_by_date",
     "get_chat",
@@ -98,6 +99,8 @@ impl Daemon {
             .arg("--model-dir")
             .arg(dir.join("no-model"))
             .args(["--forge", "fake"])
+            // A delegated chat's turn must never reach a real agent CLI: this one fails at once.
+            .env("OT_CLAUDE_BIN", "/usr/bin/false")
             .env("RUST_LOG", "warn")
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -786,6 +789,42 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         json!({ "id": "00000000-0000-4000-8000-000000000000" }),
     )
     .await?;
+
+    // --- delegate_task (plan 01a2344c): a child chat of `chat`, waited on -----------------------
+    let delegated = s
+        .ok(
+            "delegate_task",
+            json!({
+                "prompt": "Summarise the flaky test",
+                "parentChatId": chat.id.to_string(),
+                "wait": true,
+                "timeoutMinutes": 1,
+            }),
+        )
+        .await?;
+    let child_id = str_at(&delegated, "/chat/id")?.to_owned();
+    assert_eq!(
+        str_at(&delegated, "/chat/parentChatId")?,
+        chat.id.to_string()
+    );
+    // The CLI here is /usr/bin/false, so the child's turn settles as a failure.
+    assert_eq!(str_at(&delegated, "/status")?, "FAILED");
+    let children = direct.chat_children(chat.id).await?;
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].item.chat.id.to_string(), child_id);
+    let parent_turns = direct.chat_turns(chat.id, None, None).await?;
+    assert!(parent_turns.turns.is_empty(), "no parent turn was running");
+    s.err(
+        "delegate_task",
+        json!({ "prompt": "go", "parentChatId": chat.id.to_string(), "target": "machine" }),
+    )
+    .await?;
+    s.err(
+        "delegate_task",
+        json!({ "prompt": "go", "parentChatId": "00000000-0000-4000-8000-000000000000" }),
+    )
+    .await?;
+    s.err("delegate_task", json!({ "prompt": "go" })).await?;
 
     // --- search (full text; changes are indexed a moment after they are written) -------------
     let mut hits = Value::Null;

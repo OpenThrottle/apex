@@ -841,3 +841,61 @@ async fn pruning_leaves_the_branch_of_a_worktree_that_still_exists() -> anyhow::
     )?);
     Ok(())
 }
+
+/// A chat started in a new worktree (plan 01a2344c, not a schedule) gets it when its first turn
+/// starts, and keeps it as its working directory for every later turn.
+#[tokio::test]
+async fn a_chat_started_in_a_new_worktree_works_there() -> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let chat = w
+        .store
+        .create_chat(ot_store::domain::NewChat {
+            id: None,
+            title: "Fix the flaky test".to_owned(),
+            title_set_by_user: false,
+            driver: "claude".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+        })
+        .await?;
+    let request = WorktreeRequest {
+        repository_id: w.repository,
+        base: None,
+        branch: "chat/flaky".to_owned(),
+    };
+    let turn = w
+        .store
+        .send_chat_turn_in_worktree(
+            ot_store::domain::NewChatTurn {
+                chat_id: chat.id,
+                prompt: "fix it".to_owned(),
+                model: None,
+                effort: None,
+                access: ChatAccess::Supervised,
+                targets: Vec::new(),
+                enqueue: false,
+            },
+            &request,
+        )
+        .await?;
+    let probe = Arc::new(Probe::default());
+    run_turn(&w, &probe, &turn).await?;
+
+    let chat = w.store.get_chat(chat.id).await?.context("chat")?;
+    let [target] = chat.targets.as_slice() else {
+        anyhow::bail!("expected one target, got {:?}", chat.targets);
+    };
+    let checkout = w.store.get_checkout(*target).await?.context("checkout")?;
+    assert_eq!(checkout.kind, CheckoutKind::Worktree);
+    assert_eq!(checkout.branch.as_deref(), Some("chat/flaky"));
+    let requests = probe
+        .requests
+        .lock()
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].cwd.as_deref(), Some(Path::new(&checkout.path)));
+    Ok(())
+}

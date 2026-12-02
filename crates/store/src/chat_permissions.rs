@@ -22,11 +22,12 @@
 //! still fail with [`Refusal::PermissionAlreadyAnswered`] when the request is already answered.
 
 use ot_api::domain::{
-    ChatAgentEvent, ChatTurnId, PermissionAnswer, PermissionRequest, PermissionResolvedBy,
-    QUESTION_TOOL, Question, QuestionAnswers, TurnStatus, UnixMillis,
+    CHILD_REQUEST_EVENT, ChatAgentEvent, ChatEvent, ChatId, ChatTurnId, ChildRequest,
+    PermissionAnswer, PermissionRequest, PermissionResolvedBy, QUESTION_TOOL, Question,
+    QuestionAnswers, TurnStatus, UnixMillis,
 };
 
-use crate::chats::{get_turn_in, insert_chat_event_in};
+use crate::chats::{get_chat_in, get_turn_in, insert_chat_event_in};
 use crate::{Refusal, Store, StoreError};
 
 struct RequestRow {
@@ -130,6 +131,63 @@ async fn get_request_in(
     .await?
     .map(PermissionRequest::try_from)
     .transpose()
+}
+
+/// How far up a child's request is mirrored, and how far `chat.cancel` and the archive guard look
+/// down: deeper chains are cut, never looped.
+const MAX_DEPTH: usize = 32;
+
+/// Mirror a child's request or answer onto every chat above it as a `childRequest` event, under
+/// each one's running turn when it has one (plan 01a2344c). Returns the events to publish and the
+/// chats whose attention moved.
+async fn mirror_to_ancestors_in(
+    conn: &mut sqlx::SqliteConnection,
+    chat_id: ChatId,
+    turn_id: ChatTurnId,
+    event: &ChatAgentEvent,
+) -> Result<(Vec<ChatEvent>, Vec<ChatId>), StoreError> {
+    let Some(child) = get_chat_in(conn, &chat_id.to_string()).await? else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let payload = serde_json::to_value(ChildRequest {
+        child_chat_id: child.id,
+        child_title: child.title.clone(),
+        child_turn_id: turn_id,
+        event: event.clone(),
+    })
+    .map_err(StoreError::corrupt)?;
+    let mut events = Vec::new();
+    let mut ancestors = Vec::new();
+    let mut next = child.parent_chat_id;
+    while let Some(id) = next {
+        if id == chat_id || ancestors.contains(&id) || ancestors.len() >= MAX_DEPTH {
+            break;
+        }
+        let key = id.to_string();
+        let Some(ancestor) = get_chat_in(conn, &key).await? else {
+            break;
+        };
+        let running = sqlx::query_scalar!(
+            r#"SELECT id AS "id!" FROM chat_turns
+               WHERE chat_id = ?1 AND status = 'RUNNING' ORDER BY seq DESC LIMIT 1"#,
+            key,
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+        events.push(
+            insert_chat_event_in(
+                conn,
+                &key,
+                running.as_deref(),
+                CHILD_REQUEST_EVENT,
+                &payload,
+            )
+            .await?,
+        );
+        ancestors.push(id);
+        next = ancestor.parent_chat_id;
+    }
+    Ok((events, ancestors))
 }
 
 impl Store {
@@ -263,13 +321,22 @@ impl Store {
             &serde_json::to_value(event).map_err(StoreError::corrupt)?,
         )
         .await?;
+        let (mirrored, ancestors) =
+            mirror_to_ancestors_in(&mut tx, turn.chat_id, turn_id, event).await?;
         let request = get_request_in(&mut tx, &turn_key, request_id)
             .await?
             .ok_or(StoreError::NotFound("permission request"))?;
         tx.commit().await?;
         self.chat_hub.publish_event(stored);
-        // The chat's attention moves (needs approval or input, or back to working).
+        for event in mirrored {
+            self.chat_hub.publish_event(event);
+        }
+        // The chat's attention moves (needs approval or input, or back to working), and so does
+        // every chat above it.
         self.publish_chat_changed(turn.chat_id).await;
+        for ancestor in ancestors {
+            self.publish_chat_changed(ancestor).await;
+        }
         Ok(request)
     }
 
@@ -430,13 +497,22 @@ impl Store {
             &serde_json::to_value(&event).map_err(StoreError::corrupt)?,
         )
         .await?;
+        let (mirrored, ancestors) =
+            mirror_to_ancestors_in(&mut tx, turn.chat_id, turn_id, &event).await?;
         let request = get_request_in(&mut tx, &turn_key, request_id)
             .await?
             .ok_or(StoreError::NotFound("permission request"))?;
         tx.commit().await?;
         self.chat_hub.publish_event(stored);
-        // The chat's attention moves (needs approval or input, or back to working).
+        for event in mirrored {
+            self.chat_hub.publish_event(event);
+        }
+        // The chat's attention moves (needs approval or input, or back to working), and so does
+        // every chat above it.
         self.publish_chat_changed(turn.chat_id).await;
+        for ancestor in ancestors {
+            self.publish_chat_changed(ancestor).await;
+        }
         Ok(request)
     }
 

@@ -195,6 +195,29 @@ impl ChatRunner {
                 return Ok(());
             }
         };
+        // A delegated chat never runs with more access than the chats above it allow now, even
+        // if a parent was lowered after this turn was sent (plan 01a2344c).
+        let mut started = started;
+        if chat.parent_chat_id.is_some() {
+            match self.store.access_ceiling(chat.id).await {
+                Ok(Some(ceiling)) if started.access.exceeds(ceiling) => {
+                    tracing::info!(
+                        turn = %started.id,
+                        from = started.access.as_str(),
+                        to = ceiling.as_str(),
+                        "lowering a delegated turn's access to its parent's"
+                    );
+                    started.access = ceiling;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    let message = format!("could not read the parent chat's access: {err}");
+                    self.settle(&started, TurnStatus::Failed, Some(&message), None)
+                        .await;
+                    return Ok(());
+                }
+            }
+        }
         let fork_from = match self.store.chat_fork_session(chat.id).await {
             Ok(fork_from) => fork_from,
             Err(err) => {
@@ -274,6 +297,14 @@ impl ChatRunner {
             }
         };
         spec.env.extend(mcp.env_extras());
+        spec.env.push((
+            crate::CHAT_ID_ENV.into(),
+            started.chat_id.to_string().into(),
+        ));
+        spec.env.push((
+            crate::CHAT_TURN_ID_ENV.into(),
+            started.id.to_string().into(),
+        ));
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         // The sender stays here for the whole run: dropping it would close the agent's stdin.

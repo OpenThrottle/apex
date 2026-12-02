@@ -292,3 +292,92 @@ async fn the_chats_attention_follows_what_its_turn_waits_on() -> anyhow::Result<
     assert_eq!(attention(&store).await?, ChatAttention::Idle);
     Ok(())
 }
+
+/// A child's prompt bubbles up (plan 01a2344c): every chat above it gets a `childRequest` event,
+/// under its running turn when it has one, and needs approval until the child's prompt is answered.
+#[tokio::test]
+async fn a_childs_prompt_bubbles_up_to_every_chat_above_it() -> anyhow::Result<()> {
+    use ot_api::domain::{CHILD_REQUEST_EVENT, ChildRequest};
+
+    let (_dir, store) = store().await?;
+    let (parent, parent_turn) = running_turn(&store).await?;
+    let new = |title: &str| NewChat {
+        id: None,
+        title: title.to_owned(),
+        title_set_by_user: false,
+        driver: "claude".to_owned(),
+        model: None,
+        effort: None,
+        access: ChatAccess::Supervised,
+        targets: Vec::new(),
+    };
+    let child = store
+        .create_child_chat(new("Write the docs"), parent)
+        .await?;
+    let grandchild = store.create_child_chat(new("Proofread"), child.id).await?;
+    let turn = store
+        .append_turn(NewChatTurn {
+            chat_id: grandchild.id,
+            prompt: "go".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+            enqueue: false,
+        })
+        .await?;
+    store.start_chat_turn(turn.id).await?;
+
+    ask(&store, turn.id, "r1").await?;
+    let mirrored = |chat: ChatId| {
+        let store = store.clone();
+        async move {
+            anyhow::Ok(
+                store
+                    .chat_events_after(chat, 0, 1_000)
+                    .await?
+                    .into_iter()
+                    .filter(|e| e.kind == CHILD_REQUEST_EVENT)
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    let on_parent = mirrored(parent).await?;
+    assert_eq!(on_parent.len(), 1);
+    assert_eq!(on_parent[0].turn_id, Some(parent_turn));
+    let request: ChildRequest = serde_json::from_value(on_parent[0].payload.clone())?;
+    assert_eq!(request.child_chat_id, grandchild.id);
+    assert_eq!(request.child_title, "Proofread");
+    assert_eq!(request.child_turn_id, turn.id);
+    assert!(matches!(
+        request.event,
+        ChatAgentEvent::PermissionRequested { ref request_id, .. } if request_id == "r1"
+    ));
+    // The middle chat has no running turn: its copy is about the chat itself.
+    let on_child = mirrored(child.id).await?;
+    assert_eq!(on_child.len(), 1);
+    assert_eq!(on_child[0].turn_id, None);
+
+    // Both above need approval, even the idle one, until the prompt is answered.
+    let item = |id| {
+        let store = store.clone();
+        async move { anyhow::Ok(store.get_chat_item(id).await?.map(|i| i.attention)) }
+    };
+    assert_eq!(item(parent).await?, Some(ChatAttention::NeedsApproval));
+    assert_eq!(item(child.id).await?, Some(ChatAttention::NeedsApproval));
+    let listed = store.chat_attentions(&[parent, child.id]).await?;
+    assert_eq!(listed.get(&child.id), Some(&ChatAttention::NeedsApproval));
+
+    store
+        .answer_permission_request(
+            turn.id,
+            "r1",
+            PermissionAnswer::Allow,
+            PermissionResolvedBy::User,
+        )
+        .await?;
+    assert_eq!(mirrored(parent).await?.len(), 2);
+    assert_eq!(item(parent).await?, Some(ChatAttention::Working));
+    assert_eq!(item(child.id).await?, Some(ChatAttention::Idle));
+    Ok(())
+}

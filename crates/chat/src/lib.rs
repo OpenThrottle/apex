@@ -16,7 +16,8 @@
 //! ```
 //!
 //! A turn that carries a worktree request (a scheduled run on a new worktree) first creates it,
-//! before the agent runs: see [`worktrees`].
+//! before the agent runs: see [`worktrees`]. The agent learns its chat and turn from
+//! [`CHAT_ID_ENV`] and [`CHAT_TURN_ID_ENV`], so a `delegate_task` call can name its parent.
 //!
 //! The chat title comes from the first prompt when the API creates the chat; the runner never
 //! touches it, so a name the user chose stays.
@@ -27,4 +28,10 @@ pub mod scheduled_worktrees;
 pub mod worktrees;
 
 pub use ot_store::CHAT_TURN_JOB;
+
+/// The variable every chat turn's agent process gets with its chat's id (plan 01a2344c): the
+/// `delegate_task` tool reads it to name the child's parent. `ot-mcp` repeats the name.
+pub const CHAT_ID_ENV: &str = "OT_CHAT_ID";
+/// The variable every chat turn's agent process gets with the turn's id.
+pub const CHAT_TURN_ID_ENV: &str = "OT_CHAT_TURN_ID";
 pub use runner::{ChatConfig, ChatRunner, ChatTurnPayload, SUMMARY_PROMPT};

@@ -2,6 +2,8 @@
 
 mod activity;
 mod chats;
+mod delegate;
+mod machine;
 mod messages;
 mod notes;
 mod output;
@@ -29,6 +31,7 @@ pub(crate) fn all(toolsets: Toolsets) -> Vec<ToolDef> {
         },
         activity::tools(),
         chats::tools(),
+        delegate::tools(),
         plans::tools(),
         projects::tools(),
         repositories::tools(),

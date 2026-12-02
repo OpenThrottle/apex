@@ -7,14 +7,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, AvatarMime, Chat, ChatId,
-    ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId,
-    DriverCapabilities, IdQuery, MAX_AVATAR_BYTES, McpField, McpScope, NewProject, NewSchedule,
-    Note, NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanListItem, PlanPatch,
-    PlanRun, Project, ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId,
-    RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec,
-    SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit,
-    UnixMillis, UsageEntry, UsageRange, WorkStatus, WorktreeOverrides, WorktreeSettings,
+    AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, AvatarMime, Chat, ChatChild,
+    ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device,
+    DeviceId, DriverCapabilities, IdQuery, MAX_AVATAR_BYTES, McpField, McpScope, NewProject,
+    NewSchedule, Note, NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanListItem,
+    PlanPatch, PlanRun, Project, ProjectId, ProjectPatch, QuestionAnswers, Repository,
+    RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId,
+    TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus, WorktreeOverrides, WorktreeSettings,
     WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
@@ -2087,6 +2087,11 @@ impl AppClient for MemoryDaemon {
     async fn chat_get(&self, id: ChatId) -> Fallible<Option<ChatListItem>> {
         self.reach()?;
         Ok(self.chat_row(id))
+    }
+
+    async fn chat_children(&self, chat_id: ChatId) -> Fallible<Vec<ChatChild>> {
+        self.reach()?;
+        Ok(self.chat_children_now(chat_id))
     }
 
     async fn chat_rename(&self, id: ChatId, title: String) -> Fallible<Chat> {

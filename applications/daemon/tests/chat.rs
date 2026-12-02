@@ -138,6 +138,7 @@ async fn send_validates_against_the_driver_and_the_registry() -> anyhow::Result<
                 effort: effort.map(str::to_owned),
                 access: None,
                 targets: Some(targets),
+                worktree: None,
             }),
         )
     };
@@ -490,6 +491,7 @@ async fn real_chat_resumes(driver: &str, model: &str, effort: Option<&str>) -> a
             effort: effort.map(str::to_owned),
             access: None,
             targets: Some(vec![target]),
+            worktree: None,
         })
     };
 
@@ -650,8 +652,8 @@ async fn archived_chats_have_their_own_list_and_leave_the_default_one() -> anyho
     let b = new_chat(&client, "b", target).await?;
     let c = new_chat(&client, "c", target).await?;
 
-    let archived_a = client.chat_archive(a.id).await?;
-    client.chat_archive(b.id).await?;
+    let archived_a = client.chat_archive(a.id, None).await?;
+    client.chat_archive(b.id, None).await?;
     assert!(archived_a.archived_at.is_some());
     assert_eq!(
         archived_a.updated_at, a.updated_at,
@@ -697,7 +699,7 @@ async fn archived_chats_have_their_own_list_and_leave_the_default_one() -> anyho
     }
     assert!(is_code(
         &client
-            .chat_archive(ot_client::domain::ChatId::new_v7())
+            .chat_archive(ot_client::domain::ChatId::new_v7(), None)
             .await,
         codes::NOT_FOUND
     ));
@@ -723,7 +725,7 @@ async fn a_running_chat_can_be_archived_and_a_new_turn_unarchives_it() -> anyhow
         .ok_or_else(|| anyhow::anyhow!("gone"))?;
     assert!(running.running);
 
-    let archived = client.chat_archive(id).await?;
+    let archived = client.chat_archive(id, None).await?;
     assert!(archived.archived_at.is_some());
     assert_eq!(archived.updated_at, running.chat.updated_at);
     let item = list_item_where(&mut list, id, |i| i.chat.archived_at.is_some()).await?;

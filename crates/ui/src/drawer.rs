@@ -4,11 +4,12 @@
 
 use dioxus::prelude::*;
 use ot_app_core::drawer::{
-    ActivityView, ContextView, CostView, DrawerView, EnvironmentRow, SessionView,
+    ActivityView, ChildAgentRowView, ContextView, CostView, DrawerView, EnvironmentRow, SessionView,
 };
 use ot_app_core::{CopyActionView, Intent, Tone};
 
-use crate::common::{Banner, Dot, Icon, copy_text, send};
+use crate::chat_list::open_chat;
+use crate::common::{Banner, Dot, Icon, Wide, copy_text, send};
 
 const ICON_BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9";
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
@@ -60,6 +61,38 @@ pub fn Drawer(view: DrawerView, sheet: bool, copy: Vec<CopyActionView>) -> Eleme
             }
             if let Some(activity) = &view.activity {
                 Activity { activity: activity.clone() }
+            }
+            if let Some(agents) = &view.agents {
+                Agents { rows: agents.clone() }
+            }
+        }
+    }
+}
+
+/// The chats this chat's agent delegated (plan 01a2344c), each opening its thread.
+#[component]
+fn Agents(rows: Vec<ChildAgentRowView>) -> Element {
+    let wide: Wide = use_context();
+    rsx! {
+        Section { title: "Agents",
+            for row in rows.iter().cloned() {
+                button {
+                    key: "{row.chat_id}",
+                    class: "drawer-agent",
+                    title: "Open {row.title}",
+                    onclick: move |_| open_chat(wide.0(), Some(row.chat_id.clone())),
+                    div { class: "drawer-row",
+                        span { class: "drawer-label strong drawer-agent-title", "{row.title}" }
+                        span { class: "drawer-value drawer-call",
+                            Dot { tone: row.tone, active: row.state_label == "Running" }
+                            "{row.state_label}"
+                        }
+                    }
+                    div { class: "drawer-path", "{row.detail}" }
+                    if let Some(outcome) = &row.outcome {
+                        div { class: "caption", "{outcome}" }
+                    }
+                }
             }
         }
     }

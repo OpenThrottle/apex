@@ -43,11 +43,12 @@ pub use agent::{
     CredentialKind, LoginStatus, UnattributedReason,
 };
 pub use chat::{
-    AgentSession, AgentSessionEnd, Chat, ChatAccess, ChatAgentEvent, ChatAttention, ChatEvent,
-    ChatListItem, ChatParseError, ChatRunOutcome, ChatTurn, DERIVED_TITLE_MAX, DriverCapabilities,
-    ModelOption, NewChat, NewChatTurn, PermissionAnswer, PermissionChoice, PermissionRequest,
-    PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers, QuestionOption, TokenUsage,
-    TurnEdit, TurnStatus, derive_title,
+    AgentSession, AgentSessionEnd, CHILD_REQUEST_EVENT, Chat, ChatAccess, ChatAgentEvent,
+    ChatAttention, ChatChild, ChatEvent, ChatListItem, ChatParseError, ChatRunOutcome, ChatTurn,
+    ChildRequest, ChildState, DERIVED_TITLE_MAX, DriverCapabilities, ModelOption, NewChat,
+    NewChatTurn, PermissionAnswer, PermissionChoice, PermissionRequest, PermissionResolvedBy,
+    QUESTION_TOOL, Question, QuestionAnswers, QuestionOption, TokenUsage, TurnEdit, TurnStatus,
+    derive_title,
 };
 pub use cron::{CronError, CronFields};
 pub use device::Device;

@@ -306,7 +306,7 @@ private struct ChatDetail: View {
         .navigationTitle(chat == nil ? "Threads" : model.view?.windowTitle ?? "Threads")
         .inspector(isPresented: drawerOpen) {
             if let drawer = chat?.drawer {
-                ChatDrawer(view: drawer)
+                ChatDrawer(view: drawer, send: model.send)
                     .inspectorColumnWidth(min: 260, ideal: 300, max: 420)
             }
         }

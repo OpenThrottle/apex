@@ -340,6 +340,11 @@ details > summary::-webkit-details-marker { display: none; }
 .question { display: flex; flex-direction: column; align-items: flex-start; gap: var(--ot-space-sm); align-self: stretch; }
 .question-text { font-weight: 600; user-select: text; }
 .question-other { align-self: stretch; }
+.child-card { display: flex; align-items: center; gap: var(--ot-space-sm); width: 100%; padding: var(--ot-space-sm) var(--ot-space-md); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.child-card:hover { background: var(--ot-color-surface-raised); }
+.child-card:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: 1px; }
+.child-card-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.child-card-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .perm-done { display: flex; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-xs) var(--ot-space-md); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .perm-done-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -496,6 +501,9 @@ details > summary::-webkit-details-marker { display: none; }
 .drawer-section { display: flex; flex-direction: column; gap: var(--ot-space-xs); padding: var(--ot-space-md) 0; border-bottom: 1px solid var(--ot-color-border); }
 .drawer-section:last-child { border-bottom: 0; }
 .drawer-heading { margin: 0 0 var(--ot-space-xs); font-size: var(--ot-font-size-caption); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ot-color-text-muted); }
+.drawer-agent { display: flex; flex-direction: column; gap: var(--ot-space-xxs); width: 100%; padding: var(--ot-space-xs) 0; border: none; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.drawer-agent:hover .drawer-agent-title { text-decoration: underline; }
+.drawer-agent-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drawer-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--ot-space-md); font-size: var(--ot-font-size-body); }
 .drawer-label { color: var(--ot-color-text-muted); min-width: 0; }
 .drawer-label.strong { color: var(--ot-color-text); font-weight: 600; }

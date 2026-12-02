@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AgentAccount, AgentAccountIdentity, AgentSession, AgentSessionEnd, AgentStatus, Chat,
-    ChatAccess, ChatAttention, ChatEvent, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
-    CheckoutId, CheckoutKind, CredentialKind, DriverCapabilities, JobId, LoginStatus, ModelOption,
-    Repository, RepositoryId, ScheduleId, TokenUsage, TurnEdit, TurnStatus, UnattributedReason,
-    UnixMillis, derive_title,
+    ChatAccess, ChatAttention, ChatChild, ChatEvent, ChatId, ChatListItem, ChatTurn, ChatTurnId,
+    Checkout, CheckoutId, CheckoutKind, ChildState, CredentialKind, DriverCapabilities, JobId,
+    LoginStatus, ModelOption, Repository, RepositoryId, ScheduleId, TokenUsage, TurnEdit,
+    TurnStatus, UnattributedReason, UnixMillis, derive_title,
 };
 use ot_client::{
     AgentSessionChange, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
@@ -109,6 +109,7 @@ impl ChatState {
             archived_at: None,
             unread: true,
             forked_from_chat_id: None,
+            parent_chat_id: None,
             pr_url: None,
             created_at: now,
             updated_at: now,
@@ -499,6 +500,7 @@ impl MemoryDaemon {
                 archived_at: None,
                 unread: false,
                 forked_from_chat_id: None,
+                parent_chat_id: None,
                 pr_url: None,
                 created_at: UnixMillis(now - age),
                 updated_at: UnixMillis(now - age),
@@ -1098,6 +1100,30 @@ impl MemoryDaemon {
         self.state().chat.item(chat_id)
     }
 
+    /// The demo's delegated chats of `chat_id`: running or idle, as the demo keeps no turn ends.
+    pub(super) fn chat_children_now(&self, chat_id: ChatId) -> Vec<ChatChild> {
+        let state = self.state();
+        let mut children: Vec<&Chat> = state
+            .chat
+            .chats
+            .iter()
+            .filter(|c| c.parent_chat_id == Some(chat_id) && c.deleted_at.is_none())
+            .collect();
+        children.sort_by_key(|c| (c.created_at, c.id));
+        children
+            .into_iter()
+            .filter_map(|c| state.chat.item(c.id))
+            .map(|item| {
+                let state = ChildState::derive(item.attention, None);
+                ChatChild {
+                    item,
+                    state,
+                    outcome: None,
+                }
+            })
+            .collect()
+    }
+
     /// Change a chat and tell the sidebar; `Err` when there is no such chat.
     fn edit_chat(
         &self,
@@ -1221,6 +1247,7 @@ impl MemoryDaemon {
             archived_at: None,
             unread: false,
             forked_from_chat_id: Some(source.id),
+            parent_chat_id: None,
             created_at: now,
             updated_at: now,
             ..source
@@ -1331,6 +1358,7 @@ impl MemoryDaemon {
                         archived_at: None,
                         unread: false,
                         forked_from_chat_id: None,
+                        parent_chat_id: None,
                         pr_url: None,
                         created_at: now,
                         updated_at: now,

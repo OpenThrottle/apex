@@ -774,6 +774,7 @@ impl ComposerScreen {
                         effort: self.effort.clone(),
                         access: Some(self.access),
                         targets: (!self.targets.is_empty()).then(|| self.targets.clone()),
+                        worktree: None,
                     },
                 });
                 effects
@@ -1849,6 +1850,7 @@ mod tests {
                     effort: Some("high".to_owned()),
                     access: Some(ChatAccess::AutoAcceptEdits),
                     targets: Some(vec![main]),
+                    worktree: None,
                 },
             }]
         );
