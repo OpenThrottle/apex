@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::Duration;
 
@@ -122,19 +122,6 @@ async fn a_fatal_startup_error_exits_non_zero() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn ot_bin() -> anyhow::Result<PathBuf> {
-    // Always built (a no-op when fresh): a leftover `ot` from an older checkout would lack the
-    // subcommands under test.
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = Command::new(cargo)
-        .args(["build", "-q", "-p", "ot", "--bin", "ot"])
-        .current_dir(root)
-        .status()?;
-    ensure!(status.success(), "building ot failed");
-    Ok(Path::new(env!("CARGO_BIN_EXE_otd")).with_file_name("ot"))
-}
-
 /// `ot` pointed at a scratch data folder; stops any daemon it started when dropped.
 struct Ot {
     ot: PathBuf,
@@ -144,7 +131,7 @@ struct Ot {
 impl Ot {
     fn new() -> anyhow::Result<Self> {
         Ok(Self {
-            ot: ot_bin()?,
+            ot: common::bins::ot()?,
             dir: tempfile::tempdir()?,
         })
     }

@@ -15,6 +15,9 @@ use ot_client::domain::{NewPlan, NewTask, Plan, PlanId, Task};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
+#[path = "../../../../tests/support/bins.rs"]
+pub mod bins;
+
 /// A running daemon. Killed (SIGKILL) when dropped.
 pub struct Daemon {
     pub child: Child,
@@ -23,6 +26,11 @@ pub struct Daemon {
     /// The TLS certificate fingerprint the daemon printed when it was ready.
     pub fingerprint: String,
 }
+
+/// The longest a test waits for the daemon to reach a state it polls or subscribes for. Generous
+/// on purpose: a passing test never pays it, and a loaded machine has stalled spawning the fake
+/// agent CLIs for over 10 s at once, failing every test that waited less.
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Timing knobs for a test daemon.
 #[derive(Clone, Copy)]

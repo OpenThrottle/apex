@@ -99,7 +99,7 @@ async fn start_replaying(dir: &Path, scenario: &str) -> anyhow::Result<Daemon> {
 }
 
 async fn next_event(sub: &mut Subscription<ChatStreamEvent>) -> anyhow::Result<ChatStreamEvent> {
-    Ok(tokio::time::timeout(Duration::from_secs(10), sub.next())
+    Ok(tokio::time::timeout(common::PATIENCE, sub.next())
         .await?
         .ok_or_else(|| anyhow::anyhow!("subscription ended"))??)
 }

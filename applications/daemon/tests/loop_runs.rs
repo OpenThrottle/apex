@@ -50,21 +50,6 @@ fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The `ot` binary beside `otd` (the cli package's own test makes `cargo test` build it); built
-/// here if it is missing.
-fn ot_bin() -> anyhow::Result<PathBuf> {
-    let ot = Path::new(env!("CARGO_BIN_EXE_otd")).with_file_name("ot");
-    if !ot.is_file() {
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let status = Command::new(cargo)
-            .args(["build", "-q", "-p", "ot", "--bin", "ot"])
-            .current_dir(workspace_root())
-            .status()?;
-        ensure!(status.success(), "building ot failed");
-    }
-    Ok(ot)
-}
-
 impl Scratch {
     /// A repository on `main` with one commit, and the fixture outputs the fake agent prints.
     fn new() -> anyhow::Result<Self> {
@@ -140,7 +125,7 @@ impl Scratch {
         claude: Option<&Path>,
         extra: &[(&str, &Path)],
     ) -> anyhow::Result<Daemon> {
-        let ot = ot_bin()?;
+        let ot = common::bins::ot()?;
         let mut env: Vec<(&str, &Path)> = extra.to_vec();
         env.extend(claude.map(|claude| ("OT_CLAUDE_BIN", claude)));
         let forge_log = self.data.join("prs.jsonl");

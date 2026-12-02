@@ -211,11 +211,13 @@ async fn a_handler_is_cancelled_when_its_lease_is_stolen() -> anyhow::Result<()>
     let (_dir, jobs) = jobs(Duration::from_millis(90)).await?;
     let job = jobs.enqueue("stub", &json!({})).await?;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let worker = Worker::new(
-        jobs.clone(),
-        Arc::new(WaitForCancel(tx)),
-        WorkerConfig::default(),
-    );
+    // Once the stolen 90 ms lease runs out, a worker poll could take the job back from the thief.
+    // It never polls again here: shutdown wakes it at once.
+    let config = WorkerConfig {
+        idle_poll: Duration::from_secs(60),
+        ..WorkerConfig::default()
+    };
+    let worker = Worker::new(jobs.clone(), Arc::new(WaitForCancel(tx)), config);
     let (shutdown_tx, shutdown) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(worker.run(shutdown));
 
@@ -223,11 +225,17 @@ async fn a_handler_is_cancelled_when_its_lease_is_stolen() -> anyhow::Result<()>
     while jobs.get(job.id).await?.map(|j| j.status) != Some(JobStatus::Running) {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert_eq!(jobs.release_orphans("thief").await?, 1);
-    let stolen = jobs
-        .claim("thief")
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("not stolen"))?;
+    // The worker's heartbeat can renew the lease between the expiry and the claim, so expire it
+    // again until the claim wins. A claim that finds nothing counts no attempt.
+    let mut stolen = None;
+    for _ in 0..100 {
+        assert_eq!(jobs.release_orphans("thief").await?, 1);
+        stolen = jobs.claim("thief").await?;
+        if stolen.is_some() {
+            break;
+        }
+    }
+    let stolen = stolen.ok_or_else(|| anyhow::anyhow!("not stolen"))?;
     assert_eq!(stolen.job.attempts, 2, "the crash still counts");
 
     tokio::time::timeout(Duration::from_secs(2), rx.recv())

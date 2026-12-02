@@ -3,9 +3,8 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::OnceLock;
 
 use anyhow::{Context, ensure};
 use common::{Daemon, Timing};
@@ -26,23 +25,6 @@ const FAST: Timing = Timing {
 const TOKEN: &str = "ghp_exampleTokenValue0123456789p123";
 const HINT: &str = "ghp_…p123";
 
-fn ot_bin() -> anyhow::Result<&'static PathBuf> {
-    static OT: OnceLock<PathBuf> = OnceLock::new();
-    if let Some(ot) = OT.get() {
-        return Ok(ot);
-    }
-    // Always built (a no-op when fresh): a leftover `ot` from an older checkout would lack the
-    // subcommands under test.
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = std::process::Command::new(cargo)
-        .args(["build", "-q", "-p", "ot", "--bin", "ot"])
-        .current_dir(root)
-        .status()?;
-    ensure!(status.success(), "building ot failed");
-    Ok(OT.get_or_init(|| Path::new(env!("CARGO_BIN_EXE_otd")).with_file_name("ot")))
-}
-
 struct Fixture {
     otd: Daemon,
     dir: tempfile::TempDir,
@@ -50,7 +32,7 @@ struct Fixture {
 
 impl Fixture {
     async fn start() -> anyhow::Result<Self> {
-        ot_bin()?;
+        common::bins::ot()?;
         let dir = tempfile::tempdir()?;
         let otd = Daemon::start(dir.path(), FAST).await?;
         Ok(Self { otd, dir })
@@ -63,7 +45,7 @@ impl Fixture {
     /// Run `ot mcp <args>` against the test daemon with `stdin` piped; the stdout, which must
     /// have exited zero.
     async fn ot_stdin(&self, args: &[&str], stdin: &str) -> anyhow::Result<std::process::Output> {
-        let mut child = Command::new(ot_bin()?)
+        let mut child = Command::new(common::bins::ot()?)
             .arg("mcp")
             .args(args)
             .arg("--socket")

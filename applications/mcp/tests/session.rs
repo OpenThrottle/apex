@@ -81,23 +81,15 @@ struct Daemon {
     socket: PathBuf,
 }
 
-/// The `otd` binary: built here (a no-op when it is current) because it belongs to another
-/// package, so cargo does not build it for this test.
-fn otd_bin() -> anyhow::Result<PathBuf> {
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = std::process::Command::new(cargo)
-        .args(["build", "-q", "-p", "otd", "--bin", "otd"])
-        .current_dir(root)
-        .status()?;
-    ensure!(status.success(), "building otd failed");
-    Ok(Path::new(env!("CARGO_BIN_EXE_ot-mcp")).with_file_name("otd"))
-}
+/// The `otd` binary: built here because it belongs to another package, so cargo does not build it
+/// for this test.
+#[path = "../../../tests/support/bins.rs"]
+mod bins;
 
 impl Daemon {
     async fn start(dir: &Path) -> anyhow::Result<Self> {
         let socket = dir.join("otd.sock");
-        let mut child = Command::new(otd_bin()?)
+        let mut child = Command::new(bins::otd()?)
             .arg("--db")
             .arg(dir.join("otd.db"))
             .arg("--socket")
