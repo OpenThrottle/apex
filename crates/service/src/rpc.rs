@@ -6,18 +6,18 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AgentSessionEnd, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatAgentEvent,
-    ChatAttention, ChatChild, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    CheckoutKind, Device, DeviceId, DriverCapabilities, ForgeKind, IdQuery, JobId, LastActivity,
-    McpField, McpScope, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout,
-    NewNote, NewPlan, NewProject, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch,
-    OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId,
-    PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, QuestionAnswers, Repository,
-    RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer,
-    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
-    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task,
-    TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact,
-    WorkSession, WorkStatus, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
-    describe_in_zone,
+    ChatAttention, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatListItem, ChatTurn, ChatTurnId,
+    Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities, ForgeKind, IdQuery,
+    JobId, LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewArtifact, NewChat,
+    NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewSchedule, NewTask,
+    Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy,
+    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch,
+    QuestionAnswers, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
+    RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId,
+    SettingKey, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus,
+    UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorktreeRequest,
+    WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
@@ -1730,6 +1730,42 @@ impl OtApiServer for Service {
 
     async fn chat_pin(&self, id: ChatId, pinned: bool) -> RpcResult<Chat> {
         self.store.pin_chat(id, pinned).await.map_err(store_error)
+    }
+
+    async fn chat_groups(&self) -> RpcResult<Vec<ChatGroup>> {
+        self.store.list_chat_groups().await.map_err(store_error)
+    }
+
+    async fn chat_group_create(&self, name: String) -> RpcResult<ChatGroup> {
+        self.store
+            .create_chat_group(&name)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_group_rename(&self, id: ChatGroupId, name: String) -> RpcResult<ChatGroup> {
+        self.store
+            .rename_chat_group(id, &name)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_group_delete(&self, id: ChatGroupId) -> RpcResult<()> {
+        self.store.delete_chat_group(id).await.map_err(store_error)
+    }
+
+    async fn chat_group_reorder(&self, ids: Vec<ChatGroupId>) -> RpcResult<Vec<ChatGroup>> {
+        self.store
+            .reorder_chat_groups(&ids)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn chat_set_group(&self, id: ChatId, group_id: Option<ChatGroupId>) -> RpcResult<Chat> {
+        self.store
+            .set_chat_group(id, group_id)
+            .await
+            .map_err(store_error)
     }
 
     async fn chat_delete(&self, id: ChatId) -> RpcResult<Chat> {

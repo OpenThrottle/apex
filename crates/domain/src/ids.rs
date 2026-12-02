@@ -104,6 +104,10 @@ id_type!(
     ChatId
 );
 id_type!(
+    /// A chat sidebar group's id: a row of `chat_groups`.
+    ChatGroupId
+);
+id_type!(
     /// A chat turn's id.
     ChatTurnId
 );

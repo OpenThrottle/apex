@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET group_id = ?2, pinned = CASE WHEN ?2 IS NULL THEN pinned ELSE 0 END\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "480ae433b3c5df3baf0863b9386e0bffc5d8b2399347d948e7aa3c1f63a0c5c5"
+}

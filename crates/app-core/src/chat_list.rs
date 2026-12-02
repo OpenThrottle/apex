@@ -1,18 +1,34 @@
-//! The chat sidebar (ADR-24): Pinned, Today, Previous 7 days and Older, a running badge, unread
-//! dots, rename, pin, archive, fork and delete with a short undo, the archived view, one-letter
+//! The chat sidebar (ADR-24): Pinned, then the user's groups in order (each collapsible, renamable,
+//! deletable, reorderable, empty ones included), then Today, Previous 7 days and Older for the
+//! ungrouped chats; a running badge, unread dots, rename, pin, archive, fork and delete with a short undo, the archived view, one-letter
 //! shortcuts, keyset paging, and a live feed from `chat.subscribeList`.
 //!
 //! Both apps render each row's context menu from [`ChatRowView::actions`] (built by
 //! [`ChatListScreen::row_actions`]), and send [`Event::ShortcutPressed`] (through
 //! `Intent::ChatShortcut`) only while the list has focus and no text field is editing.
 //!
-//! The offline cache (ADR-16) keeps its first rows as a [`ChatListSnapshot`].
+//! The filter field above the list (not in the archived view, which hides it): typing searches chats
+//! (`search.query` with the chat source, debounced like the Search tab) and replaces the sections
+//! with one "Matches" section, best first, each row carrying its snippet. An answer for an older
+//! query is dropped. A hit for a chat the list has not loaded is drawn from the hit alone (no menu,
+//! no time). Offline, or when the search fails, it matches the loaded titles instead and says so.
+//!
+//! The offline cache (ADR-16) keeps its first rows and the groups as a [`ChatListSnapshot`].
+//!
+//! Groups (`chat.groups`) are not broadcast when created, renamed or reordered, so the screen
+//! refetches them on every (re)subscribe, and when a row names a group it does not know (that row
+//! sits in the date buckets until the groups arrive). Group changes are optimistic: the screen
+//! applies them at once and rolls them back, with the banner, when the daemon refuses. Which groups
+//! are collapsed lives in memory only: it resets with the app.
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use ot_client::domain::{Chat, ChatAttention, ChatId, ChatListItem, DriverCapabilities};
+use ot_client::domain::{
+    CHAT_GROUP_NAME_MAX, Chat, ChatAttention, ChatGroup, ChatGroupId, ChatId, ChatListItem,
+    DriverCapabilities, SearchHit, SearchResults, SearchSource,
+};
 use ot_client::{Cursor, Page};
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +36,7 @@ use crate::chat_ref::{self, ChatRefView, CopyActionView};
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
+use crate::search::DEBOUNCE as FILTER_DEBOUNCE;
 
 /// How long a deleted chat can be brought back.
 pub const UNDO_WINDOW: Duration = Duration::from_secs(5);
@@ -36,15 +53,22 @@ const DAY_MS: i64 = 86_400_000;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatListSnapshot {
     pub rows: Vec<ChatListItem>,
+    /// The groups, in order. Snapshots from before groups existed load with none.
+    #[serde(default)]
+    pub groups: Vec<ChatGroup>,
 }
 
 /// Which section of the sidebar a chat sits in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChatSectionKind {
     Pinned,
+    /// A user group: [`ChatSectionView::group_id`] says which.
+    Group,
     Today,
     Previous7Days,
     Older,
+    /// The filter's matches, best first, replacing every other section while it has text.
+    Matches,
 }
 
 impl ChatSectionKind {
@@ -52,9 +76,11 @@ impl ChatSectionKind {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Pinned => "Pinned",
+            Self::Group => "Group",
             Self::Today => "Today",
             Self::Previous7Days => "Previous 7 days",
             Self::Older => "Older",
+            Self::Matches => "Matches",
         }
     }
 }
@@ -64,6 +90,9 @@ impl ChatSectionKind {
 pub enum RowAction {
     Pin,
     Unpin,
+    /// A submenu: [`RowActionView::group_targets`] are its entries. Choosing it does nothing by
+    /// itself.
+    MoveToGroup,
     MarkUnread,
     MarkRead,
     Rename,
@@ -79,6 +108,7 @@ impl RowAction {
     pub const fn shortcut(self) -> char {
         match self {
             Self::Pin | Self::Unpin => 'P',
+            Self::MoveToGroup => 'G',
             Self::MarkUnread | Self::MarkRead => 'U',
             Self::Rename => 'R',
             Self::Fork => 'F',
@@ -92,6 +122,7 @@ impl RowAction {
         match self {
             Self::Pin => "Pin",
             Self::Unpin => "Unpin",
+            Self::MoveToGroup => "Move to group",
             Self::MarkUnread => "Mark as unread",
             Self::MarkRead => "Mark as read",
             Self::Rename => "Rename",
@@ -112,6 +143,37 @@ pub struct RowActionView {
     pub shortcut: String,
     pub destructive: bool,
     pub enabled: bool,
+    /// The submenu of [`RowAction::MoveToGroup`]: each other group, "New group…", and "Remove from
+    /// group" when the chat is in one. Empty for every other entry.
+    pub group_targets: Vec<GroupTargetView>,
+}
+
+/// What a [`GroupTargetView`] does when chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GroupTargetKind {
+    /// Move the chat into the group: `Intent::MoveChatToGroup` with `group_id`.
+    Group,
+    /// Ask for a name, then create the group and move the chat into it:
+    /// `Intent::StartNewChatGroup` with the chat's id.
+    NewGroup,
+    /// Take the chat out of its group: `Intent::MoveChatToGroup` with no `group_id`.
+    RemoveFromGroup,
+}
+
+/// One entry of the "Move to group" submenu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupTargetView {
+    pub kind: GroupTargetKind,
+    /// The group, for [`GroupTargetKind::Group`].
+    pub group_id: Option<String>,
+    pub label: String,
+}
+
+/// The name field for a new group is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewGroupView {
+    /// The chat that moves into the group once it exists; `None` makes an empty group.
+    pub chat_id: Option<String>,
 }
 
 /// What can happen to the sidebar.
@@ -225,6 +287,103 @@ pub enum Event {
     },
     /// The local time zone, as seconds east of UTC: where "Today" starts.
     SetUtcOffset(i32),
+    /// The filter field's text changed (an empty one clears it; Escape sends that).
+    FilterChanged(String),
+    /// The filter's debounce timer for `token` fired.
+    FilterDebounceElapsed {
+        token: u64,
+    },
+    /// The filter's search answered. `generation` and `query` echo [`Effect::SearchChats`].
+    FilterAnswered {
+        generation: u64,
+        query: String,
+        results: SearchResults,
+    },
+    FilterFailed {
+        generation: u64,
+        query: String,
+    },
+    /// The groups arrived (`chat.groups`).
+    GroupsLoaded {
+        groups: Vec<ChatGroup>,
+    },
+    /// `chat.groups` failed: the groups already known stay.
+    GroupsLoadFailed,
+    /// Collapse or expand a group's section.
+    GroupToggled {
+        group_id: ChatGroupId,
+    },
+    /// The new-group name field opened: the chat moves into the group once made, if given.
+    NewGroupStarted {
+        chat_id: Option<ChatId>,
+    },
+    NewGroupCancelled,
+    NewGroupSubmitted {
+        name: String,
+    },
+    GroupRenameStarted {
+        group_id: ChatGroupId,
+    },
+    GroupRenameCancelled,
+    GroupRenameSubmitted {
+        group_id: ChatGroupId,
+        name: String,
+    },
+    GroupDeleteTapped {
+        group_id: ChatGroupId,
+    },
+    /// A group was dragged onto another: it takes that group's place.
+    GroupMoved {
+        group_id: ChatGroupId,
+        target_id: ChatGroupId,
+    },
+    /// A chat was moved into a group (`Some`) or out of its group (`None`).
+    ChatMoveTapped {
+        chat_id: ChatId,
+        group_id: Option<ChatGroupId>,
+    },
+    /// A group was created; `then_move` echoes [`Effect::CreateChatGroup`].
+    GroupCreated {
+        group: ChatGroup,
+        then_move: Option<ChatId>,
+    },
+    GroupRenamed {
+        token: u64,
+        group: ChatGroup,
+    },
+    /// A delete went through.
+    GroupSettled {
+        token: u64,
+    },
+    GroupsReordered {
+        token: u64,
+        groups: Vec<ChatGroup>,
+    },
+    ChatMoved {
+        token: u64,
+        chat: Chat,
+    },
+    /// A group change failed: its optimistic change is undone.
+    GroupFailed {
+        token: u64,
+        message: Option<String>,
+    },
+}
+
+/// What undoes an optimistic group change.
+#[derive(Debug)]
+enum Rollback {
+    Move {
+        chat_id: ChatId,
+        group_id: Option<ChatGroupId>,
+        pinned: bool,
+    },
+    Rename(ChatGroup),
+    Delete {
+        group: ChatGroup,
+        chats: Vec<ChatId>,
+    },
+    Reorder(Vec<ChatGroup>),
 }
 
 /// One chat row, ready to draw.
@@ -245,6 +404,8 @@ pub struct ChatRowView {
     /// The schedule's name, for the marker's hover text and secondary line. `None` until the
     /// schedules list has loaded: say just "Scheduled".
     pub schedule_name: Option<String>,
+    /// The best-matching text, for a row the filter found; `None` outside the filter.
+    pub snippet: Option<String>,
     /// The conversation open next to the list.
     pub selected: bool,
     /// The context menu, in order.
@@ -264,6 +425,10 @@ pub struct ChatSectionView {
     pub kind: ChatSectionKind,
     pub title: String,
     pub rows: Vec<ChatRowView>,
+    /// The group, for [`ChatSectionKind::Group`]; it accepts dropped chats and can be dragged.
+    pub group_id: Option<String>,
+    /// A group the user collapsed: draw the header only (`rows` still lists its chats).
+    pub collapsed: bool,
 }
 
 /// The "Deleted … Undo" affordance, shown for [`UNDO_WINDOW`].
@@ -298,8 +463,20 @@ pub struct ChatListView {
     pub banner_tone: Tone,
     /// The list shows the archived chats, not the chat list. The UI renders the way back.
     pub archived: bool,
+    /// The filter field's text (what the UI shows in it).
+    pub filter: String,
+    /// The filter field is offered: not in the archived view.
+    pub can_filter: bool,
+    /// The filter's search is in flight.
+    pub filter_searching: bool,
+    /// Why the matches are only loaded titles (offline, search failed).
+    pub filter_note: Option<String>,
     /// The row whose title is being edited, after Rename (menu or `R`).
     pub renaming_id: Option<String>,
+    /// The group whose name is being edited.
+    pub renaming_group_id: Option<String>,
+    /// The name field for a new group is open.
+    pub new_group: Option<NewGroupView>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -351,6 +528,28 @@ pub struct ChatListScreen {
     manual_unread: Option<ChatId>,
     /// The open chat whose markRead is on its way, so one unread item sends it once.
     reading: Option<ChatId>,
+    /// The groups, in `sort_order`.
+    groups: Vec<ChatGroup>,
+    /// A `chat.groups` fetch is in flight.
+    groups_loading: bool,
+    /// Group ids a row named that were not known, already asked for since the last resubscribe.
+    asked_groups: HashSet<ChatGroupId>,
+    collapsed: HashSet<ChatGroupId>,
+    renaming_group: Option<ChatGroupId>,
+    /// The new-group field is open; the inner chat moves into the group once made.
+    new_group: Option<Option<ChatId>>,
+    group_token: u64,
+    rollbacks: HashMap<u64, Rollback>,
+    /// The filter field's text, as typed.
+    filter: String,
+    /// Bumped on every change, so only the newest debounce fires.
+    filter_token: u64,
+    /// Bumped on every search sent and every clear, so an older answer is dropped.
+    filter_generation: u64,
+    filter_searching: bool,
+    filter_failed: bool,
+    /// The last answer: the query it was for and its chat hits, best first.
+    filter_answer: Option<(String, Vec<SearchHit>)>,
 }
 
 /// The daemon's order: pinned first (the archived view ignores pin), then newest activity first.
@@ -387,6 +586,20 @@ impl ChatListScreen {
             open_chat: None,
             manual_unread: None,
             reading: None,
+            groups: Vec::new(),
+            groups_loading: false,
+            asked_groups: HashSet::new(),
+            collapsed: HashSet::new(),
+            renaming_group: None,
+            new_group: None,
+            group_token: 0,
+            rollbacks: HashMap::new(),
+            filter: String::new(),
+            filter_token: 0,
+            filter_generation: 0,
+            filter_searching: false,
+            filter_failed: false,
+            filter_answer: None,
         }
     }
 
@@ -438,6 +651,7 @@ impl ChatListScreen {
             shortcut: id.shortcut().to_string(),
             destructive,
             enabled,
+            group_targets: Vec::new(),
         };
         let can_fork =
             self.fork_drivers.contains(&item.chat.driver) && item.chat.resume_session_id.is_some();
@@ -449,6 +663,31 @@ impl ChatListScreen {
                 RowAction::Pin
             };
             actions.push(entry(id, false, online));
+            let mut targets: Vec<GroupTargetView> = self
+                .groups
+                .iter()
+                .filter(|group| Some(group.id) != item.chat.group_id)
+                .map(|group| GroupTargetView {
+                    kind: GroupTargetKind::Group,
+                    group_id: Some(group.id.to_string()),
+                    label: group.name.clone(),
+                })
+                .collect();
+            targets.push(GroupTargetView {
+                kind: GroupTargetKind::NewGroup,
+                group_id: None,
+                label: "New group…".to_owned(),
+            });
+            if item.chat.group_id.is_some() {
+                targets.push(GroupTargetView {
+                    kind: GroupTargetKind::RemoveFromGroup,
+                    group_id: None,
+                    label: "Remove from group".to_owned(),
+                });
+            }
+            let mut move_to = entry(RowAction::MoveToGroup, false, online);
+            move_to.group_targets = targets;
+            actions.push(move_to);
         }
         actions.push(entry(
             if item.chat.unread {
@@ -495,6 +734,8 @@ impl ChatListScreen {
                 chat_id,
                 pinned: false,
             },
+            // A submenu: the UI opens it and sends the entry chosen in it.
+            RowAction::MoveToGroup => return Vec::new(),
             RowAction::MarkUnread => Event::MarkUnreadTapped { chat_id },
             RowAction::MarkRead => Event::MarkReadTapped { chat_id },
             RowAction::Rename => Event::RenameStarted { chat_id },
@@ -547,6 +788,7 @@ impl ChatListScreen {
     pub(crate) fn set_online(&mut self, online: bool) {
         self.online = online;
         if !online {
+            self.filter_searching = false;
             self.loading = false;
             self.loading_more = false;
             self.live = false;
@@ -571,12 +813,15 @@ impl ChatListScreen {
             .collect();
         self.rows.sort_by_key(|row| sort_key(row, false));
         self.next = None;
+        self.groups = snapshot.groups;
+        self.groups.sort_by_key(|group| group.sort_order);
     }
 
     /// What the offline cache keeps: the first [`CACHED_ROWS`] rows.
     pub(crate) fn snapshot(&self) -> ChatListSnapshot {
         ChatListSnapshot {
             rows: self.rows.iter().take(CACHED_ROWS).cloned().collect(),
+            groups: self.groups.clone(),
         }
     }
 
@@ -629,7 +874,9 @@ impl ChatListScreen {
         self.loading = true;
         self.loading_more = false;
         self.live = false;
-        vec![
+        // Group changes are not broadcast: a resubscribe is when to catch up.
+        self.asked_groups.clear();
+        let mut effects = vec![
             Effect::SubscribeChatList {
                 generation: self.sub_generation,
                 delay,
@@ -640,7 +887,98 @@ impl ChatListScreen {
                 generation: self.generation,
                 archived: self.archived,
             },
-        ]
+        ];
+        // The archived view has no groups to show.
+        self.groups_loading = !self.archived;
+        if !self.archived {
+            effects.push(Effect::LoadChatGroups);
+        }
+        effects.extend(self.filter_search_now());
+        effects
+    }
+
+    /// The filter's text, trimmed: what is searched for.
+    fn filter_query(&self) -> &str {
+        self.filter.trim()
+    }
+
+    /// Whether the filter is replacing the sections.
+    fn filtering(&self) -> bool {
+        !self.archived && !self.filter_query().is_empty()
+    }
+
+    /// Empty the filter and drop any search in flight.
+    fn clear_filter(&mut self) {
+        self.filter.clear();
+        self.filter_token += 1;
+        self.filter_generation += 1;
+        self.filter_searching = false;
+        self.filter_failed = false;
+        self.filter_answer = None;
+    }
+
+    /// Send the filter's search, unless there is nothing to search for or the daemon is away (the
+    /// view matches the loaded titles then).
+    fn filter_search_now(&mut self) -> Option<Effect> {
+        if !self.filtering() || !self.online {
+            return None;
+        }
+        self.filter_generation += 1;
+        self.filter_searching = true;
+        self.filter_failed = false;
+        Some(Effect::SearchChats {
+            query: self.filter_query().to_owned(),
+            generation: self.filter_generation,
+        })
+    }
+
+    fn handle_filter(&mut self, event: Event) -> Vec<Effect> {
+        match event {
+            Event::FilterChanged(text) => {
+                if self.archived || text == self.filter {
+                    return Vec::new();
+                }
+                self.filter = text;
+                self.filter_token += 1;
+                if self.filter_query().is_empty() {
+                    self.clear_filter();
+                    return Vec::new();
+                }
+                if !self.online {
+                    return Vec::new();
+                }
+                vec![Effect::ChatFilterDebounce {
+                    token: self.filter_token,
+                    delay: FILTER_DEBOUNCE,
+                }]
+            }
+            Event::FilterDebounceElapsed { token } if token == self.filter_token => {
+                self.filter_search_now().into_iter().collect()
+            }
+            Event::FilterAnswered {
+                generation,
+                query,
+                results,
+            } if generation == self.filter_generation && query == self.filter_query() => {
+                self.filter_searching = false;
+                self.filter_failed = false;
+                let hits = results
+                    .hits
+                    .into_iter()
+                    .filter(|hit| hit.source == SearchSource::Chat)
+                    .collect();
+                self.filter_answer = Some((query, hits));
+                Vec::new()
+            }
+            Event::FilterFailed { generation, query }
+                if generation == self.filter_generation && query == self.filter_query() =>
+            {
+                self.filter_searching = false;
+                self.filter_failed = true;
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn upsert(&mut self, item: ChatListItem) {
@@ -652,6 +990,7 @@ impl ChatListScreen {
         // and its archived state is the view's.
         if item.chat.deleted_at.is_some() || item.chat.archived_at.is_some() != self.archived {
             self.rows.retain(|row| row.chat.id != id);
+            self.drop_hit(id);
             return;
         }
         if let Some(row) = self.rows.iter_mut().find(|row| row.chat.id == id) {
@@ -679,9 +1018,335 @@ impl ChatListScreen {
 
     fn remove(&mut self, id: ChatId) {
         self.rows.retain(|row| row.chat.id != id);
+        self.drop_hit(id);
+    }
+
+    /// A chat that was deleted or archived leaves the filter's matches too.
+    fn drop_hit(&mut self, id: ChatId) {
+        if let Some((_, hits)) = &mut self.filter_answer {
+            let id = id.to_string();
+            hits.retain(|hit| hit.id != id);
+        }
     }
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
+        let mut effects = self.handle(event);
+        effects.extend(self.refetch_unknown_groups());
+        effects
+    }
+
+    /// Fetch the groups when a row names one that is not known, once per id until the next
+    /// resubscribe. Until they arrive the row sits in the date buckets.
+    fn refetch_unknown_groups(&mut self) -> Option<Effect> {
+        if self.archived || !self.online || self.groups_loading {
+            return None;
+        }
+        let unknown: Vec<ChatGroupId> = self
+            .rows
+            .iter()
+            .filter_map(|row| row.chat.group_id)
+            .filter(|id| self.group(*id).is_none() && !self.asked_groups.contains(id))
+            .collect();
+        if unknown.is_empty() {
+            return None;
+        }
+        self.asked_groups.extend(unknown);
+        self.groups_loading = true;
+        Some(Effect::LoadChatGroups)
+    }
+
+    /// A fetch just answered: a row's group still unknown now is not worth asking for again.
+    fn mark_unknown_groups_asked(&mut self) {
+        let unknown: Vec<ChatGroupId> = self
+            .rows
+            .iter()
+            .filter_map(|row| row.chat.group_id)
+            .filter(|id| self.group(*id).is_none())
+            .collect();
+        self.asked_groups.extend(unknown);
+    }
+
+    fn group(&self, id: ChatGroupId) -> Option<&ChatGroup> {
+        self.groups.iter().find(|group| group.id == id)
+    }
+
+    fn next_token(&mut self) -> u64 {
+        self.group_token += 1;
+        self.group_token
+    }
+
+    /// Validate a group name: trimmed, 1 to [`CHAT_GROUP_NAME_MAX`] characters. Too long sets the
+    /// banner.
+    fn group_name(&mut self, name: &str) -> Option<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        if name.chars().count() > CHAT_GROUP_NAME_MAX {
+            self.error = Some(format!(
+                "A group name is at most {CHAT_GROUP_NAME_MAX} characters"
+            ));
+            return None;
+        }
+        Some(name.to_owned())
+    }
+
+    /// Move a chat into `group_id` (or out of its group) at once and ask the daemon to.
+    fn move_chat(&mut self, chat_id: ChatId, group_id: Option<ChatGroupId>) -> Vec<Effect> {
+        if !self.online || self.archived {
+            return Vec::new();
+        }
+        if group_id.is_some_and(|id| self.group(id).is_none()) {
+            return Vec::new();
+        }
+        let Some(row) = self.rows.iter_mut().find(|row| row.chat.id == chat_id) else {
+            return Vec::new();
+        };
+        if row.chat.group_id == group_id && (group_id.is_none() || !row.chat.pinned) {
+            return Vec::new();
+        }
+        let rollback = Rollback::Move {
+            chat_id,
+            group_id: row.chat.group_id,
+            pinned: row.chat.pinned,
+        };
+        row.chat.group_id = group_id;
+        if group_id.is_some() {
+            // Pinned and grouped are exclusive: moving in unpins.
+            row.chat.pinned = false;
+        }
+        self.sort();
+        let token = self.next_token();
+        self.rollbacks.insert(token, rollback);
+        vec![Effect::SetChatGroup {
+            token,
+            chat_id,
+            group_id,
+        }]
+    }
+
+    fn rollback(&mut self, rollback: Rollback) {
+        match rollback {
+            Rollback::Move {
+                chat_id,
+                group_id,
+                pinned,
+            } => {
+                if let Some(row) = self.rows.iter_mut().find(|row| row.chat.id == chat_id) {
+                    row.chat.group_id = group_id;
+                    row.chat.pinned = pinned;
+                }
+                self.sort();
+            }
+            Rollback::Rename(group) => {
+                if let Some(known) = self.groups.iter_mut().find(|g| g.id == group.id) {
+                    known.name = group.name;
+                }
+            }
+            Rollback::Delete { group, chats } => {
+                if self.group(group.id).is_none() {
+                    self.groups.push(group.clone());
+                    self.groups.sort_by_key(|g| g.sort_order);
+                }
+                for row in &mut self.rows {
+                    if chats.contains(&row.chat.id) && row.chat.group_id.is_none() {
+                        row.chat.group_id = Some(group.id);
+                    }
+                }
+            }
+            Rollback::Reorder(groups) => self.groups = groups,
+        }
+    }
+
+    fn handle(&mut self, event: Event) -> Vec<Effect> {
+        match event {
+            event @ (Event::FilterChanged(_)
+            | Event::FilterDebounceElapsed { .. }
+            | Event::FilterAnswered { .. }
+            | Event::FilterFailed { .. }) => self.handle_filter(event),
+            Event::GroupsLoaded { groups } => {
+                self.groups_loading = false;
+                self.groups = groups;
+                self.groups.sort_by_key(|group| group.sort_order);
+                self.collapsed
+                    .retain(|id| self.groups.iter().any(|group| group.id == *id));
+                self.mark_unknown_groups_asked();
+                Vec::new()
+            }
+            Event::GroupsLoadFailed => {
+                self.groups_loading = false;
+                self.mark_unknown_groups_asked();
+                Vec::new()
+            }
+            Event::GroupToggled { group_id } => {
+                if !self.collapsed.remove(&group_id) && self.group(group_id).is_some() {
+                    self.collapsed.insert(group_id);
+                }
+                Vec::new()
+            }
+            Event::NewGroupStarted { chat_id } => {
+                if self.online && !self.archived {
+                    self.new_group = Some(chat_id);
+                    self.renaming_group = None;
+                }
+                Vec::new()
+            }
+            Event::NewGroupCancelled => {
+                self.new_group = None;
+                Vec::new()
+            }
+            Event::NewGroupSubmitted { name } => {
+                let then_move = self.new_group.take().flatten();
+                if !self.online {
+                    return Vec::new();
+                }
+                let Some(name) = self.group_name(&name) else {
+                    return Vec::new();
+                };
+                let token = self.next_token();
+                vec![Effect::CreateChatGroup {
+                    token,
+                    name,
+                    then_move,
+                }]
+            }
+            Event::GroupRenameStarted { group_id } => {
+                if self.online && self.group(group_id).is_some() {
+                    self.renaming_group = Some(group_id);
+                    self.new_group = None;
+                }
+                Vec::new()
+            }
+            Event::GroupRenameCancelled => {
+                self.renaming_group = None;
+                Vec::new()
+            }
+            Event::GroupRenameSubmitted { group_id, name } => {
+                self.renaming_group = None;
+                if !self.online {
+                    return Vec::new();
+                }
+                let Some(name) = self.group_name(&name) else {
+                    return Vec::new();
+                };
+                let Some(group) = self.groups.iter_mut().find(|g| g.id == group_id) else {
+                    return Vec::new();
+                };
+                if group.name == name {
+                    return Vec::new();
+                }
+                let previous = group.clone();
+                group.name.clone_from(&name);
+                let token = self.next_token();
+                self.rollbacks.insert(token, Rollback::Rename(previous));
+                vec![Effect::RenameChatGroup {
+                    token,
+                    group_id,
+                    name,
+                }]
+            }
+            Event::GroupDeleteTapped { group_id } => {
+                if !self.online {
+                    return Vec::new();
+                }
+                let Some(group) = self.group(group_id).cloned() else {
+                    return Vec::new();
+                };
+                let mut chats = Vec::new();
+                for row in &mut self.rows {
+                    if row.chat.group_id == Some(group_id) {
+                        row.chat.group_id = None;
+                        chats.push(row.chat.id);
+                    }
+                }
+                self.groups.retain(|g| g.id != group_id);
+                self.collapsed.remove(&group_id);
+                if self.renaming_group == Some(group_id) {
+                    self.renaming_group = None;
+                }
+                let token = self.next_token();
+                self.rollbacks
+                    .insert(token, Rollback::Delete { group, chats });
+                vec![Effect::DeleteChatGroup { token, group_id }]
+            }
+            Event::GroupMoved {
+                group_id,
+                target_id,
+            } => {
+                if !self.online || group_id == target_id {
+                    return Vec::new();
+                }
+                let from = self.groups.iter().position(|g| g.id == group_id);
+                let to = self.groups.iter().position(|g| g.id == target_id);
+                let (Some(from), Some(to)) = (from, to) else {
+                    return Vec::new();
+                };
+                let previous = self.groups.clone();
+                let group = self.groups.remove(from);
+                self.groups.insert(to, group);
+                for (n, group) in self.groups.iter_mut().enumerate() {
+                    group.sort_order = i64::try_from(n).unwrap_or(i64::MAX);
+                }
+                let ids = self.groups.iter().map(|g| g.id).collect();
+                let token = self.next_token();
+                self.rollbacks.insert(token, Rollback::Reorder(previous));
+                vec![Effect::ReorderChatGroups { token, ids }]
+            }
+            Event::ChatMoveTapped { chat_id, group_id } => self.move_chat(chat_id, group_id),
+            Event::GroupCreated { group, then_move } => {
+                self.error = None;
+                if self.group(group.id).is_none() {
+                    self.groups.push(group.clone());
+                    self.groups.sort_by_key(|g| g.sort_order);
+                }
+                match then_move {
+                    Some(chat_id) => self.move_chat(chat_id, Some(group.id)),
+                    None => Vec::new(),
+                }
+            }
+            Event::GroupRenamed { token, group } => {
+                self.rollbacks.remove(&token);
+                self.error = None;
+                if let Some(known) = self.groups.iter_mut().find(|g| g.id == group.id) {
+                    *known = group;
+                }
+                Vec::new()
+            }
+            Event::GroupSettled { token } => {
+                self.rollbacks.remove(&token);
+                self.error = None;
+                Vec::new()
+            }
+            Event::GroupsReordered { token, groups } => {
+                self.rollbacks.remove(&token);
+                self.error = None;
+                self.groups = groups;
+                self.groups.sort_by_key(|group| group.sort_order);
+                Vec::new()
+            }
+            Event::ChatMoved { token, chat } => {
+                self.rollbacks.remove(&token);
+                self.error = None;
+                let (running, attention) = self.state_of(chat.id);
+                self.upsert(ChatListItem {
+                    chat,
+                    running,
+                    attention,
+                });
+                Vec::new()
+            }
+            Event::GroupFailed { token, message } => {
+                if let Some(rollback) = self.rollbacks.remove(&token) {
+                    self.rollback(rollback);
+                }
+                self.error = message;
+                Vec::new()
+            }
+            event => self.handle_chat(event),
+        }
+    }
+
+    fn handle_chat(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Opened => {
                 if self.opened && self.loaded && self.live {
@@ -698,6 +1363,8 @@ impl ChatListScreen {
                 self.loaded = false;
                 self.error = None;
                 self.renaming = None;
+                // The filter lives in the chat list only.
+                self.clear_filter();
                 self.refresh(Duration::ZERO)
             }
             Event::ActionTapped { chat_id, action } => self.run_action(chat_id, action),
@@ -955,6 +1622,29 @@ impl ChatListScreen {
                 self.utc_offset_secs = seconds;
                 Vec::new()
             }
+            // Handled by `handle`.
+            Event::FilterChanged(_)
+            | Event::FilterDebounceElapsed { .. }
+            | Event::FilterAnswered { .. }
+            | Event::FilterFailed { .. }
+            | Event::GroupsLoaded { .. }
+            | Event::GroupsLoadFailed
+            | Event::GroupToggled { .. }
+            | Event::NewGroupStarted { .. }
+            | Event::NewGroupCancelled
+            | Event::NewGroupSubmitted { .. }
+            | Event::GroupRenameStarted { .. }
+            | Event::GroupRenameCancelled
+            | Event::GroupRenameSubmitted { .. }
+            | Event::GroupDeleteTapped { .. }
+            | Event::GroupMoved { .. }
+            | Event::ChatMoveTapped { .. }
+            | Event::GroupCreated { .. }
+            | Event::GroupRenamed { .. }
+            | Event::GroupSettled { .. }
+            | Event::GroupsReordered { .. }
+            | Event::ChatMoved { .. }
+            | Event::GroupFailed { .. } => Vec::new(),
         }
     }
 
@@ -983,14 +1673,84 @@ impl ChatListScreen {
             .collect()
     }
 
+    /// The filter's matches and the note for why they are only titles, if they are. Online, the
+    /// last answer (best first; the loaded row where there is one, else drawn from the hit); until
+    /// there is one, offline, or after a failed search, the loaded titles that hold every word.
+    fn filter_rows(
+        &self,
+        selected: Option<ChatId>,
+        row_view: &dyn Fn(&ChatListItem) -> ChatRowView,
+    ) -> (Vec<ChatRowView>, Option<String>) {
+        let from_answer = self.online && !self.filter_failed;
+        if let (true, Some((_, hits))) = (from_answer, &self.filter_answer) {
+            let rows = hits
+                .iter()
+                .filter_map(|hit| {
+                    let id: ChatId = hit.id.parse().ok()?;
+                    let snippet = Some(hit.snippet.clone()).filter(|s| !s.trim().is_empty());
+                    let mut row = match self.chat(id) {
+                        Some(item) => row_view(item),
+                        None => ChatRowView {
+                            id: hit.id.clone(),
+                            title: if hit.title.trim().is_empty() {
+                                "New thread".to_owned()
+                            } else {
+                                hit.title.clone()
+                            },
+                            pinned: false,
+                            running: false,
+                            // Not loaded: its time is not known, so none is drawn.
+                            updated_at_ms: 0,
+                            unread: false,
+                            scheduled: false,
+                            schedule_id: None,
+                            schedule_name: None,
+                            snippet: None,
+                            selected: selected == Some(id),
+                            actions: Vec::new(),
+                            copy_actions: chat_ref::copy_actions(&id, None),
+                            can_rename: false,
+                            can_pin: false,
+                            can_delete: false,
+                            delete_disabled_reason: None,
+                        },
+                    };
+                    row.snippet = snippet;
+                    Some(row)
+                })
+                .collect();
+            return (rows, None);
+        }
+        let words: Vec<String> = self
+            .filter_query()
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        let rows = self
+            .rows
+            .iter()
+            .filter(|item| {
+                let title = item.chat.title.to_lowercase();
+                words.iter().all(|word| title.contains(word))
+            })
+            .map(row_view)
+            .collect();
+        let note = if !self.online {
+            Some("Offline: showing loaded threads whose title matches".to_owned())
+        } else if self.filter_failed {
+            Some("Search failed: showing loaded threads whose title matches".to_owned())
+        } else {
+            None
+        };
+        (rows, note)
+    }
+
     /// The sidebar as a UI draws it; `selected` is the conversation open beside it.
     #[must_use]
     pub fn view(&self, selected: Option<ChatId>) -> ChatListView {
         let now = self.clock.now_ms();
-        let mut sections: Vec<ChatSectionView> = Vec::new();
-        for item in &self.rows {
-            let kind = self.section_of(item, now);
-            let row = ChatRowView {
+        let row_view = |item: &ChatListItem| -> ChatRowView {
+            ChatRowView {
                 id: item.chat.id.to_string(),
                 title: if item.chat.title.trim().is_empty() {
                     "New thread".to_owned()
@@ -1004,6 +1764,7 @@ impl ChatListScreen {
                 scheduled: item.chat.schedule_id.is_some(),
                 schedule_id: item.chat.schedule_id.map(|id| id.to_string()),
                 schedule_name: None,
+                snippet: None,
                 selected: selected == Some(item.chat.id),
                 actions: self.row_actions(item),
                 copy_actions: chat_ref::copy_actions(&item.chat.id, item.chat.pr_url.as_deref()),
@@ -1017,15 +1778,86 @@ impl ChatListScreen {
                 } else {
                     None
                 },
-            };
+            }
+        };
+        let mut sections: Vec<ChatSectionView> = Vec::new();
+        let in_group = |item: &ChatListItem| {
+            !self.archived
+                && !item.chat.pinned
+                && item
+                    .chat
+                    .group_id
+                    .is_some_and(|id| self.group(id).is_some())
+        };
+        // Pinned first, then each group in order (empty ones too: a chat can be dropped in), then
+        // the ungrouped chats by age. A row naming an unknown group is ungrouped until the groups
+        // are refetched.
+        let pinned: Vec<ChatRowView> = self
+            .rows
+            .iter()
+            .filter(|item| item.chat.pinned && !self.archived)
+            .map(&row_view)
+            .collect();
+        if !pinned.is_empty() {
+            let kind = ChatSectionKind::Pinned;
+            sections.push(ChatSectionView {
+                kind,
+                title: kind.title().to_owned(),
+                rows: pinned,
+                group_id: None,
+                collapsed: false,
+            });
+        }
+        if !self.archived {
+            for group in &self.groups {
+                sections.push(ChatSectionView {
+                    kind: ChatSectionKind::Group,
+                    title: group.name.clone(),
+                    rows: self
+                        .rows
+                        .iter()
+                        .filter(|item| !item.chat.pinned && item.chat.group_id == Some(group.id))
+                        .map(&row_view)
+                        .collect(),
+                    group_id: Some(group.id.to_string()),
+                    collapsed: self.collapsed.contains(&group.id),
+                });
+            }
+        }
+        for item in self
+            .rows
+            .iter()
+            .filter(|item| !(item.chat.pinned && !self.archived) && !in_group(item))
+        {
+            let kind = self.section_of(item, now);
+            let row = row_view(item);
             match sections.last_mut() {
                 Some(section) if section.kind == kind => section.rows.push(row),
                 _ => sections.push(ChatSectionView {
                     kind,
                     title: kind.title().to_owned(),
                     rows: vec![row],
+                    group_id: None,
+                    collapsed: false,
                 }),
             }
+        }
+        let filtering = self.filtering();
+        let mut filter_note = None;
+        if filtering {
+            let (rows, note) = self.filter_rows(selected, &row_view);
+            filter_note = note;
+            sections = if rows.is_empty() {
+                Vec::new()
+            } else {
+                vec![ChatSectionView {
+                    kind: ChatSectionKind::Matches,
+                    title: ChatSectionKind::Matches.title().to_owned(),
+                    rows,
+                    group_id: None,
+                    collapsed: false,
+                }]
+            };
         }
         let undo = self.undo.as_ref().map(|undo| {
             let elapsed = now.saturating_sub(undo.started_ms).max(0);
@@ -1048,19 +1880,26 @@ impl ChatListScreen {
                 .unwrap_or(u32::MAX),
             sections,
             loading: self.loading,
-            has_more: self.next.is_some(),
+            has_more: self.next.is_some() && !filtering,
             can_load_more: self.next.is_some()
+                && !filtering
                 && self.online
                 && !self.loading
                 && !self.loading_more,
-            loading_more: self.loading_more,
+            loading_more: self.loading_more && !filtering,
             can_write: self.online,
             write_disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),
             undo,
             selected_id: selected.map(|id| id.to_string()),
             stale: !self.online,
-            empty_message: (self.rows.is_empty() && !self.loading).then(|| {
-                if self.loaded && self.archived {
+            empty_message: (self.rows.is_empty() && !self.loading || filtering).then(|| {
+                if filtering {
+                    if self.filter_searching {
+                        "Searching…".to_owned()
+                    } else {
+                        format!("No threads match “{}”", self.filter_query())
+                    }
+                } else if self.loaded && self.archived {
                     "No archived threads.".to_owned()
                 } else if self.loaded {
                     "No threads yet. Start one with New thread.".to_owned()
@@ -1073,7 +1912,15 @@ impl ChatListScreen {
             banner: self.error.clone(),
             banner_tone: Tone::Danger,
             archived: self.archived,
+            filter: self.filter.clone(),
+            can_filter: !self.archived,
+            filter_searching: self.filter_searching,
+            filter_note,
             renaming_id: self.renaming.map(|id| id.to_string()),
+            renaming_group_id: self.renaming_group.map(|id| id.to_string()),
+            new_group: self.new_group.map(|chat_id| NewGroupView {
+                chat_id: chat_id.map(|id| id.to_string()),
+            }),
         }
     }
 }
@@ -1106,6 +1953,7 @@ pub(crate) mod tests {
             forked_from_chat_id: None,
             parent_chat_id: None,
             pr_url: None,
+            group_id: None,
             created_at: UnixMillis(updated),
             updated_at: UnixMillis(updated),
         }
@@ -1131,7 +1979,7 @@ pub(crate) mod tests {
 
     fn load(screen: &mut ChatListScreen, items: Vec<ChatListItem>, next: Option<Cursor>) {
         let effects = screen.update(Event::Opened);
-        assert_eq!(effects.len(), 2);
+        assert_eq!(effects.len(), 3);
         let generation = screen.generation;
         screen.update(Event::Loaded {
             generation,
@@ -1313,7 +2161,8 @@ pub(crate) mod tests {
                     after: None,
                     generation: screen.generation,
                     archived: false
-                }
+                },
+                Effect::LoadChatGroups
             ]
         );
         assert_eq!(screen.update(Event::StreamEnded { generation: sub }), []);
@@ -1535,6 +2384,7 @@ pub(crate) mod tests {
             ids(rows[0]),
             [
                 (RowAction::Unpin, "P", true),
+                (RowAction::MoveToGroup, "G", true),
                 (RowAction::MarkUnread, "U", true),
                 (RowAction::Rename, "R", true),
                 (RowAction::Fork, "F", true),
@@ -1542,16 +2392,16 @@ pub(crate) mod tests {
                 (RowAction::Delete, "D", false),
             ]
         );
-        assert_eq!(rows[0].actions[5].label, "Delete");
-        assert!(rows[0].actions[5].destructive && !rows[0].actions[0].destructive);
+        assert_eq!(rows[0].actions[6].label, "Delete");
+        assert!(rows[0].actions[6].destructive && !rows[0].actions[0].destructive);
         // Unread flips the label and the id.
         assert!(rows[1].unread);
-        assert_eq!(rows[1].actions[1].id, RowAction::MarkRead);
-        assert_eq!(rows[1].actions[1].label, "Mark as read");
+        assert_eq!(rows[1].actions[2].id, RowAction::MarkRead);
+        assert_eq!(rows[1].actions[2].label, "Mark as read");
         assert_eq!(rows[1].actions[0].id, RowAction::Pin);
         // No session yet: Fork is there but disabled.
-        assert_eq!(rows[2].actions[3].id, RowAction::Fork);
-        assert!(!rows[2].actions[3].enabled);
+        assert_eq!(rows[2].actions[4].id, RowAction::Fork);
+        assert!(!rows[2].actions[4].enabled);
         // Offline disables everything.
         screen.set_online(false);
         let view = screen.view(None);
@@ -1565,7 +2415,7 @@ pub(crate) mod tests {
         let id = chat.chat.id;
         load(&mut screen, vec![chat], None);
         // Capabilities not loaded: disabled, and the shortcut does nothing.
-        assert!(!screen.view(None).sections[0].rows[0].actions[3].enabled);
+        assert!(!screen.view(None).sections[0].rows[0].actions[4].enabled);
         assert_eq!(
             screen.update(Event::ShortcutPressed {
                 key: 'f',
@@ -1574,7 +2424,7 @@ pub(crate) mod tests {
             []
         );
         forkable(&mut screen);
-        assert!(screen.view(None).sections[0].rows[0].actions[3].enabled);
+        assert!(screen.view(None).sections[0].rows[0].actions[4].enabled);
         assert_eq!(
             screen.update(Event::ShortcutPressed {
                 key: 'F',
@@ -1976,5 +2826,881 @@ pub(crate) mod tests {
         // Offline: nothing.
         screen.set_online(false);
         assert_eq!(press(&mut screen, 'd', Some(idle_id)), []);
+    }
+
+    fn group(name: &str, order: i64) -> ChatGroup {
+        ChatGroup {
+            id: ChatGroupId::new_v7(),
+            name: name.to_owned(),
+            sort_order: order,
+            created_at: UnixMillis(0),
+            updated_at: UnixMillis(0),
+        }
+    }
+
+    fn grouped(title: &str, updated: i64, group: &ChatGroup) -> ChatListItem {
+        let mut row = item(title, updated, false, false);
+        row.chat.group_id = Some(group.id);
+        row
+    }
+
+    fn with_groups(screen: &mut ChatListScreen, groups: &[ChatGroup]) {
+        screen.update(Event::GroupsLoaded {
+            groups: groups.to_vec(),
+        });
+    }
+
+    fn group_view_of(view: &ChatListView, id: ChatGroupId) -> Option<&ChatSectionView> {
+        view.sections
+            .iter()
+            .find(|s| s.group_id.as_deref() == Some(id.to_string().as_str()))
+    }
+
+    #[test]
+    fn groups_sit_between_pinned_and_the_date_buckets_in_sort_order_empty_ones_too() {
+        let mut screen = screen();
+        let work = group("Work", 2);
+        let home = group("Home", 1);
+        let empty = group("Empty", 3);
+        load(
+            &mut screen,
+            vec![
+                item("pinned", NOW - HOUR, true, false),
+                grouped("w1", NOW - 5 * HOUR, &work),
+                grouped("h1", NOW - 30 * 24 * HOUR, &home),
+                grouped("w2", NOW - 2 * HOUR, &work),
+                item("today", NOW - 3 * HOUR, false, false),
+                item("ancient", NOW - 40 * 24 * HOUR, false, false),
+            ],
+            None,
+        );
+        with_groups(&mut screen, &[work.clone(), home, empty]);
+        let view = screen.view(None);
+        assert_eq!(
+            titles(&view),
+            [
+                ("Pinned".to_owned(), vec!["pinned".to_owned()]),
+                ("Home".to_owned(), vec!["h1".to_owned()]),
+                ("Work".to_owned(), vec!["w2".to_owned(), "w1".to_owned()]),
+                ("Empty".to_owned(), Vec::new()),
+                ("Today".to_owned(), vec!["today".to_owned()]),
+                ("Older".to_owned(), vec!["ancient".to_owned()]),
+            ]
+        );
+        assert_eq!(view.sections[2].kind, ChatSectionKind::Group);
+        assert!(view.sections[2].group_id.is_some() && !view.sections[2].collapsed);
+        assert_eq!(view.sections[0].group_id, None);
+        assert!(group_view_of(&view, work.id).is_some());
+        assert_eq!(view.row_count, 6);
+    }
+
+    #[test]
+    fn a_row_naming_an_unknown_group_is_ungrouped_until_the_groups_are_refetched() {
+        let mut screen = screen();
+        let ghost = group("Ghost", 0);
+        load(&mut screen, vec![grouped("lost", NOW - HOUR, &ghost)], None);
+        // The load's own fetch of the groups is in flight: nothing more is asked for yet.
+        assert_eq!(
+            titles(&screen.view(None)),
+            [("Today".to_owned(), vec!["lost".to_owned()])]
+        );
+        screen.update(Event::GroupsLoaded { groups: Vec::new() });
+        // Still unknown after that fetch, and already asked for: no loop.
+        assert_eq!(
+            screen.update(Event::Changed {
+                generation: screen.sub_generation,
+                item: grouped("lost2", NOW - 4 * HOUR, &ghost),
+            }),
+            []
+        );
+        // A different unknown id asks again, once.
+        let other = group("Other", 1);
+        let effects = screen.update(Event::Changed {
+            generation: screen.sub_generation,
+            item: grouped("new", NOW - 2 * HOUR, &other),
+        });
+        assert_eq!(effects, [Effect::LoadChatGroups]);
+        assert_eq!(
+            screen.update(Event::Changed {
+                generation: screen.sub_generation,
+                item: grouped("new2", NOW - 3 * HOUR, &other),
+            }),
+            [],
+            "one fetch in flight"
+        );
+        screen.update(Event::GroupsLoaded {
+            groups: vec![other.clone()],
+        });
+        let view = screen.view(None);
+        assert_eq!(
+            titles(&view)[0],
+            (
+                "Other".to_owned(),
+                vec!["new".to_owned(), "new2".to_owned()]
+            )
+        );
+        assert_eq!(
+            titles(&view)[1],
+            (
+                "Today".to_owned(),
+                vec!["lost".to_owned(), "lost2".to_owned()]
+            )
+        );
+    }
+
+    #[test]
+    fn the_groups_are_fetched_on_every_subscribe_but_not_in_the_archived_view() {
+        let mut screen = screen();
+        assert!(
+            screen
+                .update(Event::Opened)
+                .contains(&Effect::LoadChatGroups)
+        );
+        assert!(
+            screen
+                .update(Event::Refresh)
+                .contains(&Effect::LoadChatGroups)
+        );
+        assert!(
+            screen
+                .update(Event::StreamEnded {
+                    generation: screen.sub_generation
+                })
+                .contains(&Effect::LoadChatGroups)
+        );
+        assert!(
+            !screen
+                .update(Event::ArchivedToggled)
+                .contains(&Effect::LoadChatGroups)
+        );
+        let kept = group("Kept", 0);
+        screen.update(Event::ArchivedToggled);
+        with_groups(&mut screen, std::slice::from_ref(&kept));
+        screen.update(Event::ArchivedToggled);
+        let mut archived = item("old", NOW - HOUR, false, false);
+        archived.chat.archived_at = Some(UnixMillis(NOW));
+        archived.chat.group_id = Some(kept.id);
+        let generation = screen.generation;
+        screen.update(Event::Loaded {
+            generation,
+            more: false,
+            page: Page {
+                items: vec![archived],
+                next: None,
+            },
+        });
+        assert_eq!(
+            titles(&screen.view(None)),
+            [("Today".to_owned(), vec!["old".to_owned()])],
+            "the archived view has no groups"
+        );
+    }
+
+    #[test]
+    fn a_move_is_optimistic_unpins_and_settles_with_the_daemons_chat() {
+        let mut screen = screen();
+        let work = group("Work", 0);
+        let pinned = item("p", NOW - HOUR, true, false);
+        let id = pinned.chat.id;
+        load(&mut screen, vec![pinned], None);
+        with_groups(&mut screen, std::slice::from_ref(&work));
+        let effects = screen.update(Event::ChatMoveTapped {
+            chat_id: id,
+            group_id: Some(work.id),
+        });
+        let [Effect::SetChatGroup { token, .. }] = effects[..] else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(
+            effects,
+            [Effect::SetChatGroup {
+                token,
+                chat_id: id,
+                group_id: Some(work.id)
+            }]
+        );
+        let view = screen.view(None);
+        assert_eq!(titles(&view)[0], ("Work".to_owned(), vec!["p".to_owned()]));
+        assert!(!view.sections[0].rows[0].pinned);
+
+        let mut settled = screen
+            .chat(id)
+            .map(|row| row.chat.clone())
+            .unwrap_or_else(|| chat("", 0, false));
+        settled.title = "p!".to_owned();
+        screen.update(Event::ChatMoved {
+            token,
+            chat: settled,
+        });
+        assert_eq!(titles(&screen.view(None))[0].1, ["p!"]);
+        assert!(screen.rollbacks.is_empty());
+        // Moving to where it already is does nothing.
+        assert_eq!(
+            screen.update(Event::ChatMoveTapped {
+                chat_id: id,
+                group_id: Some(work.id)
+            }),
+            []
+        );
+    }
+
+    #[test]
+    fn a_refused_move_goes_back_with_its_pin_and_says_why() {
+        let mut screen = screen();
+        let work = group("Work", 0);
+        let pinned = item("p", NOW - HOUR, true, false);
+        let id = pinned.chat.id;
+        load(&mut screen, vec![pinned], None);
+        with_groups(&mut screen, std::slice::from_ref(&work));
+        let effects = screen.update(Event::ChatMoveTapped {
+            chat_id: id,
+            group_id: Some(work.id),
+        });
+        let [Effect::SetChatGroup { token, .. }] = effects[..] else {
+            panic!("{effects:?}");
+        };
+        screen.update(Event::GroupFailed {
+            token,
+            message: Some("nope".to_owned()),
+        });
+        let view = screen.view(None);
+        assert_eq!(
+            titles(&view)[0],
+            ("Pinned".to_owned(), vec!["p".to_owned()])
+        );
+        assert!(view.sections[0].rows[0].pinned);
+        assert_eq!(view.banner.as_deref(), Some("nope"));
+    }
+
+    #[test]
+    fn moves_need_a_known_group_a_known_chat_and_the_daemon() {
+        let mut screen = screen();
+        let work = group("Work", 0);
+        let row = item("a", NOW - HOUR, false, false);
+        let id = row.chat.id;
+        load(&mut screen, vec![row], None);
+        with_groups(&mut screen, std::slice::from_ref(&work));
+        let unknown = ChatGroupId::new_v7();
+        assert_eq!(
+            screen.update(Event::ChatMoveTapped {
+                chat_id: id,
+                group_id: Some(unknown)
+            }),
+            []
+        );
+        assert_eq!(
+            screen.update(Event::ChatMoveTapped {
+                chat_id: ChatId::new_v7(),
+                group_id: Some(work.id)
+            }),
+            []
+        );
+        screen.set_online(false);
+        assert_eq!(
+            screen.update(Event::ChatMoveTapped {
+                chat_id: id,
+                group_id: Some(work.id)
+            }),
+            []
+        );
+    }
+
+    #[test]
+    fn the_menu_offers_move_to_group_with_the_other_groups_new_group_and_remove() {
+        let mut screen = screen();
+        let work = group("Work", 0);
+        let home = group("Home", 1);
+        load(
+            &mut screen,
+            vec![
+                grouped("in work", NOW - HOUR, &work),
+                item("loose", NOW - 2 * HOUR, false, false),
+            ],
+            None,
+        );
+        with_groups(&mut screen, &[work.clone(), home.clone()]);
+        let view = screen.view(None);
+        let targets = |title: &str| -> Vec<(GroupTargetKind, Option<String>, String)> {
+            let row = view
+                .sections
+                .iter()
+                .flat_map(|s| &s.rows)
+                .find(|r| r.title == title)
+                .expect("row");
+            let entry = row
+                .actions
+                .iter()
+                .find(|a| a.id == RowAction::MoveToGroup)
+                .expect("move to group");
+            assert_eq!(entry.label, "Move to group");
+            entry
+                .group_targets
+                .iter()
+                .map(|t| (t.kind, t.group_id.clone(), t.label.clone()))
+                .collect()
+        };
+        assert_eq!(
+            targets("in work"),
+            [
+                (
+                    GroupTargetKind::Group,
+                    Some(home.id.to_string()),
+                    "Home".to_owned()
+                ),
+                (GroupTargetKind::NewGroup, None, "New group…".to_owned()),
+                (
+                    GroupTargetKind::RemoveFromGroup,
+                    None,
+                    "Remove from group".to_owned()
+                ),
+            ]
+        );
+        let loose = targets("loose");
+        assert_eq!(loose.len(), 3, "both groups and New group…, no Remove");
+        assert_eq!(loose[2].0, GroupTargetKind::NewGroup);
+        // The parent entry itself does nothing; its shortcut neither.
+        let id = screen.rows[0].chat.id;
+        assert_eq!(
+            screen.update(Event::ActionTapped {
+                chat_id: id,
+                action: RowAction::MoveToGroup
+            }),
+            []
+        );
+    }
+
+    #[test]
+    fn a_new_group_from_a_row_is_created_then_the_chat_moves_into_it() {
+        let mut screen = screen();
+        let row = item("a", NOW - HOUR, false, false);
+        let id = row.chat.id;
+        load(&mut screen, vec![row], None);
+        screen.update(Event::NewGroupStarted { chat_id: Some(id) });
+        assert_eq!(
+            screen.view(None).new_group,
+            Some(NewGroupView {
+                chat_id: Some(id.to_string())
+            })
+        );
+        // A blank name keeps the field closed and asks for nothing.
+        assert_eq!(
+            screen.update(Event::NewGroupSubmitted {
+                name: "  ".to_owned()
+            }),
+            []
+        );
+        assert_eq!(screen.view(None).new_group, None);
+
+        screen.update(Event::NewGroupStarted { chat_id: Some(id) });
+        let effects = screen.update(Event::NewGroupSubmitted {
+            name: " Ideas ".to_owned(),
+        });
+        let [
+            Effect::CreateChatGroup {
+                token,
+                name,
+                then_move,
+            },
+        ] = &effects[..]
+        else {
+            panic!("{effects:?}");
+        };
+        assert_eq!((name.as_str(), *then_move), ("Ideas", Some(id)));
+        let _ = token;
+        let made = group("Ideas", 0);
+        let effects = screen.update(Event::GroupCreated {
+            group: made.clone(),
+            then_move: Some(id),
+        });
+        assert!(matches!(
+            effects[..],
+            [Effect::SetChatGroup { chat_id, group_id: Some(g), .. }] if chat_id == id && g == made.id
+        ));
+        assert_eq!(
+            titles(&screen.view(None)),
+            [("Ideas".to_owned(), vec!["a".to_owned()])]
+        );
+
+        // Too long a name says so and creates nothing.
+        screen.update(Event::NewGroupStarted { chat_id: None });
+        assert_eq!(
+            screen.update(Event::NewGroupSubmitted {
+                name: "x".repeat(CHAT_GROUP_NAME_MAX + 1)
+            }),
+            []
+        );
+        assert!(screen.view(None).banner.is_some());
+        // Cancel closes the field.
+        screen.update(Event::NewGroupStarted { chat_id: None });
+        screen.update(Event::NewGroupCancelled);
+        assert_eq!(screen.view(None).new_group, None);
+    }
+
+    #[test]
+    fn rename_is_optimistic_and_rolls_back() {
+        let mut screen = screen();
+        let work = group("Work", 0);
+        load(&mut screen, Vec::new(), None);
+        with_groups(&mut screen, std::slice::from_ref(&work));
+        screen.update(Event::GroupRenameStarted { group_id: work.id });
+        assert_eq!(
+            screen.view(None).renaming_group_id,
+            Some(work.id.to_string())
+        );
+        let effects = screen.update(Event::GroupRenameSubmitted {
+            group_id: work.id,
+            name: "Job".to_owned(),
+        });
+        let [Effect::RenameChatGroup { token, .. }] = effects[..] else {
+            panic!("{effects:?}");
+        };
+        let view = screen.view(None);
+        assert_eq!(view.renaming_group_id, None);
+        assert_eq!(view.sections[0].title, "Job");
+        screen.update(Event::GroupFailed {
+            token,
+            message: Some("boom".to_owned()),
+        });
+        assert_eq!(screen.view(None).sections[0].title, "Work");
+
+        // The same name asks for nothing.
+        assert_eq!(
+            screen.update(Event::GroupRenameSubmitted {
+                group_id: work.id,
+                name: "Work".to_owned()
+            }),
+            []
+        );
+    }
+
+    #[test]
+    fn delete_ungroups_its_chats_at_once_and_a_failure_puts_them_back() {
+        let mut screen = screen();
+        let work = group("Work", 0);
+        load(&mut screen, vec![grouped("w", NOW - HOUR, &work)], None);
+        with_groups(&mut screen, std::slice::from_ref(&work));
+        let effects = screen.update(Event::GroupDeleteTapped { group_id: work.id });
+        let [Effect::DeleteChatGroup { token, .. }] = effects[..] else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(
+            titles(&screen.view(None)),
+            [("Today".to_owned(), vec!["w".to_owned()])]
+        );
+        screen.update(Event::GroupFailed {
+            token,
+            message: None,
+        });
+        assert_eq!(
+            titles(&screen.view(None)),
+            [("Work".to_owned(), vec!["w".to_owned()])]
+        );
+        // Deleted for real: settled, nothing to undo.
+        let effects = screen.update(Event::GroupDeleteTapped { group_id: work.id });
+        let [Effect::DeleteChatGroup { token, .. }] = effects[..] else {
+            panic!("{effects:?}");
+        };
+        screen.update(Event::GroupSettled { token });
+        assert!(screen.rollbacks.is_empty());
+        assert_eq!(screen.view(None).sections.len(), 1);
+    }
+
+    #[test]
+    fn dragging_a_group_onto_another_takes_its_place_and_failure_restores_the_order() {
+        let mut screen = screen();
+        let (a, b, c) = (group("A", 0), group("B", 1), group("C", 2));
+        load(&mut screen, Vec::new(), None);
+        with_groups(&mut screen, &[a.clone(), b.clone(), c.clone()]);
+        let names = |screen: &ChatListScreen| -> Vec<String> {
+            screen
+                .view(None)
+                .sections
+                .iter()
+                .map(|s| s.title.clone())
+                .collect()
+        };
+        let effects = screen.update(Event::GroupMoved {
+            group_id: a.id,
+            target_id: c.id,
+        });
+        assert_eq!(names(&screen), ["B", "C", "A"]);
+        let [Effect::ReorderChatGroups { token, ids }] = &effects[..] else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(ids, &[b.id, c.id, a.id]);
+        screen.update(Event::GroupFailed {
+            token: *token,
+            message: None,
+        });
+        assert_eq!(names(&screen), ["A", "B", "C"]);
+
+        let effects = screen.update(Event::GroupMoved {
+            group_id: c.id,
+            target_id: a.id,
+        });
+        assert_eq!(names(&screen), ["C", "A", "B"]);
+        let [Effect::ReorderChatGroups { token, .. }] = effects[..] else {
+            panic!("{effects:?}");
+        };
+        // The daemon's answer wins.
+        let mut answered = vec![c.clone(), b.clone(), a.clone()];
+        for (n, g) in answered.iter_mut().enumerate() {
+            g.sort_order = i64::try_from(n).unwrap_or(0);
+        }
+        screen.update(Event::GroupsReordered {
+            token,
+            groups: answered,
+        });
+        assert_eq!(names(&screen), ["C", "B", "A"]);
+        assert_eq!(
+            screen.update(Event::GroupMoved {
+                group_id: a.id,
+                target_id: a.id
+            }),
+            []
+        );
+    }
+
+    #[test]
+    fn a_collapsed_group_keeps_its_rows_and_the_flag_is_per_group() {
+        let mut screen = screen();
+        let (a, b) = (group("A", 0), group("B", 1));
+        load(&mut screen, vec![grouped("x", NOW - HOUR, &a)], None);
+        with_groups(&mut screen, &[a.clone(), b.clone()]);
+        screen.update(Event::GroupToggled { group_id: a.id });
+        let view = screen.view(None);
+        assert!(view.sections[0].collapsed && !view.sections[1].collapsed);
+        assert_eq!(view.sections[0].rows.len(), 1);
+        screen.update(Event::GroupToggled { group_id: a.id });
+        assert!(!screen.view(None).sections[0].collapsed);
+        // Deleted groups forget their flag.
+        screen.update(Event::GroupToggled { group_id: b.id });
+        screen.update(Event::GroupsLoaded {
+            groups: vec![a.clone()],
+        });
+        assert!(screen.collapsed.is_empty());
+    }
+
+    #[test]
+    fn pinning_a_grouped_chat_comes_back_from_the_daemon_ungrouped() {
+        let mut screen = screen();
+        let work = group("Work", 0);
+        let row = grouped("w", NOW - HOUR, &work);
+        let id = row.chat.id;
+        load(&mut screen, vec![row], None);
+        with_groups(&mut screen, std::slice::from_ref(&work));
+        let mut pinned = screen
+            .chat(id)
+            .map(|r| r.chat.clone())
+            .unwrap_or_else(|| chat("", 0, true));
+        pinned.pinned = true;
+        pinned.group_id = None;
+        screen.update(Event::Updated { chat: pinned });
+        let view = screen.view(None);
+        assert_eq!(view.sections[0].title, "Pinned");
+        assert!(view.sections[1].rows.is_empty());
+    }
+
+    #[test]
+    fn the_snapshot_keeps_the_groups_and_an_old_one_still_loads() {
+        let mut first = screen();
+        let work = group("Work", 0);
+        load(&mut first, vec![grouped("w", NOW - HOUR, &work)], None);
+        with_groups(&mut first, std::slice::from_ref(&work));
+        let snapshot = first.snapshot();
+        assert_eq!(snapshot.groups, std::slice::from_ref(&work));
+
+        let json = serde_json::to_string(&snapshot).unwrap_or_default();
+        let back: ChatListSnapshot = serde_json::from_str(&json).unwrap_or_default();
+        assert_eq!(back, snapshot);
+
+        let mut restored = ChatListScreen::new(Clock::fixed(NOW));
+        restored.restore(back);
+        assert_eq!(
+            titles(&restored.view(None)),
+            [("Work".to_owned(), vec!["w".to_owned()])]
+        );
+
+        // A snapshot written before groups existed has no `groups`.
+        let old: ChatListSnapshot = serde_json::from_str(r#"{"rows":[]}"#).unwrap_or_default();
+        assert!(old.groups.is_empty());
+        assert!(serde_json::from_str::<ChatListSnapshot>(r#"{"rows":[]}"#).is_ok());
+    }
+
+    // ----- the filter -----
+
+    fn chat_hit(id: ChatId, title: &str, snippet: &str) -> SearchHit {
+        SearchHit {
+            source: SearchSource::Chat,
+            id: id.to_string(),
+            plan_id: None,
+            task_id: None,
+            title: title.to_owned(),
+            snippet: snippet.to_owned(),
+            score: 0.1,
+            similarity: None,
+            text_rank: Some(1),
+            vector_rank: None,
+        }
+    }
+
+    fn answer(hits: Vec<SearchHit>) -> SearchResults {
+        SearchResults {
+            mode: ot_client::domain::SearchMode::Hybrid,
+            reason: None,
+            hits,
+        }
+    }
+
+    fn debounce_token(effects: &[Effect]) -> u64 {
+        match effects {
+            [Effect::ChatFilterDebounce { token, .. }] => *token,
+            other => panic!("one debounce, got {other:?}"),
+        }
+    }
+
+    /// Type `text`, let the debounce fire and return the search it sent.
+    fn type_and_search(screen: &mut ChatListScreen, text: &str) -> (String, u64) {
+        let token = debounce_token(&screen.update(Event::FilterChanged(text.to_owned())));
+        match screen
+            .update(Event::FilterDebounceElapsed { token })
+            .as_slice()
+        {
+            [Effect::SearchChats { query, generation }] => (query.clone(), *generation),
+            other => panic!("one search, got {other:?}"),
+        }
+    }
+
+    fn first_rows(view: &ChatListView) -> Vec<(String, Option<String>)> {
+        view.sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .map(|r| (r.title.clone(), r.snippet.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn typing_debounces_and_only_the_newest_pause_searches() {
+        let mut screen = screen();
+        load(&mut screen, vec![item("alpha", NOW, false, false)], None);
+        let first = debounce_token(&screen.update(Event::FilterChanged("a".to_owned())));
+        let second = debounce_token(&screen.update(Event::FilterChanged("al".to_owned())));
+        assert_eq!(
+            screen.update(Event::FilterDebounceElapsed { token: first }),
+            []
+        );
+        assert_eq!(
+            screen.update(Event::FilterDebounceElapsed { token: second }),
+            [Effect::SearchChats {
+                query: "al".to_owned(),
+                generation: screen.filter_generation,
+            }]
+        );
+        assert!(screen.view(None).filter_searching);
+        // Unchanged text is not a change.
+        assert_eq!(screen.update(Event::FilterChanged("al".to_owned())), []);
+    }
+
+    #[test]
+    fn matches_replace_the_sections_best_first_with_snippets() {
+        let mut screen = screen();
+        let loaded = item("Loaded chat", NOW - HOUR, false, true);
+        let loaded_id = loaded.chat.id;
+        load(
+            &mut screen,
+            vec![loaded, item("Other", NOW - 2 * HOUR, false, false)],
+            None,
+        );
+        let (query, generation) = type_and_search(&mut screen, "  needle ");
+        assert_eq!(query, "needle");
+        let unloaded = ChatId::new_v7();
+        screen.update(Event::FilterAnswered {
+            generation,
+            query,
+            results: answer(vec![
+                chat_hit(unloaded, "Old chat", "…a needle here…"),
+                chat_hit(loaded_id, "Loaded chat", "needle too"),
+            ]),
+        });
+        let view = screen.view(None);
+        assert_eq!(view.sections.len(), 1);
+        assert_eq!(view.sections[0].kind, ChatSectionKind::Matches);
+        assert!(!view.filter_searching);
+        assert_eq!(view.filter, "  needle ");
+        assert_eq!(
+            first_rows(&view),
+            [
+                ("Old chat".to_owned(), Some("…a needle here…".to_owned())),
+                ("Loaded chat".to_owned(), Some("needle too".to_owned())),
+            ]
+        );
+        // The loaded row keeps its state and menu; the unloaded one is drawn from the hit.
+        let rows = &view.sections[0].rows;
+        assert!(rows[0].actions.is_empty() && rows[0].updated_at_ms == 0);
+        assert!(rows[1].running && !rows[1].actions.is_empty());
+        assert!(!view.has_more && view.filter_note.is_none());
+    }
+
+    #[test]
+    fn a_stale_answer_is_dropped() {
+        let mut screen = screen();
+        load(&mut screen, vec![item("alpha", NOW, false, false)], None);
+        let (old_query, old_generation) = type_and_search(&mut screen, "old");
+        // Typing on: the answer for "old" no longer matches.
+        let token = debounce_token(&screen.update(Event::FilterChanged("older".to_owned())));
+        screen.update(Event::FilterAnswered {
+            generation: old_generation,
+            query: old_query.clone(),
+            results: answer(vec![chat_hit(ChatId::new_v7(), "Stale", "s")]),
+        });
+        assert!(screen.filter_answer.is_none());
+        let effects = screen.update(Event::FilterDebounceElapsed { token });
+        let [Effect::SearchChats { generation, .. }] = effects.as_slice() else {
+            panic!("a search");
+        };
+        // An answer of an older generation for the same query is dropped too.
+        screen.update(Event::FilterAnswered {
+            generation: old_generation,
+            query: "older".to_owned(),
+            results: answer(vec![chat_hit(ChatId::new_v7(), "Stale", "s")]),
+        });
+        assert!(screen.filter_answer.is_none());
+        screen.update(Event::FilterAnswered {
+            generation: *generation,
+            query: "older".to_owned(),
+            results: answer(vec![chat_hit(ChatId::new_v7(), "Fresh", "f")]),
+        });
+        assert_eq!(first_rows(&screen.view(None))[0].0, "Fresh");
+    }
+
+    #[test]
+    fn clearing_restores_the_list_and_drops_the_search_in_flight() {
+        let mut screen = screen();
+        load(&mut screen, vec![item("alpha", NOW, false, false)], None);
+        let before = screen.view(None).sections;
+        let (query, generation) = type_and_search(&mut screen, "zzz");
+        assert_eq!(screen.update(Event::FilterChanged(String::new())), []);
+        // The answer arrives after the clear.
+        screen.update(Event::FilterAnswered {
+            generation,
+            query,
+            results: answer(vec![chat_hit(ChatId::new_v7(), "Late", "l")]),
+        });
+        let view = screen.view(None);
+        assert_eq!(view.sections, before);
+        assert!(view.filter.is_empty() && !view.filter_searching);
+        // Whitespace alone is empty too: nothing to search for.
+        assert_eq!(screen.update(Event::FilterChanged("  ".to_owned())), []);
+        assert!(screen.view(None).sections == before);
+    }
+
+    #[test]
+    fn no_match_says_so_and_pending_shows_titles() {
+        let mut screen = screen();
+        load(
+            &mut screen,
+            vec![
+                item("Alpha beta", NOW, false, false),
+                item("Gamma", NOW - HOUR, false, false),
+            ],
+            None,
+        );
+        let (query, generation) = type_and_search(&mut screen, "beta alp");
+        // Until the answer: the loaded titles that hold every word, and "searching".
+        let view = screen.view(None);
+        assert_eq!(first_rows(&view), [("Alpha beta".to_owned(), None)]);
+        assert!(view.filter_searching);
+        screen.update(Event::FilterAnswered {
+            generation,
+            query,
+            results: answer(Vec::new()),
+        });
+        let view = screen.view(None);
+        assert!(view.sections.is_empty());
+        assert_eq!(
+            view.empty_message.as_deref(),
+            Some("No threads match “beta alp”")
+        );
+    }
+
+    #[test]
+    fn offline_matches_loaded_titles_case_insensitively_without_searching() {
+        let mut screen = screen();
+        load(
+            &mut screen,
+            vec![
+                item("Fix The Build", NOW, false, false),
+                item("Other", NOW - HOUR, false, false),
+            ],
+            None,
+        );
+        screen.set_online(false);
+        assert_eq!(screen.update(Event::FilterChanged("BUILD".to_owned())), []);
+        let view = screen.view(None);
+        assert_eq!(first_rows(&view), [("Fix The Build".to_owned(), None)]);
+        assert!(
+            view.filter_note
+                .as_deref()
+                .is_some_and(|n| n.contains("Offline"))
+        );
+        assert!(!view.filter_searching);
+    }
+
+    #[test]
+    fn a_failed_search_falls_back_to_titles_and_reconnecting_searches_again() {
+        let mut screen = screen();
+        load(&mut screen, vec![item("Build it", NOW, false, false)], None);
+        let (query, generation) = type_and_search(&mut screen, "build");
+        screen.update(Event::FilterFailed { generation, query });
+        let view = screen.view(None);
+        assert_eq!(first_rows(&view), [("Build it".to_owned(), None)]);
+        assert!(
+            view.filter_note
+                .as_deref()
+                .is_some_and(|n| n.contains("failed"))
+        );
+        // A refresh (a reconnect) searches again.
+        let effects = screen.update(Event::Refresh);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::SearchChats { query, .. } if query == "build"))
+        );
+    }
+
+    #[test]
+    fn the_archived_view_has_no_filter_and_toggling_clears_it() {
+        let mut screen = screen();
+        load(&mut screen, vec![item("alpha", NOW, false, false)], None);
+        let (query, generation) = type_and_search(&mut screen, "alp");
+        screen.update(Event::ArchivedToggled);
+        let view = screen.view(None);
+        assert!(view.archived && !view.can_filter && view.filter.is_empty());
+        assert_eq!(screen.update(Event::FilterChanged("x".to_owned())), []);
+        // The answer of the cleared filter is dropped.
+        screen.update(Event::FilterAnswered {
+            generation,
+            query,
+            results: answer(vec![chat_hit(ChatId::new_v7(), "Late", "l")]),
+        });
+        assert!(screen.filter_answer.is_none());
+        screen.update(Event::ArchivedToggled);
+        assert!(screen.view(None).can_filter);
+    }
+
+    #[test]
+    fn a_deleted_chat_leaves_the_matches() {
+        let mut screen = screen();
+        let doomed = item("Doomed", NOW, false, false);
+        let id = doomed.chat.id;
+        load(&mut screen, vec![doomed], None);
+        let (query, generation) = type_and_search(&mut screen, "doom");
+        screen.update(Event::FilterAnswered {
+            generation,
+            query,
+            results: answer(vec![chat_hit(id, "Doomed", "x")]),
+        });
+        screen.remove(id);
+        assert!(screen.view(None).sections.is_empty());
     }
 }

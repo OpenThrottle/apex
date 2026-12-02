@@ -43,21 +43,21 @@ pub use agent::{
     CredentialKind, LoginStatus, UnattributedReason,
 };
 pub use chat::{
-    AgentSession, AgentSessionEnd, CHILD_REQUEST_EVENT, Chat, ChatAccess, ChatAgentEvent,
-    ChatAttention, ChatChild, ChatEvent, ChatListItem, ChatParseError, ChatRunOutcome, ChatTurn,
-    ChildRequest, ChildState, DERIVED_TITLE_MAX, DriverCapabilities, ModelOption, NewChat,
-    NewChatTurn, PermissionAnswer, PermissionChoice, PermissionRequest, PermissionResolvedBy,
-    QUESTION_TOOL, Question, QuestionAnswers, QuestionOption, TokenUsage, TurnEdit, TurnStatus,
-    derive_title,
+    AgentSession, AgentSessionEnd, CHAT_GROUP_NAME_MAX, CHILD_REQUEST_EVENT, Chat, ChatAccess,
+    ChatAgentEvent, ChatAttention, ChatChild, ChatEvent, ChatGroup, ChatListItem, ChatParseError,
+    ChatRunOutcome, ChatTurn, ChildRequest, ChildState, DERIVED_TITLE_MAX, DriverCapabilities,
+    ModelOption, NewChat, NewChatTurn, PermissionAnswer, PermissionChoice, PermissionRequest,
+    PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers, QuestionOption, TokenUsage,
+    TurnEdit, TurnStatus, derive_title,
 };
 pub use cron::{CronError, CronFields};
 pub use device::Device;
 pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
-    AgentAccountId, ArtifactId, ChatId, ChatTurnId, CheckoutId, DeviceId, IdParseError, JobId,
-    McpInstanceId, MessageId, NoteId, PlanId, ProjectId, RepositoryId, RunId, ScheduleId,
-    ScheduleRunId, SessionId, TaskId,
+    AgentAccountId, ArtifactId, ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId,
+    IdParseError, JobId, McpInstanceId, MessageId, NoteId, PlanId, ProjectId, RepositoryId, RunId,
+    ScheduleId, ScheduleRunId, SessionId, TaskId,
 };
 pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,

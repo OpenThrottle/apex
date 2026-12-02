@@ -1,5 +1,6 @@
 //! App-wide window shortcuts that the desktop menu also carries: Cmd+B (Ctrl+B off macOS) shows
-//! or hides the sidebar, Cmd+I (Ctrl+I) the session details beside a thread. [`ShortcutKeys`]
+//! or hides the sidebar, Cmd+I (Ctrl+I) the session details beside a thread, and Cmd+F (Ctrl+F)
+//! focuses the chat list's filter field when it is showing (done in the page, no intent). [`ShortcutKeys`]
 //! catches the key in the page, in the capture phase so a focused text field cannot swallow it;
 //! the menu item calls the same function. Both can fire for one press (a menu accelerator may or
 //! may not consume the key before the page sees it), so each shortcut ignores a second call in
@@ -23,6 +24,17 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 window.addEventListener('keydown', (event) => {
   const modifier = mac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
   if (!modifier || event.altKey || event.shiftKey) return;
+  if (event.key.toLowerCase() === 'f') {
+    // Focus the chat sidebar's filter when it is on screen; otherwise leave the key alone.
+    const field = document.getElementById('chat-filter');
+    if (field) {
+      event.preventDefault();
+      event.stopPropagation();
+      field.focus();
+      field.select();
+    }
+    return;
+  }
   const key = { b: 'sidebar', i: 'details' }[event.key.toLowerCase()];
   if (key) {
     event.preventDefault();

@@ -1,8 +1,8 @@
 //! The `search_dirty` marks the triggers write, and the text the index is built from.
 
 use ot_api::domain::{
-    NewNote, NewPlan, NewTask, NotePatch, Patch, PlanId, PlanPatch, SearchSource, TaskPatch,
-    WorkStatus,
+    ChatAccess, NewChat, NewChatTurn, NewNote, NewPlan, NewTask, NotePatch, Patch, PlanId,
+    PlanPatch, SearchSource, TaskPatch, TurnStatus, WorkStatus,
 };
 use ot_store::Store;
 
@@ -272,5 +272,173 @@ async fn a_search_wake_follows_a_text_write() -> anyhow::Result<()> {
             .await
             .is_err()
     );
+    Ok(())
+}
+
+fn new_chat(title: &str) -> NewChat {
+    NewChat {
+        id: None,
+        title: title.to_owned(),
+        title_set_by_user: false,
+        driver: "claude".to_owned(),
+        model: None,
+        effort: None,
+        access: ChatAccess::Supervised,
+        targets: Vec::new(),
+    }
+}
+
+fn chat_turn(chat_id: ot_api::domain::ChatId, prompt: &str) -> NewChatTurn {
+    NewChatTurn {
+        chat_id,
+        prompt: prompt.to_owned(),
+        model: None,
+        effort: None,
+        access: ChatAccess::Supervised,
+        targets: Vec::new(),
+        enqueue: true,
+    }
+}
+
+#[tokio::test]
+async fn a_chat_is_marked_by_its_title_turns_and_deletion_but_not_by_streamed_events()
+-> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat("Chat")).await?;
+    let key = vec![(SearchSource::Chat, chat.id.to_string())];
+    assert_eq!(drain(&store).await?, key, "a new chat is marked");
+
+    store.rename_chat(chat.id, "Renamed").await?;
+    assert_eq!(drain(&store).await?, key, "a new title");
+    store.pin_chat(chat.id, true).await?;
+    store.archive_chat(chat.id).await?;
+    store.set_chat_unread(chat.id, true).await?;
+    assert!(
+        drain(&store).await?.is_empty(),
+        "pin, archive and unread are not indexed text"
+    );
+
+    let turn = store.append_turn(chat_turn(chat.id, "hello")).await?;
+    assert_eq!(drain(&store).await?, key, "a prompt");
+    store.start_chat_turn(turn.id).await?;
+    drain(&store).await?;
+    store
+        .append_chat_event(
+            chat.id,
+            Some(turn.id),
+            "text",
+            &serde_json::json!({"text": "partial reply"}),
+        )
+        .await?;
+    assert!(
+        drain(&store).await?.is_empty(),
+        "an event written during a turn does not mark"
+    );
+    store
+        .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
+        .await?;
+    assert_eq!(drain(&store).await?, key, "the turn settling marks");
+
+    store.delete_chat(chat.id).await?;
+    assert_eq!(drain(&store).await?, key, "a soft delete");
+    store.restore_chat(chat.id).await?;
+    assert_eq!(drain(&store).await?, key, "a restore");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_chats_text_is_its_title_and_turns_in_order_and_a_deleted_chat_has_none()
+-> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat("Pulsar chat")).await?;
+    let first = store
+        .append_turn(chat_turn(chat.id, "what is a pulsar"))
+        .await?;
+    store.start_chat_turn(first.id).await?;
+    for text in ["A pulsar is a neutron star.", "It beams radiation."] {
+        store
+            .append_chat_event(
+                chat.id,
+                Some(first.id),
+                "text",
+                &serde_json::json!({"text": text}),
+            )
+            .await?;
+    }
+    // Not reply text.
+    store
+        .append_chat_event(
+            chat.id,
+            Some(first.id),
+            "thinking",
+            &serde_json::json!({"text": "hmm"}),
+        )
+        .await?;
+    store
+        .finish_chat_turn(first.id, TurnStatus::Completed, None, None)
+        .await?;
+    store
+        .append_turn(chat_turn(chat.id, "and a quasar"))
+        .await?;
+
+    let text = store
+        .search_text(SearchSource::Chat, &chat.id.to_string())
+        .await?
+        .expect("indexed");
+    assert_eq!(text.title, "Pulsar chat");
+    assert_eq!(text.plan_id, None);
+    assert_eq!(text.task_id, None);
+    assert_eq!(
+        text.body,
+        "what is a pulsar\n\nA pulsar is a neutron star.\n\nIt beams radiation.\n\nand a quasar"
+    );
+
+    // Archived chats stay indexed.
+    store.archive_chat(chat.id).await?;
+    assert!(
+        store
+            .search_text(SearchSource::Chat, &chat.id.to_string())
+            .await?
+            .is_some()
+    );
+    assert_eq!(
+        store.search_entity_ids(SearchSource::Chat).await?,
+        vec![chat.id.to_string()]
+    );
+
+    store.delete_chat(chat.id).await?;
+    assert!(
+        store
+            .search_text(SearchSource::Chat, &chat.id.to_string())
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .search_entity_ids(SearchSource::Chat)
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_long_chat_keeps_only_its_recent_text() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let chat = store.create_chat(new_chat("Long")).await?;
+    store
+        .append_turn(chat_turn(
+            chat.id,
+            &format!("OLDEST {}", "a".repeat(60_000)),
+        ))
+        .await?;
+    store.append_turn(chat_turn(chat.id, "NEWEST")).await?;
+    let text = store
+        .search_text(SearchSource::Chat, &chat.id.to_string())
+        .await?
+        .expect("indexed");
+    assert!(text.body.chars().count() <= 50_000, "{}", text.body.len());
+    assert!(text.body.ends_with("NEWEST"));
+    assert!(!text.body.contains("OLDEST"));
     Ok(())
 }

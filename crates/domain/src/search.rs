@@ -14,11 +14,12 @@ pub enum SearchSource {
     Plan,
     Task,
     Note,
+    Chat,
 }
 
 impl SearchSource {
     /// Every source, in the order the index lists them.
-    pub const ALL: [Self; 3] = [Self::Note, Self::Plan, Self::Task];
+    pub const ALL: [Self; 4] = [Self::Chat, Self::Note, Self::Plan, Self::Task];
 
     /// The stored and wire form.
     #[must_use]
@@ -27,6 +28,7 @@ impl SearchSource {
             Self::Plan => "plan",
             Self::Task => "task",
             Self::Note => "note",
+            Self::Chat => "chat",
         }
     }
 }
@@ -50,6 +52,7 @@ impl FromStr for SearchSource {
             "plan" => Ok(Self::Plan),
             "task" => Ok(Self::Task),
             "note" => Ok(Self::Note),
+            "chat" => Ok(Self::Chat),
             other => Err(SearchSourceParseError(other.to_owned())),
         }
     }
@@ -70,9 +73,9 @@ pub enum SearchMode {
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     pub source: SearchSource,
-    /// The entity's id: a plan, task or note id by `source`.
+    /// The entity's id: a plan, task, note or chat id by `source`.
     pub id: String,
-    /// The plan the entity belongs to: the plan itself, or a task's plan. None for a note.
+    /// The plan the entity belongs to: the plan itself, or a task's plan. None for a note or chat.
     pub plan_id: Option<PlanId>,
     /// The task itself, for a task hit.
     pub task_id: Option<TaskId>,

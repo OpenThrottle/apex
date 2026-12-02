@@ -352,6 +352,126 @@ async fn delete_goes_through_at_once_and_undo_brings_the_chat_back() -> anyhow::
 }
 
 #[tokio::test]
+async fn groups_are_created_filled_renamed_reordered_and_deleted_through_the_driver()
+-> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon, None);
+    controller.intent(Intent::OpenTab { tab: Tab::Chats });
+    let view = frames
+        .until("the chat list", |v| {
+            list(v).is_some_and(|l| l.row_count == 50)
+        })
+        .await?;
+    let id = row_id(&view, "Draft the release notes")?;
+
+    // New group from a row: created, then the chat moves in.
+    controller.intent(Intent::StartNewChatGroup {
+        chat_id: Some(id.clone()),
+    });
+    frames
+        .until("the name field", |v| {
+            list(v).is_some_and(|l| l.new_group.is_some())
+        })
+        .await?;
+    controller.intent(Intent::CreateChatGroup {
+        name: "Releases".to_owned(),
+    });
+    let group_section = |v: &AppView, title: &str| {
+        list(v).and_then(|l| {
+            l.sections
+                .iter()
+                .find(|s| s.kind == ChatSectionKind::Group && s.title == title)
+                .cloned()
+        })
+    };
+    let view = frames
+        .until("the chat in its group", |v| {
+            group_section(v, "Releases").is_some_and(|s| s.rows.iter().any(|r| r.id == id))
+        })
+        .await?;
+    let releases = group_section(&view, "Releases")
+        .and_then(|s| s.group_id)
+        .ok_or_else(|| anyhow::anyhow!("no group id"))?;
+
+    // A second, empty group still shows, and reordering puts it first.
+    controller.intent(Intent::CreateChatGroup {
+        name: "Later".to_owned(),
+    });
+    let view = frames
+        .until("the empty group", |v| group_section(v, "Later").is_some())
+        .await?;
+    let later = group_section(&view, "Later")
+        .and_then(|s| s.group_id)
+        .ok_or_else(|| anyhow::anyhow!("no group id"))?;
+    controller.intent(Intent::MoveChatGroup {
+        group_id: later.clone(),
+        target_id: releases.clone(),
+    });
+    frames
+        .until("Later first", |v| {
+            list(v).is_some_and(|l| {
+                l.sections
+                    .iter()
+                    .filter(|s| s.kind == ChatSectionKind::Group)
+                    .map(|s| s.title.as_str())
+                    .eq(["Later", "Releases"])
+            })
+        })
+        .await?;
+
+    controller.intent(Intent::RenameChatGroup {
+        group_id: releases.clone(),
+        name: "Shipped".to_owned(),
+    });
+    frames
+        .until("renamed", |v| group_section(v, "Shipped").is_some())
+        .await?;
+
+    // Remove from group: back among the date buckets.
+    controller.intent(Intent::MoveChatToGroup {
+        chat_id: id.clone(),
+        group_id: None,
+    });
+    frames
+        .until("ungrouped", |v| {
+            group_section(v, "Shipped").is_some_and(|s| s.rows.is_empty())
+                && list(v).is_some_and(|l| {
+                    l.sections
+                        .iter()
+                        .filter(|s| s.kind != ChatSectionKind::Group)
+                        .flat_map(|s| &s.rows)
+                        .any(|r| r.id == id)
+                })
+        })
+        .await?;
+
+    // Deleting a group with a chat in it ungroups the chat.
+    controller.intent(Intent::MoveChatToGroup {
+        chat_id: id.clone(),
+        group_id: Some(releases.clone()),
+    });
+    frames
+        .until("grouped again", |v| {
+            group_section(v, "Shipped").is_some_and(|s| s.rows.iter().any(|r| r.id == id))
+        })
+        .await?;
+    controller.intent(Intent::DeleteChatGroup { group_id: releases });
+    frames
+        .until("group gone, chat kept", |v| {
+            group_section(v, "Shipped").is_none()
+                && list(v).is_some_and(|l| {
+                    l.sections
+                        .iter()
+                        .filter(|s| s.kind != ChatSectionKind::Group)
+                        .flat_map(|s| &s.rows)
+                        .any(|r| r.id == id)
+                })
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn offline_the_chat_screens_keep_their_data_and_refuse_writes() -> anyhow::Result<()> {
     let daemon = quick();
     let (controller, frames) = start(&daemon, None);

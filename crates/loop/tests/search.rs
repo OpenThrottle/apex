@@ -8,7 +8,8 @@ use ot_loop::{SEARCH_INDEX, Search, SearchQueue};
 use ot_search::{Index, TEXT_VERSION};
 use ot_store::Store;
 use ot_store::domain::{
-    NewNote, NewPlan, NewTask, PlanPatch, SearchMode, SearchSource, TaskPatch, WorkStatus,
+    ChatAccess, NewChat, NewChatTurn, NewNote, NewPlan, NewTask, PlanPatch, SearchMode,
+    SearchSource, TaskPatch, TurnStatus, WorkStatus,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -276,5 +277,125 @@ async fn an_index_built_with_older_text_is_reindexed_once() -> anyhow::Result<()
         Some("Fix the retry loop in ot-jobs.\nPlan: Retry work")
     );
     assert_eq!(fx.search.backfill().await?, 0, "and never again");
+    Ok(())
+}
+
+fn new_chat(title: &str) -> NewChat {
+    NewChat {
+        id: None,
+        title: title.to_owned(),
+        title_set_by_user: true,
+        driver: "claude".to_owned(),
+        model: None,
+        effort: None,
+        access: ChatAccess::Supervised,
+        targets: Vec::new(),
+    }
+}
+
+async fn chat_with_reply(
+    fx: &Fixture,
+    title: &str,
+    prompt: &str,
+    reply: &str,
+) -> anyhow::Result<ot_store::domain::Chat> {
+    let chat = fx.store.create_chat(new_chat(title)).await?;
+    let turn = fx
+        .store
+        .append_turn(NewChatTurn {
+            chat_id: chat.id,
+            prompt: prompt.to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+            enqueue: true,
+        })
+        .await?;
+    fx.store.start_chat_turn(turn.id).await?;
+    fx.store
+        .append_chat_event(
+            chat.id,
+            Some(turn.id),
+            "text",
+            &serde_json::json!({ "text": reply }),
+        )
+        .await?;
+    fx.store
+        .finish_chat_turn(turn.id, TurnStatus::Completed, None, None)
+        .await?;
+    Ok(chat)
+}
+
+#[tokio::test]
+async fn a_chat_is_indexed_by_title_and_text_and_leaves_with_its_deletion() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let chat = chat_with_reply(
+        &fx,
+        "Orbit planning",
+        "how do satellites stay up",
+        "Satellites fall around the planet endlessly.",
+    )
+    .await?;
+    assert_eq!(drain(&fx).await?, 1);
+    let only = [SearchSource::Chat];
+    for word in ["orbit", "satellites", "endlessly"] {
+        let results = fx.search.query(word, 10, &only).await?;
+        assert_eq!(results.hits.len(), 1, "{word}");
+        assert_eq!(results.hits[0].source, SearchSource::Chat);
+        assert_eq!(results.hits[0].id, chat.id.to_string());
+        assert_eq!(results.hits[0].plan_id, None);
+        assert_eq!(results.hits[0].title, "Orbit planning");
+    }
+    assert_eq!(
+        count(&fx, "endlessly").await?,
+        1,
+        "no filter includes chats"
+    );
+
+    // A new title replaces the old one.
+    fx.store.rename_chat(chat.id, "Gravity wells").await?;
+    drain(&fx).await?;
+    assert_eq!(count(&fx, "orbit").await?, 0);
+    assert_eq!(count(&fx, "gravity").await?, 1);
+
+    // Archived chats stay searchable; a soft delete removes, a restore brings back.
+    fx.store.archive_chat(chat.id).await?;
+    assert_eq!(drain(&fx).await?, 0);
+    assert_eq!(count(&fx, "endlessly").await?, 1);
+    fx.store.delete_chat(chat.id).await?;
+    assert_eq!(drain(&fx).await?, 1);
+    assert_eq!(count(&fx, "endlessly").await?, 0);
+    fx.store.restore_chat(chat.id).await?;
+    drain(&fx).await?;
+    assert_eq!(count(&fx, "endlessly").await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_backfill_marks_existing_chats_and_drops_deleted_ones() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    chat_with_reply(&fx, "Kept", "one", "kestrel").await?;
+    let gone = chat_with_reply(&fx, "Gone", "two", "kingfisher").await?;
+    // The migration marks existing chats; here, a database whose marks were lost.
+    for mark in fx.store.search_dirty_batch(100).await? {
+        fx.store.clear_search_dirty(&mark).await?;
+    }
+    assert_eq!(count(&fx, "kestrel").await?, 0);
+    assert_eq!(fx.search.backfill().await?, 2);
+    drain(&fx).await?;
+    assert_eq!(count(&fx, "kestrel").await?, 1);
+    assert_eq!(count(&fx, "kingfisher").await?, 1);
+    assert_eq!(fx.search.backfill().await?, 0);
+
+    // Deleted while the marks were lost: the backfill removes it from the index.
+    fx.store.delete_chat(gone.id).await?;
+    for mark in fx.store.search_dirty_batch(100).await? {
+        fx.store.clear_search_dirty(&mark).await?;
+    }
+    assert_eq!(fx.search.backfill().await?, 1);
+    drain(&fx).await?;
+    assert_eq!(count(&fx, "kingfisher").await?, 0);
+    assert_eq!(count(&fx, "kestrel").await?, 1);
     Ok(())
 }

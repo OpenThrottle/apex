@@ -1,7 +1,7 @@
 //! ot-mcp: the MCP server over stdio, talking to otd through the client crate (ADR-03).
 //!
 //! It serves v1 `openthrottle-mcp`'s core-loop tools (plans, tasks, plan runs, work sessions, plan
-//! output and messages, notes, search, the work ledger) with the same names and argument shapes, so
+//! output and messages, notes, search, chats, the work ledger) with the same names and argument shapes, so
 //! the `ot-plans` and `ot-loop` skills keep working. Every tool is a thin wrapper over `otd`'s
 //! JSON-RPC API: this binary never opens the database.
 

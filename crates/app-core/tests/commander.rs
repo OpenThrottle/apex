@@ -494,3 +494,54 @@ async fn offline_lists_commands_marks_stale_and_looks_nothing_up() -> anyhow::Re
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_chat_hit_is_a_chat_row_and_opens_the_chat() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    let (controller, frames) = start(&daemon, None);
+    online(&frames).await?;
+    controller.intent(Intent::OpenCommander);
+    // Words from a seeded chat's prompt, not from its title.
+    controller.intent(Intent::SetCommanderQuery {
+        query: "crates drop prefix".to_owned(),
+    });
+    let view = frames
+        .until("the chat hit", |v| {
+            palette(v).is_some_and(|p| {
+                !p.search_pending
+                    && p.groups
+                        .iter()
+                        .flat_map(|g| &g.rows)
+                        .any(|r| r.kind == CommanderRowKind::Chat)
+            })
+        })
+        .await?;
+    let open = palette(&view).ok_or_else(|| anyhow::anyhow!("no palette"))?;
+    let hit = open
+        .groups
+        .iter()
+        .flat_map(|g| &g.rows)
+        .find(|r| r.kind == CommanderRowKind::Chat)
+        .ok_or_else(|| anyhow::anyhow!("no chat row"))?;
+    assert_eq!(hit.title, "Rename the crates?");
+    assert!(hit.enabled);
+    let chat_id = hit
+        .id
+        .strip_prefix("search:")
+        .ok_or_else(|| anyhow::anyhow!("not a search row: {}", hit.id))?
+        .to_owned();
+
+    controller.intent(Intent::ActivateCommanderRow {
+        row_id: hit.id.clone(),
+    });
+    frames
+        .until("the chat is open", |v| {
+            v.commander.is_none()
+                && matches!(
+                    &v.screen,
+                    ot_app_core::ScreenView::Chat { view, .. } if view.chat_id.as_deref() == Some(chat_id.as_str())
+                )
+        })
+        .await?;
+    Ok(())
+}
