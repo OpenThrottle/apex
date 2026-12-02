@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 ot-api.workspace = true
+ot-markdown.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true

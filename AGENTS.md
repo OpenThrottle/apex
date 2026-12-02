@@ -47,7 +47,7 @@ domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← ser
                      ffi ← {app-core, client}          mcp, cli ← client
       {store, search} ← import ← cli      (the v1 importer, retired at cutover: ADR-18)
 git ← {loop, chat}                 (a leaf: running git and creating worktrees, plan 9be2c046)
-markdown ← app-core                (a leaf with no internal dependencies, ADR-23)
+markdown ← {app-core, search}      (a leaf with no internal dependencies, ADR-23)
 oauth ← service                    (the OAuth client otd signs in to MCP servers with, plan c95247a4)
 design-tokens ← app-core           (token CSS for the sandboxed HTML surface, plan 01a2344c)
 charts ← app-core                  (chart geometry both UIs draw, a leaf too: plan ed3dae8b)

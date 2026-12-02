@@ -4517,6 +4517,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "ot-api",
+ "ot-markdown",
  "ot-store",
  "serde",
  "serde_json",

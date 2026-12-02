@@ -31,7 +31,8 @@ pub struct SearchText {
     pub task_id: Option<String>,
     pub title: String,
     /// Everything but the title: summary, description, and for a task its `Plan: <title>` line;
-    /// for a note its content and tags.
+    /// for a note its content and tags. Markdown, as written: `ot-search` turns it (and a note's
+    /// title) into the plain text it indexes.
     pub body: String,
 }
 

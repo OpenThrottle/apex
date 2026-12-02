@@ -16,7 +16,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use ot_jobs::{Handler, HandlerError, Job, Jobs, JobsError};
-use ot_search::{Chunk, Entity, Hit, Index, IndexError, LazyEmbedder, Unavailable, chunk};
+use ot_search::{
+    Chunk, Entity, Hit, Index, IndexError, LazyEmbedder, TEXT_VERSION, Unavailable, chunk,
+};
 use ot_store::domain::{SearchHit, SearchMode, SearchResults, SearchSource};
 use ot_store::{DirtyEntity, Store, StoreError};
 use tokio_util::sync::CancellationToken;
@@ -136,9 +138,13 @@ impl Search {
 
     /// Mark dirty every entity the index lacks or holds without vectors (when the model is there
     /// to give them), and every indexed entity that no longer exists. For a database that was
-    /// written before indexing, or whose index was lost. Returns how many it marked.
+    /// written before indexing, or whose index was lost. When the index was built with an older
+    /// [`TEXT_VERSION`], every entity is marked, once: the marks outlive a restart, and an entity
+    /// whose text did not change costs a read, not a re-embed. Returns how many it marked.
     pub async fn backfill(&self) -> Result<usize, SearchError> {
         let model = self.embedder.check().is_ok();
+        let version = self.index.text_version().await?;
+        let stale = version < TEXT_VERSION;
         let mut marks = Vec::new();
         for source in SearchSource::ALL {
             let existing: HashSet<String> = self
@@ -152,7 +158,7 @@ impl Search {
             for id in &existing {
                 let current = match indexed.get(id) {
                     None => false,
-                    Some(&embedded) => embedded || !model,
+                    Some(&embedded) => !stale && (embedded || !model),
                 };
                 if !current {
                     marks.push((source, id.clone()));
@@ -166,6 +172,15 @@ impl Search {
             );
         }
         self.store.mark_search_dirty(&marks).await?;
+        if stale {
+            tracing::info!(
+                from = version,
+                to = TEXT_VERSION,
+                marked = marks.len(),
+                "the indexed text changed: re-indexing every entity"
+            );
+            self.index.set_text_version(TEXT_VERSION).await?;
+        }
         Ok(marks.len())
     }
 
@@ -215,14 +230,14 @@ impl Search {
             self.index.remove(marked.source, &marked.id).await?;
             return Ok(self.store.clear_search_dirty(marked).await?);
         };
-        let entity = Entity {
-            source: text.source,
-            id: text.id,
-            plan_id: text.plan_id,
-            task_id: text.task_id,
-            title: text.title,
-            body: text.body,
-        };
+        let entity = Entity::from_markdown(
+            text.source,
+            text.id,
+            text.plan_id,
+            text.task_id,
+            text.title,
+            &text.body,
+        );
         if let Some(held) = self.index.get(entity.source, &entity.id).await? {
             // Same text, and nothing more the model could add: a tag rewrite, a status change.
             if held.entity == entity && (held.embedded || self.embedder.check().is_err()) {
