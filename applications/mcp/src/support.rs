@@ -87,7 +87,8 @@ fn conflict_message(conflict: Conflict) -> String {
         | Conflict::AvatarType { .. }
         | Conflict::PermissionAlreadyAnswered { .. }
         | Conflict::PermissionTurnSettled { .. }
-        | Conflict::AppUnavailable { .. } => {
+        | Conflict::AppUnavailable { .. }
+        | Conflict::ChildrenRunning { .. } => {
             return conflict.to_string();
         }
     };

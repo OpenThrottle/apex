@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 
 use ot_api::domain::{
-    AgentAccountIdentity, Chat, ChatAccess, ChatAttention, ChatEvent, ChatId, ChatListItem,
-    ChatTurn, ChatTurnId, CheckoutId, JobId, NewChat, NewChatTurn, TurnEdit, TurnStatus,
-    UnixMillis,
+    AgentAccountIdentity, Chat, ChatAccess, ChatAttention, ChatChild, ChatEvent, ChatId,
+    ChatListItem, ChatTurn, ChatTurnId, CheckoutId, ChildState, JobId, NewChat, NewChatTurn,
+    TurnEdit, TurnStatus, UnixMillis, WorktreeRequest,
 };
 use sqlx::SqliteConnection;
 
@@ -58,6 +58,7 @@ struct ChatRow {
     archived_at: Option<i64>,
     unread: bool,
     forked_from_chat_id: Option<String>,
+    parent_chat_id: Option<String>,
     pr_url: Option<String>,
     created_at: i64,
     updated_at: i64,
@@ -96,6 +97,11 @@ impl TryFrom<ChatRow> for Chat {
             unread: row.unread,
             forked_from_chat_id: row
                 .forked_from_chat_id
+                .map(|id| id.parse())
+                .transpose()
+                .map_err(StoreError::corrupt)?,
+            parent_chat_id: row
+                .parent_chat_id
                 .map(|id| id.parse())
                 .transpose()
                 .map_err(StoreError::corrupt)?,
@@ -245,7 +251,7 @@ pub(crate) async fn get_chat_in(
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                  deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, pr_url,
+                  deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, pr_url,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
@@ -405,8 +411,44 @@ pub(crate) async fn chat_running_in(
     .await?)
 }
 
+/// For each of `ids`, whether a chat below it (one it delegated, or theirs) waits on an open tool
+/// prompt and on an open question (plan 01a2344c): a child's approval needs the user as much as
+/// the parent's own. Chats with nothing waiting below are left out.
+async fn waiting_below_in(
+    conn: &mut SqliteConnection,
+    ids: &[ChatId],
+) -> Result<HashMap<ChatId, (bool, bool)>, StoreError> {
+    let json = serde_json::to_string(ids).map_err(StoreError::corrupt)?;
+    let rows = sqlx::query!(
+        r#"WITH RECURSIVE below (root, id, depth) AS (
+               SELECT p.value, c.id, 1 FROM json_each(?1) p
+               JOIN chats c ON c.parent_chat_id = p.value
+               UNION
+               SELECT below.root, c.id, below.depth + 1 FROM chats c
+               JOIN below ON c.parent_chat_id = below.id
+               WHERE below.depth < 32
+           )
+           SELECT below.root AS "root!: String",
+                  MAX(r.questions_json IS NULL) AS "prompt!: bool",
+                  MAX(r.questions_json IS NOT NULL) AS "question!: bool"
+           FROM below
+           JOIN chat_turns t ON t.chat_id = below.id AND t.status = 'RUNNING'
+           JOIN chat_permission_requests r ON r.turn_id = t.id AND r.decision IS NULL
+           GROUP BY below.root"#,
+        json,
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let id = row.root.parse().map_err(StoreError::corrupt)?;
+            Ok((id, (row.prompt, row.question)))
+        })
+        .collect()
+}
+
 /// What the chat needs from the user ([`ChatAttention::derive`]): whether a turn is in flight,
-/// and whether its running turn waits on an open prompt or question.
+/// and whether its running turn, or a chat it delegated, waits on an open prompt or question.
 pub(crate) async fn chat_attention_in(
     conn: &mut SqliteConnection,
     chat_id: &str,
@@ -427,12 +469,17 @@ pub(crate) async fn chat_attention_in(
                          AND r.questions_json IS NOT NULL) AS "question!: bool""#,
         chat_id,
     )
-    .fetch_one(conn)
+    .fetch_one(&mut *conn)
     .await?;
+    let id: ChatId = chat_id.parse().map_err(StoreError::corrupt)?;
+    let (below_prompt, below_question) = waiting_below_in(conn, &[id])
+        .await?
+        .remove(&id)
+        .unwrap_or_default();
     Ok(ChatAttention::derive(
-        row.in_flight,
-        row.prompt,
-        row.question,
+        row.in_flight || below_prompt || below_question,
+        row.prompt || below_prompt,
+        row.question || below_question,
     ))
 }
 
@@ -480,6 +527,7 @@ pub(crate) async fn insert_chat_in(
     conn: &mut SqliteConnection,
     new: &NewChat,
     schedule_id: Option<&str>,
+    parent_chat_id: Option<&str>,
 ) -> Result<Chat, StoreError> {
     let id = new.id.unwrap_or_else(ChatId::new_v7).to_string();
     let access = new.access.as_str();
@@ -487,8 +535,8 @@ pub(crate) async fn insert_chat_in(
     let now = UnixMillis::now().0;
     sqlx::query!(
         "INSERT INTO chats (id, title, title_set_by_user, driver, model, effort, access,
-                            targets, schedule_id, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                            targets, schedule_id, parent_chat_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?11, ?10, ?10)",
         id,
         new.title,
         new.title_set_by_user,
@@ -499,6 +547,7 @@ pub(crate) async fn insert_chat_in(
         targets,
         schedule_id,
         now,
+        parent_chat_id,
     )
     .execute(&mut *conn)
     .await?;
@@ -511,10 +560,140 @@ impl Store {
     /// Create a chat. A chat is created active: not pinned, not deleted, `updated_at` = now.
     pub async fn create_chat(&self, new: NewChat) -> Result<Chat, StoreError> {
         let mut conn = self.pool.acquire().await?;
-        let chat = insert_chat_in(&mut conn, &new, None).await?;
+        let chat = insert_chat_in(&mut conn, &new, None, None).await?;
         drop(conn);
         self.publish_chat_changed(chat.id).await;
         Ok(chat)
+    }
+
+    /// Create a chat that `parent`'s agent delegated (plan 01a2344c). Refused when the parent is
+    /// unknown or deleted.
+    pub async fn create_child_chat(
+        &self,
+        new: NewChat,
+        parent: ChatId,
+    ) -> Result<Chat, StoreError> {
+        let parent_key = parent.to_string();
+        let mut tx = self.begin().await?;
+        let parent_chat = get_chat_in(&mut tx, &parent_key)
+            .await?
+            .ok_or(StoreError::NotFound("chat"))?;
+        if parent_chat.deleted_at.is_some() {
+            return Err(StoreError::Invalid("the parent chat is deleted".to_owned()));
+        }
+        let chat = insert_chat_in(&mut tx, &new, None, Some(&parent_key)).await?;
+        tx.commit().await?;
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// Every chat below `chat`: its children, theirs, and so on (plan 01a2344c), soft-deleted
+    /// ones included, nearest first.
+    pub async fn descendant_chats(&self, chat: ChatId) -> Result<Vec<ChatId>, StoreError> {
+        let key = chat.to_string();
+        let ids = sqlx::query_scalar!(
+            r#"WITH RECURSIVE below (id, depth) AS (
+                   SELECT id, 1 FROM chats WHERE parent_chat_id = ?1
+                   UNION
+                   SELECT c.id, below.depth + 1 FROM chats c JOIN below ON c.parent_chat_id = below.id
+                   WHERE below.depth < 32
+               )
+               SELECT id AS "id!: String" FROM below GROUP BY id ORDER BY MIN(depth), id"#,
+            key,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        ids.into_iter()
+            .filter(|id| *id != key)
+            .map(|id| id.parse().map_err(StoreError::corrupt))
+            .collect()
+    }
+
+    /// The chats below `chat` with a turn in flight.
+    pub async fn running_descendants(&self, chat: ChatId) -> Result<Vec<ChatId>, StoreError> {
+        let mut running = Vec::new();
+        let mut conn = self.pool.acquire().await?;
+        for id in self.descendant_chats(chat).await? {
+            if chat_running_in(&mut conn, &id.to_string()).await? {
+                running.push(id);
+            }
+        }
+        Ok(running)
+    }
+
+    /// The most a delegated chat may allow (plan 01a2344c): the lowest access of its ancestors,
+    /// parent up. None for a chat no chat delegated. A cycle or a very deep chain stops the walk.
+    pub async fn access_ceiling(&self, chat: ChatId) -> Result<Option<ChatAccess>, StoreError> {
+        const MAX_DEPTH: usize = 32;
+        let mut conn = self.pool.acquire().await?;
+        let mut ceiling: Option<ChatAccess> = None;
+        let mut next = get_chat_in(&mut conn, &chat.to_string())
+            .await?
+            .and_then(|chat| chat.parent_chat_id);
+        let mut seen = vec![chat];
+        while let Some(id) = next {
+            if seen.contains(&id) || seen.len() > MAX_DEPTH {
+                break;
+            }
+            seen.push(id);
+            let Some(parent) = get_chat_in(&mut conn, &id.to_string()).await? else {
+                break;
+            };
+            ceiling = Some(ceiling.map_or(parent.access, |c| c.capped_at(parent.access)));
+            next = parent.parent_chat_id;
+        }
+        Ok(ceiling)
+    }
+
+    /// The chats `parent`'s agent delegated, oldest first, soft-deleted ones left out, each with
+    /// its state (plan 01a2344c).
+    pub async fn child_chats(&self, parent: ChatId) -> Result<Vec<ChatChild>, StoreError> {
+        let parent_key = parent.to_string();
+        let ids = sqlx::query_scalar!(
+            r#"SELECT id AS "id!" FROM chats
+               WHERE parent_chat_id = ?1 AND deleted_at IS NULL
+               ORDER BY created_at, id"#,
+            parent_key,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut conn = self.pool.acquire().await?;
+        let mut children = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(chat) = get_chat_in(&mut conn, &id).await? else {
+                continue;
+            };
+            let attention = chat_attention_in(&mut conn, &id).await?;
+            let latest = sqlx::query!(
+                r#"SELECT status AS "status!", outcome FROM chat_turns
+                   WHERE chat_id = ?1 ORDER BY seq DESC LIMIT 1"#,
+                id,
+            )
+            .fetch_optional(&mut *conn)
+            .await?;
+            let (status, outcome) = match latest {
+                Some(row) => (
+                    Some(
+                        row.status
+                            .parse::<TurnStatus>()
+                            .map_err(StoreError::corrupt)?,
+                    ),
+                    row.outcome,
+                ),
+                None => (None, None),
+            };
+            let state = ChildState::derive(attention, status);
+            children.push(ChatChild {
+                item: ChatListItem {
+                    chat,
+                    running: attention != ChatAttention::Idle,
+                    attention,
+                },
+                state,
+                outcome: outcome.filter(|_| !state.is_active()),
+            });
+        }
+        Ok(children)
     }
 
     /// A chat by id, soft-deleted or not.
@@ -553,7 +732,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, pr_url,
+                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, pr_url,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                    WHERE deleted_at IS NULL AND archived_at IS NOT NULL
@@ -576,7 +755,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, pr_url,
+                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, pr_url,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                    WHERE deleted_at IS NULL AND archived_at IS NULL
@@ -934,10 +1113,29 @@ impl Store {
     /// decision and the write are one transaction, so two sends cannot both run now. `new.enqueue`
     /// is ignored.
     pub async fn send_chat_turn(&self, new: NewChatTurn) -> Result<ChatTurn, StoreError> {
+        self.send_turn(new, None).await
+    }
+
+    /// [`Self::send_chat_turn`] for a turn that runs in a new worktree (plan 01a2344c): the runner
+    /// creates it when the turn starts and makes it the turn's and the chat's target.
+    pub async fn send_chat_turn_in_worktree(
+        &self,
+        new: NewChatTurn,
+        worktree: &WorktreeRequest,
+    ) -> Result<ChatTurn, StoreError> {
+        let json = serde_json::to_string(worktree).map_err(StoreError::corrupt)?;
+        self.send_turn(new, Some(&json)).await
+    }
+
+    async fn send_turn(
+        &self,
+        new: NewChatTurn,
+        worktree: Option<&str>,
+    ) -> Result<ChatTurn, StoreError> {
         let chat_id = new.chat_id.to_string();
         let mut tx = self.begin().await?;
         let busy = chat_running_in(&mut tx, &chat_id).await?;
-        let turn = append_turn_in(&mut tx, &new, !busy, None).await?;
+        let turn = append_turn_in(&mut tx, &new, !busy, worktree).await?;
         // A new user turn brings an archived chat back and counts as looking at it.
         sqlx::query!(
             "UPDATE chats SET archived_at = NULL, unread = 0 WHERE id = ?1",
@@ -1481,12 +1679,22 @@ impl Store {
         )
         .fetch_all(&self.pool)
         .await?;
-        rows.into_iter()
-            .map(|row| {
-                let id = row.chat_id.parse().map_err(StoreError::corrupt)?;
-                Ok((id, ChatAttention::derive(true, row.prompt, row.question)))
-            })
-            .collect()
+        let mut attentions = HashMap::new();
+        for row in rows {
+            let id: ChatId = row.chat_id.parse().map_err(StoreError::corrupt)?;
+            attentions.insert(id, (row.prompt, row.question));
+        }
+        // A chat whose delegated chats wait on the user needs the user too, busy or not.
+        let mut conn = self.pool.acquire().await?;
+        for (id, (prompt, question)) in waiting_below_in(&mut conn, ids).await? {
+            let own = attentions.entry(id).or_default();
+            own.0 |= prompt;
+            own.1 |= question;
+        }
+        Ok(attentions
+            .into_iter()
+            .map(|(id, (prompt, question))| (id, ChatAttention::derive(true, prompt, question)))
+            .collect())
     }
 
     /// A chat with its running flag, soft-deleted or not.

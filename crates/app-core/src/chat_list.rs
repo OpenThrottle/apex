@@ -1104,6 +1104,7 @@ pub(crate) mod tests {
             archived_at: None,
             unread: false,
             forked_from_chat_id: None,
+            parent_chat_id: None,
             pr_url: None,
             created_at: UnixMillis(updated),
             updated_at: UnixMillis(updated),

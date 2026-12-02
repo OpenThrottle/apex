@@ -1637,3 +1637,38 @@ async fn a_turn_that_opens_a_pr_leaves_it_on_the_chat_until_a_later_one_replaces
 
     h.stop(worker).await
 }
+
+/// A delegated chat never runs with more access than its parent allows at the time the turn
+/// starts, whatever the turn was sent with (plan 01a2344c).
+#[tokio::test]
+async fn a_delegated_turn_runs_under_its_parents_access() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let parent = h.stub_chat().await?;
+    let child = h
+        .store
+        .create_child_chat(
+            NewChat {
+                id: None,
+                title: "child".to_owned(),
+                title_set_by_user: true,
+                driver: "stub".to_owned(),
+                model: None,
+                effort: None,
+                access: ChatAccess::FullAccess,
+                targets: Vec::new(),
+            },
+            parent.id,
+        )
+        .await?;
+    let turn = h.send(&child, "go").await?;
+    assert_eq!(turn.access, ChatAccess::FullAccess);
+    h.wait_status(turn.id, TurnStatus::Completed).await?;
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].permission,
+        PermissionMode::from(ChatAccess::Supervised)
+    );
+    h.stop(worker).await
+}

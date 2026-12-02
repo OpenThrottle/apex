@@ -7,6 +7,8 @@ import SwiftUI
 /// The drawer's sections in a column; the macOS inspector and the iOS sheet both host it.
 struct ChatDrawer: View {
     let view: DrawerView
+    /// Where a row's action goes: an Agents row opens its chat.
+    var send: (Intent) -> Void = { _ in }
 
     var body: some View {
         ScrollView {
@@ -16,6 +18,7 @@ struct ChatDrawer: View {
                 if let context = view.context { ContextSection(context: context) }
                 if let cost = view.cost { CostSection(cost: cost) }
                 if let activity = view.activity { ActivitySection(activity: activity) }
+                if let agents = view.agents { AgentsSection(rows: agents, send: send) }
             }
             .otPadding(.lg)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -212,5 +215,46 @@ struct ChatDrawerToggle: View {
         // On the Mac the View menu carries ⌘I.
         .keyboardShortcut("i", modifiers: .command)
         #endif
+    }
+}
+
+/// The chats this chat's agent delegated (plan 01a2344c), each opening its thread.
+private struct AgentsSection: View {
+    let rows: [ChildAgentRowView]
+    let send: (Intent) -> Void
+
+    var body: some View {
+        DrawerSection(title: "Agents") {
+            ForEach(rows, id: \.chatId) { row in
+                Button { send(openChatIntent(row.chatId)) } label: {
+                    OTVStack(alignment: .leading, spacing: .xxs) {
+                        OTHStack(alignment: .firstTextBaseline, spacing: .md) {
+                            Text(row.title)
+                                .otFont(.caption, weight: .semibold)
+                                .foregroundStyle(Tokens.Colors.text)
+                                .lineLimit(1)
+                            OTSpacer(minLength: .sm)
+                            Label {
+                                Text(row.stateLabel).otFont(.caption)
+                            } icon: {
+                                Circle().fill(row.tone.color).frame(width: 6, height: 6)
+                            }
+                            .foregroundStyle(Tokens.Colors.text)
+                        }
+                        Text(row.detail)
+                            .otFont(.caption, design: .monospaced)
+                            .foregroundStyle(Tokens.Colors.textMuted)
+                            .lineLimit(1)
+                        if let outcome = row.outcome {
+                            Text(outcome).otFont(.caption).foregroundStyle(Tokens.Colors.toneDanger)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open \(row.title)")
+            }
+        }
     }
 }

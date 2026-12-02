@@ -27,10 +27,10 @@ use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
-    Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn,
-    ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, ForgeKind, JobId,
-    LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewCheckout, NewNote, NewPlan,
-    NewProject, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
+    Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatChild, ChatId, ChatListItem,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, ForgeKind,
+    JobId, LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewCheckout, NewNote,
+    NewPlan, NewProject, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
     PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId,
     ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout,
     ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId,
@@ -41,9 +41,10 @@ use ot_domain::{
 
 pub use chat::{
     AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
-    ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
-    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
-    TurnSettings, chat_page_limit, chat_turns_limit,
+    CHILD_STARTED_EVENT, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
+    ChatTurnsPage, ChildStarted, DelegateTarget, NewWorktree, SessionActivity, SessionContext,
+    SessionCost, SessionSettings, SessionTarget, SessionToolCall, TurnSettings, chat_page_limit,
+    chat_turns_limit,
 };
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
 pub use error::{ApiError, Conflict, FieldError, ScheduleField, codes};
@@ -647,6 +648,12 @@ pub trait OtApi {
     #[method(name = "agents.list")]
     async fn agents_list(&self) -> RpcResult<Vec<AgentStatus>>;
 
+    /// The chats this chat's agent delegated (`delegate_task`, plan 01a2344c), oldest first, each
+    /// with its state: the parent's Agents list. Soft-deleted children are left out. Unknown chats
+    /// are `NOT_FOUND`.
+    #[method(name = "chat.children", param_kind = map)]
+    async fn chat_children(&self, chat_id: ChatId) -> RpcResult<Vec<ChatChild>>;
+
     /// One page of the sidebar: pinned chats first, then the most recently active, soft-deleted
     /// and archived chats left out, each with whether a turn is running. With `archived: true`
     /// (absent or null is false) only the archived chats are listed instead, by `updatedAt` newest first,
@@ -688,7 +695,7 @@ pub trait OtApi {
     async fn chat_pin(&self, id: ChatId, pinned: bool) -> RpcResult<Chat>;
 
     /// Soft-delete a chat (the sidebar drops it; `chat.restore` undoes it). Refused while a turn
-    /// of the chat is running.
+    /// of the chat is running, and `CHILDREN_RUNNING` while a chat it delegated is.
     #[method(name = "chat.delete", param_kind = map)]
     async fn chat_delete(&self, id: ChatId) -> RpcResult<Chat>;
 
@@ -698,9 +705,11 @@ pub trait OtApi {
 
     /// Archive a chat: it leaves the default list for the archived one (`chat.list` with
     /// `archived: true`). Allowed while a turn runs. Does not change its `updatedAt`; the next
-    /// `chat.send` unarchives it.
+    /// `chat.send` unarchives it. While a chat it delegated (or one below that) is running it is
+    /// refused `CHILDREN_RUNNING`, unless `cancelChildren` is true: then those turns are
+    /// cancelled first (plan 01a2344c).
     #[method(name = "chat.archive", param_kind = map)]
-    async fn chat_archive(&self, id: ChatId) -> RpcResult<Chat>;
+    async fn chat_archive(&self, id: ChatId, cancel_children: Option<bool>) -> RpcResult<Chat>;
 
     /// Bring an archived chat back to the default list. Does not change its `updatedAt`.
     #[method(name = "chat.unarchive", param_kind = map)]
@@ -775,6 +784,23 @@ pub trait OtApi {
         settings: Option<TurnSettings>,
     ) -> RpcResult<ChatSent>;
 
+    /// Delegate a task to a child chat (plan 01a2344c, the `delegate_task` tool): a new chat whose
+    /// parent is `parentChatId`, on any driver, that runs `prompt` now. `driver` defaults to the
+    /// parent's. Of `settings`, `model` and `effort` default to the parent's when the driver is
+    /// the same, else the driver's defaults, and `access` to the parent's; `targets` and
+    /// `worktree` are refused, since `target` (default `sameCheckout`) says where it works. The
+    /// parent's transcript gets a `childStarted` event (under its running turn, if any). A
+    /// deleted parent is refused.
+    #[method(name = "chat.delegate", param_kind = map)]
+    async fn chat_delegate(
+        &self,
+        parent_chat_id: ChatId,
+        prompt: String,
+        driver: Option<String>,
+        settings: Option<TurnSettings>,
+        target: Option<DelegateTarget>,
+    ) -> RpcResult<ChatSent>;
+
     /// What the session drawer shows for a chat (OT plan 180bae08): its targets with their
     /// branches, the settings the next turn runs with, context used against the window, cost, and
     /// activity.
@@ -785,7 +811,8 @@ pub trait OtApi {
     /// Stop the chat's turn in flight: a running turn is flagged (`cancelRequestedAt`) and the
     /// runner kills the agent and settles it `CANCELLED`; a turn about to run is cancelled at
     /// once. Null when nothing is in flight. A cancelled turn pauses the queue until the user
-    /// sends again.
+    /// sends again. Stopping a chat also stops every chat it delegated, and theirs, that has a
+    /// turn in flight (plan 01a2344c), whether or not the chat itself had one.
     #[method(name = "chat.cancel", param_kind = map)]
     async fn chat_cancel(&self, chat_id: ChatId) -> RpcResult<Option<ChatTurn>>;
 

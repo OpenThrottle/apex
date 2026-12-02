@@ -877,6 +877,17 @@ pub(crate) async fn perform<C: AppClient>(
             // The drawer waits for the next `sessionChanged`; nothing else depends on it.
             Err(failure) => out.failed(&failure),
         },
+        Effect::LoadChildren {
+            chat_id,
+            generation,
+        } => match client.chat_children(chat_id).await {
+            Ok(children) => out.send(Event::Conversation(conversation::Event::ChildrenLoaded {
+                generation,
+                children,
+            })),
+            // The Agents list waits for the next child event or tick.
+            Err(failure) => out.failed(&failure),
+        },
         Effect::TickChat { generation, delay } => {
             tokio::time::sleep(delay).await;
             out.send(Event::Conversation(conversation::Event::Ticked {

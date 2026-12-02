@@ -157,8 +157,8 @@ pub use dictation_model::{
 pub use dictation_settings::DictationSettingsView;
 pub use dictation_usage::{DictationOutcome, DictationRecord, DictationUsage};
 pub use drawer::{
-    ActivityView, ContextView, CostView, DrawerView, EnvironmentRow, InFlightView, SessionView,
-    TokenRow,
+    ActivityView, ChildAgentRowView, ContextView, CostView, DrawerView, EnvironmentRow,
+    InFlightView, SessionView, TokenRow,
 };
 pub use effect::Effect;
 pub use mcp_settings::{

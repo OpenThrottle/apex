@@ -198,6 +198,12 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
             }
             text
         }
+        Conflict::ChildrenRunning { running: 1, .. } => {
+            "An agent this chat delegated is still running. Stop it first.".to_owned()
+        }
+        Conflict::ChildrenRunning { running, .. } => {
+            format!("{running} agents this chat delegated are still running. Stop them first.")
+        }
     }
 }
 

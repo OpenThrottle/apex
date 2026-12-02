@@ -27,16 +27,16 @@ use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
     AccessChoiceView, ActivityView, AgentRowView, AppAskView, AppDecidedView, AppSurfaceView,
     AppView, AvatarImage, AvatarRef, AvatarState, ChatListView, ChatPhase, ChatRowView,
-    ChatSectionKind, ChatSectionView, ChatView, CheckoutRowView, ChoiceView, CommanderGroupView,
-    CommanderRowKind, CommanderRowView, CommanderView, ComposerView, ConnectionStatus,
-    ConnectionView, ContextView, CostView, Credentials, DeviceRowView, DictationModelStatus,
-    DictationModelView, DictationPhase, DictationSettingsView, DictationView, DrawerView,
-    DriverChoiceView, EnvironmentRow, FilterChipView, HighlightRange, InFlightView, Intent,
-    IntervalUnitChoiceView, LastRunView, MisfireChoiceView, OpenLinkView, PairView, PairingView,
-    PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter, PlanProjectEditView,
-    PlanRowView, PlansView, PreviewFireView, ProjectBadge, ProjectChoiceView, ProjectDetailView,
-    ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectsView,
-    QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView,
+    ChatSectionKind, ChatSectionView, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView,
+    CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, ComposerView,
+    ConnectionStatus, ConnectionView, ContextView, CostView, Credentials, DeviceRowView,
+    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
+    DrawerView, DriverChoiceView, EnvironmentRow, FilterChipView, HighlightRange, InFlightView,
+    Intent, IntervalUnitChoiceView, LastRunView, MisfireChoiceView, OpenLinkView, PairView,
+    PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter,
+    PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge, ProjectChoiceView,
+    ProjectDetailView, ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
+    ProjectsView, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView,
     ReferenceKind, ReferenceView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
     RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView, RunView,
     ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
@@ -560,6 +560,12 @@ pub enum Intent {
         request_id: String,
         choice: PermissionChoice,
         message: Option<String>,
+    },
+    AnswerChildPermission {
+        child_chat_id: String,
+        child_turn_id: String,
+        request_id: String,
+        choice: PermissionChoice,
     },
     AnswerQuestion {
         turn_id: String,
@@ -1230,6 +1236,23 @@ pub enum TurnItemView {
         replies: Vec<QuestionReply>,
         outcome: QuestionOutcome,
     },
+    Child {
+        chat_id: String,
+        title: String,
+        detail: String,
+    },
+    ChildAsk {
+        child_chat_id: String,
+        child_title: String,
+        child_turn_id: String,
+        request_id: String,
+        label: String,
+        summary: String,
+        is_question: bool,
+        outcome: Option<String>,
+        in_flight: bool,
+        can_respond: bool,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -1519,6 +1542,17 @@ pub struct DrawerView {
     pub context: Option<ContextView>,
     pub cost: Option<CostView>,
     pub activity: Option<ActivityView>,
+    pub agents: Option<Vec<ChildAgentRowView>>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ChildAgentRowView {
+    pub chat_id: String,
+    pub title: String,
+    pub detail: String,
+    pub state_label: String,
+    pub tone: Tone,
+    pub outcome: Option<String>,
 }
 
 #[uniffi::remote(Record)]

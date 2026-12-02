@@ -2,7 +2,7 @@
 
 use ot_domain::{
     AgentSession, Chat, ChatAccess, ChatEvent, ChatId, ChatTurn, ChatTurnId, CheckoutId,
-    CheckoutKind, TokenUsage, UnixMillis,
+    CheckoutKind, RepositoryId, TokenUsage, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,25 @@ pub struct TurnSettings {
     /// Registered checkout ids, the first being the working directory. Never paths.
     #[serde(default)]
     pub targets: Option<Vec<CheckoutId>>,
+    /// Start a new chat in a fresh git worktree of a repository (plan 01a2344c) instead of an
+    /// existing checkout: the daemon creates it when the first turn starts and makes it the chat's
+    /// working directory. Only on a chat's first turn, and never with `targets`.
+    #[serde(default)]
+    pub worktree: Option<NewWorktree>,
+}
+
+/// A new git worktree to start a chat in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewWorktree {
+    pub repository_id: RepositoryId,
+    /// The branch or ref to start from; absent is `origin/<default branch>`, fetched first.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// The new branch's name; absent is `chat/<first 8 characters of the chat id>`. A taken name
+    /// gets `-2`, `-3`... appended.
+    #[serde(default)]
+    pub branch: Option<String>,
 }
 
 /// A turn and the events it produced, oldest first.
@@ -100,6 +119,48 @@ pub struct ChatAppResource {
     /// without asking the user.
     #[serde(default)]
     pub read_only_tools: Vec<String>,
+}
+
+/// Where a delegated child works (plan 01a2344c).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum DelegateTarget {
+    /// The parent's own checkouts, its working directory first.
+    #[default]
+    SameCheckout,
+    /// A fresh git worktree of the repository of the parent's working directory.
+    NewWorktree {
+        /// The branch or ref to start from; absent is `origin/<default branch>`.
+        #[serde(default)]
+        base: Option<String>,
+        /// The new branch; absent is `chat/<first 8 characters of the child's id>`.
+        #[serde(default)]
+        branch: Option<String>,
+    },
+    /// A machine linked by pairing, by the name of its credentials file. The daemons do not talk
+    /// to each other: `chat.delegate` refuses it, and the `delegate_task` tool reaches the machine
+    /// itself, starting the child there with `chat.send` (plan 01a2344c).
+    Machine { machine: String },
+}
+
+/// The event kind a parent's transcript gets when its agent delegates a child; its payload is a
+/// [`ChildStarted`].
+pub const CHILD_STARTED_EVENT: &str = "childStarted";
+
+/// The payload of a parent's `childStarted` event: what the transcript's child card shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildStarted {
+    pub child_chat_id: ChatId,
+    pub title: String,
+    pub driver: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    pub target: DelegateTarget,
 }
 
 /// What `chat.send` returns.

@@ -2,9 +2,10 @@
 //! text that are already formatted, so both UIs only draw them. A section is `None` when it has
 //! nothing to show, and the UI draws only the sections that are there.
 
-use ot_client::domain::{ChatAccess, CheckoutKind, TokenUsage};
+use ot_client::domain::{ChatAccess, ChatChild, CheckoutKind, ChildState, TokenUsage};
 use ot_client::{ChatSession, SessionActivity, SessionContext, SessionCost, SessionTarget};
 
+use crate::common::Tone;
 use crate::composer::{FULL_ACCESS_WARNING, access_text};
 
 /// One checkout the chat works in.
@@ -89,6 +90,56 @@ pub struct DrawerView {
     pub context: Option<ContextView>,
     pub cost: Option<CostView>,
     pub activity: Option<ActivityView>,
+    /// The chats this chat's agent delegated (plan 01a2344c), oldest first; none when it has
+    /// delegated nothing.
+    pub agents: Option<Vec<ChildAgentRowView>>,
+}
+
+/// One chat this chat's agent delegated, as the drawer's Agents section lists it. Selecting it
+/// opens the child (`Intent::OpenChat` / `SelectChat` with `chat_id`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildAgentRowView {
+    pub chat_id: String,
+    pub title: String,
+    /// "codex · gpt-6-luna".
+    pub detail: String,
+    /// "Running", "Needs you", "Done", "Failed", "Stopped" or "Idle".
+    pub state_label: String,
+    pub tone: Tone,
+    /// How its latest turn ended, when it failed with a reason.
+    pub outcome: Option<String>,
+}
+
+/// The Agents section's rows; none when there are no children.
+#[must_use]
+pub fn agents(children: &[ChatChild]) -> Option<Vec<ChildAgentRowView>> {
+    let rows: Vec<ChildAgentRowView> = children.iter().map(agent_row).collect();
+    (!rows.is_empty()).then_some(rows)
+}
+
+fn agent_row(child: &ChatChild) -> ChildAgentRowView {
+    let chat = &child.item.chat;
+    let detail = match chat.model.as_deref() {
+        Some(model) => format!("{} · {model}", chat.driver),
+        None => chat.driver.clone(),
+    };
+    ChildAgentRowView {
+        chat_id: chat.id.to_string(),
+        title: chat.title.clone(),
+        detail,
+        state_label: child.state.label().to_owned(),
+        tone: match child.state {
+            ChildState::Running => Tone::Active,
+            ChildState::Waiting => Tone::Warning,
+            ChildState::Completed => Tone::Success,
+            ChildState::Failed => Tone::Danger,
+            ChildState::Cancelled | ChildState::Idle => Tone::Neutral,
+        },
+        outcome: child
+            .outcome
+            .clone()
+            .filter(|_| child.state == ChildState::Failed),
+    }
 }
 
 /// The drawer for `session` as of `now_ms`. `home` is this machine's home folder, shown as `~`.
@@ -115,6 +166,7 @@ pub fn build(session: &ChatSession, now_ms: i64, home: Option<&str>) -> DrawerVi
         context: session.context.as_ref().and_then(context_view),
         cost: cost_view(&session.cost),
         activity: activity_view(&session.activity, now_ms),
+        agents: None,
     }
 }
 

@@ -370,6 +370,12 @@ pub enum Effect {
         chat_id: ChatId,
         generation: u64,
     },
+    /// Read the chats a chat's agent delegated (`chat.children`, plan 01a2344c). `generation` is
+    /// the stream's, echoed back.
+    LoadChildren {
+        chat_id: ChatId,
+        generation: u64,
+    },
     /// After `delay`, report that the drawer's refresh timer ran out, so running times move.
     TickChat {
         generation: u64,

@@ -54,6 +54,7 @@ fn supervised(target: CheckoutId) -> Option<TurnSettings> {
         effort: Some("low".to_owned()),
         access: Some(ChatAccess::Supervised),
         targets: Some(vec![target]),
+        worktree: None,
     })
 }
 

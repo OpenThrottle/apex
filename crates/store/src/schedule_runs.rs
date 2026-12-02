@@ -587,7 +587,7 @@ impl Store {
                     access: draft.access,
                     targets: targets.clone(),
                 };
-                let chat = insert_chat_in(&mut tx, &new, Some(&id)).await?;
+                let chat = insert_chat_in(&mut tx, &new, Some(&id), None).await?;
                 if continues {
                     set_schedule_chat_in(&mut tx, &id, chat.id).await?;
                 }

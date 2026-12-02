@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ot_client::PrunedBranch;
 use ot_client::domain::{
-    AgentStatus, AvatarMime, Chat, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
+    AgentStatus, AvatarMime, Chat, ChatChild, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
     CheckoutId, Device, DeviceId, DriverCapabilities, NewProject, NewSchedule, OutputChunk,
     PermissionChoice, Plan, PlanId, PlanPatch, PlanRun, ProjectId, ProjectPatch, QuestionAnswers,
     Repository, RepositoryId, RepositoryPatch, RunId, ScheduleDraft, ScheduleId, ScheduleRun,
@@ -412,6 +412,11 @@ pub trait AppClient: Send + Sync + 'static {
         archived: bool,
     ) -> impl Future<Output = Fallible<Page<ChatListItem>>> + Send;
     fn chat_get(&self, id: ChatId) -> impl Future<Output = Fallible<Option<ChatListItem>>> + Send;
+    /// The chats `chat_id`'s agent delegated, with their state (`chat.children`, plan 01a2344c).
+    fn chat_children(
+        &self,
+        chat_id: ChatId,
+    ) -> impl Future<Output = Fallible<Vec<ChatChild>>> + Send;
     fn chat_rename(&self, id: ChatId, title: String)
     -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_pin(&self, id: ChatId, pinned: bool) -> impl Future<Output = Fallible<Chat>> + Send;
@@ -1073,6 +1078,12 @@ impl AppClient for ot_client::Client {
         OtApiClient::chat_get(self, id).await.map_err(failure)
     }
 
+    async fn chat_children(&self, chat_id: ChatId) -> Fallible<Vec<ChatChild>> {
+        OtApiClient::chat_children(self, chat_id)
+            .await
+            .map_err(failure)
+    }
+
     async fn chat_rename(&self, id: ChatId, title: String) -> Fallible<Chat> {
         OtApiClient::chat_rename(self, id, title)
             .await
@@ -1094,7 +1105,9 @@ impl AppClient for ot_client::Client {
     }
 
     async fn chat_archive(&self, id: ChatId) -> Fallible<Chat> {
-        OtApiClient::chat_archive(self, id).await.map_err(failure)
+        OtApiClient::chat_archive(self, id, None)
+            .await
+            .map_err(failure)
     }
 
     async fn chat_unarchive(&self, id: ChatId) -> Fallible<Chat> {

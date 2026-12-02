@@ -15,13 +15,14 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentAccountRecord, AgentSession, Chat, ChatAgentEvent, ChatEvent, ChatId, ChatListItem,
-    ChatRunOutcome, ChatTurn, ChatTurnId, PermissionAnswer, PermissionChoice, PermissionResolvedBy,
-    Question, QuestionAnswers, TurnStatus, Visual, is_visual_tool, mcp_tool_parts,
+    AgentAccountRecord, AgentSession, CHILD_REQUEST_EVENT, Chat, ChatAgentEvent, ChatChild,
+    ChatEvent, ChatId, ChatListItem, ChatRunOutcome, ChatTurn, ChatTurnId, ChildRequest,
+    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Question, QuestionAnswers,
+    TurnStatus, Visual, is_visual_tool, mcp_tool_parts,
 };
 use ot_client::{
-    AgentSessionChange, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
-    ChatTurnsPage, TurnSettings,
+    AgentSessionChange, CHILD_STARTED_EVENT, ChatAppResource, ChatSent, ChatSession,
+    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, DelegateTarget, TurnSettings,
 };
 use ot_markdown::Document;
 use serde::{Deserialize, Serialize};
@@ -268,6 +269,20 @@ pub enum Event {
         request_id: Option<Value>,
         result: Result<String, String>,
     },
+    /// `chat.children` answered (plan 01a2344c): the chats this chat's agent delegated, for the
+    /// drawer's Agents section. `generation` echoes [`Effect::LoadChildren`].
+    ChildrenLoaded {
+        generation: u64,
+        children: Vec<ChatChild>,
+    },
+    /// Allow or deny a delegated chat's tool prompt that bubbled up into this chat (plan
+    /// 01a2344c). The answer goes to the child.
+    ChildPermissionAnswerTapped {
+        child_chat_id: ChatId,
+        child_turn_id: ChatTurnId,
+        request_id: String,
+        choice: PermissionChoice,
+    },
     /// A chat menu entry or `/` command: clear, compact or restart the agent session.
     SessionCommandTapped(SessionCommand),
     /// The command went through: clear and restart answer with the session change (compact with
@@ -405,6 +420,34 @@ pub enum TurnItemView {
     QuestionResolved {
         replies: Vec<QuestionReply>,
         outcome: QuestionOutcome,
+    },
+    /// The agent delegated a task to a child chat (plan 01a2344c): a card that opens it
+    /// (`Intent::OpenChat` / `SelectChat` with `chat_id`).
+    Child {
+        chat_id: String,
+        title: String,
+        /// "codex · gpt-6-luna · new worktree".
+        detail: String,
+    },
+    /// A delegated chat asks for a tool's permission or a question's answer (plan 01a2344c),
+    /// labelled with the child. A tool prompt is answered here with `Intent::AnswerChildPermission`;
+    /// a question is answered in the child, which `child_chat_id` opens.
+    ChildAsk {
+        child_chat_id: String,
+        child_title: String,
+        child_turn_id: String,
+        request_id: String,
+        /// "Write the docs asks to use Bash" or "Write the docs asks a question".
+        label: String,
+        /// The command, file or URL; or the (first) question.
+        summary: String,
+        is_question: bool,
+        /// "Allowed", "Denied", "Answered", "Declined", "Stopped" or "Interrupted" once settled.
+        outcome: Option<String>,
+        /// An answer is on its way: disable the buttons.
+        in_flight: bool,
+        /// Allow and Deny can be used now.
+        can_respond: bool,
     },
 }
 
@@ -603,6 +646,22 @@ enum Item {
         cost_usd: Option<f64>,
         turns: Option<u32>,
     },
+    Child {
+        event_id: i64,
+        started: ChildStarted,
+    },
+    ChildAsk {
+        event_id: i64,
+        child_chat_id: ChatId,
+        child_title: String,
+        child_turn_id: ChatTurnId,
+        request_id: String,
+        /// The tool, or none for a question.
+        tool: Option<String>,
+        summary: String,
+        outcome: Option<String>,
+        in_flight: bool,
+    },
 }
 
 impl Item {
@@ -615,7 +674,9 @@ impl Item {
             | Self::Warning { event_id, .. }
             | Self::Permission { event_id, .. }
             | Self::Question { event_id, .. }
-            | Self::Finished { event_id, .. } => *event_id,
+            | Self::Finished { event_id, .. }
+            | Self::Child { event_id, .. }
+            | Self::ChildAsk { event_id, .. } => *event_id,
         }
     }
 }
@@ -643,6 +704,8 @@ struct TurnState {
     resolutions: HashMap<String, Resolution>,
     /// Question answers by request id, for the same reason.
     answered: HashMap<String, Answered>,
+    /// How bubbled-up child requests ended, by the child's turn and request, for the same reason.
+    child_outcomes: HashMap<(ChatTurnId, String), String>,
     /// The running text so far, from deltas no stored `text` event has superseded.
     partial: Option<String>,
     /// The stored agent events folded into `items`, by id: what the offline cache keeps.
@@ -656,6 +719,7 @@ impl TurnState {
             items: Vec::new(),
             resolutions: HashMap::new(),
             answered: HashMap::new(),
+            child_outcomes: HashMap::new(),
             partial: None,
             events: Vec::new(),
         }
@@ -843,6 +907,123 @@ impl TurnState {
         }
     }
 
+    /// A child the agent delegated (plan 01a2344c).
+    fn push_child(&mut self, event_id: i64, started: ChildStarted) {
+        let at = self.items.partition_point(|i| i.event_id() <= event_id);
+        self.items.insert(at, Item::Child { event_id, started });
+    }
+
+    /// A delegated chat's request or answer that bubbled up (plan 01a2344c).
+    fn push_child_request(&mut self, event_id: i64, request: ChildRequest) {
+        let ChildRequest {
+            child_chat_id,
+            child_title,
+            child_turn_id,
+            event,
+        } = request;
+        let (request_id, tool, summary) = match event {
+            ChatAgentEvent::PermissionRequested {
+                request_id,
+                tool,
+                input,
+                description,
+                ..
+            } => {
+                let summary = permission_summary(&tool, &input, description.as_deref(), None);
+                (request_id, Some(tool), summary)
+            }
+            ChatAgentEvent::QuestionAsked {
+                request_id,
+                questions,
+            } => {
+                let summary = questions
+                    .first()
+                    .map(|q| q.question.clone())
+                    .unwrap_or_default();
+                (request_id, None, summary)
+            }
+            ChatAgentEvent::PermissionResolved {
+                request_id,
+                decision,
+                by,
+            } => {
+                let label = permission_outcome(&Resolution {
+                    answer: decision,
+                    by,
+                })
+                .label();
+                self.settle_child(child_turn_id, request_id, label);
+                return;
+            }
+            ChatAgentEvent::QuestionAnswered {
+                request_id,
+                answers,
+                by,
+            } => {
+                let label = question_outcome(&Answered { answers, by }).label();
+                self.settle_child(child_turn_id, request_id, label);
+                return;
+            }
+            _ => return,
+        };
+        let outcome = self
+            .child_outcomes
+            .get(&(child_turn_id, request_id.clone()))
+            .cloned();
+        let at = self.items.partition_point(|i| i.event_id() <= event_id);
+        self.items.insert(
+            at,
+            Item::ChildAsk {
+                event_id,
+                child_chat_id,
+                child_title,
+                child_turn_id,
+                request_id,
+                tool,
+                summary,
+                outcome,
+                in_flight: false,
+            },
+        );
+    }
+
+    fn settle_child(&mut self, child_turn: ChatTurnId, request: String, label: &str) {
+        for item in &mut self.items {
+            if let Item::ChildAsk {
+                child_turn_id,
+                request_id,
+                outcome,
+                in_flight,
+                ..
+            } = item
+                && *child_turn_id == child_turn
+                && *request_id == request
+            {
+                *outcome = Some(label.to_owned());
+                *in_flight = false;
+            }
+        }
+        self.child_outcomes
+            .insert((child_turn, request), label.to_owned());
+    }
+
+    /// The open child tool prompt no answer is on its way for.
+    fn child_askable(&mut self, child_turn: ChatTurnId, request: &str) -> Option<&mut bool> {
+        self.items.iter_mut().find_map(|item| match item {
+            Item::ChildAsk {
+                child_turn_id,
+                request_id,
+                tool: Some(_),
+                outcome: None,
+                in_flight,
+                ..
+            } if *child_turn_id == child_turn && request_id == request && !*in_flight => {
+                Some(in_flight)
+            }
+            _ => None,
+        })
+    }
+
     /// The unanswered prompt `request_id` that no answer is on its way for.
     fn askable(&mut self, request_id: &str) -> Option<&mut bool> {
         self.items.iter_mut().find_map(|item| match item {
@@ -921,6 +1102,10 @@ pub struct ConversationScreen {
     agent_sessions: Vec<AgentSession>,
     /// A session command is on its way to the daemon.
     session_command: Option<SessionCommand>,
+    /// The chats this chat's agent delegated, as last read (plan 01a2344c).
+    children: Vec<ChatChild>,
+    /// A child was delegated or asked something since `children` was read: read them again.
+    children_stale: bool,
 }
 
 /// Put `session` in its place by `seq`, replacing an older copy.
@@ -973,6 +1158,8 @@ impl ConversationScreen {
             apps: apps::Apps::default(),
             agent_sessions: Vec::new(),
             session_command: None,
+            children: Vec::new(),
+            children_stale: false,
         }
     }
 
@@ -1147,6 +1334,26 @@ impl ConversationScreen {
                     {
                         upsert_session(&mut self.agent_sessions, session);
                     }
+                }
+            }
+            CHILD_STARTED_EVENT => {
+                self.children_stale = true;
+                if let (Ok(started), Some(turn_id)) = (
+                    serde_json::from_value::<ChildStarted>(event.payload.clone()),
+                    event.turn_id,
+                ) && let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id)
+                {
+                    turn.push_child(event.id, started);
+                }
+            }
+            CHILD_REQUEST_EVENT => {
+                self.children_stale = true;
+                if let (Ok(request), Some(turn_id)) = (
+                    serde_json::from_value::<ChildRequest>(event.payload.clone()),
+                    event.turn_id,
+                ) && let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id)
+                {
+                    turn.push_child_request(event.id, request);
                 }
             }
             "turnRemoved" => {
@@ -1414,14 +1621,18 @@ impl ConversationScreen {
                 }
                 self.stream_up = true;
                 // The daemon sends no first `sessionChanged`: read it now that the stream is
-                // accepted, so a change between the two is streamed, not missed.
-                self.chat_id
+                // accepted, so a change between the two is streamed, not missed. The Agents list
+                // is read with it.
+                let mut effects: Vec<Effect> = self
+                    .chat_id
                     .map(|chat_id| Effect::LoadChatSession {
                         chat_id,
                         generation,
                     })
                     .into_iter()
-                    .collect()
+                    .collect();
+                effects.extend(self.load_children());
+                effects
             }
             Event::SessionLoaded {
                 generation,
@@ -1441,9 +1652,50 @@ impl ConversationScreen {
                 // the timer, even one that outlived a resubscribe.
                 if generation >> 24 == self.stream_generation >> 24 {
                     self.ticking = false;
+                    let mut effects = Vec::new();
+                    // A child's state moves on its own stream: read it while one works.
+                    if self.children.iter().any(|c| c.state.is_active()) {
+                        effects.extend(self.load_children());
+                    }
+                    effects.extend(self.arm_tick());
+                    return effects;
+                }
+                Vec::new()
+            }
+            Event::ChildrenLoaded {
+                generation,
+                children,
+            } => {
+                if generation == self.stream_generation {
+                    self.children = children;
                     return self.arm_tick();
                 }
                 Vec::new()
+            }
+            Event::ChildPermissionAnswerTapped {
+                child_chat_id,
+                child_turn_id,
+                request_id,
+                choice,
+            } => {
+                if !self.online {
+                    return Vec::new();
+                }
+                let Some(in_flight) = self
+                    .turns
+                    .iter_mut()
+                    .find_map(|t| t.child_askable(child_turn_id, &request_id))
+                else {
+                    return Vec::new();
+                };
+                *in_flight = true;
+                vec![Effect::RespondPermission {
+                    chat_id: child_chat_id,
+                    turn_id: child_turn_id,
+                    request_id,
+                    choice,
+                    message: None,
+                }]
             }
             Event::StreamFailed {
                 generation,
@@ -1544,6 +1796,22 @@ impl ConversationScreen {
                 request_id,
                 message,
             } => {
+                // A bubbled-up child prompt names the child's turn, not one of ours.
+                for turn in &mut self.turns {
+                    for item in &mut turn.items {
+                        if let Item::ChildAsk {
+                            child_turn_id,
+                            request_id: id,
+                            in_flight,
+                            ..
+                        } = item
+                            && *child_turn_id == turn_id
+                            && *id == request_id
+                        {
+                            *in_flight = false;
+                        }
+                    }
+                }
                 if let Some(turn) = self.turns.iter_mut().find(|t| t.turn.id == turn_id) {
                     for item in &mut turn.items {
                         if let Item::Permission {
@@ -1612,6 +1880,7 @@ impl ConversationScreen {
                         effort: turn.effort.clone(),
                         access: Some(turn.access),
                         targets: (!turn.targets.is_empty()).then(|| turn.targets.clone()),
+                        worktree: None,
                     },
                 };
                 self.retrying = true;
@@ -1734,12 +2003,26 @@ impl ConversationScreen {
             .any(|s| s.compact_turn_seq == Some(seq))
     }
 
-    /// Ask for a refresh in a second while a tool call runs, so its elapsed time moves.
+    /// Read the chats this chat delegated (`chat.children`), for the Agents section.
+    fn load_children(&mut self) -> Vec<Effect> {
+        self.children_stale = false;
+        match self.chat_id.filter(|_| self.online) {
+            Some(chat_id) => vec![Effect::LoadChildren {
+                chat_id,
+                generation: self.stream_generation,
+            }],
+            None => Vec::new(),
+        }
+    }
+
+    /// Ask for a refresh in a second while a tool call runs, or a delegated chat works, so
+    /// elapsed times and the Agents list move.
     fn arm_tick(&mut self) -> Vec<Effect> {
         let running = self
             .session
             .as_ref()
-            .is_some_and(|s| !s.activity.in_flight.is_empty());
+            .is_some_and(|s| !s.activity.in_flight.is_empty())
+            || self.children.iter().any(|c| c.state.is_active());
         if running && self.online && !self.ticking {
             self.ticking = true;
             vec![Effect::TickChat {
@@ -1756,6 +2039,9 @@ impl ConversationScreen {
             ChatStreamEvent::Event { event } => {
                 self.cursor = self.cursor.max(event.id);
                 self.apply_event(&event);
+                if self.children_stale {
+                    return self.load_children();
+                }
             }
             ChatStreamEvent::Delta {
                 chat_id,
@@ -2054,6 +2340,36 @@ impl ConversationScreen {
                     });
                 }
                 Item::Finished { .. } => {}
+                Item::Child { started, .. } => items.push(TurnItemView::Child {
+                    chat_id: started.child_chat_id.to_string(),
+                    title: started.title.clone(),
+                    detail: child_detail(started),
+                }),
+                Item::ChildAsk {
+                    child_chat_id,
+                    child_title,
+                    child_turn_id,
+                    request_id,
+                    tool,
+                    summary,
+                    outcome,
+                    in_flight,
+                    ..
+                } => items.push(TurnItemView::ChildAsk {
+                    child_chat_id: child_chat_id.to_string(),
+                    child_title: child_title.clone(),
+                    child_turn_id: child_turn_id.to_string(),
+                    request_id: request_id.clone(),
+                    label: match tool {
+                        Some(tool) => format!("{child_title} asks to use {tool}"),
+                        None => format!("{child_title} asks a question"),
+                    },
+                    summary: clip(summary.lines().next().unwrap_or_default(), SUMMARY_MAX),
+                    is_question: tool.is_none(),
+                    outcome: outcome.clone(),
+                    in_flight: *in_flight,
+                    can_respond: self.online && tool.is_some() && outcome.is_none() && !*in_flight,
+                }),
             }
         }
         let finished = state.finished();
@@ -2217,10 +2533,10 @@ impl ConversationScreen {
                 .chat_id
                 .map(|id| chat_ref::copy_actions(&id, self.pr_url().as_deref()))
                 .unwrap_or_default(),
-            drawer: self
-                .session
-                .as_ref()
-                .map(|s| drawer::build(s, self.clock.now_ms(), self.home.as_deref())),
+            drawer: self.session.as_ref().map(|s| DrawerView {
+                agents: drawer::agents(&self.children),
+                ..drawer::build(s, self.clock.now_ms(), self.home.as_deref())
+            }),
             drawer_open: false,
             focus_composer: 0,
             open_link: self.apps.link(),
@@ -2228,6 +2544,50 @@ impl ConversationScreen {
             session_actions: self.session_actions(),
         }
     }
+}
+
+impl QuestionOutcome {
+    /// Words for it, as a settled child question shows them.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Answered => "Answered",
+            Self::Declined => "Declined",
+            Self::Cancelled => "Stopped",
+            Self::Interrupted => "Interrupted",
+        }
+    }
+}
+
+impl PermissionOutcome {
+    /// Words for it, as a settled child prompt shows them.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Allowed => "Allowed",
+            Self::Denied => "Denied",
+            Self::Cancelled => "Stopped",
+            Self::Interrupted => "Interrupted",
+        }
+    }
+}
+
+/// The child card's second line: driver, model and where it works.
+fn child_detail(started: &ChildStarted) -> String {
+    let mut parts = vec![started.driver.clone()];
+    if let Some(model) = &started.model {
+        parts.push(model.clone());
+    }
+    parts.push(match &started.target {
+        DelegateTarget::SameCheckout => "this checkout".to_owned(),
+        DelegateTarget::NewWorktree {
+            branch: Some(branch),
+            ..
+        } => format!("new worktree ({branch})"),
+        DelegateTarget::NewWorktree { branch: None, .. } => "new worktree".to_owned(),
+        DelegateTarget::Machine { machine } => format!("on {machine}"),
+    });
+    parts.join(" · ")
 }
 
 fn question_outcome(answered: &Answered) -> QuestionOutcome {
@@ -3339,6 +3699,7 @@ pub(crate) mod tests {
                     effort: Some("high".to_owned()),
                     access: Some(ChatAccess::Supervised),
                     targets: Some(failed.targets.clone()),
+                    worktree: None,
                 },
             }]
         );
@@ -4304,6 +4665,161 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn a_delegated_child_shows_as_a_card_and_its_prompt_is_answered_from_the_parent() {
+        use ot_client::domain::{ChatAttention, ChildState};
+
+        let parent = chat("c", 1, false);
+        let child = chat("Write the docs", 2, false);
+        let mut screen = with_clock(online(&parent), 1_000);
+        let t = turn(parent.id, 1, TurnStatus::Running, "coordinate");
+        open(&mut screen, page(vec![(t.clone(), Vec::new())], None, 0));
+        // The stream's start also reads the Agents list.
+        let generation = screen.stream_generation;
+        let effects = screen.update(Event::StreamStarted { generation });
+        assert!(effects.contains(&Effect::LoadChildren {
+            chat_id: parent.id,
+            generation
+        }));
+
+        let started = ChildStarted {
+            child_chat_id: child.id,
+            title: "Write the docs".to_owned(),
+            driver: "codex".to_owned(),
+            model: Some("gpt-6-luna".to_owned()),
+            target: DelegateTarget::NewWorktree {
+                base: None,
+                branch: Some("docs".to_owned()),
+            },
+        };
+        let effects = screen.update(Event::Streamed {
+            generation,
+            item: ChatStreamEvent::Event {
+                event: event(
+                    1,
+                    &t,
+                    CHILD_STARTED_EVENT,
+                    serde_json::to_value(&started).unwrap_or_default(),
+                ),
+            },
+        });
+        assert!(matches!(effects.as_slice(), [Effect::LoadChildren { .. }]));
+        let v = view(&screen);
+        assert_eq!(
+            v.turns[0].items[0],
+            TurnItemView::Child {
+                chat_id: child.id.to_string(),
+                title: "Write the docs".to_owned(),
+                detail: "codex · gpt-6-luna · new worktree (docs)".to_owned(),
+            }
+        );
+
+        let child_turn = ChatTurnId::new_v7();
+        let ask = |id: i64, event: ChatAgentEvent| {
+            let request = ChildRequest {
+                child_chat_id: child.id,
+                child_title: "Write the docs".to_owned(),
+                child_turn_id: child_turn,
+                event,
+            };
+            ChatStreamEvent::Event {
+                event: super::tests::event(
+                    id,
+                    &t,
+                    CHILD_REQUEST_EVENT,
+                    serde_json::to_value(&request).unwrap_or_default(),
+                ),
+            }
+        };
+        stream(
+            &mut screen,
+            ask(
+                2,
+                ChatAgentEvent::PermissionRequested {
+                    request_id: "r1".to_owned(),
+                    tool: "Bash".to_owned(),
+                    input: json!({"command": "cargo doc"}),
+                    description: None,
+                    blocked_path: None,
+                },
+            ),
+        );
+        let v = view(&screen);
+        let TurnItemView::ChildAsk {
+            label,
+            summary,
+            can_respond,
+            outcome,
+            ..
+        } = &v.turns[0].items[1]
+        else {
+            panic!("a child ask: {:?}", v.turns[0].items);
+        };
+        assert_eq!(label, "Write the docs asks to use Bash");
+        assert_eq!(summary, "cargo doc");
+        assert!(*can_respond && outcome.is_none());
+
+        // The answer goes to the child, once.
+        let tap = Event::ChildPermissionAnswerTapped {
+            child_chat_id: child.id,
+            child_turn_id: child_turn,
+            request_id: "r1".to_owned(),
+            choice: PermissionChoice::Allow,
+        };
+        assert_eq!(
+            screen.update(tap.clone()),
+            [Effect::RespondPermission {
+                chat_id: child.id,
+                turn_id: child_turn,
+                request_id: "r1".to_owned(),
+                choice: PermissionChoice::Allow,
+                message: None,
+            }]
+        );
+        assert!(screen.update(tap).is_empty());
+        stream(
+            &mut screen,
+            ask(
+                3,
+                ChatAgentEvent::PermissionResolved {
+                    request_id: "r1".to_owned(),
+                    decision: PermissionAnswer::Allow,
+                    by: PermissionResolvedBy::User,
+                },
+            ),
+        );
+        assert!(matches!(
+            &view(&screen).turns[0].items[1],
+            TurnItemView::ChildAsk { outcome: Some(o), can_respond: false, .. } if o == "Allowed"
+        ));
+
+        // The drawer lists the children once the session and the list are read.
+        screen.update(Event::SessionLoaded {
+            generation,
+            session: session_of(&parent),
+        });
+        screen.update(Event::ChildrenLoaded {
+            generation,
+            children: vec![ChatChild {
+                item: ChatListItem {
+                    chat: child.clone(),
+                    running: true,
+                    attention: ChatAttention::NeedsApproval,
+                },
+                state: ChildState::Waiting,
+                outcome: None,
+            }],
+        });
+        let agents = view(&screen)
+            .drawer
+            .and_then(|d| d.agents)
+            .unwrap_or_default();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].chat_id, child.id.to_string());
+        assert_eq!(agents[0].state_label, "Needs you");
+        assert_eq!(agents[0].tone, Tone::Warning);
+    }
+
     fn session_of(chat: &Chat) -> ChatSession {
         ChatSession {
             chat_id: chat.id,
@@ -4324,10 +4840,16 @@ pub(crate) mod tests {
         let generation = screen.stream_generation;
         assert_eq!(
             screen.update(Event::StreamStarted { generation }),
-            [Effect::LoadChatSession {
-                chat_id: chat.id,
-                generation
-            }]
+            [
+                Effect::LoadChatSession {
+                    chat_id: chat.id,
+                    generation
+                },
+                Effect::LoadChildren {
+                    chat_id: chat.id,
+                    generation
+                }
+            ]
         );
         // A stale stream's start asks for nothing.
         assert_eq!(screen.update(Event::StreamStarted { generation: 0 }), []);
@@ -4349,10 +4871,16 @@ pub(crate) mod tests {
         let generation = screen.stream_generation;
         assert_eq!(
             screen.update(Event::StreamStarted { generation }),
-            [Effect::LoadChatSession {
-                chat_id: chat.id,
-                generation
-            }]
+            [
+                Effect::LoadChatSession {
+                    chat_id: chat.id,
+                    generation
+                },
+                Effect::LoadChildren {
+                    chat_id: chat.id,
+                    generation
+                }
+            ]
         );
     }
 

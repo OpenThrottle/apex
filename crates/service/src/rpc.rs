@@ -6,29 +6,30 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AgentSessionEnd, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatAgentEvent,
-    ChatAttention, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind,
-    Device, DeviceId, DriverCapabilities, ForgeKind, IdQuery, JobId, LastActivity, McpField,
-    McpScope, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewNote,
-    NewPlan, NewProject, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
-    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage,
-    PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, QuestionAnswers, Repository,
+    ChatAttention, ChatChild, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
+    CheckoutKind, Device, DeviceId, DriverCapabilities, ForgeKind, IdQuery, JobId, LastActivity,
+    McpField, McpScope, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout,
+    NewNote, NewPlan, NewProject, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch,
+    OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId,
+    PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, QuestionAnswers, Repository,
     RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer,
     RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
     ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task,
     TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact,
-    WorkSession, WorkStatus, WorktreeSettingsPatch, activity_window, derive_title,
+    WorkSession, WorkStatus, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
     describe_in_zone,
 };
 use ot_api::{
-    AgentSessionChange, ApiError, Base64Bytes, Change, ChatAppResource, ChatSent, ChatSession,
-    ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, Conflict, Cursor, DaemonInfo,
-    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpInstancePatch,
-    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
-    NewMcpInstance, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo,
-    PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    PrunedBranch, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity,
-    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
+    ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, Conflict,
+    Cursor, DaemonInfo, DelegateTarget, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch,
+    McpCatalogEntry, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
+    McpResolved, McpSecretSaved, ModelCacheInfo, NewMcpInstance, NewWorktree, OtApiServer, Page,
+    PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess,
+    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch, ResolvedItem,
+    RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext,
+    SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
     SourceControlStatus, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
     WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
     chat_turns_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
@@ -286,6 +287,30 @@ struct ChatSettings {
     effort: Option<String>,
     access: ChatAccess,
     targets: Vec<CheckoutId>,
+    /// The turn runs in a new worktree, so it has no target until it starts.
+    new_worktree: bool,
+}
+
+/// A checked new-worktree request whose branch may still be the chat's default.
+struct PendingWorktree {
+    repository_id: RepositoryId,
+    base: Option<String>,
+    branch: Option<String>,
+}
+
+impl PendingWorktree {
+    /// The request the runner gets, with the default branch `chat/<first 8 of the chat id>`.
+    fn for_chat(self, chat: ChatId) -> WorktreeRequest {
+        let branch = self.branch.unwrap_or_else(|| {
+            let id = chat.to_string();
+            format!("chat/{}", id.get(..8).unwrap_or(&id))
+        });
+        WorktreeRequest {
+            repository_id: self.repository_id,
+            base: self.base,
+            branch,
+        }
+    }
 }
 
 fn default_model(caps: &DriverCapabilities) -> Option<String> {
@@ -352,7 +377,7 @@ impl Service {
                 caps.name, caps.max_targets
             ));
         }
-        if caps.target_required && settings.targets.is_empty() {
+        if caps.target_required && settings.targets.is_empty() && !settings.new_worktree {
             return invalid(&format!("{} needs at least one target", caps.name));
         }
         for (index, target) in settings.targets.iter().enumerate() {
@@ -370,6 +395,106 @@ impl Service {
             }
         }
         Ok(())
+    }
+
+    /// Refused `CHILDREN_RUNNING` while a chat below `chat` has a turn in flight (plan 01a2344c).
+    async fn refuse_running_children(&self, chat: ChatId) -> RpcResult<()> {
+        let running = self
+            .store
+            .running_descendants(chat)
+            .await
+            .map_err(store_error)?;
+        if running.is_empty() {
+            return Ok(());
+        }
+        Err(ApiError::Conflict(Conflict::ChildrenRunning {
+            chat_id: chat,
+            running: u32::try_from(running.len()).unwrap_or(u32::MAX),
+        })
+        .into())
+    }
+
+    /// Cancel the turn in flight of every chat below `chat` (the stop cascade, plan 01a2344c).
+    async fn cancel_descendants(&self, chat: ChatId) -> RpcResult<()> {
+        for child in self
+            .store
+            .running_descendants(chat)
+            .await
+            .map_err(store_error)?
+        {
+            if let Some(turn) = self
+                .store
+                .request_chat_cancel(child)
+                .await
+                .map_err(store_error)?
+            {
+                tracing::info!(parent = %chat, child = %child, turn = %turn.id, "stopping a delegated chat with its parent");
+            }
+        }
+        Ok(())
+    }
+
+    /// The permission ceiling of `chat` (plan 01a2344c): the lowest mode of the chats above it,
+    /// or none for a chat no chat delegated.
+    async fn access_ceiling(&self, chat: ChatId) -> RpcResult<Option<ChatAccess>> {
+        self.store.access_ceiling(chat).await.map_err(store_error)
+    }
+
+    /// `access` under `ceiling`: refused when the caller named a mode above it, else lowered to it.
+    fn under_ceiling(
+        access: ChatAccess,
+        explicit: bool,
+        ceiling: Option<ChatAccess>,
+    ) -> RpcResult<ChatAccess> {
+        match ceiling {
+            Some(ceiling) if explicit && access.exceeds(ceiling) => invalid(&format!(
+                "a delegated chat's access cannot exceed its parent's ({})",
+                ceiling.as_str()
+            )),
+            Some(ceiling) => Ok(access.capped_at(ceiling)),
+            None => Ok(access),
+        }
+    }
+
+    /// A new-worktree request checked against the store: the repository is registered and has a
+    /// primary checkout to branch from, and a named branch is not blank.
+    async fn check_new_worktree(&self, wanted: &NewWorktree) -> RpcResult<PendingWorktree> {
+        let repository = self
+            .store
+            .get_repository(wanted.repository_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| {
+                ApiError::Invalid(format!("unknown repository {}", wanted.repository_id))
+            })?;
+        let has_primary = self
+            .store
+            .list_checkouts(Some(repository.id))
+            .await
+            .map_err(store_error)?
+            .iter()
+            .any(|checkout| checkout.kind == CheckoutKind::Primary);
+        if !has_primary {
+            return invalid(&format!(
+                "repository {} has no primary checkout to branch from",
+                repository.name
+            ));
+        }
+        let branch = match wanted.branch.as_deref().map(str::trim) {
+            Some("") => return invalid("a worktree branch name cannot be blank"),
+            Some(branch) => Some(branch.to_owned()),
+            None => None,
+        };
+        Ok(PendingWorktree {
+            repository_id: repository.id,
+            base: wanted
+                .base
+                .as_deref()
+                .map(str::trim)
+                .filter(|base| !base.is_empty())
+                .map(str::to_owned),
+            branch,
+        })
     }
 
     /// Settings for a new chat or turn: what the caller gave, else `fallback`, else the driver's
@@ -397,6 +522,7 @@ impl Service {
                 .targets
                 .or_else(|| fallback.map(|chat| chat.targets.clone()))
                 .unwrap_or_default(),
+            new_worktree: given.worktree.is_some(),
         };
         self.check_chat_settings(caps, &settings).await?;
         Ok(settings)
@@ -1548,6 +1674,11 @@ impl OtApiServer for Service {
         self.store.get_chat_item(id).await.map_err(store_error)
     }
 
+    async fn chat_children(&self, chat_id: ChatId) -> RpcResult<Vec<ChatChild>> {
+        self.require_chat(chat_id).await?;
+        self.store.child_chats(chat_id).await.map_err(store_error)
+    }
+
     async fn chat_create(
         &self,
         title: Option<String>,
@@ -1564,6 +1695,7 @@ impl OtApiServer for Service {
             effort,
             access,
             targets,
+            worktree: None,
         };
         let settings = self.resolve_chat_settings(&caps, given, None).await?;
         let title = title.map(|title| title.trim().to_owned());
@@ -1604,6 +1736,7 @@ impl OtApiServer for Service {
         if self.store.chat_is_running(id).await.map_err(store_error)? {
             return invalid("a chat with a turn in flight cannot be deleted; cancel it first");
         }
+        self.refuse_running_children(id).await?;
         self.store.delete_chat(id).await.map_err(store_error)
     }
 
@@ -1611,7 +1744,13 @@ impl OtApiServer for Service {
         self.store.restore_chat(id).await.map_err(store_error)
     }
 
-    async fn chat_archive(&self, id: ChatId) -> RpcResult<Chat> {
+    async fn chat_archive(&self, id: ChatId, cancel_children: Option<bool>) -> RpcResult<Chat> {
+        if cancel_children.unwrap_or(false) {
+            self.require_chat(id).await?;
+            self.cancel_descendants(id).await?;
+        } else {
+            self.refuse_running_children(id).await?;
+        }
         self.store.archive_chat(id).await.map_err(store_error)
     }
 
@@ -1740,6 +1879,22 @@ impl OtApiServer for Service {
             return invalid("a prompt needs words");
         }
         let given = settings.unwrap_or_default();
+        if given.worktree.is_some() {
+            if chat_id.is_some() {
+                return invalid("only a new chat can start in a new worktree");
+            }
+            if given
+                .targets
+                .as_ref()
+                .is_some_and(|targets| !targets.is_empty())
+            {
+                return invalid("a chat in a new worktree takes no targets");
+            }
+        }
+        let worktree = match &given.worktree {
+            Some(wanted) => Some(self.check_new_worktree(wanted).await?),
+            None => None,
+        };
         let existing = match chat_id {
             Some(id) => {
                 let chat = self.require_chat(id).await?;
@@ -1761,9 +1916,14 @@ impl OtApiServer for Service {
             Some(chat) => self.chat_driver_caps(chat)?,
             None => self.driver_caps(&driver)?,
         };
-        let settings = self
+        let explicit_access = given.access.is_some();
+        let mut settings = self
             .resolve_chat_settings(&caps, given, existing.as_ref())
             .await?;
+        if let Some(chat) = &existing {
+            let ceiling = self.access_ceiling(chat.id).await?;
+            settings.access = Self::under_ceiling(settings.access, explicit_access, ceiling)?;
+        }
 
         // Validated: now write. A chat made for this send is dropped again if the send fails.
         let created = existing.is_none();
@@ -1794,18 +1954,24 @@ impl OtApiServer for Service {
                 .await
                 .map_err(store_error)?,
         };
-        let sent = self
-            .store
-            .send_chat_turn(NewChatTurn {
-                chat_id: chat.id,
-                prompt,
-                model: settings.model,
-                effort: settings.effort,
-                access: settings.access,
-                targets: settings.targets,
-                enqueue: false,
-            })
-            .await;
+        let new_turn = NewChatTurn {
+            chat_id: chat.id,
+            prompt,
+            model: settings.model,
+            effort: settings.effort,
+            access: settings.access,
+            targets: settings.targets,
+            enqueue: false,
+        };
+        let sent = match worktree {
+            Some(request) => {
+                let request = request.for_chat(chat.id);
+                self.store
+                    .send_chat_turn_in_worktree(new_turn, &request)
+                    .await
+            }
+            None => self.store.send_chat_turn(new_turn).await,
+        };
         let turn = match sent {
             Ok(turn) => turn,
             Err(err) => {
@@ -1832,6 +1998,167 @@ impl OtApiServer for Service {
         })
     }
 
+    async fn chat_delegate(
+        &self,
+        parent_chat_id: ChatId,
+        prompt: String,
+        driver: Option<String>,
+        settings: Option<TurnSettings>,
+        target: Option<DelegateTarget>,
+    ) -> RpcResult<ChatSent> {
+        let title = derive_title(&prompt);
+        if title.is_empty() {
+            return invalid("a prompt needs words");
+        }
+        let TurnSettings {
+            model,
+            effort,
+            access,
+            targets,
+            worktree,
+        } = settings.unwrap_or_default();
+        if targets.is_some() || worktree.is_some() {
+            return invalid(
+                "a delegated chat's checkout is its `target`, not `targets` or `worktree`",
+            );
+        }
+        let parent = self.require_chat(parent_chat_id).await?;
+        if parent.deleted_at.is_some() {
+            return invalid("the parent chat is deleted; restore it first");
+        }
+        let driver = driver.unwrap_or_else(|| parent.driver.clone());
+        let caps = self.driver_caps(&driver)?;
+        // The same driver carries the parent's model and effort; another starts from its own.
+        let same_driver = driver == parent.driver;
+        let target = target.unwrap_or_default();
+        let (targets, worktree) = match &target {
+            DelegateTarget::SameCheckout => (parent.targets.clone(), None),
+            DelegateTarget::NewWorktree { base, branch } => {
+                let Some(first) = parent.targets.first() else {
+                    return invalid(
+                        "the parent chat has no working directory to take a worktree of",
+                    );
+                };
+                let checkout = self
+                    .store
+                    .get_checkout(*first)
+                    .await
+                    .map_err(store_error)?
+                    .ok_or_else(|| {
+                        ApiError::Invalid(format!("the parent's checkout {first} is gone"))
+                    })?;
+                let wanted = NewWorktree {
+                    repository_id: checkout.repository_id,
+                    base: base.clone(),
+                    branch: branch.clone(),
+                };
+                (Vec::new(), Some(wanted))
+            }
+            DelegateTarget::Machine { .. } => {
+                // The daemons do not talk to each other: the delegate_task tool reaches a linked
+                // machine itself, with this machine's paired credentials for it.
+                return invalid(
+                    "otd delegates on this machine only; the delegate_task tool reaches a linked \
+                     machine with its paired credentials",
+                );
+            }
+        };
+        let pending = match &worktree {
+            Some(wanted) => Some(self.check_new_worktree(wanted).await?),
+            None => None,
+        };
+        // A child never allows more than its parent, nor than the parent's own ceiling.
+        let ceiling = match self.access_ceiling(parent.id).await? {
+            Some(above) => parent.access.capped_at(above),
+            None => parent.access,
+        };
+        let access =
+            Self::under_ceiling(access.unwrap_or(ceiling), access.is_some(), Some(ceiling))?;
+        let given = TurnSettings {
+            model: model.or_else(|| parent.model.clone().filter(|_| same_driver)),
+            effort: effort.or_else(|| parent.effort.clone().filter(|_| same_driver)),
+            access: Some(access),
+            targets: Some(targets),
+            worktree,
+        };
+        let settings = self.resolve_chat_settings(&caps, given, None).await?;
+
+        let child = self
+            .store
+            .create_child_chat(
+                NewChat {
+                    id: None,
+                    title: title.clone(),
+                    title_set_by_user: false,
+                    driver: driver.clone(),
+                    model: settings.model.clone(),
+                    effort: settings.effort.clone(),
+                    access: settings.access,
+                    targets: settings.targets.clone(),
+                },
+                parent.id,
+            )
+            .await
+            .map_err(store_error)?;
+        let new_turn = NewChatTurn {
+            chat_id: child.id,
+            prompt,
+            model: settings.model.clone(),
+            effort: settings.effort,
+            access: settings.access,
+            targets: settings.targets,
+            enqueue: false,
+        };
+        let sent = match pending {
+            Some(pending) => {
+                let request = pending.for_chat(child.id);
+                self.store
+                    .send_chat_turn_in_worktree(new_turn, &request)
+                    .await
+            }
+            None => self.store.send_chat_turn(new_turn).await,
+        };
+        let turn = match sent {
+            Ok(turn) => turn,
+            Err(err) => {
+                if let Err(err) = self.store.delete_chat(child.id).await {
+                    tracing::warn!(%err, "could not drop the child of a failed delegation");
+                }
+                return Err(store_error(err));
+            }
+        };
+
+        // The parent's transcript shows the child as a card, under the turn that delegated it.
+        let parent_turn = self
+            .store
+            .active_chat_turn(parent.id)
+            .await
+            .map_err(store_error)?
+            .map(|turn| turn.id);
+        let started = ChildStarted {
+            child_chat_id: child.id,
+            title,
+            driver,
+            model: settings.model,
+            target,
+        };
+        let payload =
+            serde_json::to_value(&started).map_err(|err| ApiError::Internal(err.to_string()))?;
+        if let Err(err) = self
+            .store
+            .append_chat_event(parent.id, parent_turn, CHILD_STARTED_EVENT, &payload)
+            .await
+        {
+            tracing::warn!(%err, "could not record a delegated child on its parent");
+        }
+        let chat = self.require_chat(child.id).await?;
+        Ok(ChatSent {
+            queued: turn.job_id.is_none(),
+            chat,
+            turn,
+        })
+    }
+
     async fn chat_session(&self, chat_id: ChatId) -> RpcResult<ChatSession> {
         let chat = self.require_chat(chat_id).await?;
         self.build_chat_session(&chat).await
@@ -1839,6 +2166,8 @@ impl OtApiServer for Service {
 
     async fn chat_cancel(&self, chat_id: ChatId) -> RpcResult<Option<ChatTurn>> {
         self.require_chat(chat_id).await?;
+        // Stopping a parent stops what it delegated, nearest first.
+        self.cancel_descendants(chat_id).await?;
         let Some(turn) = self
             .store
             .request_chat_cancel(chat_id)
@@ -1955,8 +2284,13 @@ impl OtApiServer for Service {
             effort: edit.effort.clone().unwrap_or_else(|| turn.effort.clone()),
             access: edit.access.unwrap_or(turn.access),
             targets: edit.targets.clone().unwrap_or_else(|| turn.targets.clone()),
+            new_worktree: false,
         };
         self.check_chat_settings(&caps, &merged).await?;
+        if let Some(access) = edit.access {
+            let ceiling = self.access_ceiling(chat.id).await?;
+            Self::under_ceiling(access, true, ceiling)?;
+        }
         let edited = self
             .store
             .edit_queued_turn(turn_id, edit)

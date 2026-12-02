@@ -373,3 +373,92 @@ async fn a_chat_remembers_its_pull_request_and_a_fork_copies_it() -> anyhow::Res
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_child_chat_names_its_parent_and_is_listed_with_its_state() -> anyhow::Result<()> {
+    use ot_api::domain::ChildState;
+
+    let (_dir, store) = store().await?;
+    let parent = store.create_chat(new_chat("parent")).await?;
+    assert!(store.child_chats(parent.id).await?.is_empty());
+
+    let first = store
+        .create_child_chat(new_chat("first"), parent.id)
+        .await?;
+    tick().await;
+    let second = store
+        .create_child_chat(new_chat("second"), parent.id)
+        .await?;
+    assert_eq!(first.parent_chat_id, Some(parent.id));
+    assert_eq!(parent.parent_chat_id, None);
+
+    let children = store.child_chats(parent.id).await?;
+    let ids: Vec<ChatId> = children.iter().map(|c| c.item.chat.id).collect();
+    assert_eq!(ids, vec![first.id, second.id]);
+    assert!(children.iter().all(|c| c.state == ChildState::Idle));
+
+    // A running turn makes the child Running; a finished one, Done with its outcome.
+    let t = store.send_chat_turn(turn(first.id, "go", false)).await?;
+    let children = store.child_chats(parent.id).await?;
+    assert_eq!(children[0].state, ChildState::Running);
+    store.start_chat_turn(t.id).await?;
+    store
+        .finish_chat_turn(t.id, TurnStatus::Failed, Some("boom"), None)
+        .await?;
+    let children = store.child_chats(parent.id).await?;
+    assert_eq!(children[0].state, ChildState::Failed);
+    assert_eq!(children[0].outcome.as_deref(), Some("boom"));
+
+    // A deleted child leaves the list; an unknown parent is refused.
+    store.delete_chat(second.id).await?;
+    assert_eq!(store.child_chats(parent.id).await?.len(), 1);
+    assert!(matches!(
+        store
+            .create_child_chat(new_chat("orphan"), ChatId::new_v7())
+            .await,
+        Err(StoreError::NotFound(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_access_ceiling_is_the_lowest_mode_above_a_chat() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let mut top = new_chat("top");
+    top.access = ChatAccess::AutoAcceptEdits;
+    let top = store.create_chat(top).await?;
+    let mut mid = new_chat("mid");
+    mid.access = ChatAccess::FullAccess;
+    let mid = store.create_child_chat(mid, top.id).await?;
+    let leaf = store.create_child_chat(new_chat("leaf"), mid.id).await?;
+
+    assert_eq!(store.access_ceiling(top.id).await?, None);
+    assert_eq!(
+        store.access_ceiling(mid.id).await?,
+        Some(ChatAccess::AutoAcceptEdits)
+    );
+    // The grandparent's mode binds even though the parent's allows more.
+    assert_eq!(
+        store.access_ceiling(leaf.id).await?,
+        Some(ChatAccess::AutoAcceptEdits)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn descendants_are_every_chat_below_nearest_first() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let top = store.create_chat(new_chat("top")).await?;
+    let a = store.create_child_chat(new_chat("a"), top.id).await?;
+    let b = store.create_child_chat(new_chat("b"), top.id).await?;
+    let a1 = store.create_child_chat(new_chat("a1"), a.id).await?;
+    let below = store.descendant_chats(top.id).await?;
+    assert_eq!(below.len(), 3);
+    assert_eq!(below.last(), Some(&a1.id));
+    assert!(below[..2].contains(&a.id) && below[..2].contains(&b.id));
+    assert!(store.running_descendants(top.id).await?.is_empty());
+    store.send_chat_turn(turn(a1.id, "go", false)).await?;
+    assert_eq!(store.running_descendants(top.id).await?, vec![a1.id]);
+    assert!(store.descendant_chats(a1.id).await?.is_empty());
+    Ok(())
+}
