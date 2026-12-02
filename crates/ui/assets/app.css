@@ -352,6 +352,7 @@ details > summary::-webkit-details-marker { display: none; }
 .perm-summary.mono { font: var(--ot-font-size-mono) / var(--ot-line-height-code) ui-monospace, SFMono-Regular, Menlo, monospace; }
 .perm-note { margin: 0; }
 .perm-toggle { padding: 0; }
+.perm-reason { align-self: stretch; }
 .perm-actions { display: flex; align-items: center; gap: var(--ot-space-sm); align-self: flex-end; }
 .perm-sending { margin: 0; }
 .question-card { border-color: var(--ot-color-tone-active); background: color-mix(in srgb, var(--ot-color-tone-active) 8%, var(--ot-color-surface)); }
