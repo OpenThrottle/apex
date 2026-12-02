@@ -1,15 +1,20 @@
-//! A minimal MCP client over a child's stdio: newline-delimited JSON-RPC 2.0, as the stdio
-//! transport specifies. The daemon only needs a handful of requests (initialize, `tools/list`,
+//! A minimal MCP client. The daemon only needs a handful of requests (initialize, `tools/list`,
 //! `resources/read`, `tools/call`), and passes results through as JSON, so values stay untyped.
+//!
+//! [`Connection`] is the JSON-RPC session: ids, the initialize handshake, and what to do with each
+//! message the server sends. A transport only moves messages: [`stdio`] for a child process,
+//! [`http`] for a remote server.
+
+mod http;
+mod stdio;
 
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+use self::http::Http;
+use self::stdio::Stdio;
 use super::AppError;
 use super::ServerSpec;
 
@@ -20,46 +25,104 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 pub(crate) const UI_EXTENSION: &str = "io.modelcontextprotocol/ui";
 pub(crate) const APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
 
+/// How messages reach one server.
+enum Transport {
+    Stdio(Stdio),
+    Http(Http),
+}
+
+impl Transport {
+    async fn send(&mut self, message: &Value) -> Result<(), AppError> {
+        match self {
+            Self::Stdio(stdio) => stdio.send(message).await,
+            Self::Http(http) => http.send(message).await,
+        }
+    }
+
+    async fn next_message(&mut self) -> Result<Value, AppError> {
+        match self {
+            Self::Stdio(stdio) => stdio.next_message().await,
+            Self::Http(http) => http.next_message().await,
+        }
+    }
+
+    async fn close(self) {
+        match self {
+            Self::Stdio(stdio) => stdio.close().await,
+            Self::Http(http) => http.close().await,
+        }
+    }
+}
+
+/// What one message from the server means for the request waiting on `id`.
+#[derive(Debug, PartialEq)]
+enum Incoming {
+    /// A request of the server's: send this reply and keep waiting.
+    Reply(Value),
+    /// A notification, or the answer to another request: keep waiting.
+    Skip,
+    /// The answer.
+    Done(Result<Value, String>),
+}
+
+fn incoming(message: &Value, id: u64) -> Incoming {
+    if let Some(method) = message.get("method") {
+        let Some(request_id) = message.get("id") else {
+            return Incoming::Skip;
+        };
+        return Incoming::Reply(if method == "ping" {
+            json!({"jsonrpc": "2.0", "id": request_id, "result": {}})
+        } else {
+            json!({"jsonrpc": "2.0", "id": request_id,
+                "error": {"code": -32601, "message": "not supported by OpenThrottle"}})
+        });
+    }
+    if message.get("id").and_then(Value::as_u64) != Some(id) {
+        return Incoming::Skip;
+    }
+    if let Some(error) = message.get("error") {
+        let text = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("the server refused the request");
+        return Incoming::Done(Err(text.to_owned()));
+    }
+    Incoming::Done(Ok(message.get("result").cloned().unwrap_or(Value::Null)))
+}
+
 /// One started server, initialized.
 pub(crate) struct Connection {
-    child: Child,
-    stdin: ChildStdin,
-    lines: Lines<BufReader<ChildStdout>>,
+    transport: Transport,
     next_id: u64,
     timeout: Duration,
 }
 
 impl Connection {
-    /// Start the server `spec` describes in `cwd` and initialize it, within `timeout`.
+    /// Start the server `spec` describes in `cwd` and initialize it, within `timeout`. A remote
+    /// server is reached with `http`.
     pub(crate) async fn start(
         spec: &ServerSpec,
         cwd: &Path,
+        http: Option<&reqwest::Client>,
         timeout: Duration,
     ) -> Result<Self, AppError> {
-        let ServerSpec::Stdio { command, args, env } = spec else {
-            return Err(AppError::Remote);
-        };
-        let mut child = Command::new(command)
-            .args(args)
-            .envs(env.iter().map(|(key, value)| (key, value.expose())))
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|err| AppError::Start(format!("{command}: {err}")))?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err(AppError::Start(format!("{command}: no stdio")));
+        let transport = match spec {
+            ServerSpec::Stdio { command, args, env } => {
+                Transport::Stdio(Stdio::start(command, args, env, cwd)?)
+            }
+            ServerSpec::Http { url, headers } => {
+                let client = http.ok_or_else(|| {
+                    AppError::Start("the daemon could not set up its HTTPS client".to_owned())
+                })?;
+                Transport::Http(Http::new(client.clone(), url, headers)?)
+            }
         };
         let mut connection = Self {
-            child,
-            stdin,
-            lines: BufReader::new(stdout).lines(),
+            transport,
             next_id: 1,
             timeout,
         };
-        connection
+        let initialized = connection
             .request(
                 "initialize",
                 json!({
@@ -71,7 +134,16 @@ impl Connection {
                 }),
             )
             .await?;
+        if let Transport::Http(http) = &mut connection.transport {
+            http.initialized(
+                initialized
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or(PROTOCOL_VERSION),
+            );
+        }
         connection
+            .transport
             .send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
             .await?;
         Ok(connection)
@@ -82,72 +154,65 @@ impl Connection {
     pub(crate) async fn request(&mut self, method: &str, params: Value) -> Result<Value, AppError> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
-            .await?;
-        tokio::time::timeout(self.timeout, self.response(id))
+        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        tokio::time::timeout(self.timeout, self.exchange(&message, id))
             .await
             .map_err(|_| AppError::Timeout)?
     }
 
-    async fn response(&mut self, id: u64) -> Result<Value, AppError> {
+    async fn exchange(&mut self, message: &Value, id: u64) -> Result<Value, AppError> {
+        self.transport.send(message).await?;
         loop {
-            let line = self
-                .lines
-                .next_line()
-                .await
-                .map_err(|err| AppError::Protocol(err.to_string()))?
-                .ok_or_else(|| AppError::Protocol("the server exited".to_owned()))?;
-            let Ok(message) = serde_json::from_str::<Value>(&line) else {
-                // A server that logs to stdout: not a message.
-                continue;
-            };
-            if message.get("method").is_some() {
-                if let Some(request_id) = message.get("id") {
-                    let reply = if message["method"] == "ping" {
-                        json!({"jsonrpc": "2.0", "id": request_id, "result": {}})
-                    } else {
-                        json!({"jsonrpc": "2.0", "id": request_id,
-                            "error": {"code": -32601, "message": "not supported by OpenThrottle"}})
-                    };
-                    self.send(&reply).await?;
-                }
-                continue;
+            let message = self.transport.next_message().await?;
+            match incoming(&message, id) {
+                Incoming::Reply(reply) => self.transport.send(&reply).await?,
+                Incoming::Skip => {}
+                Incoming::Done(result) => return result.map_err(AppError::Server),
             }
-            if message.get("id").and_then(Value::as_u64) != Some(id) {
-                continue;
-            }
-            if let Some(error) = message.get("error") {
-                let text = error
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("the server refused the request");
-                return Err(AppError::Server(text.to_owned()));
-            }
-            return Ok(message.get("result").cloned().unwrap_or(Value::Null));
         }
     }
 
-    async fn send(&mut self, message: &Value) -> Result<(), AppError> {
-        let mut line = message.to_string();
-        line.push('\n');
-        self.stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|err| AppError::Protocol(err.to_string()))?;
-        self.stdin
-            .flush()
-            .await
-            .map_err(|err| AppError::Protocol(err.to_string()))
+    /// Close the server.
+    pub(crate) async fn close(self) {
+        self.transport.close().await;
     }
+}
 
-    /// Close the server: end its input, then stop it if it has not exited.
-    pub(crate) async fn close(mut self) {
-        drop(self.stdin);
-        if tokio::time::timeout(Duration::from_millis(500), self.child.wait())
-            .await
-            .is_err()
-        {
-            let _ = self.child.kill().await;
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_message_is_answered_skipped_or_taken() {
+        assert_eq!(
+            incoming(&json!({"jsonrpc": "2.0", "id": 9, "method": "ping"}), 1),
+            Incoming::Reply(json!({"jsonrpc": "2.0", "id": 9, "result": {}}))
+        );
+        assert!(matches!(
+            incoming(&json!({"jsonrpc": "2.0", "id": "s1", "method": "sampling/createMessage"}), 1),
+            Incoming::Reply(reply) if reply["error"]["code"] == -32601 && reply["id"] == "s1"
+        ));
+        assert_eq!(
+            incoming(
+                &json!({"jsonrpc": "2.0", "method": "notifications/progress"}),
+                1
+            ),
+            Incoming::Skip
+        );
+        assert_eq!(
+            incoming(&json!({"jsonrpc": "2.0", "id": 2, "result": {}}), 1),
+            Incoming::Skip
+        );
+        assert_eq!(
+            incoming(&json!({"jsonrpc": "2.0", "id": 1, "result": {"a": 1}}), 1),
+            Incoming::Done(Ok(json!({"a": 1})))
+        );
+        assert_eq!(
+            incoming(
+                &json!({"jsonrpc": "2.0", "id": 1, "error": {"message": "no"}}),
+                1
+            ),
+            Incoming::Done(Err("no".to_owned()))
+        );
     }
 }

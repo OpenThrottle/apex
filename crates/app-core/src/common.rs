@@ -235,5 +235,15 @@ mod tests {
             }),
             "That image is 600 KB; the most allowed is 512 KB."
         );
+        // otd's words for a remote server that refused its token (ot-chat's AppError).
+        assert_eq!(
+            conflict_message(&Conflict::AppUnavailable {
+                server: "linear".to_owned(),
+                message: "the MCP server did not accept its credentials, so sign in to it again"
+                    .to_owned(),
+            }),
+            "The linear app is unavailable: the MCP server did not accept its credentials, so \
+             sign in to it again."
+        );
     }
 }

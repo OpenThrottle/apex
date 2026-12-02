@@ -8,8 +8,9 @@
 //! stops it again: nothing is kept running between them. A server's tool list is remembered for
 //! [`TOOLS_TTL`], so showing a history full of tools without apps starts each server once.
 //!
-//! Only stdio servers are reachable for now; a remote (HTTP) server is refused with
-//! [`AppError::Remote`] until the daemon has an HTTP MCP client.
+//! A stdio server is started as a child process; a remote server is reached over streamable HTTP
+//! with the instance's headers (an OAuth sign-in's bearer token among them), and its session is
+//! ended when the request is done.
 
 mod client;
 
@@ -35,10 +36,17 @@ pub enum AppError {
     /// The server is on but was left out of the chat's set; the message is the run's warning.
     #[error("{0}")]
     Skipped(String),
-    #[error("remote MCP servers cannot show apps yet")]
-    Remote,
+    /// The server refused the instance's credentials (401 or 403).
+    #[error("the MCP server did not accept its credentials, so sign in to it again")]
+    Unauthorized,
+    /// A remote server forgot the session mid-request (404).
+    #[error("the MCP server ended its session, so try again")]
+    Expired,
     #[error("the MCP server did not start: {0}")]
     Start(String),
+    /// A remote server did not answer, or answered initialize with an error status.
+    #[error("the MCP server could not be reached: {0}")]
+    Unreachable(String),
     #[error("the MCP server broke off: {0}")]
     Protocol(String),
     #[error("the MCP server answered with an error: {0}")]
@@ -60,7 +68,8 @@ pub const TOOLS_TTL: Duration = Duration::from_secs(5 * 60);
 /// Tool lists by (working directory, server), with when each was read.
 type ToolLists = HashMap<(PathBuf, String), (Instant, Arc<Vec<Value>>)>;
 
-/// How to start one MCP server, secrets in hand.
+/// How to start one MCP server, secrets in hand. `Debug` shows no secret: every env and header
+/// value is a [`SecretValue`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerSpec {
     /// A child process speaking JSON-RPC on stdin and stdout.
@@ -69,8 +78,12 @@ pub enum ServerSpec {
         args: Vec<String>,
         env: BTreeMap<String, SecretValue>,
     },
-    /// A remote server: not reachable from the daemon yet.
-    Http { url: String },
+    /// A remote server, reached over streamable HTTP with `headers` on every request. An OAuth
+    /// sign-in's bearer token is one of them (`Authorization`).
+    Http {
+        url: String,
+        headers: BTreeMap<String, SecretValue>,
+    },
 }
 
 /// The server named `name` in `prepared` (a chat turn's MCP set, as the runner prepares it), with
@@ -104,31 +117,52 @@ pub fn server_spec(prepared: &PreparedMcp, name: &str) -> Result<ServerSpec, App
                 ))
             }),
     };
+    // A secret missing from the prepared environment is left out, as the runner leaves it out.
+    let values = |values: &BTreeMap<String, McpResolvedValue>| {
+        values
+            .iter()
+            .filter_map(|(key, v)| Some((key.clone(), value(v)?)))
+            .collect()
+    };
     match &spec.transport {
         McpResolvedTransport::Stdio { command, args, env } => Ok(ServerSpec::Stdio {
             command: command.clone(),
             args: args.clone(),
-            env: env
-                .iter()
-                .filter_map(|(key, v)| Some((key.clone(), value(v)?)))
-                .collect(),
+            env: values(env),
         }),
-        McpResolvedTransport::Http { url, .. } => Ok(ServerSpec::Http { url: url.clone() }),
+        McpResolvedTransport::Http { url, headers } => Ok(ServerSpec::Http {
+            url: url.clone(),
+            headers: values(headers),
+        }),
     }
 }
 
 /// Starts MCP servers to read their apps and forward their calls.
 #[derive(Clone, Debug)]
 pub struct McpApps {
+    /// Reaches remote (HTTP) servers; `None` when the daemon could not set up TLS.
+    http: Option<reqwest::Client>,
     timeout: Duration,
     tools: Arc<Mutex<ToolLists>>,
 }
 
 impl McpApps {
-    /// Each request gives up after `timeout`.
+    /// Remote servers are reached with `http` (the daemon's HTTPS client), and each request gives
+    /// up after `timeout`.
     #[must_use]
-    pub fn new(timeout: Duration) -> Self {
+    pub fn new(http: reqwest::Client, timeout: Duration) -> Self {
         Self {
+            http: Some(http),
+            timeout,
+            tools: Arc::default(),
+        }
+    }
+
+    /// Stdio servers only: for a daemon whose HTTPS client could not be set up.
+    #[must_use]
+    pub fn without_http(timeout: Duration) -> Self {
+        Self {
+            http: None,
             timeout,
             tools: Arc::default(),
         }
@@ -168,7 +202,7 @@ impl McpApps {
         {
             return Ok(None);
         }
-        let mut connection = Connection::start(spec, cwd, self.timeout).await?;
+        let mut connection = Connection::start(spec, cwd, self.http.as_ref(), self.timeout).await?;
         let result = async {
             let tools = Arc::new(list_tools(&mut connection).await?);
             self.remember_tools(cwd, server, Arc::clone(&tools));
@@ -188,7 +222,7 @@ impl McpApps {
         tool: &str,
         arguments: Map<String, Value>,
     ) -> Result<Value, AppError> {
-        let mut connection = Connection::start(spec, cwd, self.timeout).await?;
+        let mut connection = Connection::start(spec, cwd, self.http.as_ref(), self.timeout).await?;
         let result = connection
             .request("tools/call", json!({"name": tool, "arguments": arguments}))
             .await;
@@ -338,7 +372,30 @@ mod tests {
                         name: "linear".parse()?,
                         transport: McpResolvedTransport::Http {
                             url: "https://mcp.linear.app/mcp".to_owned(),
-                            headers: BTreeMap::new(),
+                            headers: BTreeMap::from([
+                                (
+                                    "X-Team".to_owned(),
+                                    McpResolvedValue::Plain {
+                                        value: "core".to_owned(),
+                                    },
+                                ),
+                                (
+                                    "Authorization".to_owned(),
+                                    McpResolvedValue::Secret {
+                                        var: "OT_MCP_LINEAR_TOKEN".to_owned(),
+                                        prefix: Some("Bearer ".to_owned()),
+                                        secret_ref: "token".to_owned(),
+                                    },
+                                ),
+                                (
+                                    "X-Missing".to_owned(),
+                                    McpResolvedValue::Secret {
+                                        var: "OT_MCP_LINEAR_GONE".to_owned(),
+                                        prefix: None,
+                                        secret_ref: "gone".to_owned(),
+                                    },
+                                ),
+                            ]),
                         },
                         allowed_tools: vec!["*".to_owned()],
                     },
@@ -348,7 +405,10 @@ mod tests {
                     reason: McpSkipReason::NeedsSignIn,
                 }],
             },
-            env: vec![("OT_MCP_DB_URL".to_owned(), SecretValue::new("u@h/db"))],
+            env: vec![
+                ("OT_MCP_DB_URL".to_owned(), SecretValue::new("u@h/db")),
+                ("OT_MCP_LINEAR_TOKEN".to_owned(), SecretValue::new("t0k")),
+            ],
         };
         let ServerSpec::Stdio { command, args, env } = server_spec(&prepared, "db")? else {
             panic!("db runs over stdio");
@@ -362,10 +422,24 @@ mod tests {
             env.get("URL").map(SecretValue::expose),
             Some("postgres://u@h/db")
         );
-        assert!(matches!(
-            server_spec(&prepared, "linear")?,
-            ServerSpec::Http { .. }
-        ));
+        let linear = server_spec(&prepared, "linear")?;
+        assert!(
+            !format!("{linear:?}").contains("t0k"),
+            "Debug shows no secret"
+        );
+        let ServerSpec::Http { url, headers } = linear else {
+            panic!("linear is remote");
+        };
+        assert_eq!(url, "https://mcp.linear.app/mcp");
+        assert_eq!(headers.get("X-Team").map(SecretValue::expose), Some("core"));
+        assert_eq!(
+            headers.get("Authorization").map(SecretValue::expose),
+            Some("Bearer t0k")
+        );
+        assert!(
+            !headers.contains_key("X-Missing"),
+            "a secret the run lacks is left out"
+        );
         assert!(matches!(
             server_spec(&prepared, "github"),
             Err(AppError::Skipped(_))

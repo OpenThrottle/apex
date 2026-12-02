@@ -204,7 +204,19 @@ impl Default for Config {
             secrets: None,
             builtin_mcp: None,
             oauth_sign_in_timeout: Duration::from_secs(10 * 60),
-            mcp_apps: McpApps::new(Duration::from_secs(30)),
+            mcp_apps: default_mcp_apps(),
+        }
+    }
+}
+
+/// MCP Apps over the daemon's HTTPS client, or over stdio alone when TLS cannot be set up.
+fn default_mcp_apps() -> McpApps {
+    const TIMEOUT: Duration = Duration::from_secs(30);
+    match ot_oauth::https_client(TIMEOUT) {
+        Ok(http) => McpApps::new(http, TIMEOUT),
+        Err(err) => {
+            tracing::error!(%err, "the MCP Apps HTTP client could not be set up");
+            McpApps::without_http(TIMEOUT)
         }
     }
 }
