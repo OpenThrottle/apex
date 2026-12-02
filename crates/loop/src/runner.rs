@@ -118,7 +118,7 @@ struct Inner {
     drivers: Drivers,
     /// Whether a run's driver can run, asked before the run gets a worktree.
     availability: Arc<dyn DriverCheck>,
-    /// Which account a task session bills, resolved as it begins.
+    /// Which account a task session bills, resolved in the background as it begins.
     accounts: AccountResolver,
     forges: Arc<ForgeRegistry>,
     stub: StubPlanRunner,
@@ -711,6 +711,19 @@ impl Inner {
     }
 
     /// Work one task to an end.
+    /// Resolve the account `driver` bills in the background and stamp session `id` with it.
+    fn attach_account(&self, id: SessionId, driver: String) {
+        let (store, accounts) = (self.store.clone(), self.accounts.clone());
+        tokio::spawn(async move {
+            let account = accounts.resolve(&driver).await;
+            if let Some(identity) = account.identity()
+                && let Err(err) = store.attach_session_account(id, identity).await
+            {
+                tracing::warn!(session = %id, error = %err, "could not record the session's agent account");
+            }
+        });
+    }
+
     async fn work_task(&self, ctx: &Ctx<'_>, task: &Task) -> Result<TaskEnd, Stop> {
         let git = &self.git;
         let cancel = ctx.cancel;
@@ -762,17 +775,14 @@ impl Inner {
             recorded,
             effort,
         } = Self::model_for(ctx, task);
-        // A probe that cannot tell leaves the account unset: it never fails the task.
-        let account = self.accounts.resolve(&ctx.run.driver).await;
+        // The session begins at once; the account it bills is stamped when the probe answers,
+        // which can take its full timeouts on a CLI that hangs. A probe that cannot tell leaves
+        // it unset: it never fails or delays the task.
         let session = self
             .store
-            .begin_task_session_with_account(
-                ctx.plan.id,
-                task.id,
-                recorded.as_deref(),
-                account.identity(),
-            )
+            .begin_task_session(ctx.plan.id, task.id, recorded.as_deref())
             .await?;
+        self.attach_account(session.id, ctx.run.driver.clone());
         let messages = self
             .store
             .claim_messages(ctx.plan.id, Some(ctx.run.id), Some(task.id))

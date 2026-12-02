@@ -624,6 +624,19 @@ impl Harness {
         }
     }
 
+    /// The turn once the background probe has stamped its account.
+    async fn wait_account(&self, id: ChatTurnId) -> anyhow::Result<ChatTurn> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let turn = self.store.get_chat_turn(id).await?.context("turn gone")?;
+            if turn.agent_account.is_some() {
+                return Ok(turn);
+            }
+            ensure!(Instant::now() < deadline, "the turn never got its account");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     async fn kinds(&self, chat: ChatId) -> anyhow::Result<Vec<String>> {
         Ok(self
             .store
@@ -1036,8 +1049,8 @@ fn max_plan() -> AgentAccountIdentity {
     }
 }
 
-/// A turn records the account its driver reports as it starts, and a second turn on the same
-/// login reuses the one `agent_accounts` row.
+/// A turn records the account its driver reports, and a second turn on the same login reuses the
+/// one `agent_accounts` row.
 #[tokio::test]
 async fn a_turn_records_the_account_it_bills() -> anyhow::Result<()> {
     let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
@@ -1046,9 +1059,11 @@ async fn a_turn_records_the_account_it_bills() -> anyhow::Result<()> {
     let chat = h.stub_chat().await?;
 
     let one = h.send(&chat, "hello").await?;
-    let one = h.wait_status(one.id, TurnStatus::Completed).await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    let one = h.wait_account(one.id).await?;
     let two = h.send(&chat, "again").await?;
-    let two = h.wait_status(two.id, TurnStatus::Completed).await?;
+    h.wait_status(two.id, TurnStatus::Completed).await?;
+    let two = h.wait_account(two.id).await?;
 
     let account = one.agent_account.context("the first turn has no account")?;
     assert_eq!(account.provider, "stub");
@@ -1058,13 +1073,41 @@ async fn a_turn_records_the_account_it_bills() -> anyhow::Result<()> {
     assert_eq!(h.store.list_agent_accounts().await?.len(), 1);
     // The turn event the apps follow carries it too.
     let events = h.store.chat_events_after(chat.id, 0, 10_000).await?;
-    let running = events
-        .iter()
-        .find(|e| e.kind == "turnUpdated" && e.payload["turn"]["status"] == "RUNNING")
-        .context("no running turnUpdated")?;
+    assert!(
+        events.iter().any(|e| e.kind == "turnUpdated"
+            && e.payload["turn"]["agentAccount"]["email"] == "you@org.com"),
+        "no turnUpdated carries the account"
+    );
+
+    h.stop(worker).await
+}
+
+/// A probe that hangs (a CLI stuck on `--version` or `auth status`) never holds the turn: it
+/// starts and finishes while the probe is still out, and gets its account when the probe answers.
+#[tokio::test]
+async fn a_turn_does_not_wait_on_the_account_probe() -> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let (release, released) = watch::channel(false);
+    h.accounts = Some(AccountResolver::new(move |_| {
+        let mut released = released.clone();
+        async move {
+            let _ = released.wait_for(|go| *go).await;
+            AgentAccount::Identified(max_plan())
+        }
+    }));
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+
+    let turn = h.send(&chat, "hello").await?;
+    let done = h.wait_status(turn.id, TurnStatus::Completed).await?;
+    assert_eq!(done.agent_account, None, "the probe has not answered yet");
+
+    release.send(true)?;
+    let stamped = h.wait_account(turn.id).await?;
+    assert_eq!(stamped.status, TurnStatus::Completed);
     assert_eq!(
-        running.payload["turn"]["agentAccount"]["email"],
-        "you@org.com"
+        stamped.agent_account.map(|a| a.label()),
+        Some("Stub (Max): you@org.com".to_owned())
     );
 
     h.stop(worker).await

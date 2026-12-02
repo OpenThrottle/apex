@@ -1330,6 +1330,44 @@ impl Store {
         Ok(turn)
     }
 
+    /// Stamp a turn that started unattributed with the account it bills, once the probe answers:
+    /// `account` is upserted into `agent_accounts` and the turn points at it, in one transaction.
+    /// The turn's status does not matter (one that already settled still billed that account), but
+    /// a turn that already has an account keeps it. Returns the turn as it now is.
+    pub async fn attach_chat_turn_account(
+        &self,
+        id: ChatTurnId,
+        account: &AgentAccountIdentity,
+    ) -> Result<ChatTurn, StoreError> {
+        let id = id.to_string();
+        let mut tx = self.begin().await?;
+        let turn = get_turn_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("turn"))?;
+        if turn.agent_account.is_some() {
+            return Ok(turn);
+        }
+        let account_id = upsert_agent_account_in(&mut tx, account)
+            .await?
+            .id
+            .to_string();
+        sqlx::query!(
+            "UPDATE chat_turns SET agent_account_id = ?2
+             WHERE id = ?1 AND agent_account_id IS NULL",
+            id,
+            account_id,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let turn = get_turn_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("turn"))?;
+        let event = turn_event_in(&mut tx, KIND_TURN_UPDATED, &turn).await?;
+        tx.commit().await?;
+        self.chat_hub.publish_event(event);
+        Ok(turn)
+    }
+
     /// Settle an open turn as `status` (`COMPLETED`, `FAILED`, `CANCELLED` or `INTERRUPTED`, from
     /// `QUEUED` or `RUNNING`): sets `finished_at`, `outcome` and `cost_usd`, and moves the chat's
     /// `updated_at`. A settled turn never changes, so settling it again is refused.

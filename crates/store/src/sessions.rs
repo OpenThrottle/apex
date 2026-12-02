@@ -130,6 +130,41 @@ impl Store {
         Ok(session)
     }
 
+    /// Stamp a session that began unattributed with the account it bills, once the probe answers:
+    /// `account` is upserted into `agent_accounts` and the session points at it, in one
+    /// transaction. An ended session is stamped too; one that already has an account keeps it.
+    pub async fn attach_session_account(
+        &self,
+        id: SessionId,
+        account: &AgentAccountIdentity,
+    ) -> Result<WorkSession, StoreError> {
+        let id = id.to_string();
+        let mut tx = self.begin().await?;
+        let session = get_session_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("session"))?;
+        if session.agent_account.is_some() {
+            return Ok(session);
+        }
+        let account_id = upsert_agent_account_in(&mut tx, account)
+            .await?
+            .id
+            .to_string();
+        sqlx::query!(
+            "UPDATE work_sessions SET agent_account_id = ?2
+             WHERE id = ?1 AND agent_account_id IS NULL",
+            id,
+            account_id,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let session = get_session_in(&mut tx, &id)
+            .await?
+            .ok_or(StoreError::NotFound("session"))?;
+        tx.commit().await?;
+        Ok(session)
+    }
+
     /// End a session. One that already ended keeps its end time.
     pub async fn end_session(&self, id: SessionId) -> Result<WorkSession, StoreError> {
         let id = id.to_string();
