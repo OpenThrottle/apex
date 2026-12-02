@@ -60,8 +60,9 @@ impl TryFrom<RunRow> for PlanRun {
                 .job_id
                 .map(|id| id.parse::<JobId>().map_err(StoreError::corrupt))
                 .transpose()?,
-            // Filled in by `with_account`.
+            // Filled in by `with_sessions`.
             agent_account: None,
+            session_models: Vec::new(),
         })
     }
 }
@@ -79,18 +80,45 @@ pub struct NewRun {
     pub job_id: Option<JobId>,
 }
 
-/// `run` with the account its task sessions billed.
-async fn with_account(
+/// The models recorded by the task sessions of `plan_id` that began in `[from, until]` (`until`
+/// open while the run is), each once, in order of first use.
+async fn session_models_in(
+    conn: &mut SqliteConnection,
+    plan_id: &str,
+    from: i64,
+    until: Option<i64>,
+) -> Result<Vec<String>, StoreError> {
+    let rows = sqlx::query_scalar!(
+        r#"SELECT model AS "model!"
+           FROM work_sessions
+           WHERE plan_id = ?1 AND started_at >= ?2 AND (?3 IS NULL OR started_at <= ?3)
+             AND model IS NOT NULL AND trim(model) <> ''
+           ORDER BY started_at, id"#,
+        plan_id,
+        from,
+        until,
+    )
+    .fetch_all(conn)
+    .await?;
+    let mut models: Vec<String> = Vec::new();
+    for model in rows {
+        if !models.contains(&model) {
+            models.push(model);
+        }
+    }
+    Ok(models)
+}
+
+/// `run` with what its task sessions say about it: the account they billed and the models they
+/// ran. Sessions carry both; a run row does not.
+async fn with_sessions(
     conn: &mut SqliteConnection,
     mut run: PlanRun,
 ) -> Result<PlanRun, StoreError> {
-    run.agent_account = latest_session_account_in(
-        conn,
-        &run.plan_id.to_string(),
-        run.created_at.0,
-        run.settled_at.map(|at| at.0),
-    )
-    .await?;
+    let plan_id = run.plan_id.to_string();
+    let (from, until) = (run.created_at.0, run.settled_at.map(|at| at.0));
+    run.agent_account = latest_session_account_in(conn, &plan_id, from, until).await?;
+    run.session_models = session_models_in(conn, &plan_id, from, until).await?;
     Ok(run)
 }
 
@@ -106,7 +134,7 @@ async fn get_run_in(conn: &mut SqliteConnection, id: &str) -> Result<Option<Plan
     .fetch_optional(&mut *conn)
     .await?;
     match row {
-        Some(row) => Ok(Some(with_account(conn, PlanRun::try_from(row)?).await?)),
+        Some(row) => Ok(Some(with_sessions(conn, PlanRun::try_from(row)?).await?)),
         None => Ok(None),
     }
 }
@@ -225,7 +253,7 @@ impl Store {
         let mut conn = self.pool.acquire().await?;
         let mut runs = Vec::with_capacity(rows.len());
         for row in rows {
-            runs.push(with_account(&mut conn, PlanRun::try_from(row)?).await?);
+            runs.push(with_sessions(&mut conn, PlanRun::try_from(row)?).await?);
         }
         Ok(runs)
     }

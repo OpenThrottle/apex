@@ -1033,7 +1033,7 @@ impl PlanDetailScreen {
                     tone: Tone::of_run(r.status),
                     is_active: !r.status.is_settled(),
                     driver: r.driver.clone(),
-                    model: r.model.clone(),
+                    model: r.model_label(),
                     branch: r.branch.clone(),
                     pr_number: r.pr_number,
                     settled_reason: r.settled_reason.clone(),

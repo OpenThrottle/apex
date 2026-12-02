@@ -66,6 +66,30 @@ struct Section {
     model: Option<String>,
 }
 
+/// The driver a plan's `run_config` names in `run.driver`, trimmed; `None` when it names none.
+/// Read on its own, leniently, because a run is started before the rest of the config is checked:
+/// a config the runner refuses fails the run, not its start.
+#[must_use]
+pub fn configured_driver(run_config: Option<&Value>) -> Option<String> {
+    run_text(run_config, "driver")
+}
+
+/// The model a plan's `run_config` pins in `run.model`, read like [`configured_driver`].
+#[must_use]
+pub fn configured_model(run_config: Option<&Value>) -> Option<String> {
+    run_text(run_config, "model")
+}
+
+fn run_text(run_config: Option<&Value>, key: &str) -> Option<String> {
+    run_config
+        .and_then(|config| config.get("run"))
+        .and_then(|run| run.get(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
 impl RunConfig {
     /// Read a plan's `run_config`; none at all is the default configuration.
     pub fn from_plan(run_config: Option<&Value>) -> Result<Self, RunConfigError> {
@@ -147,6 +171,41 @@ mod tests {
         assert_eq!(config.effort.as_deref(), Some("high"));
         assert_eq!(config.model.as_deref(), Some("opus"));
         Ok(())
+    }
+
+    #[test]
+    fn the_configured_driver_is_read_leniently() {
+        assert_eq!(
+            configured_driver(Some(&json!({"run": {"driver": " codex "}}))).as_deref(),
+            Some("codex")
+        );
+        assert_eq!(
+            configured_driver(Some(
+                &json!({"run": {"driver": "antigravity", "permissionMode": "yolo"}})
+            ))
+            .as_deref(),
+            Some("antigravity"),
+            "the rest of the config is the runner's to refuse"
+        );
+        for none in [
+            json!(null),
+            json!({}),
+            json!({"run": {}}),
+            json!({"run": {"driver": "  "}}),
+            json!({"run": {"driver": 7}}),
+            json!({"run": "codex"}),
+        ] {
+            assert_eq!(configured_driver(Some(&none)), None, "{none}");
+        }
+        assert_eq!(configured_driver(None), None);
+        assert_eq!(
+            configured_model(Some(
+                &json!({"run": {"driver": "codex", "model": " opus "}})
+            ))
+            .as_deref(),
+            Some("opus")
+        );
+        assert_eq!(configured_model(Some(&json!({"run": {"model": ""}}))), None);
     }
 
     #[test]

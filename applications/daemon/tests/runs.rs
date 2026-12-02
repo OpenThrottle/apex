@@ -6,8 +6,9 @@ mod common;
 use std::time::Duration;
 
 use common::{Daemon, Timing, is_code, plan_with_tasks};
-use ot_client::domain::{PlanId, PlanRun, RunId, RunStatus, WorkStatus};
+use ot_client::domain::{Patch, PlanId, PlanPatch, PlanRun, RunId, RunStatus, WorkStatus};
 use ot_client::{Client, OtApiClient, codes};
+use serde_json::{Value, json};
 
 const FAST: Timing = Timing {
     lease_ms: 5_000,
@@ -73,6 +74,66 @@ async fn a_started_run_has_a_row_and_a_job_and_settles_when_the_runner_finishes(
         .await;
     assert!(is_code(&ghost, codes::NOT_FOUND), "{ghost:?}");
     assert_eq!(client.run_get(RunId::new_v7()).await?, None);
+    Ok(())
+}
+
+async fn configure_run(client: &Client, plan: PlanId, config: Value) -> anyhow::Result<()> {
+    client
+        .plan_update(
+            plan,
+            PlanPatch {
+                run_config: Patch::Set(config),
+                ..PlanPatch::default()
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_start_that_names_no_driver_or_model_takes_the_ones_the_plan_is_configured_for()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+
+    // What `ot` and MCP send: no driver at all.
+    let (configured, _) = plan_with_tasks(&client, 1).await?;
+    configure_run(
+        &client,
+        configured.id,
+        json!({"version": 1, "run": {"driver": " stub ", "model": "opus", "effort": "high"}}),
+    )
+    .await?;
+    let run = client.run_start(configured.id, None, None, None).await?;
+    assert_eq!(run.driver, "stub", "the plan's run.driver, not claude");
+    assert_eq!(
+        run.model.as_deref(),
+        Some("opus"),
+        "the model the run is pinned to"
+    );
+    let settled = wait_until_settled(&client, run.id).await?;
+    assert_eq!(
+        (settled.status, settled.driver.as_str()),
+        (RunStatus::Completed, "stub"),
+        "the stub runner executed it"
+    );
+
+    // A driver the caller names still wins over the plan's.
+    let (overridden, _) = plan_with_tasks(&client, 1).await?;
+    configure_run(&client, overridden.id, json!({"run": {"driver": "codex"}})).await?;
+    let run = client
+        .run_start(overridden.id, None, None, Some("stub".to_owned()))
+        .await?;
+    assert_eq!(run.driver, "stub");
+    assert_eq!(
+        run.model, None,
+        "nothing pinned: each task's model is routed"
+    );
+    assert_eq!(
+        wait_until_settled(&client, run.id).await?.status,
+        RunStatus::Completed
+    );
     Ok(())
 }
 

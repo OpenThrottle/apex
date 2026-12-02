@@ -235,11 +235,13 @@ pub trait OtApi {
     async fn task_reorder(&self, plan_id: PlanId, task_ids: Vec<TaskId>) -> RpcResult<Vec<Task>>;
 
     /// Queue a run of the plan: a `plan_runs` row plus the job that executes it, in one
-    /// transaction. A worker picks the job up. `model` and `branch` are recorded on the run;
-    /// `driver` defaults to `stub`, which only moves task statuses. An agent driver (`claude`)
-    /// runs the OT Loop: a worktree of the plan's repository (`repositoryId`) on `branch` (default
-    /// `ot/<plan slug>-<id prefix>`), one agent turn, validation and commit per task, then one
-    /// squashed commit and a draft pull request.
+    /// transaction. A worker picks the job up. `model` and `branch` are recorded on the run.
+    /// `model` defaults to the one the plan's `runConfig` pins (`run.model`); with none, each
+    /// task's model is routed and the run's `sessionModels` say what ran. `driver` defaults to
+    /// the one the plan's `runConfig` names (`run.driver`), then `claude`; `stub` only moves task
+    /// statuses. An agent driver (`claude`, `codex`, …) runs the OT Loop: a worktree of the plan's
+    /// repository (`repositoryId`) on `branch` (default `ot/<plan slug>-<id prefix>`), one agent
+    /// turn, validation and commit per task, then one squashed commit and a draft pull request.
     #[method(name = "run.start", param_kind = map)]
     async fn run_start(
         &self,

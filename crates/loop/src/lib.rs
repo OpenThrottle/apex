@@ -28,7 +28,7 @@ use ot_store::{NewRun, Store, StoreError};
 use serde::{Deserialize, Serialize};
 
 pub use availability::{DriverCheck, RegistryCheck};
-pub use config::{RunConfig, RunConfigError};
+pub use config::{RunConfig, RunConfigError, configured_driver, configured_model};
 pub use forge::{
     Auth, AzureForge, AzureRepo, BITBUCKET_API_URL, BitbucketForge, BoxFuture, CACHE_TTL, CliInfo,
     FakeForge, FakePullRequest, Forge, ForgeAvailability, ForgeCredential, ForgeError, ForgeProbe,
@@ -78,9 +78,10 @@ pub enum LoopError {
 /// What a started run records beyond its plan. Anything left `None` takes its default.
 #[derive(Clone, Debug, Default)]
 pub struct StartOptions {
+    /// Defaults to the plan's `run_config` `run.model`, which the runner pins every task to.
     pub model: Option<String>,
     pub branch: Option<String>,
-    /// Defaults to [`DEFAULT_DRIVER`].
+    /// Defaults to the plan's `run_config` `run.driver`, then [`DEFAULT_DRIVER`].
     pub driver: Option<String>,
 }
 
@@ -99,15 +100,23 @@ impl PlanRuns {
 
     /// Queue a run of `plan_id`: the `plan_runs` row and the job that executes it are written in
     /// one transaction, so there is never a run nobody will execute or a job for a run that
-    /// does not exist.
+    /// does not exist. A start that names no driver or model takes the ones the plan's run config
+    /// names, so the row says what the run will use.
     pub async fn start(
         &self,
         plan_id: PlanId,
         options: StartOptions,
     ) -> Result<PlanRun, LoopError> {
-        if self.store.get_plan(plan_id).await?.is_none() {
+        let Some(plan) = self.store.get_plan(plan_id).await? else {
             return Err(LoopError::PlanNotFound);
-        }
+        };
+        let driver = options
+            .driver
+            .or_else(|| configured_driver(plan.run_config.as_ref()))
+            .unwrap_or_else(|| DEFAULT_DRIVER.to_owned());
+        let model = options
+            .model
+            .or_else(|| configured_model(plan.run_config.as_ref()));
         let run_id = RunId::new_v7();
         let payload =
             serde_json::to_value(PlanRunPayload { plan_id, run_id }).map_err(JobsError::from)?;
@@ -120,8 +129,8 @@ impl PlanRuns {
                 NewRun {
                     id: run_id,
                     plan_id,
-                    driver: options.driver.unwrap_or_else(|| DEFAULT_DRIVER.to_owned()),
-                    model: options.model,
+                    driver,
+                    model,
                     branch: options.branch,
                     status: RunStatus::Queued,
                     job_id: Some(JobId::from(job.id)),
