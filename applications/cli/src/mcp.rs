@@ -32,6 +32,9 @@ pub(crate) struct Args {
 
 #[derive(Debug, Subcommand)]
 enum Action {
+    // `install`, `uninstall`, `status` and `repair` register `ot-mcp` with Claude Code and Codex.
+    #[command(flatten)]
+    Register(crate::mcp_register::Action),
     /// List the built-in presets (GitHub, Linear, Postgres, …) with the runtimes this machine lacks.
     Catalog {
         /// One JSON array instead of text.
@@ -193,6 +196,9 @@ fn header_pair(s: &str) -> Result<(String, String), String> {
 }
 
 pub(crate) fn run(args: Args) -> anyhow::Result<()> {
+    if let Action::Register(action) = args.action {
+        return crate::mcp_register::run(action, &args.at);
+    }
     let socket = args.at.socket()?;
     // The secret is read before connecting, so a missing pipe fails without touching the daemon.
     let secret = match &args.action {
@@ -467,6 +473,7 @@ async fn execute(
             })
         }
         Action::Login { .. } => bail!("login runs on its own"),
+        Action::Register(_) => bail!("registration runs on its own"),
     }
 }
 

@@ -3,10 +3,13 @@
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
 //! `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18).
 
+mod cli_tools;
 mod daemon;
 mod doctor;
 mod mcp;
+mod mcp_register;
 mod pair;
+mod path;
 mod phone_access;
 mod worktree_settings;
 
@@ -59,6 +62,18 @@ enum Command {
     PhoneAccess {
         #[command(subcommand)]
         action: phone_access::Action,
+    },
+    /// Show the PATH the daemon (and so every agent) runs with, or add directories to it
+    /// (`extra_path`), for a tool your login shell does not put on PATH.
+    Path {
+        #[command(subcommand)]
+        action: path::Action,
+    },
+    /// Put `ot` and `ot-mcp` on PATH as links into the app (`ot cli install`), remove them, or show
+    /// where they are and whether another program shadows them (OT plan 9120e913).
+    Cli {
+        #[command(subcommand)]
+        action: cli_tools::Action,
     },
     /// Show the worktree settings that apply to a folder: where new worktrees go and their branch
     /// prefix (OT plan 4ae66d2c). The `ot-worktree` skill reads them with `--field`.
@@ -137,6 +152,8 @@ fn main() -> anyhow::Result<()> {
         Command::Pair(args) => pair::pair(&args),
         Command::Devices { action } => pair::devices(action),
         Command::PhoneAccess { action } => phone_access::run(action),
+        Command::Path { action } => path::run(action),
+        Command::Cli { action } => cli_tools::run(action),
         Command::WorktreeSettings(args) => worktree_settings::run(&args),
         Command::Mcp(args) => mcp::run(args),
         Command::Import {

@@ -57,6 +57,103 @@ async fn info_reports_the_daemon_and_logs_go_to_files() -> anyhow::Result<()> {
     daemon.kill9().await
 }
 
+/// A shell named `zsh` that prints a fixed PATH between the sentinels.
+fn fake_zsh(dir: &std::path::Path, path: &str) -> anyhow::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("shell").join("zsh");
+    std::fs::create_dir_all(bin.parent().context("no parent")?)?;
+    std::fs::write(
+        &bin,
+        format!("#!/bin/sh\nprintf '__OT_PATH_BEGIN__{path}__OT_PATH_END__'\n"),
+    )?;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
+    Ok(bin)
+}
+
+#[tokio::test]
+async fn resolve_path_takes_the_login_shells_path_and_reports_it() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let zsh = fake_zsh(dir.path(), "/login/shell/bin:/usr/bin")?;
+    std::fs::write(
+        dir.path().join("extra-path.json"),
+        r#"{"paths":["/my/extra/bin"]}"#,
+    )?;
+    let daemon = Daemon::start_with_env(
+        dir.path(),
+        TIMING,
+        &["--resolve-path"],
+        &[("SHELL", zsh.as_path())],
+    )
+    .await?;
+    let client = daemon.unix().await?;
+    let info = client.system_info().await?;
+    assert_eq!(info.path.source, ot_client::PathSource::LoginShell);
+    assert_eq!(
+        info.path.effective,
+        "/my/extra/bin:/login/shell/bin:/usr/bin"
+    );
+    assert!(info.path.extra_path_applied);
+    assert_eq!(info.path.extra_path, ["/my/extra/bin"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("last-good-path"))?,
+        "/login/shell/bin:/usr/bin"
+    );
+
+    // `ot path add` / `remove` go through the daemon and are saved for the next start.
+    let after = client
+        .path_set(ot_client::PathUpdate {
+            add: vec!["/another/bin/".to_owned()],
+            remove: vec!["/my/extra/bin".to_owned()],
+        })
+        .await?;
+    assert_eq!(after.extra_path, ["/another/bin"]);
+    assert_eq!(client.path_get().await?.extra_path, ["/another/bin"]);
+    assert!(
+        client
+            .path_set(ot_client::PathUpdate {
+                add: vec!["relative/bin".to_owned()],
+                remove: Vec::new(),
+            })
+            .await
+            .is_err()
+    );
+    daemon.kill9().await
+}
+
+#[tokio::test]
+async fn without_resolve_path_the_inherited_path_is_kept() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    // A shell that would change PATH if asked: it must not be.
+    let zsh = fake_zsh(dir.path(), "/login/shell/bin")?;
+    let daemon =
+        Daemon::start_with_env(dir.path(), TIMING, &[], &[("SHELL", zsh.as_path())]).await?;
+    let info = daemon.unix().await?.system_info().await?;
+    assert_eq!(info.path.source, ot_client::PathSource::Inherited);
+    assert!(!info.path.extra_path_applied);
+    assert!(
+        !info.path.effective.contains("/login/shell/bin"),
+        "{info:?}"
+    );
+    assert!(!dir.path().join("last-good-path").exists());
+    daemon.kill9().await
+}
+
+#[tokio::test]
+async fn resolve_path_falls_back_to_the_static_path_without_a_usable_shell() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let daemon = Daemon::start_with_env(
+        dir.path(),
+        TIMING,
+        &["--resolve-path"],
+        &[("SHELL", dir.path())],
+    )
+    .await?;
+    let info = daemon.unix().await?.system_info().await?;
+    assert_eq!(info.path.source, ot_client::PathSource::Static);
+    assert_eq!(info.path.effective, ot_client::STATIC_PATH);
+    daemon.kill9().await
+}
+
 #[tokio::test]
 async fn old_log_files_are_pruned_to_the_newest_seven() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

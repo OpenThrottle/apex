@@ -174,6 +174,9 @@ private struct SettingsPageForm: View {
             }
         }
         DictationSettingsSection(view: view.dictation, send: send)
+        #if os(macOS)
+        CommandLineToolsSettingsSection()
+        #endif
     }
 
     /// Each agent CLI: version, login and the billed account.

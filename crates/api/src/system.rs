@@ -2,7 +2,7 @@
 
 use ot_domain::UnixMillis;
 
-use crate::PhoneAccess;
+use crate::{PathInfo, PhoneAccess};
 use serde::{Deserialize, Serialize};
 
 /// The daemon's self-report, behind `ot doctor` (ADR-21).
@@ -25,6 +25,15 @@ pub struct DaemonInfo {
     /// The phone access setting and whether it is listening (ADR-10, ADR-15).
     #[serde(default)]
     pub phone_access: PhoneAccess,
+    /// The PATH the daemon (and so every agent) runs with, and where it came from.
+    #[serde(default)]
+    pub path: PathInfo,
+    /// Where `git` is, found on the daemon's effective PATH; `None` when it is not there.
+    #[serde(default)]
+    pub git: Option<String>,
+    /// Where `gh` is, found on the daemon's effective PATH; `None` when it is not there.
+    #[serde(default)]
+    pub gh: Option<String>,
 }
 
 /// The embedding model's cache and whether it is in memory.

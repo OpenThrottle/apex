@@ -19,7 +19,25 @@ shorter than `SUN_LEN` (104 bytes on macOS): a deep scratch directory cannot hol
 
 ## Registering it
 
-Build it (`cargo build --release -p ot-mcp`) and register the binary by absolute path.
+With the macOS app installed, run:
+
+```bash
+ot mcp install                 # Claude Code and Codex, whichever are installed
+ot mcp install --client claude # one client
+ot mcp status [--json]         # connected, stale, customised, not connected or client missing
+ot mcp repair                  # re-point a stale entry at this app (the app runs it at every launch)
+ot mcp uninstall
+```
+
+This registers `openthrottle-apex` at user scope (`claude mcp add --scope user`, `codex mcp add`) with the
+canonical path of the app's own `ot-mcp`, never a symlink to it. `install` replaces an entry with another
+command. `repair` only re-registers an entry that points at an `OpenThrottle.app/Contents/MacOS/ot-mcp`
+which is no longer this app's, never creates one and never touches a customised one. A client that is not
+installed is skipped. The clients are looked up on the daemon's PATH (`ot path show`) first, then on the
+process's, and `OT_CLAUDE_BIN` / `OT_CODEX_BIN` override the lookup.
+
+To register by hand, for example a build you made yourself (`cargo build --release -p ot-mcp`), use the
+absolute path.
 
 **Claude Code** (verified: `claude mcp list` shows it connected):
 
