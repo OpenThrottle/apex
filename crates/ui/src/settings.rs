@@ -1,5 +1,5 @@
-//! Settings: connection, search, agents, cache, dictation, phone access, worktrees and paired
-//! devices.
+//! Settings: connection, search, agents, cache, dictation, phone access, MCP servers, worktrees and
+//! paired devices.
 
 use dioxus::prelude::*;
 use ot_app_core::{
@@ -8,6 +8,7 @@ use ot_app_core::{
 };
 
 use crate::common::{ActionButton, Banner, Field, Pill, Progress, date_time, send};
+use crate::mcp::McpSection;
 use crate::pairing::DevicesSection;
 use crate::phone::PhoneAccessSection;
 use crate::settings_rows::{
@@ -92,6 +93,7 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
             if let Some(phone) = view.phone_access.clone() {
                 PhoneAccessSection { view: phone }
             }
+            McpSection { view: view.mcp.clone() }
             WorktreesSection { view: view.worktrees.clone() }
             DevicesSection { view: view.clone() }
         }

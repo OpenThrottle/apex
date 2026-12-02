@@ -1,0 +1,543 @@
+//! The demo daemon's MCP servers (OT plan c95247a4): the built-in OpenThrottle instance, a few
+//! seeded ones, and the `mcp.*` methods with the checks the real daemon makes (a slug name, a taken
+//! name, a valid transport, the built-in instance being disable-only). Secret values are dropped
+//! after a hint is made from them, as the real daemon keeps them in the Keychain.
+
+use std::str::FromStr;
+
+use ot_client::domain::{
+    BUILTIN_MCP_NAME, McpAuth, McpField, McpInstance, McpInstanceId, McpName, McpOAuth,
+    McpOAuthStatus, McpOwnClient, McpPreset, McpRuntime, McpScope, McpTransport, McpValue,
+    RepositoryId, UnixMillis, check_allowed_tools, check_auth, default_allowed_tools, mask_secret,
+    mcp_preset, mcp_presets,
+};
+use ot_client::{
+    Change, McpCatalogEntry, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
+    McpRepositoryOverride, McpSecretSaved, NewMcpInstance,
+};
+
+use super::MemoryDaemon;
+use crate::client::{ClientFailure, FailureKind, Fallible};
+
+#[derive(Debug)]
+struct Entry {
+    instance: McpInstance,
+    enabled: bool,
+    overrides: Vec<(RepositoryId, bool)>,
+}
+
+/// What the demo daemon holds of MCP servers.
+#[derive(Debug)]
+pub(super) struct McpState {
+    entries: Vec<Entry>,
+    /// Runtimes the pretend machine lacks.
+    missing: Vec<McpRuntime>,
+}
+
+impl Default for McpState {
+    fn default() -> Self {
+        let now = UnixMillis::now();
+        Self {
+            entries: vec![Entry {
+                instance: McpInstance {
+                    id: McpInstanceId::new_v7(),
+                    name: McpName::from_str(BUILTIN_MCP_NAME)
+                        .unwrap_or_else(|_| unreachable!("the built-in name is a slug")),
+                    preset_key: None,
+                    transport: McpTransport::Stdio {
+                        command: "ot-mcp".to_owned(),
+                        args: Vec::new(),
+                        env: std::collections::BTreeMap::new(),
+                    },
+                    auth: McpAuth::Static,
+                    allowed_tools: default_allowed_tools(),
+                    builtin: true,
+                    created_at: now,
+                    updated_at: now,
+                },
+                enabled: true,
+                overrides: Vec::new(),
+            }],
+            missing: Vec::new(),
+        }
+    }
+}
+
+impl McpState {
+    fn missing_for(&self, instance: &McpInstance) -> Vec<McpRuntime> {
+        let Some(preset) = instance
+            .preset_key
+            .as_deref()
+            .and_then(|key| mcp_preset(key).ok())
+        else {
+            return Vec::new();
+        };
+        preset
+            .runtimes
+            .into_iter()
+            .filter(|runtime| self.missing.contains(runtime))
+            .collect()
+    }
+
+    fn state_of(&self, entry: &Entry) -> McpInstanceState {
+        McpInstanceState {
+            instance: entry.instance.clone(),
+            enabled_globally: entry.enabled,
+            repository_overrides: entry
+                .overrides
+                .iter()
+                .map(|(repository_id, enabled)| McpRepositoryOverride {
+                    repository_id: *repository_id,
+                    enabled: *enabled,
+                })
+                .collect(),
+            missing_runtimes: self.missing_for(&entry.instance),
+        }
+    }
+
+    fn entry_mut(&mut self, instance: &McpInstanceRef) -> Fallible<&mut Entry> {
+        self.entries
+            .iter_mut()
+            .find(|entry| match instance {
+                McpInstanceRef::Id(id) => entry.instance.id == *id,
+                McpInstanceRef::Name(name) => entry.instance.name == *name,
+            })
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "no such MCP server"))
+    }
+
+    fn sort(&mut self) {
+        self.entries.sort_by(|a, b| {
+            (!a.instance.builtin, a.instance.name.as_str())
+                .cmp(&(!b.instance.builtin, b.instance.name.as_str()))
+        });
+    }
+}
+
+fn invalid(message: impl Into<String>) -> ClientFailure {
+    ClientFailure::new(FailureKind::Invalid, message)
+}
+
+impl MemoryDaemon {
+    /// The demo's servers: GitHub on with a saved token, Postgres added but off (and `uv`
+    /// missing), Linear on with no secret saved, Notion on and signed in with OAuth. Repository overrides show on the screens that
+    /// have them.
+    pub(super) fn seed_mcp(&self) {
+        let apex = RepositoryId::from(super::id(5_001));
+        let monorepo = RepositoryId::from(super::id(5_002));
+        self.state().mcp.missing = vec![McpRuntime::Uv];
+        let preset = |key: &str| NewMcpInstance {
+            preset_key: Some(key.to_owned()),
+            ..NewMcpInstance::default()
+        };
+        let mut state = self.state();
+        let mcp = &mut state.mcp;
+        let github = add_entry(mcp, preset("github"));
+        let postgres = add_entry(mcp, preset("postgres"));
+        let linear = add_entry(mcp, preset("linear"));
+        let notion = add_entry(
+            mcp,
+            NewMcpInstance {
+                oauth: true,
+                enable_globally: true,
+                ..preset("notion")
+            },
+        );
+        if let Ok(id) = notion
+            && let Ok(entry) = mcp.entry_mut(&id.into())
+            && let Some(oauth) = entry.instance.auth.oauth_mut()
+        {
+            oauth.status = McpOAuthStatus::Connected { expires_at: None };
+        }
+        if let Ok(id) = github
+            && let Ok(entry) = mcp.entry_mut(&id.into())
+        {
+            entry.enabled = true;
+            if let McpTransport::Http { headers, .. } = &mut entry.instance.transport
+                && let Some(McpValue::Secret { hint, .. }) = headers.get_mut("Authorization")
+            {
+                *hint = Some("ghp_…a3F9".to_owned());
+            }
+        }
+        if let Ok(id) = postgres
+            && let Ok(entry) = mcp.entry_mut(&id.into())
+        {
+            entry.enabled = false;
+            entry.overrides.push((apex, true));
+            if let McpTransport::Stdio { env, .. } = &mut entry.instance.transport
+                && let Some(McpValue::Secret { hint, .. }) = env.get_mut("DATABASE_URI")
+            {
+                *hint = Some("post…ydb1".to_owned());
+            }
+        }
+        if let Ok(id) = linear
+            && let Ok(entry) = mcp.entry_mut(&id.into())
+        {
+            entry.enabled = true;
+            entry.overrides.push((monorepo, false));
+        }
+    }
+
+    /// Runtimes the pretend machine lacks, as `mcp.catalog` reports them.
+    pub fn set_missing_runtimes(&self, missing: Vec<McpRuntime>) {
+        self.state().mcp.missing = missing;
+    }
+
+    /// `mcp.list`.
+    #[must_use]
+    pub fn mcp_list_now(&self) -> Vec<McpInstanceState> {
+        let state = self.state();
+        state
+            .mcp
+            .entries
+            .iter()
+            .map(|e| state.mcp.state_of(e))
+            .collect()
+    }
+
+    /// `mcp.catalog`.
+    #[must_use]
+    pub fn mcp_catalog_now(&self) -> Vec<McpCatalogEntry> {
+        let state = self.state();
+        mcp_presets()
+            .into_iter()
+            .map(|preset| McpCatalogEntry {
+                missing_runtimes: preset
+                    .runtimes
+                    .iter()
+                    .copied()
+                    .filter(|r| state.mcp.missing.contains(r))
+                    .collect(),
+                preset,
+            })
+            .collect()
+    }
+
+    /// `mcp.add`: a preset's template or a custom transport, off unless `enable_globally`.
+    ///
+    /// # Errors
+    /// `Invalid` for a name that is not a slug or is taken, an unknown preset, a bad transport or
+    /// bad allowed tools.
+    pub fn mcp_add_now(&self, new: NewMcpInstance) -> Fallible<McpInstanceState> {
+        let mut state = self.state();
+        let id = add_entry(&mut state.mcp, new)?;
+        Self::publish(&mut state, Change::McpServersChanged);
+        found(&state, id)
+    }
+
+    /// `mcp.update`: a rename, a new transport or allowed tools. The built-in server takes only
+    /// allowed tools.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown server, `Invalid` for a bad value or a built-in's other fields.
+    pub fn mcp_update_now(
+        &self,
+        instance: McpInstanceRef,
+        patch: McpInstancePatch,
+    ) -> Fallible<McpInstanceState> {
+        let mut state = self.state();
+        let taken = patch.name.as_ref().is_some_and(|name| {
+            state
+                .mcp
+                .entries
+                .iter()
+                .any(|e| e.instance.name == *name && !same(&e.instance, &instance))
+        });
+        if taken {
+            return Err(invalid("that name is taken"));
+        }
+        let entry = state.mcp.entry_mut(&instance)?;
+        if entry.instance.builtin
+            && (patch.name.is_some() || patch.transport.is_some() || patch.oauth.is_some())
+        {
+            return Err(invalid("the built-in server takes only allowed tools"));
+        }
+        match (patch.oauth, entry.instance.auth.oauth().is_some()) {
+            (Some(true), false) => {
+                let preset = entry
+                    .instance
+                    .preset_key
+                    .as_deref()
+                    .and_then(|key| mcp_preset(key).ok());
+                let auth = oauth_auth(preset.as_ref())?;
+                check_auth(&auth, &entry.instance.transport)
+                    .map_err(|err| invalid(err.to_string()))?;
+                entry.instance.auth = auth;
+            }
+            (Some(false), true) => entry.instance.auth = McpAuth::Static,
+            _ => {}
+        }
+        if let Some(tools) = &patch.allowed_tools {
+            check_allowed_tools(tools).map_err(|err| invalid(err.to_string()))?;
+        }
+        if let Some(mut transport) = patch.transport {
+            transport.check().map_err(|err| invalid(err.to_string()))?;
+            transport.keep_hints_from(&entry.instance.transport);
+            entry.instance.transport = transport;
+        }
+        if let Some(name) = patch.name {
+            entry.instance.name = name;
+        }
+        if let Some(tools) = patch.allowed_tools {
+            entry.instance.allowed_tools = tools;
+        }
+        entry.instance.updated_at = UnixMillis::now();
+        let id = entry.instance.id;
+        state.mcp.sort();
+        Self::publish(&mut state, Change::McpServersChanged);
+        found(&state, id)
+    }
+
+    /// `mcp.setSecret`: keep only the masked hint.
+    ///
+    /// # Errors
+    /// `Invalid` for an empty value or a field that is not a secret of the server.
+    pub fn mcp_set_secret_now(
+        &self,
+        instance: McpInstanceRef,
+        field: McpField,
+        value: &str,
+    ) -> Fallible<McpSecretSaved> {
+        if value.trim().is_empty() {
+            return Err(invalid("the value is empty"));
+        }
+        let mut state = self.state();
+        let entry = state.mcp.entry_mut(&instance)?;
+        let Some(McpValue::Secret { hint, .. }) = entry.instance.transport.field_mut(&field) else {
+            return Err(invalid(format!("{field} is not a secret of this server")));
+        };
+        let masked = mask_secret(value.trim());
+        *hint = Some(masked.clone());
+        Self::publish(&mut state, Change::McpServersChanged);
+        Ok(McpSecretSaved {
+            field,
+            hint: masked,
+        })
+    }
+
+    /// `mcp.oauthStart`. There is no browser to come back in the demo: the sign-in finishes at
+    /// once and the server is connected for an hour.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown server, `Invalid` for a static one or one that needs its own
+    /// client first.
+    pub fn mcp_oauth_start_now(&self, instance: McpInstanceRef) -> Fallible<McpOAuthStarted> {
+        let mut state = self.state();
+        let entry = state.mcp.entry_mut(&instance)?;
+        let name = entry.instance.name.clone();
+        let Some(oauth) = entry.instance.auth.oauth_mut() else {
+            return Err(invalid(format!("{name} uses a static secret, not OAuth")));
+        };
+        if !oauth.can_sign_in() {
+            return Err(invalid(format!(
+                "{name} offers no dynamic client registration: save your own client ID first"
+            )));
+        }
+        let now = UnixMillis::now();
+        oauth.status = McpOAuthStatus::Connected {
+            expires_at: Some(UnixMillis(now.0 + 60 * 60 * 1000)),
+        };
+        entry.instance.updated_at = now;
+        Self::publish(&mut state, Change::McpServersChanged);
+        Ok(McpOAuthStarted {
+            authorize_url: format!(
+                "https://example.com/oauth/authorize?client_id=demo&server={name}"
+            ),
+            redirect_uri: "http://127.0.0.1:49152/callback".to_owned(),
+            expires_at: UnixMillis(now.0 + 10 * 60 * 1000),
+        })
+    }
+
+    /// `mcp.oauthSignOut`.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown server, `Invalid` for a static one.
+    pub fn mcp_oauth_sign_out_now(&self, instance: McpInstanceRef) -> Fallible<McpInstanceState> {
+        let mut state = self.state();
+        let entry = state.mcp.entry_mut(&instance)?;
+        let Some(oauth) = entry.instance.auth.oauth_mut() else {
+            return Err(invalid("that server uses a static secret, not OAuth"));
+        };
+        oauth.status = McpOAuthStatus::SignedOut;
+        oauth.session = None;
+        let id = entry.instance.id;
+        Self::publish(&mut state, Change::McpServersChanged);
+        found(&state, id)
+    }
+
+    /// `mcp.oauthClient`: keep the client id and only a hint of its secret; signs out.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown server, `Invalid` for a static one or a secret without an id.
+    pub fn mcp_oauth_client_now(
+        &self,
+        instance: McpInstanceRef,
+        client_id: Option<String>,
+        client_secret: Option<&str>,
+    ) -> Fallible<McpInstanceState> {
+        let client_id = client_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        let secret = client_secret.map(str::trim).filter(|s| !s.is_empty());
+        if client_id.is_none() && secret.is_some() {
+            return Err(invalid("a client secret needs its client ID"));
+        }
+        let mut state = self.state();
+        let entry = state.mcp.entry_mut(&instance)?;
+        let Some(oauth) = entry.instance.auth.oauth_mut() else {
+            return Err(invalid("that server uses a static secret, not OAuth"));
+        };
+        oauth.own_client = client_id.map(|client_id| McpOwnClient {
+            client_id,
+            secret_hint: secret.map(mask_secret),
+        });
+        oauth.status = McpOAuthStatus::SignedOut;
+        oauth.session = None;
+        let id = entry.instance.id;
+        Self::publish(&mut state, Change::McpServersChanged);
+        found(&state, id)
+    }
+
+    /// `mcp.remove`.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown server, `Invalid` for the built-in one.
+    pub fn mcp_remove_now(&self, instance: McpInstanceRef) -> Fallible<()> {
+        let mut state = self.state();
+        let entry = state.mcp.entry_mut(&instance)?;
+        if entry.instance.builtin {
+            return Err(invalid(
+                "the built-in server cannot be removed: turn it off instead",
+            ));
+        }
+        let id = entry.instance.id;
+        state.mcp.entries.retain(|e| e.instance.id != id);
+        Self::publish(&mut state, Change::McpServersChanged);
+        Ok(())
+    }
+
+    /// `mcp.setEnabled`: globally (`Some`), or for a repository, where `None` clears its override.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown server or repository, `Invalid` for a global `None`.
+    pub fn mcp_set_enabled_now(
+        &self,
+        instance: McpInstanceRef,
+        scope: McpScope,
+        enabled: Option<bool>,
+    ) -> Fallible<McpInstanceState> {
+        let mut state = self.state();
+        if let McpScope::Repository(id) = scope
+            && !state.repositories.iter().any(|r| r.id == id)
+        {
+            return Err(ClientFailure::new(
+                FailureKind::NotFound,
+                "no such repository",
+            ));
+        }
+        let entry = state.mcp.entry_mut(&instance)?;
+        match (scope, enabled) {
+            (McpScope::Global, Some(on)) => entry.enabled = on,
+            (McpScope::Global, None) => return Err(invalid("a global setting is on or off")),
+            (McpScope::Repository(id), setting) => {
+                entry.overrides.retain(|(r, _)| *r != id);
+                if let Some(on) = setting {
+                    entry.overrides.push((id, on));
+                }
+            }
+        }
+        let id = entry.instance.id;
+        Self::publish(&mut state, Change::McpServersChanged);
+        found(&state, id)
+    }
+}
+
+fn same(instance: &McpInstance, reference: &McpInstanceRef) -> bool {
+    match reference {
+        McpInstanceRef::Id(id) => instance.id == *id,
+        McpInstanceRef::Name(name) => instance.name == *name,
+    }
+}
+
+fn found(state: &super::State, id: McpInstanceId) -> Fallible<McpInstanceState> {
+    state
+        .mcp
+        .entries
+        .iter()
+        .find(|e| e.instance.id == id)
+        .map(|e| state.mcp.state_of(e))
+        .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "no such MCP server"))
+}
+
+/// Add an instance to the demo daemon without recording a change, so the seeds do not move the
+/// event cursor.
+fn add_entry(mcp: &mut McpState, new: NewMcpInstance) -> Fallible<McpInstanceId> {
+    let preset = match &new.preset_key {
+        Some(key) => Some(mcp_preset(key).map_err(|err| invalid(err.to_string()))?),
+        None => None,
+    };
+    let name = match (new.name, &preset) {
+        (Some(name), _) => name,
+        (None, Some(preset)) => {
+            McpName::from_str(&preset.key).map_err(|err| invalid(err.to_string()))?
+        }
+        (None, None) => return Err(invalid("a custom server needs a name")),
+    };
+    let oauth = new.oauth || preset.as_ref().is_some_and(McpPreset::oauth_only);
+    let auth = if oauth {
+        oauth_auth(preset.as_ref())?
+    } else {
+        McpAuth::Static
+    };
+    let transport = match (new.transport, &preset) {
+        (Some(transport), _) => transport,
+        (None, Some(preset)) => {
+            preset
+                .template(oauth)
+                .map_err(|err| invalid(err.to_string()))?
+                .0
+        }
+        (None, None) => return Err(invalid("a custom server needs a transport")),
+    };
+    transport.check().map_err(|err| invalid(err.to_string()))?;
+    let allowed_tools = new.allowed_tools.unwrap_or_else(default_allowed_tools);
+    check_allowed_tools(&allowed_tools).map_err(|err| invalid(err.to_string()))?;
+    if mcp.entries.iter().any(|e| e.instance.name == name) {
+        return Err(invalid(format!(
+            "an MCP server called {name} already exists"
+        )));
+    }
+    let now = UnixMillis::now();
+    let entry = Entry {
+        instance: McpInstance {
+            id: McpInstanceId::new_v7(),
+            name,
+            preset_key: preset.map(|p| p.key),
+            transport,
+            auth,
+            allowed_tools,
+            builtin: false,
+            created_at: now,
+            updated_at: now,
+        },
+        enabled: new.enable_globally,
+        overrides: Vec::new(),
+    };
+    check_auth(&entry.instance.auth, &entry.instance.transport)
+        .map_err(|err| invalid(err.to_string()))?;
+    let id = entry.instance.id;
+    mcp.entries.push(entry);
+    mcp.sort();
+    Ok(id)
+}
+
+/// The OAuth state a new instance gets, as the real daemon gives it.
+fn oauth_auth(preset: Option<&McpPreset>) -> Fallible<McpAuth> {
+    match preset {
+        Some(preset) => preset
+            .oauth
+            .as_ref()
+            .map(|oauth| McpAuth::OAuth(Box::new(oauth.instance_state())))
+            .ok_or_else(|| invalid(format!("{} has no OAuth sign-in", preset.name))),
+        None => Ok(McpAuth::OAuth(Box::new(McpOAuth::new(false)))),
+    }
+}

@@ -520,6 +520,7 @@ pub fn RepositoryDetailScreen(view: RepositoryDetailView) -> Element {
                     }
                 }
             }
+            crate::mcp::McpRepositoryBlock { view: view.mcp.clone() }
             h3 { class: "section", "Projects" }
             if view.projects.is_empty() {
                 Empty { text: "This repository is not in a project" }

@@ -36,6 +36,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-schedule", &["ot-domain"]),
     // Running git and creating worktrees: a leaf shared by ot-loop and ot-chat.
     ("ot-git", &[]),
+    // The OAuth client otd signs in to MCP servers with (plan c95247a4): HTTP, no internal deps.
+    ("ot-oauth", &[]),
     ("ot-api", &["ot-domain"]),
     ("ot-store", &["ot-api", "ot-schedule"]),
     ("ot-jobs", &["ot-api"]),
@@ -52,7 +54,10 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-chat", &["ot-store", "ot-jobs", "ot-agents", "ot-git"]),
     // Agent usage from local transcripts (plan ed3dae8b): a sibling of ot-loop and ot-chat.
     ("ot-usage", &["ot-store", "ot-jobs", "ot-agents"]),
-    ("ot-service", &["ot-loop", "ot-chat", "ot-usage"]),
+    (
+        "ot-service",
+        &["ot-loop", "ot-chat", "ot-usage", "ot-oauth"],
+    ),
     ("otd", &["ot-service"]),
     ("ot-client", &["ot-api"]),
     (

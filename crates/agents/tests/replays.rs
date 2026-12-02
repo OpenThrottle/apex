@@ -212,6 +212,10 @@ fn argv_matches_every_recording() -> anyhow::Result<()> {
                 effort: Some("max".to_owned()),
                 ..request(&prompt)
             },
+            "mcp-strict" => RunRequest {
+                mcp: Some(ot_api::domain::McpResolution::default()),
+                ..request(&prompt)
+            },
             _ => request(&prompt),
         };
         assert_eq!(

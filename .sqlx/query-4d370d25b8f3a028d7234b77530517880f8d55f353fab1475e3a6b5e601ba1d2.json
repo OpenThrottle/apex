@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM mcp_enablements WHERE instance_id = ?1 AND repository_id IS ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "4d370d25b8f3a028d7234b77530517880f8d55f353fab1475e3a6b5e601ba1d2"
+}

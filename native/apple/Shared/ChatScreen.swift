@@ -230,6 +230,20 @@ private struct ItemView: View {
                 Tokens.Colors.toneWarning.opacity(0.12),
                 in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
             )
+        case let .warning(message):
+            Label {
+                Text(message).otFont(.body)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+            }
+            .foregroundStyle(Tokens.Colors.toneWarning)
+            .otPadding(.vertical, .sm)
+            .otPadding(.horizontal, .md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Tokens.Colors.toneWarning.opacity(0.12),
+                in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
+            )
         case let .permissionPrompt(requestId, tool, summary, input, reason, blockedPath, inFlight, canRespond):
             PermissionCard(
                 tool: tool, summary: summary, input: input, reason: reason, blockedPath: blockedPath,

@@ -17,6 +17,7 @@ mod error;
 mod events;
 mod ids;
 mod ledger;
+mod mcp;
 mod messages;
 mod notes;
 mod output;
@@ -50,6 +51,7 @@ pub use chats::{CHAT_TURN_JOB, ChatPageKey, ChatPageRows, ChatTurnsPageRows};
 pub use db::open_pool;
 pub use error::{Refusal, StoreError};
 pub use events::EVENT_RETENTION_DAYS;
+pub use mcp::{McpEnablements, McpLookup, McpRowPatch, NewMcpRow};
 pub use ot_api::domain;
 pub use ot_api::{
     Change, CleanupAction, CleanupPolicy, EntityChanged, ProjectSummary, RunTarget,

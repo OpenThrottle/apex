@@ -18,12 +18,14 @@ pub mod copilot;
 pub mod cursor;
 mod driver;
 mod drivers;
+pub mod mcp;
 mod open;
 pub mod opencode;
 pub mod process;
 pub mod record;
 pub mod replay;
 mod resolver;
+pub mod secrets;
 pub mod testing;
 
 pub use account::AccountSource;
@@ -36,6 +38,7 @@ pub use drivers::Drivers;
 pub use open::Open;
 pub use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
 pub use resolver::AccountResolver;
+pub use secrets::{SecretError, SecretStore, SecretValue};
 
 // Placeholder edge: the api crate's run types arrive with the real loop.
 use ot_api as _;

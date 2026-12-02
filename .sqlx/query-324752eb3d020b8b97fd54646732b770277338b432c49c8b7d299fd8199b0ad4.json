@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE mcp_instances\n         SET name = ?2, transport_json = ?3, allowed_tools_json = ?4, updated_at = ?5,\n             auth_json = ?6\n         WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "324752eb3d020b8b97fd54646732b770277338b432c49c8b7d299fd8199b0ad4"
+}

@@ -47,6 +47,15 @@ final class AppModel: ObservableObject {
         if let startTab {
             send(.openTab(tab: startTab))
         }
+        // `OT_APP_SETTINGS_SECTION=mcp` opens Settings scrolled to the MCP servers section, as the
+        // Dioxus app does (screenshots).
+        if let section = ProcessInfo.processInfo.environment["OT_APP_SETTINGS_SECTION"] {
+            if section == "mcp" {
+                send(.openMcpSettings)
+            } else {
+                NSLog("OT_APP_SETTINGS_SECTION: unknown section \(section); try mcp")
+            }
+        }
     }
 
     private var timeZoneObserver: NSObjectProtocol?

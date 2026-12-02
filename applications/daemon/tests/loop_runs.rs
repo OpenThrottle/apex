@@ -741,6 +741,136 @@ async fn the_agent_and_validation_get_an_allowlisted_environment() -> anyhow::Re
     Ok(())
 }
 
+/// The MCP setup a run's agent should get (OT plan c95247a4): GitHub on globally with a token, a
+/// server the repository turns off, one it turns on, and one with no secret (skipped with a
+/// warning). The built-in instance is turned off so the set does not depend on `ot-mcp` on PATH.
+async fn mcp_world(client: &Client, repository: &Repository) -> anyhow::Result<()> {
+    use ot_client::domain::{McpField, McpScope, McpTransport};
+    use ot_client::{McpInstanceRef, NewMcpInstance};
+    let named =
+        |name: &str| -> anyhow::Result<McpInstanceRef> { Ok(McpInstanceRef::Name(name.parse()?)) };
+    let add = |name: &'static str, preset: Option<&'static str>, url: Option<&'static str>| async move {
+        client
+            .mcp_add(NewMcpInstance {
+                name: Some(name.parse()?),
+                preset_key: preset.map(str::to_owned),
+                transport: url.map(|url| McpTransport::Http {
+                    url: url.to_owned(),
+                    headers: Default::default(),
+                }),
+                ..NewMcpInstance::default()
+            })
+            .await?;
+        anyhow::Ok(())
+    };
+    add("github", Some("github"), None).await?;
+    add("linear", Some("linear"), None).await?;
+    add("docs", None, Some("https://docs.example.com/mcp")).await?;
+    add("wiki", None, Some("https://wiki.example.com/mcp")).await?;
+    client
+        .mcp_set_secret(
+            named("github")?,
+            McpField::Header("Authorization".to_owned()),
+            "ghp_0123456789abcdefghijSECRET".to_owned(),
+        )
+        .await?;
+    for name in ["github", "linear", "docs"] {
+        client
+            .mcp_set_enabled(named(name)?, McpScope::Global, Some(true))
+            .await?;
+    }
+    let here = McpScope::Repository(repository.id);
+    client
+        .mcp_set_enabled(named("docs")?, here, Some(false))
+        .await?;
+    client
+        .mcp_set_enabled(named("wiki")?, here, Some(true))
+        .await?;
+    client
+        .mcp_set_enabled(named("openthrottle")?, McpScope::Global, Some(false))
+        .await?;
+    Ok(())
+}
+
+/// The `--mcp-config` servers in an argv file the fake wrote (one argument per line).
+fn mcp_servers_in(argv: &str) -> anyhow::Result<(Vec<String>, Value)> {
+    let args: Vec<&str> = argv.lines().collect();
+    ensure!(args.contains(&"--strict-mcp-config"), "{argv}");
+    let at = args
+        .iter()
+        .position(|a| *a == "--mcp-config")
+        .context("no --mcp-config")?;
+    let config: Value = serde_json::from_str(args[at + 1])?;
+    let mut names: Vec<String> = config["mcpServers"]
+        .as_object()
+        .context("servers")?
+        .keys()
+        .cloned()
+        .collect();
+    names.sort();
+    Ok((names, config))
+}
+
+#[tokio::test]
+async fn a_run_gets_its_repositorys_mcp_servers_with_secrets_only_in_env() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(
+        r#"for a; do printf '%s\n' "$a"; done > "$FAKE/argv"
+env > "$FAKE/env"
+printf 'x\n' > x.txt; cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    mcp_world(&client, &repository).await?;
+    let (plan, _) = loop_plan(&client, &repository, &["Make x"], None).await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+
+    let argv = std::fs::read_to_string(scratch.fake.join("argv"))?;
+    let (names, config) = mcp_servers_in(&argv)?;
+    assert_eq!(
+        names,
+        ["github", "wiki"],
+        "global + repository on - repository off"
+    );
+    assert_eq!(
+        config["mcpServers"]["github"]["headers"]["Authorization"],
+        "Bearer ${OT_MCP_GITHUB_AUTHORIZATION}"
+    );
+    assert!(!argv.contains("SECRET"), "no secret in the argv:\n{argv}");
+    let env = std::fs::read_to_string(scratch.fake.join("env"))?;
+    assert!(
+        env.lines()
+            .any(|l| l == "OT_MCP_GITHUB_AUTHORIZATION=ghp_0123456789abcdefghijSECRET"),
+        "the secret travels in the agent's env"
+    );
+
+    // The skipped server is a warning in the run's output, and every decision is recorded.
+    let chunks = output(&client, &plan).await?;
+    assert!(has_line(
+        &chunks,
+        None,
+        "[mcp] MCP server `linear` was left out"
+    ));
+    let recorded: Vec<(String, bool)> = client
+        .run_mcp_servers(run.id)
+        .await?
+        .into_iter()
+        .map(|s| (s.name, s.included))
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            ("github".to_owned(), true),
+            ("linear".to_owned(), false),
+            ("wiki".to_owned(), true)
+        ]
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_cancel_request_kills_the_agent_mid_turn_and_stashes_the_task() -> anyhow::Result<()> {
     let scratch = Scratch::new()?;

@@ -4689,6 +4689,1458 @@ public func FfiConverterTypeListItem_lift(_ buf: RustBuffer) throws -> ListItem 
 }
 
 
+public struct McpBadgeView: Equatable, Hashable {
+    public var label: String
+    public var tone: Tone
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, tone: Tone) {
+        self.label = label
+        self.tone = tone
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpBadgeView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpBadgeView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpBadgeView {
+        return
+            try McpBadgeView(
+                label: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpBadgeView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpBadgeView_lift(_ buf: RustBuffer) throws -> McpBadgeView {
+    return try FfiConverterTypeMcpBadgeView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpBadgeView_lower(_ value: McpBadgeView) -> RustBuffer {
+    return FfiConverterTypeMcpBadgeView.lower(value)
+}
+
+
+public struct McpChoiceView: Equatable, Hashable {
+    public var enabled: Bool?
+    public var label: String
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(enabled: Bool?, label: String, selected: Bool) {
+        self.enabled = enabled
+        self.label = label
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpChoiceView {
+        return
+            try McpChoiceView(
+                enabled: FfiConverterOptionBool.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpChoiceView, into buf: inout [UInt8]) {
+        FfiConverterOptionBool.write(value.enabled, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpChoiceView_lift(_ buf: RustBuffer) throws -> McpChoiceView {
+    return try FfiConverterTypeMcpChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpChoiceView_lower(_ value: McpChoiceView) -> RustBuffer {
+    return FfiConverterTypeMcpChoiceView.lower(value)
+}
+
+
+public struct McpConnectForm: Equatable, Hashable {
+    public var presetKey: String?
+    public var name: String
+    public var kind: McpTransportKind
+    public var command: String
+    public var args: String
+    public var url: String
+    public var entries: [McpEntryForm]
+    public var secrets: [McpSecretEntry]
+    public var oauth: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(presetKey: String?, name: String, kind: McpTransportKind, command: String, args: String, url: String, entries: [McpEntryForm], secrets: [McpSecretEntry], oauth: Bool) {
+        self.presetKey = presetKey
+        self.name = name
+        self.kind = kind
+        self.command = command
+        self.args = args
+        self.url = url
+        self.entries = entries
+        self.secrets = secrets
+        self.oauth = oauth
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpConnectForm: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpConnectForm: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpConnectForm {
+        return
+            try McpConnectForm(
+                presetKey: FfiConverterOptionString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeMcpTransportKind.read(from: &buf), 
+                command: FfiConverterString.read(from: &buf), 
+                args: FfiConverterString.read(from: &buf), 
+                url: FfiConverterString.read(from: &buf), 
+                entries: FfiConverterSequenceTypeMcpEntryForm.read(from: &buf), 
+                secrets: FfiConverterSequenceTypeMcpSecretEntry.read(from: &buf), 
+                oauth: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpConnectForm, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.presetKey, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypeMcpTransportKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.command, into: &buf)
+        FfiConverterString.write(value.args, into: &buf)
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterSequenceTypeMcpEntryForm.write(value.entries, into: &buf)
+        FfiConverterSequenceTypeMcpSecretEntry.write(value.secrets, into: &buf)
+        FfiConverterBool.write(value.oauth, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpConnectForm_lift(_ buf: RustBuffer) throws -> McpConnectForm {
+    return try FfiConverterTypeMcpConnectForm.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpConnectForm_lower(_ value: McpConnectForm) -> RustBuffer {
+    return FfiConverterTypeMcpConnectForm.lower(value)
+}
+
+
+public struct McpConnectView: Equatable, Hashable {
+    public var title: String
+    public var presetKey: String?
+    public var description: String
+    public var notes: String?
+    public var docsUrl: String?
+    public var authLabels: [String]
+    public var badges: [McpBadgeView]
+    public var transport: String?
+    public var defaultName: String
+    public var takenNames: [String]
+    public var secretFields: [McpSecretFieldView]
+    public var oauthOffered: Bool
+    public var oauthOnly: Bool
+    public var oauthDefault: Bool
+    public var oauthLabel: String
+    public var oauthNote: String?
+    public var submitLabel: String
+    public var canSubmit: Bool
+    public var submitDisabledReason: String?
+    public var busy: Bool
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, presetKey: String?, description: String, notes: String?, docsUrl: String?, authLabels: [String], badges: [McpBadgeView], transport: String?, defaultName: String, takenNames: [String], secretFields: [McpSecretFieldView], oauthOffered: Bool, oauthOnly: Bool, oauthDefault: Bool, oauthLabel: String, oauthNote: String?, submitLabel: String, canSubmit: Bool, submitDisabledReason: String?, busy: Bool, error: String?) {
+        self.title = title
+        self.presetKey = presetKey
+        self.description = description
+        self.notes = notes
+        self.docsUrl = docsUrl
+        self.authLabels = authLabels
+        self.badges = badges
+        self.transport = transport
+        self.defaultName = defaultName
+        self.takenNames = takenNames
+        self.secretFields = secretFields
+        self.oauthOffered = oauthOffered
+        self.oauthOnly = oauthOnly
+        self.oauthDefault = oauthDefault
+        self.oauthLabel = oauthLabel
+        self.oauthNote = oauthNote
+        self.submitLabel = submitLabel
+        self.canSubmit = canSubmit
+        self.submitDisabledReason = submitDisabledReason
+        self.busy = busy
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpConnectView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpConnectView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpConnectView {
+        return
+            try McpConnectView(
+                title: FfiConverterString.read(from: &buf), 
+                presetKey: FfiConverterOptionString.read(from: &buf), 
+                description: FfiConverterString.read(from: &buf), 
+                notes: FfiConverterOptionString.read(from: &buf), 
+                docsUrl: FfiConverterOptionString.read(from: &buf), 
+                authLabels: FfiConverterSequenceString.read(from: &buf), 
+                badges: FfiConverterSequenceTypeMcpBadgeView.read(from: &buf), 
+                transport: FfiConverterOptionString.read(from: &buf), 
+                defaultName: FfiConverterString.read(from: &buf), 
+                takenNames: FfiConverterSequenceString.read(from: &buf), 
+                secretFields: FfiConverterSequenceTypeMcpSecretFieldView.read(from: &buf), 
+                oauthOffered: FfiConverterBool.read(from: &buf), 
+                oauthOnly: FfiConverterBool.read(from: &buf), 
+                oauthDefault: FfiConverterBool.read(from: &buf), 
+                oauthLabel: FfiConverterString.read(from: &buf), 
+                oauthNote: FfiConverterOptionString.read(from: &buf), 
+                submitLabel: FfiConverterString.read(from: &buf), 
+                canSubmit: FfiConverterBool.read(from: &buf), 
+                submitDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                busy: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpConnectView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.presetKey, into: &buf)
+        FfiConverterString.write(value.description, into: &buf)
+        FfiConverterOptionString.write(value.notes, into: &buf)
+        FfiConverterOptionString.write(value.docsUrl, into: &buf)
+        FfiConverterSequenceString.write(value.authLabels, into: &buf)
+        FfiConverterSequenceTypeMcpBadgeView.write(value.badges, into: &buf)
+        FfiConverterOptionString.write(value.transport, into: &buf)
+        FfiConverterString.write(value.defaultName, into: &buf)
+        FfiConverterSequenceString.write(value.takenNames, into: &buf)
+        FfiConverterSequenceTypeMcpSecretFieldView.write(value.secretFields, into: &buf)
+        FfiConverterBool.write(value.oauthOffered, into: &buf)
+        FfiConverterBool.write(value.oauthOnly, into: &buf)
+        FfiConverterBool.write(value.oauthDefault, into: &buf)
+        FfiConverterString.write(value.oauthLabel, into: &buf)
+        FfiConverterOptionString.write(value.oauthNote, into: &buf)
+        FfiConverterString.write(value.submitLabel, into: &buf)
+        FfiConverterBool.write(value.canSubmit, into: &buf)
+        FfiConverterOptionString.write(value.submitDisabledReason, into: &buf)
+        FfiConverterBool.write(value.busy, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpConnectView_lift(_ buf: RustBuffer) throws -> McpConnectView {
+    return try FfiConverterTypeMcpConnectView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpConnectView_lower(_ value: McpConnectView) -> RustBuffer {
+    return FfiConverterTypeMcpConnectView.lower(value)
+}
+
+
+public struct McpEntryForm: Equatable, Hashable {
+    public var key: String
+    public var value: String
+    public var secret: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, value: String, secret: Bool) {
+        self.key = key
+        self.value = value
+        self.secret = secret
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpEntryForm: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpEntryForm: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpEntryForm {
+        return
+            try McpEntryForm(
+                key: FfiConverterString.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf), 
+                secret: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpEntryForm, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+        FfiConverterBool.write(value.secret, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpEntryForm_lift(_ buf: RustBuffer) throws -> McpEntryForm {
+    return try FfiConverterTypeMcpEntryForm.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpEntryForm_lower(_ value: McpEntryForm) -> RustBuffer {
+    return FfiConverterTypeMcpEntryForm.lower(value)
+}
+
+
+public struct McpManageView: Equatable, Hashable {
+    public var instanceId: String
+    public var name: String
+    public var builtin: Bool
+    public var kindLabel: String
+    public var transport: String
+    public var docsUrl: String?
+    public var notes: String?
+    public var badges: [McpBadgeView]
+    public var globalLabel: String
+    public var enabled: Bool
+    public var canToggle: Bool
+    public var toggleDisabledReason: String?
+    public var oauth: McpOAuthView?
+    public var secretsNote: String?
+    public var secrets: [McpSecretRowView]
+    public var tools: McpToolsView
+    public var overridesHeading: String
+    public var overridesNote: String
+    public var overrides: [McpOverrideRowView]
+    public var canRemove: Bool
+    public var removeDisabledReason: String?
+    public var removePrompt: String?
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(instanceId: String, name: String, builtin: Bool, kindLabel: String, transport: String, docsUrl: String?, notes: String?, badges: [McpBadgeView], globalLabel: String, enabled: Bool, canToggle: Bool, toggleDisabledReason: String?, oauth: McpOAuthView?, secretsNote: String?, secrets: [McpSecretRowView], tools: McpToolsView, overridesHeading: String, overridesNote: String, overrides: [McpOverrideRowView], canRemove: Bool, removeDisabledReason: String?, removePrompt: String?, error: String?) {
+        self.instanceId = instanceId
+        self.name = name
+        self.builtin = builtin
+        self.kindLabel = kindLabel
+        self.transport = transport
+        self.docsUrl = docsUrl
+        self.notes = notes
+        self.badges = badges
+        self.globalLabel = globalLabel
+        self.enabled = enabled
+        self.canToggle = canToggle
+        self.toggleDisabledReason = toggleDisabledReason
+        self.oauth = oauth
+        self.secretsNote = secretsNote
+        self.secrets = secrets
+        self.tools = tools
+        self.overridesHeading = overridesHeading
+        self.overridesNote = overridesNote
+        self.overrides = overrides
+        self.canRemove = canRemove
+        self.removeDisabledReason = removeDisabledReason
+        self.removePrompt = removePrompt
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpManageView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpManageView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpManageView {
+        return
+            try McpManageView(
+                instanceId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                builtin: FfiConverterBool.read(from: &buf), 
+                kindLabel: FfiConverterString.read(from: &buf), 
+                transport: FfiConverterString.read(from: &buf), 
+                docsUrl: FfiConverterOptionString.read(from: &buf), 
+                notes: FfiConverterOptionString.read(from: &buf), 
+                badges: FfiConverterSequenceTypeMcpBadgeView.read(from: &buf), 
+                globalLabel: FfiConverterString.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf), 
+                canToggle: FfiConverterBool.read(from: &buf), 
+                toggleDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                oauth: FfiConverterOptionTypeMcpOAuthView.read(from: &buf), 
+                secretsNote: FfiConverterOptionString.read(from: &buf), 
+                secrets: FfiConverterSequenceTypeMcpSecretRowView.read(from: &buf), 
+                tools: FfiConverterTypeMcpToolsView.read(from: &buf), 
+                overridesHeading: FfiConverterString.read(from: &buf), 
+                overridesNote: FfiConverterString.read(from: &buf), 
+                overrides: FfiConverterSequenceTypeMcpOverrideRowView.read(from: &buf), 
+                canRemove: FfiConverterBool.read(from: &buf), 
+                removeDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                removePrompt: FfiConverterOptionString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpManageView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.instanceId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.builtin, into: &buf)
+        FfiConverterString.write(value.kindLabel, into: &buf)
+        FfiConverterString.write(value.transport, into: &buf)
+        FfiConverterOptionString.write(value.docsUrl, into: &buf)
+        FfiConverterOptionString.write(value.notes, into: &buf)
+        FfiConverterSequenceTypeMcpBadgeView.write(value.badges, into: &buf)
+        FfiConverterString.write(value.globalLabel, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
+        FfiConverterBool.write(value.canToggle, into: &buf)
+        FfiConverterOptionString.write(value.toggleDisabledReason, into: &buf)
+        FfiConverterOptionTypeMcpOAuthView.write(value.oauth, into: &buf)
+        FfiConverterOptionString.write(value.secretsNote, into: &buf)
+        FfiConverterSequenceTypeMcpSecretRowView.write(value.secrets, into: &buf)
+        FfiConverterTypeMcpToolsView.write(value.tools, into: &buf)
+        FfiConverterString.write(value.overridesHeading, into: &buf)
+        FfiConverterString.write(value.overridesNote, into: &buf)
+        FfiConverterSequenceTypeMcpOverrideRowView.write(value.overrides, into: &buf)
+        FfiConverterBool.write(value.canRemove, into: &buf)
+        FfiConverterOptionString.write(value.removeDisabledReason, into: &buf)
+        FfiConverterOptionString.write(value.removePrompt, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpManageView_lift(_ buf: RustBuffer) throws -> McpManageView {
+    return try FfiConverterTypeMcpManageView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpManageView_lower(_ value: McpManageView) -> RustBuffer {
+    return FfiConverterTypeMcpManageView.lower(value)
+}
+
+
+public struct McpOAuthClientEntry: Equatable, Hashable {
+    public var clientId: String
+    public var clientSecret: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(clientId: String, clientSecret: String) {
+        self.clientId = clientId
+        self.clientSecret = clientSecret
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpOAuthClientEntry: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpOAuthClientEntry: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpOAuthClientEntry {
+        return
+            try McpOAuthClientEntry(
+                clientId: FfiConverterString.read(from: &buf), 
+                clientSecret: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpOAuthClientEntry, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.clientId, into: &buf)
+        FfiConverterString.write(value.clientSecret, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpOAuthClientEntry_lift(_ buf: RustBuffer) throws -> McpOAuthClientEntry {
+    return try FfiConverterTypeMcpOAuthClientEntry.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpOAuthClientEntry_lower(_ value: McpOAuthClientEntry) -> RustBuffer {
+    return FfiConverterTypeMcpOAuthClientEntry.lower(value)
+}
+
+
+public struct McpOAuthView: Equatable, Hashable {
+    public var statusLabel: String
+    public var tone: Tone
+    public var detail: String?
+    public var signInLabel: String
+    public var canSignIn: Bool
+    public var signInDisabledReason: String?
+    public var waitingUrl: String?
+    public var canSignOut: Bool
+    public var needsOwnClient: Bool
+    public var clientId: String
+    public var clientSecretHint: String?
+    public var clientNote: String
+    public var canSaveClient: Bool
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(statusLabel: String, tone: Tone, detail: String?, signInLabel: String, canSignIn: Bool, signInDisabledReason: String?, waitingUrl: String?, canSignOut: Bool, needsOwnClient: Bool, clientId: String, clientSecretHint: String?, clientNote: String, canSaveClient: Bool, error: String?) {
+        self.statusLabel = statusLabel
+        self.tone = tone
+        self.detail = detail
+        self.signInLabel = signInLabel
+        self.canSignIn = canSignIn
+        self.signInDisabledReason = signInDisabledReason
+        self.waitingUrl = waitingUrl
+        self.canSignOut = canSignOut
+        self.needsOwnClient = needsOwnClient
+        self.clientId = clientId
+        self.clientSecretHint = clientSecretHint
+        self.clientNote = clientNote
+        self.canSaveClient = canSaveClient
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpOAuthView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpOAuthView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpOAuthView {
+        return
+            try McpOAuthView(
+                statusLabel: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf), 
+                signInLabel: FfiConverterString.read(from: &buf), 
+                canSignIn: FfiConverterBool.read(from: &buf), 
+                signInDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                waitingUrl: FfiConverterOptionString.read(from: &buf), 
+                canSignOut: FfiConverterBool.read(from: &buf), 
+                needsOwnClient: FfiConverterBool.read(from: &buf), 
+                clientId: FfiConverterString.read(from: &buf), 
+                clientSecretHint: FfiConverterOptionString.read(from: &buf), 
+                clientNote: FfiConverterString.read(from: &buf), 
+                canSaveClient: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpOAuthView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.statusLabel, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+        FfiConverterString.write(value.signInLabel, into: &buf)
+        FfiConverterBool.write(value.canSignIn, into: &buf)
+        FfiConverterOptionString.write(value.signInDisabledReason, into: &buf)
+        FfiConverterOptionString.write(value.waitingUrl, into: &buf)
+        FfiConverterBool.write(value.canSignOut, into: &buf)
+        FfiConverterBool.write(value.needsOwnClient, into: &buf)
+        FfiConverterString.write(value.clientId, into: &buf)
+        FfiConverterOptionString.write(value.clientSecretHint, into: &buf)
+        FfiConverterString.write(value.clientNote, into: &buf)
+        FfiConverterBool.write(value.canSaveClient, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpOAuthView_lift(_ buf: RustBuffer) throws -> McpOAuthView {
+    return try FfiConverterTypeMcpOAuthView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpOAuthView_lower(_ value: McpOAuthView) -> RustBuffer {
+    return FfiConverterTypeMcpOAuthView.lower(value)
+}
+
+
+public struct McpOpenUrlView: Equatable, Hashable {
+    public var id: UInt64
+    public var url: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: UInt64, url: String) {
+        self.id = id
+        self.url = url
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpOpenUrlView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpOpenUrlView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpOpenUrlView {
+        return
+            try McpOpenUrlView(
+                id: FfiConverterUInt64.read(from: &buf), 
+                url: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpOpenUrlView, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.id, into: &buf)
+        FfiConverterString.write(value.url, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpOpenUrlView_lift(_ buf: RustBuffer) throws -> McpOpenUrlView {
+    return try FfiConverterTypeMcpOpenUrlView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpOpenUrlView_lower(_ value: McpOpenUrlView) -> RustBuffer {
+    return FfiConverterTypeMcpOpenUrlView.lower(value)
+}
+
+
+public struct McpOverrideRowView: Equatable, Hashable {
+    public var instanceId: String
+    public var repositoryId: String
+    public var name: String
+    public var detail: String?
+    public var effectiveOn: Bool
+    public var statusLabel: String
+    public var sourceLabel: String
+    public var badges: [McpBadgeView]
+    public var options: [McpChoiceView]
+    public var canChange: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(instanceId: String, repositoryId: String, name: String, detail: String?, effectiveOn: Bool, statusLabel: String, sourceLabel: String, badges: [McpBadgeView], options: [McpChoiceView], canChange: Bool) {
+        self.instanceId = instanceId
+        self.repositoryId = repositoryId
+        self.name = name
+        self.detail = detail
+        self.effectiveOn = effectiveOn
+        self.statusLabel = statusLabel
+        self.sourceLabel = sourceLabel
+        self.badges = badges
+        self.options = options
+        self.canChange = canChange
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpOverrideRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpOverrideRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpOverrideRowView {
+        return
+            try McpOverrideRowView(
+                instanceId: FfiConverterString.read(from: &buf), 
+                repositoryId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf), 
+                effectiveOn: FfiConverterBool.read(from: &buf), 
+                statusLabel: FfiConverterString.read(from: &buf), 
+                sourceLabel: FfiConverterString.read(from: &buf), 
+                badges: FfiConverterSequenceTypeMcpBadgeView.read(from: &buf), 
+                options: FfiConverterSequenceTypeMcpChoiceView.read(from: &buf), 
+                canChange: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpOverrideRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.instanceId, into: &buf)
+        FfiConverterString.write(value.repositoryId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+        FfiConverterBool.write(value.effectiveOn, into: &buf)
+        FfiConverterString.write(value.statusLabel, into: &buf)
+        FfiConverterString.write(value.sourceLabel, into: &buf)
+        FfiConverterSequenceTypeMcpBadgeView.write(value.badges, into: &buf)
+        FfiConverterSequenceTypeMcpChoiceView.write(value.options, into: &buf)
+        FfiConverterBool.write(value.canChange, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpOverrideRowView_lift(_ buf: RustBuffer) throws -> McpOverrideRowView {
+    return try FfiConverterTypeMcpOverrideRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpOverrideRowView_lower(_ value: McpOverrideRowView) -> RustBuffer {
+    return FfiConverterTypeMcpOverrideRowView.lower(value)
+}
+
+
+public struct McpPresetView: Equatable, Hashable {
+    public var key: String?
+    public var name: String
+    public var description: String
+    public var authLabels: [String]
+    public var badges: [McpBadgeView]
+    public var docsUrl: String?
+    public var canAdd: Bool
+    public var addDisabledReason: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String?, name: String, description: String, authLabels: [String], badges: [McpBadgeView], docsUrl: String?, canAdd: Bool, addDisabledReason: String?) {
+        self.key = key
+        self.name = name
+        self.description = description
+        self.authLabels = authLabels
+        self.badges = badges
+        self.docsUrl = docsUrl
+        self.canAdd = canAdd
+        self.addDisabledReason = addDisabledReason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpPresetView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpPresetView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpPresetView {
+        return
+            try McpPresetView(
+                key: FfiConverterOptionString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                description: FfiConverterString.read(from: &buf), 
+                authLabels: FfiConverterSequenceString.read(from: &buf), 
+                badges: FfiConverterSequenceTypeMcpBadgeView.read(from: &buf), 
+                docsUrl: FfiConverterOptionString.read(from: &buf), 
+                canAdd: FfiConverterBool.read(from: &buf), 
+                addDisabledReason: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpPresetView, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.key, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.description, into: &buf)
+        FfiConverterSequenceString.write(value.authLabels, into: &buf)
+        FfiConverterSequenceTypeMcpBadgeView.write(value.badges, into: &buf)
+        FfiConverterOptionString.write(value.docsUrl, into: &buf)
+        FfiConverterBool.write(value.canAdd, into: &buf)
+        FfiConverterOptionString.write(value.addDisabledReason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpPresetView_lift(_ buf: RustBuffer) throws -> McpPresetView {
+    return try FfiConverterTypeMcpPresetView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpPresetView_lower(_ value: McpPresetView) -> RustBuffer {
+    return FfiConverterTypeMcpPresetView.lower(value)
+}
+
+
+public struct McpRepositoryView: Equatable, Hashable {
+    public var heading: String
+    public var note: String
+    public var rows: [McpOverrideRowView]
+    public var loaded: Bool
+    public var emptyMessage: String?
+    public var canChange: Bool
+    public var disabledReason: String?
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(heading: String, note: String, rows: [McpOverrideRowView], loaded: Bool, emptyMessage: String?, canChange: Bool, disabledReason: String?, error: String?) {
+        self.heading = heading
+        self.note = note
+        self.rows = rows
+        self.loaded = loaded
+        self.emptyMessage = emptyMessage
+        self.canChange = canChange
+        self.disabledReason = disabledReason
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpRepositoryView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpRepositoryView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpRepositoryView {
+        return
+            try McpRepositoryView(
+                heading: FfiConverterString.read(from: &buf), 
+                note: FfiConverterString.read(from: &buf), 
+                rows: FfiConverterSequenceTypeMcpOverrideRowView.read(from: &buf), 
+                loaded: FfiConverterBool.read(from: &buf), 
+                emptyMessage: FfiConverterOptionString.read(from: &buf), 
+                canChange: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpRepositoryView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.heading, into: &buf)
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterSequenceTypeMcpOverrideRowView.write(value.rows, into: &buf)
+        FfiConverterBool.write(value.loaded, into: &buf)
+        FfiConverterOptionString.write(value.emptyMessage, into: &buf)
+        FfiConverterBool.write(value.canChange, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpRepositoryView_lift(_ buf: RustBuffer) throws -> McpRepositoryView {
+    return try FfiConverterTypeMcpRepositoryView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpRepositoryView_lower(_ value: McpRepositoryView) -> RustBuffer {
+    return FfiConverterTypeMcpRepositoryView.lower(value)
+}
+
+
+public struct McpSecretEntry: Equatable, Hashable {
+    public var field: String
+    public var value: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(field: String, value: String) {
+        self.field = field
+        self.value = value
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpSecretEntry: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpSecretEntry: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpSecretEntry {
+        return
+            try McpSecretEntry(
+                field: FfiConverterString.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpSecretEntry, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.field, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpSecretEntry_lift(_ buf: RustBuffer) throws -> McpSecretEntry {
+    return try FfiConverterTypeMcpSecretEntry.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpSecretEntry_lower(_ value: McpSecretEntry) -> RustBuffer {
+    return FfiConverterTypeMcpSecretEntry.lower(value)
+}
+
+
+public struct McpSecretFieldView: Equatable, Hashable {
+    public var field: String
+    public var label: String
+    public var note: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(field: String, label: String, note: String?) {
+        self.field = field
+        self.label = label
+        self.note = note
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpSecretFieldView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpSecretFieldView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpSecretFieldView {
+        return
+            try McpSecretFieldView(
+                field: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                note: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpSecretFieldView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.field, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterOptionString.write(value.note, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpSecretFieldView_lift(_ buf: RustBuffer) throws -> McpSecretFieldView {
+    return try FfiConverterTypeMcpSecretFieldView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpSecretFieldView_lower(_ value: McpSecretFieldView) -> RustBuffer {
+    return FfiConverterTypeMcpSecretFieldView.lower(value)
+}
+
+
+public struct McpSecretRowView: Equatable, Hashable {
+    public var field: String
+    public var label: String
+    public var status: String
+    public var saved: Bool
+    public var note: String?
+    public var error: String?
+    public var canSave: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(field: String, label: String, status: String, saved: Bool, note: String?, error: String?, canSave: Bool) {
+        self.field = field
+        self.label = label
+        self.status = status
+        self.saved = saved
+        self.note = note
+        self.error = error
+        self.canSave = canSave
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpSecretRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpSecretRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpSecretRowView {
+        return
+            try McpSecretRowView(
+                field: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                status: FfiConverterString.read(from: &buf), 
+                saved: FfiConverterBool.read(from: &buf), 
+                note: FfiConverterOptionString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                canSave: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpSecretRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.field, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.status, into: &buf)
+        FfiConverterBool.write(value.saved, into: &buf)
+        FfiConverterOptionString.write(value.note, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterBool.write(value.canSave, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpSecretRowView_lift(_ buf: RustBuffer) throws -> McpSecretRowView {
+    return try FfiConverterTypeMcpSecretRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpSecretRowView_lower(_ value: McpSecretRowView) -> RustBuffer {
+    return FfiConverterTypeMcpSecretRowView.lower(value)
+}
+
+
+public struct McpServerRowView: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var builtin: Bool
+    public var kindLabel: String
+    public var transport: String
+    public var enabled: Bool
+    public var statusLabel: String
+    public var badges: [McpBadgeView]
+    public var needsSecret: String?
+    public var signIn: McpBadgeView?
+    public var overridesLabel: String?
+    public var canToggle: Bool
+    public var toggleDisabledReason: String?
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, builtin: Bool, kindLabel: String, transport: String, enabled: Bool, statusLabel: String, badges: [McpBadgeView], needsSecret: String?, signIn: McpBadgeView?, overridesLabel: String?, canToggle: Bool, toggleDisabledReason: String?, selected: Bool) {
+        self.id = id
+        self.name = name
+        self.builtin = builtin
+        self.kindLabel = kindLabel
+        self.transport = transport
+        self.enabled = enabled
+        self.statusLabel = statusLabel
+        self.badges = badges
+        self.needsSecret = needsSecret
+        self.signIn = signIn
+        self.overridesLabel = overridesLabel
+        self.canToggle = canToggle
+        self.toggleDisabledReason = toggleDisabledReason
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpServerRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpServerRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpServerRowView {
+        return
+            try McpServerRowView(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                builtin: FfiConverterBool.read(from: &buf), 
+                kindLabel: FfiConverterString.read(from: &buf), 
+                transport: FfiConverterString.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf), 
+                statusLabel: FfiConverterString.read(from: &buf), 
+                badges: FfiConverterSequenceTypeMcpBadgeView.read(from: &buf), 
+                needsSecret: FfiConverterOptionString.read(from: &buf), 
+                signIn: FfiConverterOptionTypeMcpBadgeView.read(from: &buf), 
+                overridesLabel: FfiConverterOptionString.read(from: &buf), 
+                canToggle: FfiConverterBool.read(from: &buf), 
+                toggleDisabledReason: FfiConverterOptionString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpServerRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.builtin, into: &buf)
+        FfiConverterString.write(value.kindLabel, into: &buf)
+        FfiConverterString.write(value.transport, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
+        FfiConverterString.write(value.statusLabel, into: &buf)
+        FfiConverterSequenceTypeMcpBadgeView.write(value.badges, into: &buf)
+        FfiConverterOptionString.write(value.needsSecret, into: &buf)
+        FfiConverterOptionTypeMcpBadgeView.write(value.signIn, into: &buf)
+        FfiConverterOptionString.write(value.overridesLabel, into: &buf)
+        FfiConverterBool.write(value.canToggle, into: &buf)
+        FfiConverterOptionString.write(value.toggleDisabledReason, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpServerRowView_lift(_ buf: RustBuffer) throws -> McpServerRowView {
+    return try FfiConverterTypeMcpServerRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpServerRowView_lower(_ value: McpServerRowView) -> RustBuffer {
+    return FfiConverterTypeMcpServerRowView.lower(value)
+}
+
+
+public struct McpSettingsView: Equatable, Hashable {
+    public var title: String
+    public var anchor: String
+    public var intro: String
+    public var loaded: Bool
+    public var stale: Bool
+    public var canChange: Bool
+    public var disabledReason: String?
+    public var emptyMessage: String?
+    public var busy: Bool
+    public var error: String?
+    public var notice: String?
+    public var serversHeading: String
+    public var servers: [McpServerRowView]
+    public var addHeading: String
+    public var presets: [McpPresetView]
+    public var connect: McpConnectView?
+    public var manage: McpManageView?
+    public var openUrl: McpOpenUrlView?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, anchor: String, intro: String, loaded: Bool, stale: Bool, canChange: Bool, disabledReason: String?, emptyMessage: String?, busy: Bool, error: String?, notice: String?, serversHeading: String, servers: [McpServerRowView], addHeading: String, presets: [McpPresetView], connect: McpConnectView?, manage: McpManageView?, openUrl: McpOpenUrlView?) {
+        self.title = title
+        self.anchor = anchor
+        self.intro = intro
+        self.loaded = loaded
+        self.stale = stale
+        self.canChange = canChange
+        self.disabledReason = disabledReason
+        self.emptyMessage = emptyMessage
+        self.busy = busy
+        self.error = error
+        self.notice = notice
+        self.serversHeading = serversHeading
+        self.servers = servers
+        self.addHeading = addHeading
+        self.presets = presets
+        self.connect = connect
+        self.manage = manage
+        self.openUrl = openUrl
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpSettingsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpSettingsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpSettingsView {
+        return
+            try McpSettingsView(
+                title: FfiConverterString.read(from: &buf), 
+                anchor: FfiConverterString.read(from: &buf), 
+                intro: FfiConverterString.read(from: &buf), 
+                loaded: FfiConverterBool.read(from: &buf), 
+                stale: FfiConverterBool.read(from: &buf), 
+                canChange: FfiConverterBool.read(from: &buf), 
+                disabledReason: FfiConverterOptionString.read(from: &buf), 
+                emptyMessage: FfiConverterOptionString.read(from: &buf), 
+                busy: FfiConverterBool.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                notice: FfiConverterOptionString.read(from: &buf), 
+                serversHeading: FfiConverterString.read(from: &buf), 
+                servers: FfiConverterSequenceTypeMcpServerRowView.read(from: &buf), 
+                addHeading: FfiConverterString.read(from: &buf), 
+                presets: FfiConverterSequenceTypeMcpPresetView.read(from: &buf), 
+                connect: FfiConverterOptionTypeMcpConnectView.read(from: &buf), 
+                manage: FfiConverterOptionTypeMcpManageView.read(from: &buf), 
+                openUrl: FfiConverterOptionTypeMcpOpenUrlView.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpSettingsView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.anchor, into: &buf)
+        FfiConverterString.write(value.intro, into: &buf)
+        FfiConverterBool.write(value.loaded, into: &buf)
+        FfiConverterBool.write(value.stale, into: &buf)
+        FfiConverterBool.write(value.canChange, into: &buf)
+        FfiConverterOptionString.write(value.disabledReason, into: &buf)
+        FfiConverterOptionString.write(value.emptyMessage, into: &buf)
+        FfiConverterBool.write(value.busy, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterOptionString.write(value.notice, into: &buf)
+        FfiConverterString.write(value.serversHeading, into: &buf)
+        FfiConverterSequenceTypeMcpServerRowView.write(value.servers, into: &buf)
+        FfiConverterString.write(value.addHeading, into: &buf)
+        FfiConverterSequenceTypeMcpPresetView.write(value.presets, into: &buf)
+        FfiConverterOptionTypeMcpConnectView.write(value.connect, into: &buf)
+        FfiConverterOptionTypeMcpManageView.write(value.manage, into: &buf)
+        FfiConverterOptionTypeMcpOpenUrlView.write(value.openUrl, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpSettingsView_lift(_ buf: RustBuffer) throws -> McpSettingsView {
+    return try FfiConverterTypeMcpSettingsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpSettingsView_lower(_ value: McpSettingsView) -> RustBuffer {
+    return FfiConverterTypeMcpSettingsView.lower(value)
+}
+
+
+public struct McpToolsView: Equatable, Hashable {
+    public var summary: String
+    public var all: Bool
+    public var text: String
+    public var placeholder: String
+    public var help: String
+    public var error: String?
+    public var canSave: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(summary: String, all: Bool, text: String, placeholder: String, help: String, error: String?, canSave: Bool) {
+        self.summary = summary
+        self.all = all
+        self.text = text
+        self.placeholder = placeholder
+        self.help = help
+        self.error = error
+        self.canSave = canSave
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension McpToolsView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpToolsView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpToolsView {
+        return
+            try McpToolsView(
+                summary: FfiConverterString.read(from: &buf), 
+                all: FfiConverterBool.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf), 
+                placeholder: FfiConverterString.read(from: &buf), 
+                help: FfiConverterString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf), 
+                canSave: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: McpToolsView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.summary, into: &buf)
+        FfiConverterBool.write(value.all, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterString.write(value.placeholder, into: &buf)
+        FfiConverterString.write(value.help, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterBool.write(value.canSave, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpToolsView_lift(_ buf: RustBuffer) throws -> McpToolsView {
+    return try FfiConverterTypeMcpToolsView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpToolsView_lower(_ value: McpToolsView) -> RustBuffer {
+    return FfiConverterTypeMcpToolsView.lower(value)
+}
+
+
 public struct MisfireChoiceView: Equatable, Hashable {
     public var policy: MisfirePolicy
     public var label: String
@@ -6504,10 +7956,11 @@ public struct RepositoryDetailView: Equatable, Hashable {
     public var stale: Bool
     public var banner: String?
     public var bannerTone: Tone
+    public var mcp: McpRepositoryView
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(repositoryId: String, name: String, remoteUrl: String?, defaultBranch: String?, archived: Bool, checkouts: [CheckoutRowView], busy: Bool, busyLabel: String?, projects: [ProjectRefView], canRename: Bool, renameDisabledReason: String?, canArchive: Bool, archiveDisabledReason: String?, canUnarchive: Bool, unarchiveDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, working: Bool, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone) {
+    public init(repositoryId: String, name: String, remoteUrl: String?, defaultBranch: String?, archived: Bool, checkouts: [CheckoutRowView], busy: Bool, busyLabel: String?, projects: [ProjectRefView], canRename: Bool, renameDisabledReason: String?, canArchive: Bool, archiveDisabledReason: String?, canUnarchive: Bool, unarchiveDisabledReason: String?, canDelete: Bool, deleteDisabledReason: String?, working: Bool, loading: Bool, stale: Bool, banner: String?, bannerTone: Tone, mcp: McpRepositoryView) {
         self.repositoryId = repositoryId
         self.name = name
         self.remoteUrl = remoteUrl
@@ -6530,6 +7983,7 @@ public struct RepositoryDetailView: Equatable, Hashable {
         self.stale = stale
         self.banner = banner
         self.bannerTone = bannerTone
+        self.mcp = mcp
     }
 
     
@@ -6569,7 +8023,8 @@ public struct FfiConverterTypeRepositoryDetailView: FfiConverterRustBuffer {
                 loading: FfiConverterBool.read(from: &buf), 
                 stale: FfiConverterBool.read(from: &buf), 
                 banner: FfiConverterOptionString.read(from: &buf), 
-                bannerTone: FfiConverterTypeTone.read(from: &buf)
+                bannerTone: FfiConverterTypeTone.read(from: &buf), 
+                mcp: FfiConverterTypeMcpRepositoryView.read(from: &buf)
         )
     }
 
@@ -6596,6 +8051,7 @@ public struct FfiConverterTypeRepositoryDetailView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.stale, into: &buf)
         FfiConverterOptionString.write(value.banner, into: &buf)
         FfiConverterTypeTone.write(value.bannerTone, into: &buf)
+        FfiConverterTypeMcpRepositoryView.write(value.mcp, into: &buf)
     }
 }
 
@@ -8518,12 +9974,13 @@ public struct SettingsView: Equatable, Hashable {
     public var devicesError: String?
     public var devicesNotice: String?
     public var worktrees: WorktreeSettingsView
+    public var mcp: McpSettingsView
     public var dictation: DictationSettingsView
     public var reveal: SettingsReveal?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], devicesEmptyMessage: String, pairing: PairingView?, phoneAccess: PhoneAccessView?, agents: [AgentRowView], agentsLoaded: Bool, agentsRefreshing: Bool, canRefreshAgents: Bool, refreshAgentsDisabledReason: String?, agentsError: String?, canPair: Bool, pairDisabledReason: String?, pairNeedsPhoneAccess: Bool, pairingBusy: Bool, devicesError: String?, devicesNotice: String?, worktrees: WorktreeSettingsView, dictation: DictationSettingsView, reveal: SettingsReveal?) {
+    public init(socketPath: String, connectionLabel: String, connectionTone: Tone, online: Bool, connectionDetail: String?, latencyMs: UInt64?, searchMode: String?, searchNote: String?, cachePath: String?, cacheSavedAtMs: Int64?, devices: [DeviceRowView], devicesEmptyMessage: String, pairing: PairingView?, phoneAccess: PhoneAccessView?, agents: [AgentRowView], agentsLoaded: Bool, agentsRefreshing: Bool, canRefreshAgents: Bool, refreshAgentsDisabledReason: String?, agentsError: String?, canPair: Bool, pairDisabledReason: String?, pairNeedsPhoneAccess: Bool, pairingBusy: Bool, devicesError: String?, devicesNotice: String?, worktrees: WorktreeSettingsView, mcp: McpSettingsView, dictation: DictationSettingsView, reveal: SettingsReveal?) {
         self.socketPath = socketPath
         self.connectionLabel = connectionLabel
         self.connectionTone = connectionTone
@@ -8551,6 +10008,7 @@ public struct SettingsView: Equatable, Hashable {
         self.devicesError = devicesError
         self.devicesNotice = devicesNotice
         self.worktrees = worktrees
+        self.mcp = mcp
         self.dictation = dictation
         self.reveal = reveal
     }
@@ -8598,6 +10056,7 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
                 devicesError: FfiConverterOptionString.read(from: &buf), 
                 devicesNotice: FfiConverterOptionString.read(from: &buf), 
                 worktrees: FfiConverterTypeWorktreeSettingsView.read(from: &buf), 
+                mcp: FfiConverterTypeMcpSettingsView.read(from: &buf), 
                 dictation: FfiConverterTypeDictationSettingsView.read(from: &buf), 
                 reveal: FfiConverterOptionTypeSettingsReveal.read(from: &buf)
         )
@@ -8631,6 +10090,7 @@ public struct FfiConverterTypeSettingsView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.devicesError, into: &buf)
         FfiConverterOptionString.write(value.devicesNotice, into: &buf)
         FfiConverterTypeWorktreeSettingsView.write(value.worktrees, into: &buf)
+        FfiConverterTypeMcpSettingsView.write(value.mcp, into: &buf)
         FfiConverterTypeDictationSettingsView.write(value.dictation, into: &buf)
         FfiConverterOptionTypeSettingsReveal.write(value.reveal, into: &buf)
     }
@@ -12512,6 +13972,8 @@ public enum Intent: Equatable, Hashable {
     )
     case worktrees(input: WorktreeInput
     )
+    case mcp(input: McpInput
+    )
     case openChat(chatId: String?
     )
     case selectChat(chatId: String?
@@ -12570,6 +14032,7 @@ public enum Intent: Equatable, Hashable {
     case checkDictationModel
     case installDictationModel
     case openDictationSettings
+    case openMcpSettings
     case toggleChatDrawer
     case toggleInspector
     case toggleSidebar
@@ -12811,220 +14274,225 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
         case 55: return .worktrees(input: try FfiConverterTypeWorktreeInput.read(from: &buf)
         )
         
-        case 56: return .openChat(chatId: try FfiConverterOptionString.read(from: &buf)
+        case 56: return .mcp(input: try FfiConverterTypeMcpInput.read(from: &buf)
         )
         
-        case 57: return .selectChat(chatId: try FfiConverterOptionString.read(from: &buf)
+        case 57: return .openChat(chatId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 58: return .renameChat(chatId: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
+        case 58: return .selectChat(chatId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 59: return .pinChat(chatId: try FfiConverterString.read(from: &buf), pinned: try FfiConverterBool.read(from: &buf)
+        case 59: return .renameChat(chatId: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
         )
         
-        case 60: return .deleteChat(chatId: try FfiConverterString.read(from: &buf)
+        case 60: return .pinChat(chatId: try FfiConverterString.read(from: &buf), pinned: try FfiConverterBool.read(from: &buf)
         )
         
-        case 61: return .undoDeleteChat
-        
-        case 62: return .loadMoreChats
-        
-        case 63: return .toggleArchivedChats
-        
-        case 64: return .chatRowAction(chatId: try FfiConverterString.read(from: &buf), action: try FfiConverterTypeRowAction.read(from: &buf)
+        case 61: return .deleteChat(chatId: try FfiConverterString.read(from: &buf)
         )
         
-        case 65: return .chatShortcut(key: try FfiConverterString.read(from: &buf)
+        case 62: return .undoDeleteChat
+        
+        case 63: return .loadMoreChats
+        
+        case 64: return .toggleArchivedChats
+        
+        case 65: return .chatRowAction(chatId: try FfiConverterString.read(from: &buf), action: try FfiConverterTypeRowAction.read(from: &buf)
         )
         
-        case 66: return .cancelRenameChat
-        
-        case 67: return .stopChat
-        
-        case 68: return .loadEarlierTurns
-        
-        case 69: return .answerPermission(turnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf), message: try FfiConverterOptionString.read(from: &buf)
+        case 66: return .chatShortcut(key: try FfiConverterString.read(from: &buf)
         )
         
-        case 70: return .editQueuedTurn(turnId: try FfiConverterString.read(from: &buf), prompt: try FfiConverterString.read(from: &buf)
+        case 67: return .cancelRenameChat
+        
+        case 68: return .stopChat
+        
+        case 69: return .loadEarlierTurns
+        
+        case 70: return .answerPermission(turnId: try FfiConverterString.read(from: &buf), requestId: try FfiConverterString.read(from: &buf), choice: try FfiConverterTypePermissionChoice.read(from: &buf), message: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 71: return .removeQueuedTurn(turnId: try FfiConverterString.read(from: &buf)
+        case 71: return .editQueuedTurn(turnId: try FfiConverterString.read(from: &buf), prompt: try FfiConverterString.read(from: &buf)
         )
         
-        case 72: return .sendQueuedTurnNow(turnId: try FfiConverterString.read(from: &buf)
+        case 72: return .removeQueuedTurn(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 73: return .retryTurn(turnId: try FfiConverterString.read(from: &buf)
+        case 73: return .sendQueuedTurnNow(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 74: return .setChatDraft(text: try FfiConverterString.read(from: &buf)
+        case 74: return .retryTurn(turnId: try FfiConverterString.read(from: &buf)
         )
         
-        case 75: return .setChatDriver(driver: try FfiConverterString.read(from: &buf)
+        case 75: return .setChatDraft(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 76: return .setChatModel(model: try FfiConverterString.read(from: &buf)
+        case 76: return .setChatDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 77: return .setChatEffort(effort: try FfiConverterString.read(from: &buf)
+        case 77: return .setChatModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 78: return .setChatAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 78: return .setChatEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 79: return .toggleChatTarget(checkoutId: try FfiConverterString.read(from: &buf)
+        case 79: return .setChatAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 80: return .setChatPrimaryTarget(checkoutId: try FfiConverterString.read(from: &buf)
+        case 80: return .toggleChatTarget(checkoutId: try FfiConverterString.read(from: &buf)
         )
         
-        case 81: return .setChatTargetFilter(text: try FfiConverterString.read(from: &buf)
+        case 81: return .setChatPrimaryTarget(checkoutId: try FfiConverterString.read(from: &buf)
         )
         
-        case 82: return .toggleChatTargetGroup(repositoryId: try FfiConverterOptionString.read(from: &buf)
+        case 82: return .setChatTargetFilter(text: try FfiConverterString.read(from: &buf)
         )
         
-        case 83: return .setChatRemember(remember: try FfiConverterBool.read(from: &buf)
+        case 83: return .toggleChatTargetGroup(repositoryId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 84: return .sendChat
-        
-        case 85: return .startDictation
-        
-        case 86: return .stopDictation
-        
-        case 87: return .cancelDictation
-        
-        case 88: return .toggleDictation
-        
-        case 89: return .checkDictationModel
-        
-        case 90: return .installDictationModel
-        
-        case 91: return .openDictationSettings
-        
-        case 92: return .toggleChatDrawer
-        
-        case 93: return .toggleInspector
-        
-        case 94: return .toggleSidebar
-        
-        case 95: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
+        case 84: return .setChatRemember(remember: try FfiConverterBool.read(from: &buf)
         )
         
-        case 96: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
+        case 85: return .sendChat
+        
+        case 86: return .startDictation
+        
+        case 87: return .stopDictation
+        
+        case 88: return .cancelDictation
+        
+        case 89: return .toggleDictation
+        
+        case 90: return .checkDictationModel
+        
+        case 91: return .installDictationModel
+        
+        case 92: return .openDictationSettings
+        
+        case 93: return .openMcpSettings
+        
+        case 94: return .toggleChatDrawer
+        
+        case 95: return .toggleInspector
+        
+        case 96: return .toggleSidebar
+        
+        case 97: return .setWidthClass(width: try FfiConverterTypeWidthClass.read(from: &buf)
         )
         
-        case 97: return .openCommander
-        
-        case 98: return .closeCommander
-        
-        case 99: return .toggleCommander
-        
-        case 100: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
+        case 98: return .setUtcOffset(seconds: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 101: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
+        case 99: return .openCommander
+        
+        case 100: return .closeCommander
+        
+        case 101: return .toggleCommander
+        
+        case 102: return .setCommanderQuery(query: try FfiConverterString.read(from: &buf)
         )
         
-        case 102: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
+        case 103: return .moveCommanderSelection(delta: try FfiConverterInt32.read(from: &buf)
         )
         
-        case 103: return .activateCommanderSelection
-        
-        case 104: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
+        case 104: return .activateCommanderRow(rowId: try FfiConverterString.read(from: &buf)
         )
         
-        case 105: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
+        case 105: return .activateCommanderSelection
+        
+        case 106: return .openSchedule(scheduleId: try FfiConverterString.read(from: &buf)
         )
         
-        case 106: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
+        case 107: return .openScheduleEditor(scheduleId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 107: return .runScheduleNow
-        
-        case 108: return .duplicateSchedule
-        
-        case 109: return .deleteSchedule
-        
-        case 110: return .confirmDeleteSchedule
-        
-        case 111: return .cancelDeleteSchedule
-        
-        case 112: return .loadMoreScheduleRuns
-        
-        case 113: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 108: return .setScheduleEnabled(scheduleId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
         )
         
-        case 114: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
+        case 109: return .runScheduleNow
+        
+        case 110: return .duplicateSchedule
+        
+        case 111: return .deleteSchedule
+        
+        case 112: return .confirmDeleteSchedule
+        
+        case 113: return .cancelDeleteSchedule
+        
+        case 114: return .loadMoreScheduleRuns
+        
+        case 115: return .setDeviceTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 115: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
+        case 116: return .setScheduleName(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 116: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
+        case 117: return .setSchedulePrompt(prompt: try FfiConverterString.read(from: &buf)
         )
         
-        case 117: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
+        case 118: return .setScheduleDestination(destination: try FfiConverterTypeDestination.read(from: &buf)
         )
         
-        case 118: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
+        case 119: return .setScheduleProject(projectId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 119: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
+        case 120: return .setScheduleRepository(repositoryId: try FfiConverterString.read(from: &buf)
         )
         
-        case 120: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
+        case 121: return .setScheduleWorkspace(checkoutId: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 121: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
+        case 122: return .setScheduleBaseBranch(branch: try FfiConverterString.read(from: &buf)
         )
         
-        case 122: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
+        case 123: return .setScheduleDriver(driver: try FfiConverterString.read(from: &buf)
         )
         
-        case 123: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
+        case 124: return .setScheduleModel(model: try FfiConverterString.read(from: &buf)
         )
         
-        case 124: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
+        case 125: return .setScheduleEffort(effort: try FfiConverterString.read(from: &buf)
         )
         
-        case 125: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
+        case 126: return .setScheduleAccess(access: try FfiConverterTypeChatAccess.read(from: &buf)
         )
         
-        case 126: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
+        case 127: return .setScheduleKind(kind: try FfiConverterTypeScheduleKind.read(from: &buf)
         )
         
-        case 127: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
+        case 128: return .setScheduleTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 128: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
+        case 129: return .toggleScheduleWeekday(weekday: try FfiConverterTypeWeekday.read(from: &buf)
         )
         
-        case 129: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
+        case 130: return .setScheduleOnceDate(date: try FfiConverterString.read(from: &buf)
         )
         
-        case 130: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
+        case 131: return .setScheduleOnceTime(time: try FfiConverterString.read(from: &buf)
         )
         
-        case 131: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
+        case 132: return .setScheduleInterval(every: try FfiConverterString.read(from: &buf)
         )
         
-        case 132: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
+        case 133: return .setScheduleIntervalUnit(unit: try FfiConverterTypeIntervalUnit.read(from: &buf)
         )
         
-        case 133: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
+        case 134: return .setScheduleTimezone(timezone: try FfiConverterString.read(from: &buf)
         )
         
-        case 134: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
+        case 135: return .setScheduleMisfire(policy: try FfiConverterTypeMisfirePolicy.read(from: &buf)
         )
         
-        case 135: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        case 136: return .setScheduleTimeout(minutes: try FfiConverterString.read(from: &buf)
         )
         
-        case 136: return .saveSchedule
+        case 137: return .setScheduleDraftEnabled(enabled: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 138: return .saveSchedule
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -13293,70 +14761,75 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             FfiConverterTypeWorktreeInput.write(input, into: &buf)
             
         
-        case let .openChat(chatId):
+        case let .mcp(input):
             writeInt(&buf, Int32(56))
-            FfiConverterOptionString.write(chatId, into: &buf)
+            FfiConverterTypeMcpInput.write(input, into: &buf)
             
         
-        case let .selectChat(chatId):
+        case let .openChat(chatId):
             writeInt(&buf, Int32(57))
             FfiConverterOptionString.write(chatId, into: &buf)
             
         
-        case let .renameChat(chatId,title):
+        case let .selectChat(chatId):
             writeInt(&buf, Int32(58))
+            FfiConverterOptionString.write(chatId, into: &buf)
+            
+        
+        case let .renameChat(chatId,title):
+            writeInt(&buf, Int32(59))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterString.write(title, into: &buf)
             
         
         case let .pinChat(chatId,pinned):
-            writeInt(&buf, Int32(59))
+            writeInt(&buf, Int32(60))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterBool.write(pinned, into: &buf)
             
         
         case let .deleteChat(chatId):
-            writeInt(&buf, Int32(60))
+            writeInt(&buf, Int32(61))
             FfiConverterString.write(chatId, into: &buf)
             
         
         case .undoDeleteChat:
-            writeInt(&buf, Int32(61))
-        
-        
-        case .loadMoreChats:
             writeInt(&buf, Int32(62))
         
         
-        case .toggleArchivedChats:
+        case .loadMoreChats:
             writeInt(&buf, Int32(63))
         
         
-        case let .chatRowAction(chatId,action):
+        case .toggleArchivedChats:
             writeInt(&buf, Int32(64))
+        
+        
+        case let .chatRowAction(chatId,action):
+            writeInt(&buf, Int32(65))
             FfiConverterString.write(chatId, into: &buf)
             FfiConverterTypeRowAction.write(action, into: &buf)
             
         
         case let .chatShortcut(key):
-            writeInt(&buf, Int32(65))
+            writeInt(&buf, Int32(66))
             FfiConverterString.write(key, into: &buf)
             
         
         case .cancelRenameChat:
-            writeInt(&buf, Int32(66))
-        
-        
-        case .stopChat:
             writeInt(&buf, Int32(67))
         
         
-        case .loadEarlierTurns:
+        case .stopChat:
             writeInt(&buf, Int32(68))
         
         
-        case let .answerPermission(turnId,requestId,choice,message):
+        case .loadEarlierTurns:
             writeInt(&buf, Int32(69))
+        
+        
+        case let .answerPermission(turnId,requestId,choice,message):
+            writeInt(&buf, Int32(70))
             FfiConverterString.write(turnId, into: &buf)
             FfiConverterString.write(requestId, into: &buf)
             FfiConverterTypePermissionChoice.write(choice, into: &buf)
@@ -13364,318 +14837,322 @@ public struct FfiConverterTypeIntent: FfiConverterRustBuffer {
             
         
         case let .editQueuedTurn(turnId,prompt):
-            writeInt(&buf, Int32(70))
+            writeInt(&buf, Int32(71))
             FfiConverterString.write(turnId, into: &buf)
             FfiConverterString.write(prompt, into: &buf)
             
         
         case let .removeQueuedTurn(turnId):
-            writeInt(&buf, Int32(71))
-            FfiConverterString.write(turnId, into: &buf)
-            
-        
-        case let .sendQueuedTurnNow(turnId):
             writeInt(&buf, Int32(72))
             FfiConverterString.write(turnId, into: &buf)
             
         
-        case let .retryTurn(turnId):
+        case let .sendQueuedTurnNow(turnId):
             writeInt(&buf, Int32(73))
             FfiConverterString.write(turnId, into: &buf)
             
         
-        case let .setChatDraft(text):
+        case let .retryTurn(turnId):
             writeInt(&buf, Int32(74))
+            FfiConverterString.write(turnId, into: &buf)
+            
+        
+        case let .setChatDraft(text):
+            writeInt(&buf, Int32(75))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .setChatDriver(driver):
-            writeInt(&buf, Int32(75))
+            writeInt(&buf, Int32(76))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setChatModel(model):
-            writeInt(&buf, Int32(76))
+            writeInt(&buf, Int32(77))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setChatEffort(effort):
-            writeInt(&buf, Int32(77))
+            writeInt(&buf, Int32(78))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setChatAccess(access):
-            writeInt(&buf, Int32(78))
+            writeInt(&buf, Int32(79))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .toggleChatTarget(checkoutId):
-            writeInt(&buf, Int32(79))
-            FfiConverterString.write(checkoutId, into: &buf)
-            
-        
-        case let .setChatPrimaryTarget(checkoutId):
             writeInt(&buf, Int32(80))
             FfiConverterString.write(checkoutId, into: &buf)
             
         
-        case let .setChatTargetFilter(text):
+        case let .setChatPrimaryTarget(checkoutId):
             writeInt(&buf, Int32(81))
+            FfiConverterString.write(checkoutId, into: &buf)
+            
+        
+        case let .setChatTargetFilter(text):
+            writeInt(&buf, Int32(82))
             FfiConverterString.write(text, into: &buf)
             
         
         case let .toggleChatTargetGroup(repositoryId):
-            writeInt(&buf, Int32(82))
+            writeInt(&buf, Int32(83))
             FfiConverterOptionString.write(repositoryId, into: &buf)
             
         
         case let .setChatRemember(remember):
-            writeInt(&buf, Int32(83))
+            writeInt(&buf, Int32(84))
             FfiConverterBool.write(remember, into: &buf)
             
         
         case .sendChat:
-            writeInt(&buf, Int32(84))
-        
-        
-        case .startDictation:
             writeInt(&buf, Int32(85))
         
         
-        case .stopDictation:
+        case .startDictation:
             writeInt(&buf, Int32(86))
         
         
-        case .cancelDictation:
+        case .stopDictation:
             writeInt(&buf, Int32(87))
         
         
-        case .toggleDictation:
+        case .cancelDictation:
             writeInt(&buf, Int32(88))
         
         
-        case .checkDictationModel:
+        case .toggleDictation:
             writeInt(&buf, Int32(89))
         
         
-        case .installDictationModel:
+        case .checkDictationModel:
             writeInt(&buf, Int32(90))
         
         
-        case .openDictationSettings:
+        case .installDictationModel:
             writeInt(&buf, Int32(91))
         
         
-        case .toggleChatDrawer:
+        case .openDictationSettings:
             writeInt(&buf, Int32(92))
         
         
-        case .toggleInspector:
+        case .openMcpSettings:
             writeInt(&buf, Int32(93))
         
         
-        case .toggleSidebar:
+        case .toggleChatDrawer:
             writeInt(&buf, Int32(94))
         
         
-        case let .setWidthClass(width):
+        case .toggleInspector:
             writeInt(&buf, Int32(95))
+        
+        
+        case .toggleSidebar:
+            writeInt(&buf, Int32(96))
+        
+        
+        case let .setWidthClass(width):
+            writeInt(&buf, Int32(97))
             FfiConverterTypeWidthClass.write(width, into: &buf)
             
         
         case let .setUtcOffset(seconds):
-            writeInt(&buf, Int32(96))
+            writeInt(&buf, Int32(98))
             FfiConverterInt32.write(seconds, into: &buf)
             
         
         case .openCommander:
-            writeInt(&buf, Int32(97))
-        
-        
-        case .closeCommander:
-            writeInt(&buf, Int32(98))
-        
-        
-        case .toggleCommander:
             writeInt(&buf, Int32(99))
         
         
-        case let .setCommanderQuery(query):
+        case .closeCommander:
             writeInt(&buf, Int32(100))
+        
+        
+        case .toggleCommander:
+            writeInt(&buf, Int32(101))
+        
+        
+        case let .setCommanderQuery(query):
+            writeInt(&buf, Int32(102))
             FfiConverterString.write(query, into: &buf)
             
         
         case let .moveCommanderSelection(delta):
-            writeInt(&buf, Int32(101))
+            writeInt(&buf, Int32(103))
             FfiConverterInt32.write(delta, into: &buf)
             
         
         case let .activateCommanderRow(rowId):
-            writeInt(&buf, Int32(102))
+            writeInt(&buf, Int32(104))
             FfiConverterString.write(rowId, into: &buf)
             
         
         case .activateCommanderSelection:
-            writeInt(&buf, Int32(103))
+            writeInt(&buf, Int32(105))
         
         
         case let .openSchedule(scheduleId):
-            writeInt(&buf, Int32(104))
+            writeInt(&buf, Int32(106))
             FfiConverterString.write(scheduleId, into: &buf)
             
         
         case let .openScheduleEditor(scheduleId):
-            writeInt(&buf, Int32(105))
+            writeInt(&buf, Int32(107))
             FfiConverterOptionString.write(scheduleId, into: &buf)
             
         
         case let .setScheduleEnabled(scheduleId,enabled):
-            writeInt(&buf, Int32(106))
+            writeInt(&buf, Int32(108))
             FfiConverterString.write(scheduleId, into: &buf)
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .runScheduleNow:
-            writeInt(&buf, Int32(107))
-        
-        
-        case .duplicateSchedule:
-            writeInt(&buf, Int32(108))
-        
-        
-        case .deleteSchedule:
             writeInt(&buf, Int32(109))
         
         
-        case .confirmDeleteSchedule:
+        case .duplicateSchedule:
             writeInt(&buf, Int32(110))
         
         
-        case .cancelDeleteSchedule:
+        case .deleteSchedule:
             writeInt(&buf, Int32(111))
         
         
-        case .loadMoreScheduleRuns:
+        case .confirmDeleteSchedule:
             writeInt(&buf, Int32(112))
         
         
-        case let .setDeviceTimezone(timezone):
+        case .cancelDeleteSchedule:
             writeInt(&buf, Int32(113))
+        
+        
+        case .loadMoreScheduleRuns:
+            writeInt(&buf, Int32(114))
+        
+        
+        case let .setDeviceTimezone(timezone):
+            writeInt(&buf, Int32(115))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleName(name):
-            writeInt(&buf, Int32(114))
+            writeInt(&buf, Int32(116))
             FfiConverterString.write(name, into: &buf)
             
         
         case let .setSchedulePrompt(prompt):
-            writeInt(&buf, Int32(115))
+            writeInt(&buf, Int32(117))
             FfiConverterString.write(prompt, into: &buf)
             
         
         case let .setScheduleDestination(destination):
-            writeInt(&buf, Int32(116))
+            writeInt(&buf, Int32(118))
             FfiConverterTypeDestination.write(destination, into: &buf)
             
         
         case let .setScheduleProject(projectId):
-            writeInt(&buf, Int32(117))
+            writeInt(&buf, Int32(119))
             FfiConverterOptionString.write(projectId, into: &buf)
             
         
         case let .setScheduleRepository(repositoryId):
-            writeInt(&buf, Int32(118))
+            writeInt(&buf, Int32(120))
             FfiConverterString.write(repositoryId, into: &buf)
             
         
         case let .setScheduleWorkspace(checkoutId):
-            writeInt(&buf, Int32(119))
+            writeInt(&buf, Int32(121))
             FfiConverterOptionString.write(checkoutId, into: &buf)
             
         
         case let .setScheduleBaseBranch(branch):
-            writeInt(&buf, Int32(120))
+            writeInt(&buf, Int32(122))
             FfiConverterString.write(branch, into: &buf)
             
         
         case let .setScheduleDriver(driver):
-            writeInt(&buf, Int32(121))
+            writeInt(&buf, Int32(123))
             FfiConverterString.write(driver, into: &buf)
             
         
         case let .setScheduleModel(model):
-            writeInt(&buf, Int32(122))
+            writeInt(&buf, Int32(124))
             FfiConverterString.write(model, into: &buf)
             
         
         case let .setScheduleEffort(effort):
-            writeInt(&buf, Int32(123))
+            writeInt(&buf, Int32(125))
             FfiConverterString.write(effort, into: &buf)
             
         
         case let .setScheduleAccess(access):
-            writeInt(&buf, Int32(124))
+            writeInt(&buf, Int32(126))
             FfiConverterTypeChatAccess.write(access, into: &buf)
             
         
         case let .setScheduleKind(kind):
-            writeInt(&buf, Int32(125))
+            writeInt(&buf, Int32(127))
             FfiConverterTypeScheduleKind.write(kind, into: &buf)
             
         
         case let .setScheduleTime(time):
-            writeInt(&buf, Int32(126))
+            writeInt(&buf, Int32(128))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .toggleScheduleWeekday(weekday):
-            writeInt(&buf, Int32(127))
+            writeInt(&buf, Int32(129))
             FfiConverterTypeWeekday.write(weekday, into: &buf)
             
         
         case let .setScheduleOnceDate(date):
-            writeInt(&buf, Int32(128))
+            writeInt(&buf, Int32(130))
             FfiConverterString.write(date, into: &buf)
             
         
         case let .setScheduleOnceTime(time):
-            writeInt(&buf, Int32(129))
+            writeInt(&buf, Int32(131))
             FfiConverterString.write(time, into: &buf)
             
         
         case let .setScheduleInterval(every):
-            writeInt(&buf, Int32(130))
+            writeInt(&buf, Int32(132))
             FfiConverterString.write(every, into: &buf)
             
         
         case let .setScheduleIntervalUnit(unit):
-            writeInt(&buf, Int32(131))
+            writeInt(&buf, Int32(133))
             FfiConverterTypeIntervalUnit.write(unit, into: &buf)
             
         
         case let .setScheduleTimezone(timezone):
-            writeInt(&buf, Int32(132))
+            writeInt(&buf, Int32(134))
             FfiConverterString.write(timezone, into: &buf)
             
         
         case let .setScheduleMisfire(policy):
-            writeInt(&buf, Int32(133))
+            writeInt(&buf, Int32(135))
             FfiConverterTypeMisfirePolicy.write(policy, into: &buf)
             
         
         case let .setScheduleTimeout(minutes):
-            writeInt(&buf, Int32(134))
+            writeInt(&buf, Int32(136))
             FfiConverterString.write(minutes, into: &buf)
             
         
         case let .setScheduleDraftEnabled(enabled):
-            writeInt(&buf, Int32(135))
+            writeInt(&buf, Int32(137))
             FfiConverterBool.write(enabled, into: &buf)
             
         
         case .saveSchedule:
-            writeInt(&buf, Int32(136))
+            writeInt(&buf, Int32(138))
         
         }
     }
@@ -13767,6 +15244,271 @@ public func FfiConverterTypeIntervalUnit_lift(_ buf: RustBuffer) throws -> Inter
 #endif
 @Sendable public func FfiConverterTypeIntervalUnit_lower(_ value: IntervalUnit) -> RustBuffer {
     return FfiConverterTypeIntervalUnit.lower(value)
+}
+
+
+
+
+public enum McpInput: Equatable, Hashable {
+    
+    case openConnect(presetKey: String?
+    )
+    case closeConnect
+    case connect(form: McpConnectForm
+    )
+    case openManage(instanceId: String
+    )
+    case closeManage
+    case setGlobal(instanceId: String, enabled: Bool
+    )
+    case setRepository(instanceId: String, repositoryId: String, enabled: Bool?
+    )
+    case saveSecret(instanceId: String, secret: McpSecretEntry
+    )
+    case saveAllowedTools(instanceId: String, tools: String
+    )
+    case removeAsked(instanceId: String
+    )
+    case removeCancelled
+    case removeConfirmed(instanceId: String
+    )
+    case signIn(instanceId: String
+    )
+    case signOut(instanceId: String
+    )
+    case saveOAuthClient(instanceId: String, client: McpOAuthClientEntry
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension McpInput: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpInput: FfiConverterRustBuffer {
+    typealias SwiftType = McpInput
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpInput {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .openConnect(presetKey: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 2: return .closeConnect
+        
+        case 3: return .connect(form: try FfiConverterTypeMcpConnectForm.read(from: &buf)
+        )
+        
+        case 4: return .openManage(instanceId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .closeManage
+        
+        case 6: return .setGlobal(instanceId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 7: return .setRepository(instanceId: try FfiConverterString.read(from: &buf), repositoryId: try FfiConverterString.read(from: &buf), enabled: try FfiConverterOptionBool.read(from: &buf)
+        )
+        
+        case 8: return .saveSecret(instanceId: try FfiConverterString.read(from: &buf), secret: try FfiConverterTypeMcpSecretEntry.read(from: &buf)
+        )
+        
+        case 9: return .saveAllowedTools(instanceId: try FfiConverterString.read(from: &buf), tools: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 10: return .removeAsked(instanceId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .removeCancelled
+        
+        case 12: return .removeConfirmed(instanceId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 13: return .signIn(instanceId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 14: return .signOut(instanceId: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 15: return .saveOAuthClient(instanceId: try FfiConverterString.read(from: &buf), client: try FfiConverterTypeMcpOAuthClientEntry.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: McpInput, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .openConnect(presetKey):
+            writeInt(&buf, Int32(1))
+            FfiConverterOptionString.write(presetKey, into: &buf)
+            
+        
+        case .closeConnect:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .connect(form):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeMcpConnectForm.write(form, into: &buf)
+            
+        
+        case let .openManage(instanceId):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(instanceId, into: &buf)
+            
+        
+        case .closeManage:
+            writeInt(&buf, Int32(5))
+        
+        
+        case let .setGlobal(instanceId,enabled):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(instanceId, into: &buf)
+            FfiConverterBool.write(enabled, into: &buf)
+            
+        
+        case let .setRepository(instanceId,repositoryId,enabled):
+            writeInt(&buf, Int32(7))
+            FfiConverterString.write(instanceId, into: &buf)
+            FfiConverterString.write(repositoryId, into: &buf)
+            FfiConverterOptionBool.write(enabled, into: &buf)
+            
+        
+        case let .saveSecret(instanceId,secret):
+            writeInt(&buf, Int32(8))
+            FfiConverterString.write(instanceId, into: &buf)
+            FfiConverterTypeMcpSecretEntry.write(secret, into: &buf)
+            
+        
+        case let .saveAllowedTools(instanceId,tools):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(instanceId, into: &buf)
+            FfiConverterString.write(tools, into: &buf)
+            
+        
+        case let .removeAsked(instanceId):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(instanceId, into: &buf)
+            
+        
+        case .removeCancelled:
+            writeInt(&buf, Int32(11))
+        
+        
+        case let .removeConfirmed(instanceId):
+            writeInt(&buf, Int32(12))
+            FfiConverterString.write(instanceId, into: &buf)
+            
+        
+        case let .signIn(instanceId):
+            writeInt(&buf, Int32(13))
+            FfiConverterString.write(instanceId, into: &buf)
+            
+        
+        case let .signOut(instanceId):
+            writeInt(&buf, Int32(14))
+            FfiConverterString.write(instanceId, into: &buf)
+            
+        
+        case let .saveOAuthClient(instanceId,client):
+            writeInt(&buf, Int32(15))
+            FfiConverterString.write(instanceId, into: &buf)
+            FfiConverterTypeMcpOAuthClientEntry.write(client, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpInput_lift(_ buf: RustBuffer) throws -> McpInput {
+    return try FfiConverterTypeMcpInput.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpInput_lower(_ value: McpInput) -> RustBuffer {
+    return FfiConverterTypeMcpInput.lower(value)
+}
+
+
+
+
+public enum McpTransportKind: Equatable, Hashable {
+    
+    case stdio
+    case http
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension McpTransportKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMcpTransportKind: FfiConverterRustBuffer {
+    typealias SwiftType = McpTransportKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpTransportKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .stdio
+        
+        case 2: return .http
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: McpTransportKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .stdio:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .http:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMcpTransportKind_lift(_ buf: RustBuffer) throws -> McpTransportKind {
+    return try FfiConverterTypeMcpTransportKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeMcpTransportKind_lower(_ value: McpTransportKind) -> RustBuffer {
+    return FfiConverterTypeMcpTransportKind.lower(value)
 }
 
 
@@ -15112,6 +16854,8 @@ public enum TurnItemView: Equatable, Hashable {
     )
     case permissionDenied(tool: String, message: String
     )
+    case warning(message: String
+    )
     case permissionPrompt(requestId: String, tool: String, summary: String, input: String, reason: String?, blockedPath: String?, inFlight: Bool, canRespond: Bool
     )
     case permissionResolved(tool: String, summary: String, outcome: PermissionOutcome, message: String?
@@ -15149,10 +16893,13 @@ public struct FfiConverterTypeTurnItemView: FfiConverterRustBuffer {
         case 4: return .permissionDenied(tool: try FfiConverterString.read(from: &buf), message: try FfiConverterString.read(from: &buf)
         )
         
-        case 5: return .permissionPrompt(requestId: try FfiConverterString.read(from: &buf), tool: try FfiConverterString.read(from: &buf), summary: try FfiConverterString.read(from: &buf), input: try FfiConverterString.read(from: &buf), reason: try FfiConverterOptionString.read(from: &buf), blockedPath: try FfiConverterOptionString.read(from: &buf), inFlight: try FfiConverterBool.read(from: &buf), canRespond: try FfiConverterBool.read(from: &buf)
+        case 5: return .warning(message: try FfiConverterString.read(from: &buf)
         )
         
-        case 6: return .permissionResolved(tool: try FfiConverterString.read(from: &buf), summary: try FfiConverterString.read(from: &buf), outcome: try FfiConverterTypePermissionOutcome.read(from: &buf), message: try FfiConverterOptionString.read(from: &buf)
+        case 6: return .permissionPrompt(requestId: try FfiConverterString.read(from: &buf), tool: try FfiConverterString.read(from: &buf), summary: try FfiConverterString.read(from: &buf), input: try FfiConverterString.read(from: &buf), reason: try FfiConverterOptionString.read(from: &buf), blockedPath: try FfiConverterOptionString.read(from: &buf), inFlight: try FfiConverterBool.read(from: &buf), canRespond: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 7: return .permissionResolved(tool: try FfiConverterString.read(from: &buf), summary: try FfiConverterString.read(from: &buf), outcome: try FfiConverterTypePermissionOutcome.read(from: &buf), message: try FfiConverterOptionString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -15186,8 +16933,13 @@ public struct FfiConverterTypeTurnItemView: FfiConverterRustBuffer {
             FfiConverterString.write(message, into: &buf)
             
         
-        case let .permissionPrompt(requestId,tool,summary,input,reason,blockedPath,inFlight,canRespond):
+        case let .warning(message):
             writeInt(&buf, Int32(5))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .permissionPrompt(requestId,tool,summary,input,reason,blockedPath,inFlight,canRespond):
+            writeInt(&buf, Int32(6))
             FfiConverterString.write(requestId, into: &buf)
             FfiConverterString.write(tool, into: &buf)
             FfiConverterString.write(summary, into: &buf)
@@ -15199,7 +16951,7 @@ public struct FfiConverterTypeTurnItemView: FfiConverterRustBuffer {
             
         
         case let .permissionResolved(tool,summary,outcome,message):
-            writeInt(&buf, Int32(6))
+            writeInt(&buf, Int32(7))
             FfiConverterString.write(tool, into: &buf)
             FfiConverterString.write(summary, into: &buf)
             FfiConverterTypePermissionOutcome.write(outcome, into: &buf)
@@ -16575,6 +18327,126 @@ fileprivate struct FfiConverterOptionTypeLastRunView: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeMcpBadgeView: FfiConverterRustBuffer {
+    typealias SwiftType = McpBadgeView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMcpBadgeView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMcpBadgeView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeMcpConnectView: FfiConverterRustBuffer {
+    typealias SwiftType = McpConnectView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMcpConnectView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMcpConnectView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeMcpManageView: FfiConverterRustBuffer {
+    typealias SwiftType = McpManageView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMcpManageView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMcpManageView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeMcpOAuthView: FfiConverterRustBuffer {
+    typealias SwiftType = McpOAuthView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMcpOAuthView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMcpOAuthView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeMcpOpenUrlView: FfiConverterRustBuffer {
+    typealias SwiftType = McpOpenUrlView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMcpOpenUrlView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMcpOpenUrlView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypePairingView: FfiConverterRustBuffer {
     typealias SwiftType = PairingView?
 
@@ -17306,6 +19178,231 @@ fileprivate struct FfiConverterSequenceTypeListItem: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeListItem.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMcpBadgeView: FfiConverterRustBuffer {
+    typealias SwiftType = [McpBadgeView]
+
+    public static func write(_ value: [McpBadgeView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMcpBadgeView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [McpBadgeView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [McpBadgeView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMcpBadgeView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMcpChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = [McpChoiceView]
+
+    public static func write(_ value: [McpChoiceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMcpChoiceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [McpChoiceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [McpChoiceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMcpChoiceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMcpEntryForm: FfiConverterRustBuffer {
+    typealias SwiftType = [McpEntryForm]
+
+    public static func write(_ value: [McpEntryForm], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMcpEntryForm.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [McpEntryForm] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [McpEntryForm]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMcpEntryForm.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMcpOverrideRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [McpOverrideRowView]
+
+    public static func write(_ value: [McpOverrideRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMcpOverrideRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [McpOverrideRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [McpOverrideRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMcpOverrideRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMcpPresetView: FfiConverterRustBuffer {
+    typealias SwiftType = [McpPresetView]
+
+    public static func write(_ value: [McpPresetView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMcpPresetView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [McpPresetView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [McpPresetView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMcpPresetView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMcpSecretEntry: FfiConverterRustBuffer {
+    typealias SwiftType = [McpSecretEntry]
+
+    public static func write(_ value: [McpSecretEntry], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMcpSecretEntry.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [McpSecretEntry] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [McpSecretEntry]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMcpSecretEntry.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMcpSecretFieldView: FfiConverterRustBuffer {
+    typealias SwiftType = [McpSecretFieldView]
+
+    public static func write(_ value: [McpSecretFieldView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMcpSecretFieldView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [McpSecretFieldView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [McpSecretFieldView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMcpSecretFieldView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMcpSecretRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [McpSecretRowView]
+
+    public static func write(_ value: [McpSecretRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMcpSecretRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [McpSecretRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [McpSecretRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMcpSecretRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMcpServerRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [McpServerRowView]
+
+    public static func write(_ value: [McpServerRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMcpServerRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [McpServerRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [McpServerRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMcpServerRowView.read(from: &buf))
         }
         return seq
     }
@@ -18629,6 +20726,19 @@ public func markdownParse(markdown: String) -> Document  {
 })
 }
 /**
+ * What is wrong with a typed MCP server name, for the connect form's inline error; `taken` are
+ * the names in use (`McpConnectView::taken_names`).
+ */
+public func mcpNameProblem(name: String, taken: [String]) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_mcp_name_problem(
+        FfiConverterString.lower(name),
+        FfiConverterSequenceString.lower(taken),uniffiCallStatus
+    )
+})
+}
+/**
  * Whether "Decrease Text Size" can do anything.
  */
 public func textScaleCanDecrease(scale: TextScale) -> Bool  {
@@ -18730,6 +20840,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_func_markdown_parse() != 64883) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_mcp_name_problem() != 8945) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_func_text_scale_can_decrease() != 58234) {

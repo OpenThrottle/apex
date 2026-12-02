@@ -5,6 +5,7 @@
 
 mod daemon;
 mod doctor;
+mod mcp;
 mod pair;
 mod phone_access;
 mod worktree_settings;
@@ -62,6 +63,9 @@ enum Command {
     /// Show the worktree settings that apply to a folder: where new worktrees go and their branch
     /// prefix (OT plan 4ae66d2c). The `ot-worktree` skill reads them with `--field`.
     WorktreeSettings(worktree_settings::Args),
+    /// Manage the MCP servers agents get in a run: the catalog, your servers, their secrets,
+    /// allowed tools and where each is on (OT plan c95247a4).
+    Mcp(mcp::Args),
     /// List or revoke paired phones.
     Devices {
         #[command(subcommand)]
@@ -134,6 +138,7 @@ fn main() -> anyhow::Result<()> {
         Command::Devices { action } => pair::devices(action),
         Command::PhoneAccess { action } => phone_access::run(action),
         Command::WorktreeSettings(args) => worktree_settings::run(&args),
+        Command::Mcp(args) => mcp::run(args),
         Command::Import {
             from: ImportFrom::V1(args),
         } => import_v1(&args),

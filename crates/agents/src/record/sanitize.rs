@@ -88,6 +88,16 @@ static TOKENS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"1//[A-Za-z0-9_-]{30,}",
         // OpenAI account, user and organization ids (Codex's login), not UUID-shaped.
         r"\b(?:user|org|acct)[-_][A-Za-z0-9]{16,}",
+        // MCP server credentials (OT plan c95247a4): Linear, Sentry, Stripe, Notion, Atlassian
+        // keys, GitHub fine-grained tokens, and any `Sentry-Bearer` or `Basic` header.
+        r"lin_(?:api|oauth)_[A-Za-z0-9]{16,}",
+        r"sntry[su]_[A-Za-z0-9_+/=-]{16,}",
+        r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}",
+        r"\bntn_[A-Za-z0-9]{16,}",
+        r"ATATT[A-Za-z0-9_=-]{16,}",
+        r"github_pat_[A-Za-z0-9_]{20,}",
+        r"Sentry-Bearer\s+[A-Za-z0-9._~+/-]+=*",
+        r"Basic\s+[A-Za-z0-9+/]{16,}=*",
     ]
     .iter()
     .map(|p| Regex::new(p).expect("token pattern"))
@@ -523,6 +533,29 @@ mod tests {
         let text =
             s.text("k=sk-ant-api03-abcdefghijkl h=Bearer abc.def ghp_abcdefghijklmnopqrstuv");
         assert_eq!(text, "k=<REDACTED> h=<REDACTED> <REDACTED>");
+    }
+
+    #[test]
+    fn mcp_credentials_are_replaced() {
+        let mut s = sanitizer();
+        for secret in [
+            "lin_api_abcdefghijklmnopqrstuvwx",
+            "sntryu_abcdefghijklmnopqrstuvwx",
+            "sk_live_abcdefghijklmnopqrstuvwx",
+            "rk_test_abcdefghijklmnopqrstuvwx",
+            "ntn_abcdefghijklmnopqrstuvwx",
+            "ATATTabcdefghijklmnopqrstuvwx",
+            "github_pat_abcdefghijklmnopqrstuvwx",
+            "Sentry-Bearer abcdefghijkl",
+            "Basic abcdefghijklY29ycC5pbzp0b2tlbg==",
+        ] {
+            // `Sentry-Bearer` keeps its `Sentry-`: the generic Bearer pattern takes the rest.
+            let out = s.text(&format!("x {secret} y"));
+            assert!(
+                out.contains(REDACTED) && !out.contains("abcdefghijkl"),
+                "{out}"
+            );
+        }
     }
 
     #[test]

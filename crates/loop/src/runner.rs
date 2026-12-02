@@ -29,6 +29,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ot_agents::mcp::{McpContext, PreparedMcp};
 use ot_agents::{
     AccountResolver, AgentDriver, AgentEvent, Drivers, HostEnv, Outcome, RunRequest, Session,
     child_env,
@@ -82,6 +83,8 @@ pub struct RunnerConfig {
     /// How often a running agent turn checks whether a cancel was requested (and beats the
     /// run's heartbeat).
     pub cancel_poll: Duration,
+    /// Where the MCP servers' secrets come from (OT plan c95247a4).
+    pub mcp: McpContext,
 }
 
 impl RunnerConfig {
@@ -96,6 +99,7 @@ impl RunnerConfig {
             stub_step: Duration::from_secs(1),
             validation_timeout: Duration::from_secs(30 * 60),
             cancel_poll: Duration::from_secs(1),
+            mcp: McpContext::default(),
         }
     }
 }
@@ -194,6 +198,8 @@ struct Ctx<'a> {
     ws: Workspace,
     out: PlanOutput,
     cancel: &'a CancellationToken,
+    /// The run's MCP servers and the env vars their secrets travel in, resolved once per run.
+    mcp: PreparedMcp,
 }
 
 fn plan_status(status: WorkStatus) -> PlanPatch {
@@ -438,6 +444,7 @@ impl Inner {
             ),
         )
         .await;
+        let mcp = self.mcp(&run, &plan, &out).await?;
         let ctx = Ctx {
             run,
             plan,
@@ -446,6 +453,7 @@ impl Inner {
             ws,
             out,
             cancel,
+            mcp,
         };
         loop {
             if self.at_boundary(&ctx).await? {
@@ -671,6 +679,25 @@ impl Inner {
             base,
             managed_ignored,
         })
+    }
+
+    /// The MCP servers the run's repository gets (OT plan c95247a4): the global set, plus what
+    /// the repository turns on, minus what it turns off. Each server that cannot be set up is
+    /// left out with a warning in the run's output; every decision is recorded on the run.
+    async fn mcp(&self, run: &PlanRun, plan: &Plan, out: &PlanOutput) -> Result<PreparedMcp, Stop> {
+        let (repository, _) = self.repository(plan).await?;
+        let instances = self
+            .store
+            .resolve_effective_mcp(Some(repository.id))
+            .await?;
+        let prepared = self.config.mcp.prepare(&instances).await;
+        for warning in prepared.warnings() {
+            out.line(None, &format!("[mcp] {warning}")).await;
+        }
+        self.store
+            .record_run_mcp_servers(run.id, &prepared.record())
+            .await?;
+        Ok(prepared)
     }
 
     /// Work one task to an end.
@@ -1057,6 +1084,7 @@ impl Inner {
             add_dirs: Vec::new(),
             partial: true,
             permission_prompts: false,
+            mcp: Some(ctx.mcp.resolution.clone()),
         };
         let mut spec = match ctx.driver.command(&request) {
             Ok(spec) => spec,
@@ -1071,6 +1099,7 @@ impl Inner {
             }
         };
         spec.env.extend(self.run_env(ctx, Some(task_id)));
+        spec.env.extend(ctx.mcp.env_extras());
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let driver = Arc::clone(&ctx.driver);

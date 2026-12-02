@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, name, preset_key, transport_json, auth_json, allowed_tools_json,\n                  builtin AS \"builtin: bool\", created_at, updated_at\n           FROM mcp_instances ORDER BY builtin DESC, name",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_instances",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_instances",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "preset_key",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_instances",
+            "name": "preset_key"
+          }
+        }
+      },
+      {
+        "name": "transport_json",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_instances",
+            "name": "transport_json"
+          }
+        }
+      },
+      {
+        "name": "auth_json",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_instances",
+            "name": "auth_json"
+          }
+        }
+      },
+      {
+        "name": "allowed_tools_json",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_instances",
+            "name": "allowed_tools_json"
+          }
+        }
+      },
+      {
+        "name": "builtin: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "mcp_instances",
+            "name": "builtin"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "mcp_instances",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "mcp_instances",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2ee127b419d7909e2d9e1005fb5d34f751ded805d9ddd03c673dd3b147a0d11b"
+}

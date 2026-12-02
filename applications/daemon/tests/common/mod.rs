@@ -84,6 +84,12 @@ impl Daemon {
             .args(["--lease-ms", &timing.lease_ms.to_string()])
             .args(["--stub-step-ms", &timing.stub_step_ms.to_string()])
             .args(default_model)
+            // Never the real Keychain: MCP secrets live in the daemon's memory.
+            .args(["--secrets", "memory"])
+            // A stand-in `ot-mcp`, so whether the built-in server resolves never depends on what
+            // the build or PATH holds.
+            .arg("--mcp-bin")
+            .arg(fake_ot_mcp()?)
             .args(extra)
             .envs(env.iter().copied())
             .env("RUST_LOG", "warn")
@@ -196,3 +202,16 @@ pub fn is_code<T: std::fmt::Debug>(result: &Result<T, ot_client::ClientError>, c
 /// nor counts as one of its runs, and an unknown login never blocks a run.
 pub const FAKE_CLI_PROBE: &str =
     "case \"$1\" in --version) echo '0.0.0 (fake)'; exit 0;; auth) exit 1;; esac\n";
+
+/// An executable `ot-mcp` stand-in that exits at once: the built-in MCP server resolves to it. It
+/// lives in the temp dir, one per test process, never in a data folder (a test may need the daemon
+/// to create that). A run that really starts it gets no tools from it.
+pub fn fake_ot_mcp() -> anyhow::Result<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = std::env::temp_dir().join(format!("ot-fake-ot-mcp-{}", std::process::id()));
+    if !path.is_file() {
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n")?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(path)
+}

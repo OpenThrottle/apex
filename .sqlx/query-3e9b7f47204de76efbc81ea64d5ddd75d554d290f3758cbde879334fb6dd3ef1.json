@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO mcp_enablements (instance_id, repository_id, enabled, updated_at)\n                     VALUES (?1, ?2, ?3, ?4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "3e9b7f47204de76efbc81ea64d5ddd75d554d290f3758cbde879334fb6dd3ef1"
+}

@@ -7,6 +7,11 @@
 //! Whatever the source, `CLAUDE_CODE_*` (a parent Claude session's state) and `OPENTHROTTLE_*`
 //! (the platform's own secrets) never reach a child; only the run's explicit extras may carry them.
 //!
+//! An MCP server's secret (OT plan c95247a4) reaches a child only as one of the run's extras,
+//! named `OT_MCP_<SERVER>_<FIELD>` and referenced as `${VAR}` in the MCP config the driver passes,
+//! so its value never appears in argv. Neither this type's nor `CommandSpec`'s `Debug` prints
+//! values.
+//!
 //! Mirrors v1's `child-env.ts`.
 
 use std::collections::BTreeMap;
@@ -45,13 +50,24 @@ impl HostEnv {
     };
 }
 
-/// A built environment, and the names (never values) of what was left behind.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A built environment, and the names (never values) of what was left behind. Its `Debug` prints
+/// names only, since the run's extras may carry secrets.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ChildEnv {
     /// The variables to set on the child, sorted by name.
     pub vars: Vec<(OsString, OsString)>,
     /// Host variable names that were set but not admitted, sorted.
     pub dropped: Vec<String>,
+}
+
+impl std::fmt::Debug for ChildEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let vars: Vec<_> = self.vars.iter().map(|(name, _)| name).collect();
+        f.debug_struct("ChildEnv")
+            .field("vars", &vars)
+            .field("dropped", &self.dropped)
+            .finish()
+    }
 }
 
 fn is_name(entry: &str) -> bool {
@@ -210,6 +226,15 @@ mod tests {
         assert!(names.contains(&"CLAUDE_CONFIG_DIR"), "driver prefix");
         assert!(!names.contains(&"CLAUDE_CODE_SSE_PORT"));
         assert!(!names.contains(&"OPENTHROTTLE_MCP_AUTH_TOKEN"));
+    }
+
+    #[test]
+    fn debug_prints_names_never_values() {
+        let extras = pairs(&[("OT_MCP_GITHUB_AUTHORIZATION", "ghp_secretvalue")]);
+        let env = build(&host(), HostEnv::NONE, &extras);
+        let printed = format!("{env:?}");
+        assert!(printed.contains("OT_MCP_GITHUB_AUTHORIZATION"));
+        assert!(!printed.contains("ghp_secretvalue"));
     }
 
     #[test]

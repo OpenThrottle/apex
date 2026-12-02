@@ -547,6 +547,11 @@ pub enum ChatAgentEvent {
         tool: String,
         message: String,
     },
+    /// Something the user should know that the agent did not say: an MCP server left out of the
+    /// turn because it could not be set up (OT plan c95247a4). The turn went on.
+    Warning {
+        message: String,
+    },
     /// The agent paused the turn to ask before using `tool`. It stays pending until a
     /// [`ChatAgentEvent::PermissionResolved`] with the same `request_id` follows.
     PermissionRequested {
@@ -602,6 +607,7 @@ impl ChatAgentEvent {
             Self::ToolCall { .. } => "toolCall",
             Self::ToolResult { .. } => "toolResult",
             Self::PermissionDenied { .. } => "permissionDenied",
+            Self::Warning { .. } => "warning",
             Self::PermissionRequested { .. } => "permissionRequested",
             Self::PermissionResolved { .. } => "permissionResolved",
             Self::SessionStarted { .. } => "sessionStarted",

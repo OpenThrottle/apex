@@ -35,6 +35,7 @@ use crate::dictation_model::{self, DictationModel};
 use crate::dictation_settings;
 use crate::dictation_usage::{DictationRecord, DictationUsage};
 use crate::effect::Effect;
+use crate::mcp_settings::{self, McpInput};
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
 use crate::project_editor::{self, ProjectEditorScreen, ProjectEditorView};
 use crate::projects::{self, ProjectDetailScreen, ProjectDetailView, ProjectsView};
@@ -257,6 +258,11 @@ pub enum Intent {
     Worktrees {
         input: WorktreeInput,
     },
+    /// On settings, or a repository's screen: something in the MCP servers section (OT plan c95247a4):
+    /// the catalog, the connect form, a server's manage panel, a switch or a repository override.
+    Mcp {
+        input: McpInput,
+    },
 
     // ----- chat (ADR-24) -----
     /// Show a conversation by pushing it over the chat list (the compact layout). `None` is a new
@@ -377,6 +383,8 @@ pub enum Intent {
     InstallDictationModel,
     /// Open Settings at its Dictation section: where the speech model is downloaded.
     OpenDictationSettings,
+    /// Open Settings at its MCP servers section.
+    OpenMcpSettings,
     /// Open or close the session drawer (OT plan 180bae08), and remember it for the current width
     /// class (⌘I, Ctrl+I off Apple platforms). Ignored unless a thread is on screen.
     ToggleChatDrawer,
@@ -924,6 +932,13 @@ impl App {
     fn open_dictation_settings(&mut self) -> Vec<Effect> {
         let effects = self.intent(Intent::OpenTab { tab: Tab::Settings });
         self.settings.reveal(dictation_settings::ANCHOR);
+        effects
+    }
+
+    /// Settings, scrolled to MCP servers.
+    fn open_mcp_settings(&mut self) -> Vec<Effect> {
+        let effects = self.intent(Intent::OpenTab { tab: Tab::Settings });
+        self.settings.reveal(mcp_settings::ANCHOR);
         effects
     }
 
@@ -1684,6 +1699,14 @@ impl App {
             effects.push(Effect::Persist);
             return effects;
         }
+        // Nor are MCP servers: Settings and a repository's screen read them with `mcp.list`.
+        if event.change == Change::McpServersChanged {
+            let mut effects = self
+                .settings
+                .update(settings::Event::Mcp(mcp_settings::Event::Changed));
+            effects.push(Effect::Persist);
+            return effects;
+        }
         let mut effects = vec![Effect::LoadCatalog, Effect::Persist];
         let (project_id, repository_id) = match event.change {
             Change::ProjectChanged(id) | Change::ProjectDeleted(id) => {
@@ -1693,7 +1716,8 @@ impl App {
             }
             Change::ProjectAvatarChanged(id) => (Some(id), None),
             Change::RepositoryChanged(id) | Change::RepositoryDeleted(id) => (None, Some(id)),
-            Change::WorktreeSettingsChanged(_) => (None, None),
+            // Handled above: they are not in the catalog.
+            Change::WorktreeSettingsChanged(_) | Change::McpServersChanged => (None, None),
             Change::ScheduleChanged(id)
             | Change::ScheduleDeleted(id)
             | Change::ScheduleRunChanged(id) => {
@@ -2183,6 +2207,9 @@ impl App {
                         input,
                     )))
             }
+            Intent::Mcp { input } => self
+                .settings
+                .update(settings::Event::Mcp(mcp_settings::Event::Input(input))),
             Intent::RevokeDevice { device_id } => match device_id.parse() {
                 Ok(device_id) => self
                     .settings
@@ -2329,6 +2356,7 @@ impl App {
                 self.open_dictation_settings()
             }
             Intent::OpenDictationSettings => self.open_dictation_settings(),
+            Intent::OpenMcpSettings => self.open_mcp_settings(),
             Intent::StartDictation => self.composer.update(composer::Event::DictationStart),
             Intent::StopDictation => self.composer.update(composer::Event::DictationStop),
             Intent::CancelDictation => self.composer.update(composer::Event::DictationCancel),
@@ -2699,6 +2727,8 @@ impl App {
                         screen.update(repositories::Event::Opened, self.catalog.repository(id)),
                     );
                 }
+                // Its MCP servers block reads the same servers Settings does.
+                effects.extend(self.settings.mcp_opened_for_repository());
                 effects
             }
             Some(Route::ProjectEditor) => {
@@ -2935,7 +2965,7 @@ impl App {
                 "Repositories".to_owned(),
             ),
             Route::Repository(id) => {
-                let view = match self
+                let mut view = match self
                     .repository
                     .as_ref()
                     .filter(|r| r.repository_id() == *id)
@@ -2943,6 +2973,7 @@ impl App {
                     Some(screen) => screen.view(&self.catalog),
                     None => RepositoryDetailScreen::new(*id).view(&self.catalog),
                 };
+                view.mcp = self.settings.mcp_repository_view(*id);
                 let title = view.name.clone();
                 (ScreenView::RepositoryDetail { view }, title)
             }
@@ -3419,7 +3450,8 @@ mod tests {
                 Effect::LoadPhoneAccess,
                 Effect::LoadWorktreeSettings {
                     scope: ot_client::domain::SettingsScope::Global
-                }
+                },
+                Effect::LoadMcpServers
             ]
         );
         assert!(
@@ -4242,7 +4274,8 @@ mod tests {
                 Effect::LoadCatalog,
                 Effect::LoadCheckouts {
                     repository_id: repository
-                }
+                },
+                Effect::LoadMcpServers
             ]
         );
         assert_eq!(
@@ -4260,6 +4293,35 @@ mod tests {
             "an id that does not parse is ignored"
         );
         assert_eq!(screen_name(&app), "repository");
+    }
+
+    #[test]
+    fn an_mcp_change_refreshes_the_mcp_screens_and_leaves_the_catalog_alone() {
+        let mut app = app();
+        let change = EntityChanged {
+            event_id: 5,
+            change: Change::McpServersChanged,
+            at: ot_client::domain::UnixMillis(1),
+        };
+        // Nothing opened an MCP screen yet: only the cache is touched.
+        assert_eq!(app.update(Event::EntityChanged(change)), [Effect::Persist]);
+        // Settings opened: the servers are read, and the catalog is not.
+        let opened = intent(&mut app, Intent::OpenMcpSettings);
+        assert!(opened.contains(&Effect::LoadMcpServers));
+        assert_eq!(app.view().tab, Tab::Settings);
+        let effects = app.update(Event::EntityChanged(EntityChanged {
+            event_id: 6,
+            ..change
+        }));
+        assert!(effects.contains(&Effect::LoadMcpServers), "{effects:?}");
+        assert!(!effects.contains(&Effect::LoadCatalog), "{effects:?}");
+        let ScreenView::Settings { view } = app.view().screen else {
+            panic!("settings");
+        };
+        assert_eq!(
+            view.reveal.as_ref().map(|r| r.anchor.as_str()),
+            Some(mcp_settings::ANCHOR)
+        );
     }
 
     #[test]

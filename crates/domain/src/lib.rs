@@ -10,6 +10,7 @@ mod device;
 mod id_query;
 mod ids;
 mod ledger;
+mod mcp;
 mod message;
 mod note;
 mod output;
@@ -46,12 +47,21 @@ pub use device::Device;
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
     AgentAccountId, ArtifactId, ChatId, ChatTurnId, CheckoutId, DeviceId, IdParseError, JobId,
-    MessageId, NoteId, PlanId, ProjectId, RepositoryId, RunId, ScheduleId, ScheduleRunId,
-    SessionId, TaskId,
+    McpInstanceId, MessageId, NoteId, PlanId, ProjectId, RepositoryId, RunId, ScheduleId,
+    ScheduleRunId, SessionId, TaskId,
 };
 pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,
     squash_pr_number,
+};
+pub use mcp::{
+    BUILTIN_MCP_NAME, MCP_NAME_MAX, McpAuth, McpAuthMethod, McpField, McpInstance, McpName,
+    McpOAuth, McpOAuthSecret, McpOAuthSession, McpOAuthStatus, McpOwnClient, McpPreset,
+    McpPresetOAuth, McpResolution, McpResolvedTransport, McpResolvedValue, McpRuntime, McpScope,
+    McpServerSpec, McpSkipReason, McpSkipped, McpTokenAuth, McpTransport, McpValue, McpValueError,
+    OAUTH_HEADER, OAUTH_REFRESH_MARGIN_MS, POSTGRES_MCP_PACKAGE, check_allowed_tools, check_auth,
+    check_url, default_allowed_tools, effective_enabled, mask_secret, mcp_preset, mcp_presets,
+    oauth_needs_refresh, oauth_secret_ref, resolve_instance, secret_ref, secret_var,
 };
 pub use message::{MessageKind, MessageStatus, PlanMessage};
 pub use note::{NewNote, Note, NotePatch};
@@ -69,7 +79,7 @@ pub use repository::{
     Checkout, CheckoutKind, NewCheckout, NewRepository, PathError, Repository, RepositoryPatch,
     ResolvedCheckout, normalize_path, normalize_remote_url,
 };
-pub use run::{PlanRun, RunSkill, RunStatus};
+pub use run::{PlanRun, RunMcpServer, RunSkill, RunStatus};
 pub use schedule::{
     Destination, IntervalUnit, MisfirePolicy, NewSchedule, Schedule, ScheduleDraft,
     ScheduleParseError, ScheduleRun, ScheduleRunStatus, ScheduleRunTrigger, ScheduleSpec, Weekday,

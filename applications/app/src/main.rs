@@ -25,6 +25,8 @@
 //!   while the speech model is missing; `install` also presses Download (screenshots).
 //! - `OT_DICTATION_FAKE_MODEL=missing|fail|stuck` pretends the speech model is missing, to show its
 //!   download in Settings › Dictation (screenshots; see `SpeechDictationEngine.swift`).
+//! - `OT_APP_SETTINGS_SECTION=mcp` opens Settings scrolled to its MCP servers section (screenshots;
+//!   the demo has the built-in server, GitHub, Postgres and Linear).
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
 
 #[cfg(all(
@@ -129,6 +131,12 @@ fn start_intents() -> Vec<Intent> {
         intents.push(Intent::OpenDictationSettings);
         if dictation == "install" {
             intents.push(Intent::InstallDictationModel);
+        }
+    }
+    if let Some(section) = var("OT_APP_SETTINGS_SECTION") {
+        match section.as_str() {
+            "mcp" => intents.push(Intent::OpenMcpSettings),
+            other => eprintln!("ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try mcp"),
         }
     }
     if let Some(query) = var("OT_APP_QUERY") {

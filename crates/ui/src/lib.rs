@@ -18,6 +18,7 @@ mod drawer;
 mod history;
 mod inspector;
 mod markdown;
+mod mcp;
 mod pairing;
 mod phone;
 mod plans;

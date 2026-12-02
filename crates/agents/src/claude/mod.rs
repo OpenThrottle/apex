@@ -5,7 +5,10 @@ pub mod events;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-use ot_api::domain::{ChatAccess, DriverCapabilities, ModelOption, TokenUsage};
+use ot_api::domain::{
+    ChatAccess, DriverCapabilities, McpResolution, McpResolvedTransport, McpResolvedValue,
+    McpServerSpec, ModelOption, TokenUsage,
+};
 use serde_json::{Value, json};
 
 use self::events::{
@@ -87,6 +90,24 @@ impl ClaudeDriver {
         for dir in &request.add_dirs {
             args.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
         }
+        if let Some(mcp) = &request.mcp {
+            // Exactly OT's set: `--strict-mcp-config` drops the user's own servers and the
+            // repository's `.mcp.json`. Secrets stay `${VAR}` references, expanded by the CLI from
+            // its environment, so no value is ever in the argv.
+            args.extend([
+                "--mcp-config".to_owned(),
+                Self::mcp_config(mcp).to_string(),
+                "--strict-mcp-config".to_owned(),
+            ]);
+            let allowed: Vec<String> = mcp
+                .included
+                .iter()
+                .flat_map(McpServerSpec::allowed_tool_patterns)
+                .collect();
+            if !allowed.is_empty() {
+                args.extend(["--allowedTools".to_owned(), allowed.join(",")]);
+            }
+        }
         if let Some(prompt) = &request.append_system_prompt {
             args.extend(["--append-system-prompt".to_owned(), prompt.clone()]);
         }
@@ -109,6 +130,49 @@ impl ClaudeDriver {
             args.extend(["--".to_owned(), request.prompt.clone()]);
         }
         args
+    }
+
+    /// The `--mcp-config` JSON for `mcp`: `{"mcpServers": {name: server}}`, a stdio server as
+    /// `type`, `command`, `args`, `env` and an HTTP one as `type`, `url`, `headers`. A secret is
+    /// `${VAR}` (after its prefix), which the CLI expands from its own environment.
+    #[must_use]
+    pub fn mcp_config(mcp: &McpResolution) -> Value {
+        let render =
+            |values: &BTreeMap<String, McpResolvedValue>| -> serde_json::Map<String, Value> {
+                values
+                    .iter()
+                    .map(|(key, value)| {
+                        let text = match value {
+                            McpResolvedValue::Plain { value } => value.clone(),
+                            McpResolvedValue::Secret { var, prefix, .. } => {
+                                format!("{}${{{var}}}", prefix.as_deref().unwrap_or_default())
+                            }
+                        };
+                        (key.clone(), Value::String(text))
+                    })
+                    .collect()
+            };
+        let servers: serde_json::Map<String, Value> = mcp
+            .included
+            .iter()
+            .map(|spec| {
+                let server = match &spec.transport {
+                    McpResolvedTransport::Stdio { command, args, env } => json!({
+                        "type": "stdio",
+                        "command": command,
+                        "args": args,
+                        "env": render(env),
+                    }),
+                    McpResolvedTransport::Http { url, headers } => json!({
+                        "type": "http",
+                        "url": url,
+                        "headers": render(headers),
+                    }),
+                };
+                (spec.name.to_string(), server)
+            })
+            .collect();
+        json!({ "mcpServers": servers })
     }
 
     /// The first stdin line of a prompting turn ([`RunRequest::permission_prompts`]): the prompt as
@@ -567,6 +631,117 @@ mod tests {
             !ClaudeDriver::user_message("a\nb").contains('\n'),
             "one line"
         );
+    }
+
+    fn mcp_set() -> McpResolution {
+        use ot_api::domain::McpName;
+        let name = |n: &str| n.parse::<McpName>().expect("slug");
+        McpResolution {
+            included: vec![
+                McpServerSpec {
+                    name: name("github"),
+                    transport: McpResolvedTransport::Http {
+                        url: "https://api.githubcopilot.com/mcp/".to_owned(),
+                        headers: BTreeMap::from([(
+                            "Authorization".to_owned(),
+                            McpResolvedValue::Secret {
+                                var: "OT_MCP_GITHUB_AUTHORIZATION".to_owned(),
+                                prefix: Some("Bearer ".to_owned()),
+                                secret_ref: "mcp/x/header:Authorization".to_owned(),
+                            },
+                        )]),
+                    },
+                    allowed_tools: vec!["*".to_owned()],
+                },
+                McpServerSpec {
+                    name: name("pg"),
+                    transport: McpResolvedTransport::Stdio {
+                        command: "uvx".to_owned(),
+                        args: vec!["postgres-mcp@0.3.0".to_owned()],
+                        env: BTreeMap::from([
+                            (
+                                "DATABASE_URI".to_owned(),
+                                McpResolvedValue::Secret {
+                                    var: "OT_MCP_PG_DATABASE_URI".to_owned(),
+                                    prefix: None,
+                                    secret_ref: "mcp/y/env:DATABASE_URI".to_owned(),
+                                },
+                            ),
+                            (
+                                "MODE".to_owned(),
+                                McpResolvedValue::Plain {
+                                    value: "ro".to_owned(),
+                                },
+                            ),
+                        ]),
+                    },
+                    allowed_tools: vec!["query".to_owned(), "list_schemas".to_owned()],
+                },
+            ],
+            skipped: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_mcp_set_is_strict_and_carries_only_references() {
+        let args = args(&RunRequest {
+            mcp: Some(mcp_set()),
+            ..RunRequest::new("hi", Uuid::nil())
+        });
+        assert!(args.contains(&"--strict-mcp-config".to_owned()));
+        let config: Value =
+            serde_json::from_str(&pairs(&args, "--mcp-config")[0]).expect("json config");
+        assert_eq!(
+            config["mcpServers"]["github"],
+            json!({
+                "type": "http",
+                "url": "https://api.githubcopilot.com/mcp/",
+                "headers": {"Authorization": "Bearer ${OT_MCP_GITHUB_AUTHORIZATION}"},
+            })
+        );
+        assert_eq!(
+            config["mcpServers"]["pg"],
+            json!({
+                "type": "stdio",
+                "command": "uvx",
+                "args": ["postgres-mcp@0.3.0"],
+                "env": {"DATABASE_URI": "${OT_MCP_PG_DATABASE_URI}", "MODE": "ro"},
+            })
+        );
+        assert_eq!(
+            pairs(&args, "--allowedTools"),
+            ["mcp__github,mcp__pg__query,mcp__pg__list_schemas"]
+        );
+        // The prompt still comes last, after the separator.
+        assert_eq!(args[args.len() - 2..], ["--", "hi"]);
+    }
+
+    #[test]
+    fn no_secret_value_reaches_the_argv() {
+        // The set carries only references; a value would have to be smuggled in by a caller, and
+        // the argv is built from the set alone.
+        let args = args(&RunRequest {
+            mcp: Some(mcp_set()),
+            ..RunRequest::new("hi", Uuid::nil())
+        })
+        .join(" ");
+        for leaked in ["mcp/x/header", "mcp/y/env", "ghp_", "postgresql://"] {
+            assert!(!args.contains(leaked), "{leaked}");
+        }
+    }
+
+    #[test]
+    fn an_empty_set_still_shuts_out_the_users_servers() {
+        let args = args(&RunRequest {
+            mcp: Some(McpResolution::default()),
+            ..RunRequest::new("hi", Uuid::nil())
+        });
+        assert_eq!(pairs(&args, "--mcp-config"), [r#"{"mcpServers":{}}"#]);
+        assert!(args.contains(&"--strict-mcp-config".to_owned()));
+        assert!(!args.contains(&"--allowedTools".to_owned()));
+        // Without a set, the CLI's own MCP configuration is left alone.
+        let plain = ClaudeDriver::args(&RunRequest::new("hi", Uuid::nil()));
+        assert!(!plain.contains(&"--strict-mcp-config".to_owned()));
     }
 
     #[test]

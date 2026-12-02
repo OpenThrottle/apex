@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE mcp_enablements SET enabled = ?3, updated_at = ?4\n                 WHERE instance_id = ?1 AND repository_id IS ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "48272ea94c649f9d57f1aa55838aad0d14eb9419aa4b8c3f720c301f2971865d"
+}

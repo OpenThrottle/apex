@@ -17,7 +17,7 @@ pub struct TaskStatusChanged {
     pub at: UnixMillis,
 }
 
-/// What changed about a project, a repository, a schedule or the settings (ADR-25, OT plan 4ae66d2c). A client refreshes the entity named; it
+/// What changed about a project, a repository, a schedule, an MCP server or the settings (ADR-25, OT plan 4ae66d2c). A client refreshes the entity named; it
 /// is not a diff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "camelCase")]
@@ -38,6 +38,9 @@ pub enum Change {
     ScheduleDeleted(ScheduleId),
     /// One of the schedule's runs was written or settled: its history changed.
     ScheduleRunChanged(ScheduleId),
+    /// An MCP server (OT plan c95247a4) was added, edited, removed, enabled or disabled, or had a
+    /// secret saved; refetch `mcp.list`.
+    McpServersChanged,
 }
 
 /// A [`Change`] as recorded in the durable `events` table, in the same transaction as the write.

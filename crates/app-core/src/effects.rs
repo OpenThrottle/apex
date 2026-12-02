@@ -2,8 +2,8 @@
 
 use std::time::Instant;
 
-use ot_client::ProjectSummary;
 use ot_client::domain::{Patch, PlanId, PlanPatch, ProjectPatch, Repository};
+use ot_client::{McpInstanceRef, ProjectSummary};
 use tokio::sync::mpsc::UnboundedSender;
 
 use ot_client::domain::TurnEdit;
@@ -19,6 +19,7 @@ use crate::composer;
 use crate::conversation;
 use crate::detail;
 use crate::effect::Effect;
+use crate::mcp_settings as mcp;
 use crate::plans;
 use crate::project_editor::{self, AvatarChange, ProjectSave};
 use crate::projects::{self, ProjectWrite};
@@ -447,6 +448,163 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(settings::Event::Worktrees(event)));
+        }
+        Effect::LoadMcpServers => {
+            let event = match client.mcp_list_servers().await {
+                Ok(instances) => match client.mcp_list_catalog().await {
+                    Ok(catalog) => mcp::Event::Loaded { instances, catalog },
+                    Err(failure) => {
+                        out.failed(&failure);
+                        mcp::Event::LoadFailed { failure }
+                    }
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    mcp::Event::LoadFailed { failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(event)));
+        }
+        Effect::AddMcpServer { new, secrets } => {
+            let event = match client.mcp_add_server(new).await {
+                Ok(state) => {
+                    let id = McpInstanceRef::Id(state.instance.id);
+                    let mut saved = Vec::new();
+                    let mut failures = Vec::new();
+                    for (field, value) in secrets {
+                        match client
+                            .mcp_save_secret(id.clone(), field.clone(), value.expose().to_owned())
+                            .await
+                        {
+                            Ok(done) => saved.push(done),
+                            Err(failure) => {
+                                out.failed(&failure);
+                                failures.push(mcp::McpSecretFailure {
+                                    field,
+                                    message: failure.message,
+                                });
+                            }
+                        }
+                    }
+                    mcp::Event::Added {
+                        state,
+                        saved,
+                        failures,
+                    }
+                }
+                Err(failure) => {
+                    out.failed(&failure);
+                    mcp::Event::AddFailed { failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(event)));
+        }
+        Effect::UpdateMcpServer { instance, patch } => {
+            let event = match client.mcp_update_server(instance.into(), patch).await {
+                Ok(state) => mcp::Event::Written { state },
+                Err(failure) => {
+                    out.failed(&failure);
+                    mcp::Event::WriteFailed { failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(event)));
+        }
+        Effect::SetMcpEnabled {
+            instance,
+            scope,
+            enabled,
+        } => {
+            let event = match client
+                .mcp_set_server_enabled(instance.into(), scope, enabled)
+                .await
+            {
+                Ok(state) => mcp::Event::Written { state },
+                Err(failure) => {
+                    out.failed(&failure);
+                    mcp::Event::WriteFailed { failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(event)));
+        }
+        Effect::SaveMcpSecret {
+            instance,
+            field,
+            value,
+        } => {
+            let event = match client
+                .mcp_save_secret(instance.into(), field.clone(), value.expose().to_owned())
+                .await
+            {
+                Ok(saved) => mcp::Event::SecretSaved {
+                    instance_id: instance,
+                    saved,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    mcp::Event::SecretFailed {
+                        instance_id: instance,
+                        field,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(event)));
+        }
+        Effect::StartMcpSignIn { instance } => {
+            let event = match client.mcp_start_sign_in(instance.into()).await {
+                Ok(started) => mcp::Event::SignInStarted {
+                    instance_id: instance,
+                    started,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    mcp::Event::SignInFailed {
+                        instance_id: instance,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(event)));
+        }
+        Effect::SignOutMcp { instance } => {
+            let event = match client.mcp_sign_out(instance.into()).await {
+                Ok(state) => mcp::Event::Written { state },
+                Err(failure) => {
+                    out.failed(&failure);
+                    mcp::Event::WriteFailed { failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(event)));
+        }
+        Effect::SaveMcpOAuthClient {
+            instance,
+            client_id,
+            client_secret,
+        } => {
+            let secret = client_secret.map(|secret| secret.expose().to_owned());
+            let event = match client
+                .mcp_set_oauth_client(instance.into(), client_id, secret)
+                .await
+            {
+                Ok(state) => mcp::Event::Written { state },
+                Err(failure) => {
+                    out.failed(&failure);
+                    mcp::Event::WriteFailed { failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(event)));
+        }
+        Effect::RemoveMcpServer { instance } => {
+            let event = match client.mcp_remove_server(instance.into()).await {
+                Ok(()) => mcp::Event::Removed {
+                    instance_id: instance,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    mcp::Event::WriteFailed { failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(event)));
         }
         Effect::LoadChats {
             after,

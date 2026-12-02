@@ -9,20 +9,21 @@ use std::time::Duration;
 use ot_client::domain::{
     AgentAccountId, AgentAccountRecord, AgentStatus, AvatarMime, Chat, ChatId, ChatListItem,
     ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities,
-    IdQuery, MAX_AVATAR_BYTES, NewProject, NewSchedule, Note, NoteId, OutputChunk, Patch,
-    PermissionChoice, Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project, ProjectId,
-    ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource,
-    SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus,
-    WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch, project_color_for,
+    IdQuery, MAX_AVATAR_BYTES, McpField, McpScope, NewProject, NewSchedule, Note, NoteId,
+    OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project,
+    ProjectId, ProjectPatch, Repository, RepositoryId, RepositoryPatch, RunId, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults,
+    SearchSource, SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry, UsageRange,
+    WorkStatus, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch, project_color_for,
     resolve_worktree_settings,
 };
 use ot_client::{
     Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict, Cursor, EntityChanged,
-    IdMatch, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    ResolvedItem, ResolvedKind, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    TaskStatusChanged, TurnSettings, UsageSummary, WorktreeCleanupEntry, WorktreeSettingsState,
-    id_resolve_limit, plan_page_limit,
+    IdMatch, McpCatalogEntry, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
+    McpSecretSaved, NewMcpInstance, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
+    ProjectSummary, ResolvedItem, ResolvedKind, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, TaskStatusChanged, TurnSettings, UsageSummary, WorktreeCleanupEntry,
+    WorktreeSettingsState, id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -34,6 +35,7 @@ use crate::client::{
 use crate::common::conflict_message;
 
 mod chat;
+mod mcp;
 mod scheduling;
 mod usage;
 
@@ -110,6 +112,8 @@ struct State {
     worktree_writes: usize,
     chat: chat::ChatState,
     schedule: scheduling::ScheduleState,
+    /// MCP servers (OT plan c95247a4).
+    mcp: mcp::McpState,
     /// Agent usage, one entry per model call (plan ed3dae8b).
     usage: Vec<UsageEntry>,
     usage_scanned_at: Option<UnixMillis>,
@@ -354,6 +358,7 @@ impl MemoryDaemon {
                     worktree_writes: 0,
                     chat: chat::ChatState::default(),
                     schedule: scheduling::ScheduleState::default(),
+                    mcp: mcp::McpState::default(),
                     usage: Vec::new(),
                     usage_scanned_at: None,
                     usage_refreshes: 0,
@@ -379,6 +384,7 @@ impl MemoryDaemon {
         daemon.seed(&demo);
         daemon.seed_chats();
         daemon.seed_schedules();
+        daemon.seed_mcp();
         {
             let now = UnixMillis::now();
             let mut state = daemon.state();
@@ -1414,6 +1420,75 @@ impl AppClient for MemoryDaemon {
         let state = self.state();
         worktree_state(&state, scope)?;
         Ok(state.cleanup_preview.clone())
+    }
+
+    async fn mcp_list_servers(&self) -> Fallible<Vec<McpInstanceState>> {
+        self.reach()?;
+        Ok(self.mcp_list_now())
+    }
+
+    async fn mcp_list_catalog(&self) -> Fallible<Vec<McpCatalogEntry>> {
+        self.reach()?;
+        Ok(self.mcp_catalog_now())
+    }
+
+    async fn mcp_add_server(&self, instance: NewMcpInstance) -> Fallible<McpInstanceState> {
+        self.reach()?;
+        self.mcp_add_now(instance)
+    }
+
+    async fn mcp_update_server(
+        &self,
+        instance: McpInstanceRef,
+        patch: McpInstancePatch,
+    ) -> Fallible<McpInstanceState> {
+        self.reach()?;
+        self.mcp_update_now(instance, patch)
+    }
+
+    async fn mcp_save_secret(
+        &self,
+        instance: McpInstanceRef,
+        field: McpField,
+        value: String,
+    ) -> Fallible<McpSecretSaved> {
+        self.reach()?;
+        self.mcp_set_secret_now(instance, field, &value)
+    }
+
+    async fn mcp_remove_server(&self, instance: McpInstanceRef) -> Fallible<()> {
+        self.reach()?;
+        self.mcp_remove_now(instance)
+    }
+
+    async fn mcp_set_server_enabled(
+        &self,
+        instance: McpInstanceRef,
+        scope: McpScope,
+        enabled: Option<bool>,
+    ) -> Fallible<McpInstanceState> {
+        self.reach()?;
+        self.mcp_set_enabled_now(instance, scope, enabled)
+    }
+
+    async fn mcp_start_sign_in(&self, instance: McpInstanceRef) -> Fallible<McpOAuthStarted> {
+        self.reach()?;
+        self.mcp_oauth_start_now(instance)
+    }
+
+    async fn mcp_sign_out(&self, instance: McpInstanceRef) -> Fallible<McpInstanceState> {
+        self.reach()?;
+        self.mcp_oauth_sign_out_now(instance)
+    }
+
+    async fn mcp_set_oauth_client(
+        &self,
+        instance: McpInstanceRef,
+        client_id: Option<String>,
+        client_secret: Option<String>,
+    ) -> Fallible<McpInstanceState> {
+        self.reach()?;
+        self.mcp_oauth_client_now(instance, client_id, client_secret.as_deref())
     }
 
     async fn phone_access(&self) -> Fallible<PhoneAccess> {
