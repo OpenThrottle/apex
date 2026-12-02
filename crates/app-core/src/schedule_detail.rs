@@ -117,7 +117,7 @@ pub struct ScheduleDetailView {
     /// "Completed 2 h ago".
     pub last_run_label: Option<String>,
     pub prompt: String,
-    /// "A new chat each run", "Continues one chat".
+    /// "A new thread each run", "Continues one thread".
     pub destination_label: String,
     /// The schedule's own chat, once its first run made it (a "continues one chat" schedule).
     pub chat_id: Option<String>,
@@ -443,7 +443,7 @@ impl ScheduleDetailScreen {
             schedule_id: self.schedule_id.to_string(),
             confirming_delete: self.confirming_delete,
             delete_confirm_message: format!(
-                "Delete “{name}”? It stops firing. Its runs and chats stay."
+                "Delete “{name}”? It stops firing. Its runs and threads stay."
             ),
             name,
             enabled: schedule.is_some_and(|s| s.enabled),
@@ -463,8 +463,8 @@ impl ScheduleDetailScreen {
             prompt: draft.map(|d| d.prompt.clone()).unwrap_or_default(),
             destination_label: draft.map_or_else(String::new, |d| {
                 match d.destination {
-                    Destination::NewChat => "A new chat each run",
-                    Destination::Chat => "Continues one chat",
+                    Destination::NewChat => "A new thread each run",
+                    Destination::Chat => "Continues one thread",
                 }
                 .to_owned()
             }),
@@ -708,7 +708,7 @@ mod tests {
         assert_eq!(v.description, one.description);
         assert_eq!(v.next_run_label, "Next run in 3 h");
         assert_eq!(v.runs_on, "Runs on this Mac");
-        assert_eq!(v.destination_label, "A new chat each run");
+        assert_eq!(v.destination_label, "A new thread each run");
     }
 
     #[test]
@@ -726,7 +726,7 @@ mod tests {
         assert!(v.confirming_delete);
         assert_eq!(
             v.delete_confirm_message,
-            "Delete “One”? It stops firing. Its runs and chats stay."
+            "Delete “One”? It stops firing. Its runs and threads stay."
         );
         screen.update(Event::DeleteCancelled);
         assert!(!view(&screen).confirming_delete);

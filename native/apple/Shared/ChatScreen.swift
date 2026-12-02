@@ -24,7 +24,7 @@ struct ChatScreen: View {
             ChatThread(view: view, send: send)
             if readOnly {
                 Divider()
-                Label("You are offline. Cached chats are read-only.", systemImage: "icloud.slash")
+                Label("You are offline. Cached threads are read-only.", systemImage: "icloud.slash")
                     .otFont(.caption)
                     .foregroundStyle(Tokens.Colors.textMuted)
                     .frame(maxWidth: .infinity)
@@ -37,7 +37,7 @@ struct ChatScreen: View {
                     QueueStrip(view: view, send: send)
                 }
                 Divider()
-                ChatComposer(composer: view.composer, send: send)
+                ChatComposer(composer: view.composer, send: send, focusRequest: view.focusComposer)
                     .id(view.chatId ?? "new")
             }
         }

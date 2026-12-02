@@ -672,7 +672,7 @@ impl MemoryDaemon {
             let age = (50 + k as i64) * day;
             new_chat(
                 chat,
-                &format!("Scratch chat #{}", ARCHIVE_CHATS - k),
+                &format!("Scratch thread #{}", ARCHIVE_CHATS - k),
                 false,
                 age,
                 vec![apex],

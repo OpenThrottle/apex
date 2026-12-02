@@ -19,7 +19,7 @@ query.addEventListener('change', (event) => dioxus.send(event.matches));
 await new Promise(() => {});
 ";
 
-/// Cmd/Ctrl+N, Cmd/Ctrl+Shift+D, Cmd/Ctrl+Shift+M, Esc, the history keys (Cmd+Left/Right on macOS,
+/// Cmd/Ctrl+N, Cmd/Ctrl+Shift+M, Esc, the history keys (Cmd+Left/Right on macOS,
 /// Alt+Left/Right elsewhere) and, on the task screen, the plain left and right arrows, which the
 /// page reports and `Hotkeys` acts on. The history keys are left alone in text fields and the
 /// palette, where they move the caret, and when the history has nowhere to go (`window.otHistory`,
@@ -68,9 +68,6 @@ document.addEventListener('keydown', (event) => {
   } else if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
     event.preventDefault();
     dioxus.send('new');
-  } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'd') {
-    event.preventDefault();
-    dioxus.send('drawer');
   } else if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'm') {
     event.preventDefault();
     dioxus.send('dictate');
@@ -100,8 +97,6 @@ struct HotkeyFlags {
     can_new: bool,
     /// Esc stops the running turn.
     can_stop: bool,
-    /// Cmd/Ctrl+Shift+D shows or hides the session drawer.
-    can_drawer: bool,
     /// The drawer is a sheet over the chat, so Esc closes it instead of stopping the turn.
     sheet_open: bool,
     /// The task screen is showing: ← / → step along its plan and Esc goes back to the plan.
@@ -118,7 +113,6 @@ fn Hotkeys(
     can_history_forward: bool,
     can_new: bool,
     can_stop: bool,
-    can_drawer: bool,
     sheet_open: bool,
     task: Option<TaskKeys>,
     can_dictate: bool,
@@ -130,7 +124,6 @@ fn Hotkeys(
         can_history_forward,
         can_new,
         can_stop,
-        can_drawer,
         sheet_open,
         task,
         can_dictate,
@@ -161,7 +154,6 @@ fn Hotkeys(
                         send(Intent::HistoryForward);
                     }
                     "new" if flags.can_new => open_chat(*wide.0.peek(), None),
-                    "drawer" if flags.can_drawer => send(Intent::ToggleChatDrawer),
                     "stop" if flags.sheet_open => send(Intent::ToggleChatDrawer),
                     "stop" if flags.can_stop => send(Intent::StopChat),
                     "previous" => {
@@ -191,7 +183,7 @@ fn ChatsLayout(list: ChatListView, chat: Option<ChatView>, open: bool, online: b
                 div { class: "chat-pane",
                     match &chat {
                         Some(view) => rsx! { ChatScreen { view: view.clone(), online } },
-                        None => rsx! { div { class: "empty", "Select a chat, or start a new one." } },
+                        None => rsx! { div { class: "empty", "Select a thread, or start a new one." } },
                     }
                 }
                 if let Some(chat) = &chat
@@ -328,15 +320,20 @@ pub fn Shell(view: AppView) -> Element {
     };
     let online = view.connection.online;
     let commander = view.commander.clone();
+    let app_class = if view.sidebar_hidden {
+        "app sidebar-hidden"
+    } else {
+        "app"
+    };
     rsx! {
-        div { class: "app",
+        div { class: "{app_class}",
             commander::CommanderHotkey {}
+            crate::shortcuts::ShortcutKeys {}
             Hotkeys {
                 can_history_back: view.can_go_history_back,
                 can_history_forward: view.can_go_forward,
                 can_new,
                 can_stop,
-                can_drawer,
                 sheet_open,
                 task: task_keys,
                 can_dictate,
@@ -425,7 +422,7 @@ fn Header(
                     class: if open { "icon-btn pressed" } else { "icon-btn" },
                     aria_label: if open { "Hide session details" } else { "Show session details" },
                     aria_pressed: "{open}",
-                    title: if open { "Hide session details (Cmd+Shift+D)" } else { "Show session details (Cmd+Shift+D)" },
+                    title: if open { "Hide session details (Cmd+I)" } else { "Show session details (Cmd+I)" },
                     onclick: move |_| send(Intent::ToggleChatDrawer),
                     Icon { d: ICON_DRAWER }
                 }
@@ -460,7 +457,7 @@ fn TabBar(selected: Tab) -> Element {
         nav { class: "tabs",
             div { class: "brand", "OpenThrottle" }
             TabButton { tab: Tab::Plans, selected, label: "Plans", icon: "M4 6h16M4 12h16M4 18h10" }
-            TabButton { tab: Tab::Chats, selected, label: "Chats", icon: "M4 5h16v11H9l-5 4zM8 9h8M8 12h5" }
+            TabButton { tab: Tab::Chats, selected, label: "Threads", icon: "M4 5h16v11H9l-5 4zM8 9h8M8 12h5" }
             TabButton { tab: Tab::Scheduled, selected, label: "Scheduled", icon: "M12 7v5l3 2M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z" }
             TabButton { tab: Tab::Projects, selected, label: "Projects", icon: "M3 7h6l2 2h10v10H3zM3 7V5h6l2 2" }
             TabButton { tab: Tab::Repositories, selected, label: "Repositories", icon: "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9" }

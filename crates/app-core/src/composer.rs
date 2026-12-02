@@ -154,7 +154,7 @@ pub struct ComposerView {
     pub drivers: Vec<DriverChoiceView>,
     /// The picker works: a new chat, online. Otherwise show `driver_name` as a fixed label.
     pub can_pick_driver: bool,
-    /// Why the picker is fixed: "A chat keeps its driver once it has started".
+    /// Why the picker is fixed: "A thread keeps its driver once it has started".
     pub driver_disabled_reason: Option<String>,
     /// The chat's driver cannot run now, with the fix (also why send is disabled).
     pub driver_warning: Option<String>,
@@ -478,7 +478,7 @@ impl ComposerScreen {
             .next()
             .map(|first| first.to_uppercase().chain(name).collect::<String>())
             .unwrap_or_default();
-        format!("{name} chats are read-only in this version")
+        format!("{name} threads are read-only in this version")
     }
 
     fn max_targets(&self) -> usize {
@@ -1116,7 +1116,7 @@ impl ComposerScreen {
             ),
             can_pick_driver: new_chat && self.online && self.setup_loaded && self.sending.is_none(),
             driver_disabled_reason: if !new_chat {
-                Some("A chat keeps its driver once it has started".to_owned())
+                Some("A thread keeps its driver once it has started".to_owned())
             } else if !self.online {
                 Some(OFFLINE_REASON.to_owned())
             } else {
@@ -1907,7 +1907,7 @@ mod tests {
         assert!(!v.can_send);
         assert_eq!(
             v.send_disabled_reason.as_deref(),
-            Some("Grok chats are read-only in this version")
+            Some("Grok threads are read-only in this version")
         );
         assert_eq!(
             screen.driver, "grok",
@@ -2387,7 +2387,7 @@ mod tests {
         assert!(!v.can_pick_driver);
         assert_eq!(
             v.driver_disabled_reason.as_deref(),
-            Some("A chat keeps its driver once it has started")
+            Some("A thread keeps its driver once it has started")
         );
         assert_eq!(v.driver_id, "codex");
         assert_eq!(

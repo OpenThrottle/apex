@@ -198,6 +198,10 @@ fn Root() -> Element {
                 }
             } else if menu::is_commander(event) {
                 ot_ui::toggle_commander();
+            } else if menu::is_sidebar(event) {
+                ot_ui::toggle_sidebar();
+            } else if menu::is_session_details(event) {
+                ot_ui::toggle_session_details();
             }
         });
         // The OS can install or remove the speech model while the window is away: ask again.

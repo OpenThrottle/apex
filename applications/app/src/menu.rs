@@ -19,6 +19,8 @@ const INCREASE: &str = "ot-text-increase";
 const DECREASE: &str = "ot-text-decrease";
 const RESET: &str = "ot-text-reset";
 const COMMANDER: &str = "ot-open-commander";
+const SIDEBAR: &str = "ot-toggle-sidebar";
+const DETAILS: &str = "ot-toggle-session-details";
 const BACK: &str = "ot-history-back";
 const FORWARD: &str = "ot-history-forward";
 
@@ -100,7 +102,7 @@ fn debug_help_menu() -> Result<Submenu, dioxus::desktop::muda::Error> {
     Ok(help)
 }
 
-/// The menu bar: Window, Edit, View (Increase / Decrease / Actual Size), Go (Back / Forward / Open
+/// The menu bar: Window, Edit, View (Toggle Sidebar, Toggle Session Details, Increase / Decrease / Actual Size), Go (Back / Forward / Open
 /// Commander…), and Help in debug builds.
 pub(crate) fn menu_bar() -> Menu {
     let menu = default_menus().unwrap_or_else(|err| {
@@ -110,8 +112,17 @@ pub(crate) fn menu_bar() -> Menu {
     let increase = item(INCREASE, "Increase Text Size", "CmdOrCtrl+Equal");
     let decrease = item(DECREASE, "Decrease Text Size", "CmdOrCtrl+Minus");
     let reset = item(RESET, "Actual Size", "CmdOrCtrl+Digit0");
+    let sidebar = item(SIDEBAR, "Toggle Sidebar", "CmdOrCtrl+KeyB");
+    let details = item(DETAILS, "Toggle Session Details", "CmdOrCtrl+KeyI");
     let view = Submenu::new("View", true);
-    if let Err(err) = view.append_items(&[&increase, &decrease, &reset]) {
+    if let Err(err) = view.append_items(&[
+        &sidebar,
+        &details,
+        &PredefinedMenuItem::separator(),
+        &increase,
+        &decrease,
+        &reset,
+    ]) {
         eprintln!("ot-app: cannot build the View menu: {err}");
     } else if let Err(err) = menu.append(&view) {
         eprintln!("ot-app: cannot add the View menu: {err}");
@@ -164,6 +175,16 @@ pub(crate) fn zoom_for(event: &MenuEvent) -> Option<TextZoom> {
     }
 }
 
+/// Whether a menu event is View → Toggle Sidebar.
+pub(crate) fn is_sidebar(event: &MenuEvent) -> bool {
+    event.id().as_ref() == SIDEBAR
+}
+
+/// Whether a menu event is View → Toggle Session Details.
+pub(crate) fn is_session_details(event: &MenuEvent) -> bool {
+    event.id().as_ref() == DETAILS
+}
+
 /// Whether a menu event is Go → Open Commander….
 pub(crate) fn is_commander(event: &MenuEvent) -> bool {
     event.id().as_ref() == COMMANDER
@@ -212,6 +233,8 @@ mod tests {
             "CmdOrCtrl+BracketLeft",
             "CmdOrCtrl+BracketRight",
             "CmdOrCtrl+K",
+            "CmdOrCtrl+KeyB",
+            "CmdOrCtrl+KeyI",
         ] {
             assert!(
                 accelerator.parse::<Accelerator>().is_ok(),

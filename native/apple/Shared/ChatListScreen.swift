@@ -35,7 +35,7 @@ struct ChatListScreen: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { send(.openChat(chatId: nil)) } label: {
-                    Label("New Chat", systemImage: "square.and.pencil")
+                    Label("New Thread", systemImage: "square.and.pencil")
                 }
                 .disabled(!view.canWrite)
             }
@@ -49,7 +49,7 @@ struct ChatListScreen: View {
                 Label("Back", systemImage: "chevron.left").labelStyle(.iconOnly)
             }
             .buttonStyle(.borderless)
-            .help("Back to chats")
+            .help("Back to threads")
             Text("Archived")
                 .otFont(.body, weight: .semibold)
                 .foregroundStyle(Tokens.Colors.text)
@@ -63,13 +63,13 @@ struct ChatListScreen: View {
     private var newChatBar: some View {
         OTVStack(alignment: .leading, spacing: .xs) {
             Button { send(.selectChat(chatId: nil)) } label: {
-                Label("New Chat", systemImage: "square.and.pencil")
+                Label("New Thread", systemImage: "square.and.pencil")
                     .otFont(.body, weight: .medium)
                     .frame(maxWidth: .infinity)
             }
             .controlSize(.large)
             .disabled(!view.canWrite)
-            .help(view.writeDisabledReason ?? "Start a new chat")
+            .help(view.writeDisabledReason ?? "Start a new thread")
             if !view.canWrite, let reason = view.writeDisabledReason {
                 Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
@@ -84,7 +84,7 @@ struct ChatListScreen: View {
             if view.loading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                EmptyState(icon: "bubble.left.and.bubble.right", text: view.emptyMessage ?? "No chats yet.")
+                EmptyState(icon: "bubble.left.and.bubble.right", text: view.emptyMessage ?? "No threads yet.")
                     .frame(maxHeight: .infinity)
             }
         } else {
@@ -295,15 +295,41 @@ private struct ChatRow: View {
     @ViewBuilder
     private var moreButton: some View {
         if !renaming, hovering || row.selected {
-            Menu { menu } label: { Image(systemName: "ellipsis") }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("Chat actions")
+            MoreButton { menu }
         }
     }
     #endif
 }
+
+#if os(macOS)
+/// A row's "..." menu. Muted at rest; under the pointer it turns full contrast on a chip of its
+/// own, the text colour mixed in, so it reads on a plain, hovered or selected row alike.
+private struct MoreButton<Items: View>: View {
+    @ViewBuilder let items: () -> Items
+    @State private var hovering = false
+
+    var body: some View {
+        Menu { items() } label: {
+            Image(systemName: "ellipsis")
+                .otFont(.body, weight: .semibold)
+                .foregroundStyle(hovering ? Tokens.Colors.text : Tokens.Colors.textMuted)
+                .frame(width: 24, height: 24)
+                .background(
+                    hovering ? Tokens.Colors.text.opacity(0.16) : .clear,
+                    in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
+                )
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { hovering = $0 }
+        .help("Thread actions")
+        .accessibilityLabel("Thread actions")
+    }
+}
+#endif
 
 /// The five-second bar after a delete, archive or unarchive: what happened, and a way back. The model owns the clock.
 private struct UndoToast: View {

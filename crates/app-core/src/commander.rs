@@ -648,6 +648,8 @@ pub(crate) enum Action {
     PreviousTask,
     NextTask,
     NewChat,
+    ToggleSessionDetails,
+    ToggleSidebar,
     PairPhone,
 }
 
@@ -678,7 +680,7 @@ const fn tab_slug(tab: Tab) -> &'static str {
 const fn tab_title(tab: Tab) -> &'static str {
     match tab {
         Tab::Plans => "Plans",
-        Tab::Chats => "Chats",
+        Tab::Chats => "Threads",
         Tab::Scheduled => "Scheduled",
         Tab::Projects => "Projects",
         Tab::Repositories => "Repositories",
@@ -691,7 +693,7 @@ const fn tab_title(tab: Tab) -> &'static str {
 const fn tab_keywords(tab: Tab) -> &'static [&'static str] {
     match tab {
         Tab::Plans => &["home", "list", "tasks"],
-        Tab::Chats => &["conversations", "messages", "agent"],
+        Tab::Chats => &["chats", "conversations", "messages", "agent"],
         Tab::Scheduled => &["schedules", "cron", "recurring", "timer", "automation"],
         Tab::Projects => &["workspaces", "groups"],
         Tab::Repositories => &["repos", "git", "checkouts"],
@@ -737,6 +739,8 @@ impl Action {
             Self::PreviousTask,
             Self::NextTask,
             Self::NewChat,
+            Self::ToggleSessionDetails,
+            Self::ToggleSidebar,
             Self::PairPhone,
         ]);
         all
@@ -756,6 +760,8 @@ impl Action {
             Self::PreviousTask => "previous-task".to_owned(),
             Self::NextTask => "next-task".to_owned(),
             Self::NewChat => "new-chat".to_owned(),
+            Self::ToggleSessionDetails => "toggle-session-details".to_owned(),
+            Self::ToggleSidebar => "toggle-sidebar".to_owned(),
             Self::PairPhone => "pair-phone".to_owned(),
         }
     }
@@ -775,6 +781,10 @@ pub(crate) struct Context<'a> {
     pub online: bool,
     /// Whether "Pair a phone" works, from the settings model.
     pub pair: Result<(), String>,
+    /// The layout is wide, so it has a navigation sidebar to hide.
+    pub wide: bool,
+    /// The navigation sidebar is hidden.
+    pub sidebar_hidden: bool,
 }
 
 fn allowed(can: bool, reason: Option<&String>) -> Result<(), String> {
@@ -916,8 +926,8 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
     }
     add(
         Action::NewChat,
-        "New chat".to_owned(),
-        &["chat", "conversation", "ask", "agent"],
+        "New thread".to_owned(),
+        &["chat", "new chat", "conversation", "ask", "agent"],
         Section::Chat,
         Ok(()),
     );
@@ -927,6 +937,53 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
         &["phone", "iphone", "device", "mobile", "pairing"],
         Section::Settings,
         ctx.pair.clone(),
+    );
+    // Listed only while a thread is on screen: a wide window shows the one selected beside the
+    // list, a narrow one only the thread it opened.
+    let thread = match ctx.screen {
+        ScreenView::ChatList {
+            selected: Some(chat),
+            ..
+        } if ctx.wide => Some(chat),
+        ScreenView::Chat { view, .. } => Some(view),
+        _ => None,
+    };
+    if let Some(thread) = thread {
+        add(
+            Action::ToggleSessionDetails,
+            if thread.drawer_open {
+                "Hide session details"
+            } else {
+                "Show session details"
+            }
+            .to_owned(),
+            &[
+                "drawer",
+                "details",
+                "inspector",
+                "info",
+                "cost",
+                "environment",
+            ],
+            Section::Chat,
+            Ok(()),
+        );
+    }
+    add(
+        Action::ToggleSidebar,
+        if ctx.sidebar_hidden {
+            "Show sidebar"
+        } else {
+            "Hide sidebar"
+        }
+        .to_owned(),
+        &["sidebar", "navigation", "tabs", "toggle", "collapse"],
+        Section::View,
+        if ctx.wide {
+            Ok(())
+        } else {
+            Err("A narrow window has no sidebar".to_owned())
+        },
     );
     add(
         Action::Refresh,
@@ -943,6 +1000,17 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
         let hint = match Action::parse(&command.id.0) {
             Some(Action::Back) => "⌘←",
             Some(Action::Forward) => "⌘→",
+            Some(Action::ToggleSidebar) => "⌘B",
+            Some(Action::ToggleSessionDetails) => "⌘I",
+            // ⌘N starts a thread on the Threads tab only; elsewhere the row has no shortcut.
+            Some(Action::NewChat)
+                if matches!(
+                    ctx.screen,
+                    ScreenView::ChatList { .. } | ScreenView::Chat { .. }
+                ) =>
+            {
+                "⌘N"
+            }
             _ => continue,
         };
         command.shortcut = Some(Shortcut(hint.to_owned()));
@@ -993,6 +1061,8 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
             _ => Vec::new(),
         },
         Action::NewChat => vec![Intent::OpenChat { chat_id: None }],
+        Action::ToggleSessionDetails => vec![Intent::ToggleChatDrawer],
+        Action::ToggleSidebar => vec![Intent::ToggleSidebar],
         Action::PairPhone => vec![Intent::OpenTab { tab: Tab::Settings }, Intent::StartPairing],
     }
 }
@@ -1028,6 +1098,8 @@ mod tests {
             can_go_forward: false,
             online,
             pair: Ok(()),
+            wide: true,
+            sidebar_hidden: false,
         })
     }
 
@@ -1039,6 +1111,8 @@ mod tests {
             can_go_forward,
             online: true,
             pair: Ok(()),
+            wide: true,
+            sidebar_hidden: false,
         })
         .into_iter()
         .filter(|c| matches!(c.id.0.as_str(), "back" | "forward"))
@@ -1247,6 +1321,8 @@ mod tests {
             can_go_forward: false,
             online: true,
             pair: Err("Pair from the Mac".to_owned()),
+            wide: true,
+            sidebar_hidden: false,
         });
         let mut screen = CommanderScreen::new(DEBOUNCE, CommanderPrefs::default());
         screen.set_online(true);
@@ -1311,6 +1387,34 @@ mod tests {
         assert_eq!(
             screen.view(&commands(true)).search_mode_note.as_deref(),
             Some("Showing keyword matches only: the embedding model is loading")
+        );
+    }
+
+    /// The sidebar row: its title follows the state, it carries ⌘B, and a narrow window has none.
+    #[test]
+    fn the_sidebar_row_names_what_it_will_do_and_needs_a_wide_window() {
+        let row = |wide: bool, sidebar_hidden: bool| {
+            catalogue(&Context {
+                screen: &plans_screen(),
+                can_go_back: false,
+                can_go_forward: false,
+                online: true,
+                pair: Ok(()),
+                wide,
+                sidebar_hidden,
+            })
+            .into_iter()
+            .find(|c| c.id.0 == "toggle-sidebar")
+        };
+        let shown = row(true, false).expect("listed");
+        assert_eq!(shown.title, "Hide sidebar");
+        assert_eq!(shown.shortcut.map(|s| s.0).as_deref(), Some("⌘B"));
+        assert!(shown.enabled.is_ok());
+        assert_eq!(row(true, true).expect("listed").title, "Show sidebar");
+        assert!(row(false, false).expect("listed").enabled.is_err());
+        assert_eq!(
+            intents(Action::ToggleSidebar, &plans_screen(), true),
+            [Intent::ToggleSidebar]
         );
     }
 }

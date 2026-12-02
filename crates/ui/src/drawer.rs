@@ -151,7 +151,7 @@ fn Cost(cost: CostView) -> Element {
                 Row { label: "Last turn", value: last.clone() }
             }
             if let Some(total) = &cost.total {
-                Row { label: "This chat", value: total.clone() }
+                Row { label: "This thread", value: total.clone() }
             }
         }
     }

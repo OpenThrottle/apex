@@ -234,7 +234,7 @@ const DEFAULT_CHAT_DRIVER: &str = "claude";
 const CHAT_TITLE_MAX: usize = 200;
 
 /// The title of a chat created before its first prompt.
-const NEW_CHAT_TITLE: &str = "New chat";
+const NEW_CHAT_TITLE: &str = "New thread";
 
 /// The composer settings of one turn, as checked against a driver's capabilities.
 struct ChatSettings {

@@ -22,8 +22,10 @@ const ICON_MIC_SETUP: &str = "M10 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-
 const ICON_WAVE: &str = "M3 12h1M7 8v8M11 5v14M15 8v8M19 10v4";
 const ICON_DISCARD: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM15 9l-6 6M9 9l6 6";
 
+/// `focus` is the view's `focus_composer`: the text field takes focus whenever it appears or
+/// changes while not 0 (a new thread was asked for).
 #[component]
-pub fn Composer(composer: ComposerView, online: bool) -> Element {
+pub fn Composer(composer: ComposerView, online: bool, focus: u64) -> Element {
     // What is typed. The model's draft only feeds it when it is cleared (after a send) or restored
     // into an empty field, so a late echo of the draft never overwrites fresh typing.
     let mut text = use_signal(|| composer.draft.clone());
@@ -45,6 +47,16 @@ pub fn Composer(composer: ComposerView, online: bool) -> Element {
         }
         if before != phase {
             last_phase.set(phase);
+        }
+    }));
+    let mut field = use_signal(|| None::<std::rc::Rc<MountedData>>);
+    use_effect(use_reactive!(|focus| {
+        if focus != 0
+            && let Some(field) = field()
+        {
+            spawn(async move {
+                let _ = field.set_focus(true).await;
+            });
         }
     }));
     let editable = composer.can_edit && online;
@@ -80,6 +92,7 @@ pub fn Composer(composer: ComposerView, online: bool) -> Element {
             textarea {
                 class: "composer-input",
                 rows: "{rows}",
+                onmounted: move |event| field.set(Some(event.data())),
                 placeholder: "Message {composer.driver_name}",
                 value: "{text}",
                 disabled: !editable,
@@ -143,7 +156,7 @@ pub fn Composer(composer: ComposerView, online: bool) -> Element {
                 Targets { composer: composer.clone(), disabled: !editable }
                 div { class: "composer-actions",
                 if composer.can_remember_access {
-                    label { class: "remember", title: "Keep this access level for new chats",
+                    label { class: "remember", title: "Keep this access level for new threads",
                         input {
                             r#type: "checkbox",
                             checked: composer.remember_access,

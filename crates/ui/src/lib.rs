@@ -29,6 +29,7 @@ mod search;
 mod settings;
 mod settings_rows;
 mod shell;
+mod shortcuts;
 mod target_picker;
 mod task;
 mod text_scale;
@@ -46,6 +47,7 @@ pub use ot_app_core::{
     DictationEngine, DictationSink, Intent, ModelAvailability, ModelSink, SourceError, Tab,
     source_from_env,
 };
+pub use shortcuts::{toggle_session_details, toggle_sidebar};
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};
 use tokio::sync::mpsc;
 

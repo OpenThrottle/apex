@@ -50,8 +50,8 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                 div { class: "chat-list-top archived-head",
                     button {
                         class: "icon-btn",
-                        aria_label: "Back to chats",
-                        title: "Back to chats",
+                        aria_label: "Back to threads",
+                        title: "Back to threads",
                         onclick: move |_| send(Intent::ToggleArchivedChats),
                         Icon { d: ICON_BACK }
                     }
@@ -62,10 +62,10 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                 button {
                     class: "btn new-chat",
                     disabled: !can_write,
-                    title: view.write_disabled_reason.clone().unwrap_or_else(|| "Start a new chat".to_owned()),
+                    title: view.write_disabled_reason.clone().unwrap_or_else(|| "Start a new thread".to_owned()),
                     onclick: move |_| open_chat(wide, None),
                     Icon { d: ICON_NEW }
-                    "New chat"
+                    "New thread"
                 }
                 if !can_write && let Some(reason) = &view.write_disabled_reason {
                     div { class: "caption", "{reason}" }
@@ -80,7 +80,7 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                     if view.loading {
                         div { class: "empty", "Loading…" }
                     } else {
-                        Empty { text: view.empty_message.clone().unwrap_or_else(|| "No chats yet.".to_owned()) }
+                        Empty { text: view.empty_message.clone().unwrap_or_else(|| "No threads yet.".to_owned()) }
                     }
                 } else {
                     for section in view.sections.iter() {
@@ -102,7 +102,7 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                 }
                 if !view.sections.is_empty() {
                     if view.loading_more {
-                        div { class: "list-footer", span { class: "spinner", "Loading more chats…" } }
+                        div { class: "list-footer", span { class: "spinner", "Loading more threads…" } }
                     } else if view.has_more {
                         div { class: "list-footer",
                             button {
@@ -193,8 +193,8 @@ fn ChatRow(row: ChatRowView, wide: bool, renaming: bool, menu: Signal<Option<Str
                 }
                 button {
                     class: "icon-btn chat-row-more",
-                    aria_label: "Chat actions",
-                    title: "Chat actions",
+                    aria_label: "Thread actions",
+                    title: "Thread actions",
                     onclick: {
                         let id = id.clone();
                         move |_| menu.set(Some(id.clone()))
@@ -260,7 +260,7 @@ fn RenameField(row: ChatRowView) -> Element {
     rsx! {
         input {
             class: "input rename-input",
-            aria_label: "Chat title",
+            aria_label: "Thread title",
             value: "{draft}",
             onmounted: move |event| async move {
                 let _ = event.set_focus(true).await;

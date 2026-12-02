@@ -628,7 +628,7 @@ pub trait OtApi {
     /// Create an empty chat. `driver` defaults to `claude`; `model`, `effort` and `access`
     /// default to the driver's defaults (`supervised`). Each is checked against the driver's
     /// capabilities, and every target must be a registered checkout. Without a `title` the chat
-    /// is called "New chat" until its first prompt names it.
+    /// is called "New thread" until its first prompt names it.
     #[method(name = "chat.create", param_kind = map)]
     async fn chat_create(
         &self,

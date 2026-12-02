@@ -30,8 +30,9 @@ struct OpenThrottleApp: App {
         #if os(macOS)
         .defaultSize(width: 1000, height: 720)
         .commands {
-            CommandGroup(after: .newItem) {
-                Button("New Chat") { model.send(.selectChat(chatId: nil)) }
+            // In place of File › New Window, which also takes ⌘N: the app is one window.
+            CommandGroup(replacing: .newItem) {
+                Button("New Thread") { model.send(.selectChat(chatId: nil)) }
                     .keyboardShortcut("n", modifiers: .command)
                     .disabled(model.view?.tab != .chats)
             }
@@ -47,6 +48,19 @@ struct OpenThrottleApp: App {
                 Divider()
                 Button("Open Commander…") { model.send(.toggleCommander) }
                     .keyboardShortcut("k", modifiers: .command)
+            }
+            // ⌘B, in place of the system's ⌃⌘S item, and ⌘I. The fields here are plain text, so
+            // they are never bold or italic in them.
+            CommandGroup(replacing: .sidebar) {
+                Button(model.view?.sidebarHidden == true ? "Show Sidebar" : "Hide Sidebar") {
+                    model.send(.toggleSidebar)
+                }
+                .keyboardShortcut("b", modifiers: .command)
+                Button(threadOnScreen?.drawerOpen == true ? "Hide Session Details" : "Show Session Details") {
+                    model.send(.toggleChatDrawer)
+                }
+                .keyboardShortcut("i", modifiers: .command)
+                .disabled(threadOnScreen?.drawer == nil)
             }
             CommandGroup(after: .toolbar) {
                 Button("Increase Text Size") { step(textScaleIncreased) }
@@ -81,6 +95,15 @@ struct OpenThrottleApp: App {
 
     private func step(_ next: (TextScale) -> TextScale) {
         textScalePercent = Int(next(textScale).percent)
+    }
+
+    /// The thread beside the list or open on its own: the one ⌘I shows or hides details for.
+    private var threadOnScreen: ChatView? {
+        switch model.view?.screen {
+        case let .chatList(_, selected): selected
+        case let .chat(view, _): view
+        default: nil
+        }
     }
 
     private var menuBarSymbol: String {
