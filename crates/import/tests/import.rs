@@ -276,7 +276,7 @@ fn snapshot() -> Snapshot {
         scheduled_job_runs: vec![],
         plan_embeddings: vec![v1::Embedding {
             entity_id: id(1),
-            content: "Ship the widget".to_owned(),
+            content: "Ship the **widget** with `ot-widget`".to_owned(),
             model: Some("nomic-embed-text-v1.5".to_owned()),
             vector: Some(unit(0)),
         }],
@@ -973,6 +973,22 @@ async fn stored_vectors_are_indexed_not_recomputed_and_the_dirty_marks_cleared()
         still.contains(&(SearchSource::Note, id(70))),
         "v1 never embedded notes"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_imported_chunk_with_markdown_yields_a_plain_snippet() -> Result {
+    let (_dir, store) = open().await?;
+    import(&store, &snapshot()).await?;
+    let index = Index::open(store.pool().clone()).await?;
+
+    // The plan's v1 chunk is the best match for a query vector along its axis.
+    let hits = index
+        .search("zzz", Some(&unit(0)), &[SearchSource::Plan], 1)
+        .await?;
+    assert_eq!(hits.first().map(|hit| hit.id.clone()), Some(id(1)));
+    // The chunk opens with the plan's title, which the snippet leaves to the hit's title.
+    assert_eq!(hits[0].snippet, "with ot-widget");
     Ok(())
 }
 

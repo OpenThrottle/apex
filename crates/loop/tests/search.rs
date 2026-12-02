@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use ot_jobs::Jobs;
 use ot_loop::{SEARCH_INDEX, Search, SearchQueue};
+use ot_search::{Index, TEXT_VERSION};
 use ot_store::Store;
 use ot_store::domain::{
     NewNote, NewPlan, NewTask, PlanPatch, SearchMode, SearchSource, TaskPatch, WorkStatus,
@@ -190,5 +191,90 @@ async fn at_most_one_indexing_job_waits_at_a_time() -> anyhow::Result<()> {
     assert_eq!(lease.job.kind, SEARCH_INDEX);
     fx.store.create_plan(new_plan("Third")).await?;
     assert!(queue.enqueue_if_dirty().await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn markdown_is_indexed_as_its_words_and_snippets_show_no_syntax() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let plan = fx.store.create_plan(new_plan("Retry work")).await?;
+    fx.store
+        .create_task(NewTask {
+            description: Some(
+                "Fix the **retry** loop in `ot-jobs`.\n\n| a | b |\n|---|---|\n| one | two |"
+                    .to_owned(),
+            ),
+            ..NewTask::new(plan.id, "Harden the runner")
+        })
+        .await?;
+    fx.store
+        .create_note(NewNote {
+            content: "# Observatory log\n\nSaw a *comet* tonight.".to_owned(),
+            ..NewNote::default()
+        })
+        .await?;
+    drain(&fx).await?;
+
+    for query in ["retry", "ot-jobs", "jobs"] {
+        let hits = fx
+            .search
+            .query(query, 10, &[SearchSource::Task])
+            .await?
+            .hits;
+        assert_eq!(hits.len(), 1, "{query:?} inside bold or code still matches");
+        let snippet = &hits[0].snippet;
+        for syntax in ["**", "`", "|", "---"] {
+            assert!(!snippet.contains(syntax), "{syntax:?} in {snippet:?}");
+        }
+    }
+
+    let hits = fx
+        .search
+        .query("comet", 10, &[SearchSource::Note])
+        .await?
+        .hits;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "Observatory log");
+    assert!(!hits[0].snippet.contains('*'), "{:?}", hits[0].snippet);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_index_built_with_older_text_is_reindexed_once() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let plan = fx.store.create_plan(new_plan("Retry work")).await?;
+    let task = fx
+        .store
+        .create_task(NewTask {
+            description: Some("Fix the **retry** loop in `ot-jobs`.".to_owned()),
+            ..NewTask::new(plan.id, "Harden the runner")
+        })
+        .await?;
+    drain(&fx).await?;
+
+    // What an index from before plain text holds: the raw Markdown, and no version.
+    let index = Index::open(fx.store.pool().clone()).await?;
+    let id = task.id.to_string();
+    let mut held = index
+        .get(SearchSource::Task, &id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("not indexed"))?
+        .entity;
+    held.body = "Fix the **retry** loop in `ot-jobs`.\n\nPlan: Retry work".to_owned();
+    index.upsert(&held, None).await?;
+    index.set_text_version(0).await?;
+
+    assert_eq!(fx.search.backfill().await?, 2, "every entity, once");
+    assert_eq!(index.text_version().await?, TEXT_VERSION);
+    drain(&fx).await?;
+    let body = index
+        .get(SearchSource::Task, &id)
+        .await?
+        .map(|indexed| indexed.entity.body);
+    assert_eq!(
+        body.as_deref(),
+        Some("Fix the retry loop in ot-jobs.\nPlan: Retry work")
+    );
+    assert_eq!(fx.search.backfill().await?, 0, "and never again");
     Ok(())
 }

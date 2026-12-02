@@ -9,6 +9,7 @@
 //! * `search_entity_fts`: FTS5 over the entity's title and body (external content), the lexical half.
 //! * `search_chunk`: the pieces of an entity that are embedded.
 //! * `search_chunk_vec`: sqlite-vec `vec0`, one cosine-distance vector per chunk, the vector half.
+//! * `search_meta`: what the index was built with; today only `text_version` ([`TEXT_VERSION`]).
 
 use std::collections::HashMap;
 
@@ -25,6 +26,15 @@ const FILTERED_NEIGHBOURS: usize = 1_000;
 
 /// A snippet is cut to this many characters.
 const SNIPPET_CHARS: usize = 240;
+
+/// The version of the text an entity is indexed as. Bump it whenever that text changes (how
+/// [`Entity::from_markdown`] converts a body, what a body holds), and the daemon re-indexes every
+/// entity once: an index whose [`Index::text_version`] is older is stale.
+///
+/// 1: bodies and note titles are plain text, not Markdown.
+pub const TEXT_VERSION: i64 = 1;
+
+const TEXT_VERSION_KEY: &str = "text_version";
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
@@ -271,10 +281,48 @@ impl Index {
             "CREATE INDEX IF NOT EXISTS search_chunk_by_entity ON search_chunk (entity, ord)",
             "CREATE VIRTUAL TABLE IF NOT EXISTS search_chunk_vec USING vec0(
                  embedding float[768] distance_metric=cosine)",
+            "CREATE TABLE IF NOT EXISTS search_meta (
+                 key   TEXT    PRIMARY KEY,
+                 value INTEGER NOT NULL
+             ) STRICT",
         ] {
             sqlx::query(statement).execute(&pool).await?;
         }
+        // An empty index holds nothing stale, so it starts at the current version; one with rows and
+        // no version predates versioning (version 0).
+        sqlx::query(
+            "INSERT INTO search_meta (key, value)
+             SELECT ?1, CASE WHEN EXISTS (SELECT 1 FROM search_entity) THEN 0 ELSE ?2 END
+             WHERE NOT EXISTS (SELECT 1 FROM search_meta WHERE key = ?1)",
+        )
+        .bind(TEXT_VERSION_KEY)
+        .bind(TEXT_VERSION)
+        .execute(&pool)
+        .await?;
         Ok(Self { pool })
+    }
+
+    /// The [`TEXT_VERSION`] the indexed text was built with.
+    pub async fn text_version(&self) -> Result<i64, IndexError> {
+        let version: Option<i64> =
+            sqlx::query_scalar("SELECT value FROM search_meta WHERE key = ?1")
+                .bind(TEXT_VERSION_KEY)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(version.unwrap_or(0))
+    }
+
+    /// Record the [`TEXT_VERSION`] the indexed text is built with.
+    pub async fn set_text_version(&self, version: i64) -> Result<(), IndexError> {
+        sqlx::query(
+            "INSERT INTO search_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(TEXT_VERSION_KEY)
+        .bind(version)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Add or replace an entity, in one transaction. `chunks` are its embedded pieces; None indexes
@@ -538,6 +586,28 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].snippet, "the body text");
         assert_eq!(hits[0].similarity, Some(0.75));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_fresh_index_is_at_the_current_text_version() -> anyhow::Result<()> {
+        let (_dir, index) = index().await?;
+        assert_eq!(index.text_version().await?, TEXT_VERSION);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_index_with_rows_and_no_version_is_version_zero() -> anyhow::Result<()> {
+        let (_dir, index) = index().await?;
+        index.upsert(&task("t", "Title", "body"), None).await?;
+        sqlx::query("DROP TABLE search_meta")
+            .execute(&index.pool)
+            .await?;
+        let reopened = Index::open(index.pool.clone()).await?;
+        assert_eq!(reopened.text_version().await?, 0);
+        reopened.set_text_version(TEXT_VERSION).await?;
+        let again = Index::open(index.pool.clone()).await?;
+        assert_eq!(again.text_version().await?, TEXT_VERSION);
         Ok(())
     }
 

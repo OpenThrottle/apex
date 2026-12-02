@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Context;
-use ot_search::{Chunk, DIMS, Entity, Index};
+use ot_search::{Chunk, DIMS, Entity, Index, plain_text};
 use ot_store::Store;
 use ot_store::domain::{
     AgentAccountId, AgentAccountRecord, ChatAccess, ChatId, ChatTurn, ChatTurnId,
@@ -1664,8 +1664,10 @@ async fn embed(
             if entry.is_empty() {
                 order.push(&row.entity_id);
             }
+            // v1 embedded its raw Markdown; keep the vector but store the text the way the daemon
+            // would, so a snippet cut from this chunk is plain.
             entry.push(Chunk {
-                text: row.content.clone(),
+                text: plain_text(&row.content),
                 vector: vector.clone(),
             });
         } else if row.vector.is_some() {
@@ -1679,14 +1681,14 @@ async fn embed(
         let Some(text) = store.search_text(source, id).await? else {
             continue;
         };
-        let entity = Entity {
+        let entity = Entity::from_markdown(
             source,
-            id: id.to_owned(),
-            plan_id: text.plan_id,
-            task_id: text.task_id,
-            title: text.title,
-            body: text.body,
-        };
+            id.to_owned(),
+            text.plan_id,
+            text.task_id,
+            text.title,
+            &text.body,
+        );
         let chunks = &chunks[id];
         index
             .upsert(&entity, Some(chunks))
