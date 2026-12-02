@@ -5,30 +5,32 @@ use std::path::Path;
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
-    Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatAttention, ChatId, ChatListItem,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities,
-    IdQuery, JobId, LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewArtifact,
-    NewChat, NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewSchedule,
-    NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice,
-    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag,
-    ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch,
-    ResolvedCheckout, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId,
-    ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource,
-    SessionId, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
-    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorktreeSettingsPatch, activity_window,
-    derive_title, describe_in_zone,
+    Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatAgentEvent, ChatAttention, ChatId,
+    ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId,
+    DriverCapabilities, IdQuery, JobId, LastActivity, McpField, McpScope, MessageKind,
+    MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject,
+    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer,
+    PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch,
+    PlanRun, PlanTag, ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId,
+    RepositoryPatch, ResolvedCheckout, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults,
+    SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit,
+    TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
-    ApiError, Base64Bytes, Change, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
-    ChatTurnsPage, Conflict, Cursor, DaemonInfo, IdMatch, McpCatalogEntry, McpInstancePatch,
-    McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
-    NewMcpInstance, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PhoneAccess,
-    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem, RpcResult, RunTarget,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, SessionActivity,
-    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, TurnSettings,
-    UsageSummary, Uuid, WorktreeCleanupEntry, WorktreeSettingsState, chat_page_limit,
-    chat_turns_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    ApiError, Base64Bytes, Change, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
+    ChatTurnEvents, ChatTurnsPage, Conflict, Cursor, DaemonInfo, IdMatch, McpCatalogEntry,
+    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved,
+    McpSecretSaved, ModelCacheInfo, NewMcpInstance, OtApiServer, Page, PairedDevice, PairedDevices,
+    PairingInvite, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
+    ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, SessionActivity, SessionContext, SessionCost, SessionSettings,
+    SessionTarget, SessionToolCall, TurnSettings, UsageSummary, Uuid, WorktreeCleanupEntry,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, id_resolve_limit, item_resolve_ids,
+    plan_page_limit, schedule_runs_limit,
 };
+use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
 use ot_store::{ChatStreamItem, Refusal as StoreRefusal, StoreError};
 use tokio::sync::broadcast::error::RecvError;
@@ -507,6 +509,92 @@ impl Service {
             ));
         }
         Ok(turn)
+    }
+}
+
+/// An MCP App call of a chat (plan 01a2344c): the folder its agent worked in, and the MCP server
+/// and tool it called, read from the stored call, never from the request.
+struct AppCall {
+    cwd: std::path::PathBuf,
+    /// How the turn's agent started the server: the chat's resolved MCP set, as now.
+    spec: ServerSpec,
+    server: String,
+    tool: String,
+    /// The `ui://` URI the call's result names, if it names one.
+    hint: Option<String>,
+}
+
+fn app_error(server: &str, err: &AppError) -> jsonrpsee::types::ErrorObjectOwned {
+    ApiError::Conflict(Conflict::AppUnavailable {
+        server: server.to_owned(),
+        message: err.to_string(),
+    })
+    .into()
+}
+
+impl Service {
+    async fn app_call(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        call_id: &str,
+    ) -> RpcResult<AppCall> {
+        let chat = self.require_chat(chat_id).await?;
+        let turn = self
+            .store
+            .get_chat_turn(turn_id)
+            .await
+            .map_err(store_error)?
+            .filter(|turn| turn.chat_id == chat_id)
+            .ok_or_else(|| ApiError::NotFound("turn".to_owned()))?;
+        let (call, result) = self
+            .store
+            .chat_tool_call(turn.id, call_id)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound("tool call".to_owned()))?;
+        let Ok(ChatAgentEvent::ToolCall { name, .. }) = serde_json::from_value(call.payload) else {
+            return Err(ApiError::NotFound("tool call".to_owned()).into());
+        };
+        let (server, tool) = ot_api::domain::mcp_tool_parts(&name)
+            .ok_or_else(|| ApiError::NotFound("an MCP tool call".to_owned()))?;
+        let hint = result
+            .and_then(|result| serde_json::from_value::<ChatAgentEvent>(result.payload).ok())
+            .and_then(|result| match result {
+                ChatAgentEvent::ToolResult { output, .. } => {
+                    ot_api::domain::ui_resource_uri(&output).map(str::to_owned)
+                }
+                _ => None,
+            });
+        // The agent worked in the turn's first target (a scheduled turn's new worktree), else the
+        // chat's.
+        let target = turn
+            .targets
+            .first()
+            .or_else(|| chat.targets.first())
+            .copied()
+            .ok_or_else(|| ApiError::NotFound("the chat's working directory".to_owned()))?;
+        let checkout = self
+            .store
+            .get_checkout(target)
+            .await
+            .map_err(store_error)?
+            .ok_or_else(|| ApiError::NotFound("the chat's working directory".to_owned()))?;
+        // The servers a turn in this checkout gets (plan c95247a4), prepared as the runner does.
+        let instances = self
+            .store
+            .resolve_effective_mcp(Some(checkout.repository_id))
+            .await
+            .map_err(store_error)?;
+        let prepared = self.mcp.prepare(&instances).await;
+        let spec = server_spec(&prepared, server).map_err(|err| app_error(server, &err))?;
+        Ok(AppCall {
+            cwd: checkout.path.into(),
+            spec,
+            server: server.to_owned(),
+            tool: tool.to_owned(),
+            hint,
+        })
     }
 }
 
@@ -1689,6 +1777,44 @@ impl OtApiServer for Service {
             .await
             .map_err(store_error)?;
         Ok(())
+    }
+    async fn chat_app_resolve(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        call_id: String,
+    ) -> RpcResult<Option<ChatAppResource>> {
+        let call = self.app_call(chat_id, turn_id, &call_id).await?;
+        self.config
+            .mcp_apps
+            .resolve(
+                &call.spec,
+                &call.cwd,
+                &call.server,
+                &call.tool,
+                call.hint.as_deref(),
+            )
+            .await
+            .map_err(|err| app_error(&call.server, &err))
+    }
+
+    async fn chat_app_call_tool(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        call_id: String,
+        tool: String,
+        arguments: Option<serde_json::Map<String, serde_json::Value>>,
+    ) -> RpcResult<serde_json::Value> {
+        if blank(&tool) {
+            return invalid("an app names the tool it calls");
+        }
+        let call = self.app_call(chat_id, turn_id, &call_id).await?;
+        self.config
+            .mcp_apps
+            .call_tool(&call.spec, &call.cwd, &tool, arguments.unwrap_or_default())
+            .await
+            .map_err(|err| app_error(&call.server, &err))
     }
 
     async fn chat_queue_edit(&self, turn_id: ChatTurnId, edit: TurnEdit) -> RpcResult<ChatTurn> {

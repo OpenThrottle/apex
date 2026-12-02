@@ -21,6 +21,7 @@
 //! The chat title comes from the first prompt when the API creates the chat; the runner never
 //! touches it, so a name the user chose stays.
 
+pub mod apps;
 mod runner;
 pub mod worktrees;
 

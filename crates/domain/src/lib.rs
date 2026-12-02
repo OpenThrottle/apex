@@ -26,6 +26,7 @@ mod status;
 mod task;
 mod time;
 mod usage;
+mod visual;
 mod worktree_settings;
 
 pub use activity::{
@@ -94,6 +95,10 @@ pub use time::UnixMillis;
 pub use usage::{
     DAY_MILLIS, HOUR_MILLIS, UsageAggregate, UsageBucket, UsageBucketUnit, UsageCursor, UsageEntry,
     UsageGroup, UsageRange, UsageTotals, UsageWindow,
+};
+pub use visual::{
+    VISUAL_HTML_MAX_BYTES, VISUAL_TITLE_MAX, VISUAL_TOOL, Visual, VisualError, is_visual_tool,
+    mcp_tool_parts, ui_resource_uri,
 };
 pub use worktree_settings::{
     BranchNaming, DEFAULT_BRANCH_PREFIX, DEFAULT_WORKTREE_ROOT, InactiveDays,

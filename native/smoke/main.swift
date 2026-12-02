@@ -1,6 +1,7 @@
 // The UniFFI smoke test: Swift calls into the Rust core through the committed bindings.
 // `cargo xtask swift-smoke` compiles this against libot_ffi.a and checks what it prints.
 import Foundation
+import WebKit
 
 print("ot-ffi core \(coreVersion())")
 
@@ -115,3 +116,76 @@ if waitFor(spoken, { composer($0).flatMap { $0.dictation.canStart ? true : nil }
     }
 }
 print("ot-ffi dictation \(dictation)")
+
+// The sandboxed HTML surface (plan 01a2344c), probed in a real WebKit: the app's own
+// `SandboxSurface` loads app-core's host page around a probe that tries the network, the web
+// view's native bridges, nested frames and its parent. A decoy `ipc` handler (the name the Dioxus
+// app's page talks through) records anything that reaches it.
+final class Decoy: NSObject, WKScriptMessageHandler {
+    var reached = false
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        reached = true
+    }
+}
+
+let probe = #"""
+<p>probe</p>
+<script>
+(async () => {
+  const result = {};
+  try { await fetch('https://example.com/'); result.fetch = 'open'; } catch (_) { result.fetch = 'blocked'; }
+  result.image = await new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve('open');
+    img.onerror = () => resolve('blocked');
+    img.src = 'https://example.com/favicon.ico';
+  });
+  // Whether this reaches the decoy is the test: WebKit keeps `window.webkit` itself.
+  try { window.webkit.messageHandlers.ipc.postMessage('{"method":"user_event"}'); } catch (_) {}
+  try { window.webkit.messageHandlers.ot.postMessage('{"method":"ot/forged"}'); } catch (_) {}
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  document.body.insertAdjacentHTML('beforeend', '<div><iframe></iframe></div>');
+  const div = document.createElement('div');
+  div.innerHTML = '<iframe></iframe>';
+  document.body.append(div);
+  const host = document.createElement('div');
+  host.attachShadow({ mode: 'closed' }).innerHTML = '<iframe></iframe>';
+  document.body.appendChild(host);
+  result.frames = window.length === 0 && !frame.isConnected ? 'blocked' : `open(${window.length})`;
+  try { void window.parent.document.body; result.parent = 'open'; } catch (_) { result.parent = 'blocked'; }
+  window.parent.postMessage({ jsonrpc: '2.0', method: 'ot/probe', params: result }, '*');
+})();
+</script>
+"""#
+
+let sandbox: String = MainActor.assumeIsolated {
+    let surface = SandboxSurface()
+    let decoy = Decoy()
+    surface.webView.configuration.userContentController.add(decoy, name: "ipc")
+    var report: [String: String]?
+    var height = false
+    var forged = false
+    surface.onMessage = { json in
+        if json.contains("ot/forged") { forged = true }
+        if let reported = sandboxReportedHeight(message: json), reported > 0 { height = true }
+        guard let data = json.data(using: .utf8),
+              let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              message["method"] as? String == "ot/probe" else { return }
+        report = message["params"] as? [String: String]
+    }
+    surface.load(page: sandboxHostPage(content: probe, textScale: 1))
+    let deadline = Date().addingTimeInterval(20)
+    while (report == nil || !height) && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+    guard let report else { return "no report" }
+    // A message to a native handler arrives asynchronously: give a stray one time to land.
+    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    var words = ["fetch", "image"].map { "\($0):\(report[$0] ?? "?")" }
+    words.append(decoy.reached || forged ? "bridge:open" : "bridge:blocked")
+    words += ["frames", "parent"].map { "\($0):\(report[$0] ?? "?")" }
+    words.append(height ? "height:ok" : "height:none")
+    return words.joined(separator: " ")
+}
+print("ot-ffi sandbox \(sandbox)")

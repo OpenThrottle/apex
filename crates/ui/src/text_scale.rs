@@ -90,6 +90,8 @@ await new Promise(() => {});
 pub fn use_text_scale(prefs: Option<PathBuf>) -> Signal<TextScale> {
     let loaded = use_hook(|| prefs.as_deref().map(load).unwrap_or_default());
     let scale = use_signal(|| loaded);
+    // The sandboxed frames build their documents at this size.
+    use_context_provider(|| scale);
     let mut saved = use_signal(|| loaded);
     use_effect(move || {
         let current = scale();

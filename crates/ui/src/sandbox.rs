@@ -1,0 +1,96 @@
+//! The sandboxed HTML surface (plan 01a2344c): an agent's visual or an MCP App, in a frame inside the
+//! transcript. app-core builds the document ([`ot_app_core::sandbox`]); this draws it as the frame's
+//! `srcdoc` and relays the frame's messages.
+//!
+//! Every frame of the app's web view can reach the page's native message handler, which the
+//! prelude takes away before the content runs. The page itself refuses frames any navigation
+//! ([`PAGE_POLICY`]), so the content cannot leave its document for one without the prelude.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use dioxus::prelude::*;
+use ot_app_core::sandbox;
+
+use crate::text_scale::TextScale;
+
+/// The app page's own policy: no frame may load or navigate to anything. A `srcdoc` document is
+/// not a load, so the sandboxed frames still render.
+pub(crate) const PAGE_POLICY: &str = "frame-src 'none'; child-src 'none'";
+
+static NEXT_FRAME: AtomicU64 = AtomicU64::new(1);
+
+/// Hears what one frame posts to the page and sends it to Rust as JSON text, with whether the page
+/// shows dark; posts what Rust sends into the frame. `{id}` is the frame's element id.
+const RELAY: &str = r"
+const id = '{id}';
+const dark = window.matchMedia('(prefers-color-scheme: dark)');
+window.addEventListener('message', (event) => {
+  const frame = document.getElementById(id);
+  if (!frame || event.source !== frame.contentWindow) return;
+  try { dioxus.send([JSON.stringify(event.data), dark.matches]); } catch (_) {}
+});
+while (true) {
+  const json = await dioxus.recv();
+  const frame = document.getElementById(id);
+  if (frame && frame.contentWindow) frame.contentWindow.postMessage(JSON.parse(json), '*');
+}
+";
+
+/// What a frame's content posted, as its relay passed it on.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FrameMessage {
+    pub(crate) json: String,
+    /// The page shows dark now.
+    pub(crate) dark: bool,
+}
+
+/// A sandboxed frame showing `content`, as tall as the content reports. `label` names it for
+/// assistive technology. `on_message` hears everything the content posts (size reports included);
+/// `outbox` is what to post to it, oldest first, each once.
+#[component]
+pub(crate) fn SandboxFrame(
+    content: String,
+    label: String,
+    #[props(default)] outbox: Vec<String>,
+    #[props(default)] on_message: Option<EventHandler<FrameMessage>>,
+) -> Element {
+    let id = use_hook(|| format!("ot-sandbox-{}", NEXT_FRAME.fetch_add(1, Ordering::Relaxed)));
+    let scale = try_use_context::<Signal<TextScale>>().map_or(1.0, |scale| scale().factor());
+    let srcdoc = use_memo(use_reactive!(|(content, scale)| sandbox::document(
+        &content, scale
+    )));
+    let mut height = use_signal(|| 0.0_f64);
+    let mut relay = use_hook(|| document::eval(&RELAY.replace("{id}", &id)));
+    use_future(move || async move {
+        while let Ok((json, dark)) = relay.recv::<(String, bool)>().await {
+            if let Some(reported) = sandbox::reported_height(&json) {
+                height.set(reported);
+            }
+            if let Some(handler) = on_message {
+                handler.call(FrameMessage { json, dark });
+            }
+        }
+    });
+    let mut delivered = use_signal(|| 0_usize);
+    use_effect(use_reactive!(|outbox| {
+        let sent = *delivered.peek();
+        // A shorter outbox is a new conversation with the content: start again.
+        let from = if outbox.len() < sent { 0 } else { sent };
+        for json in outbox.iter().skip(from) {
+            let _ = relay.send(json.clone());
+        }
+        delivered.set(outbox.len());
+    }));
+    rsx! {
+        iframe {
+            id: "{id}",
+            class: "sandbox-frame",
+            title: "{label}",
+            "sandbox": sandbox::SANDBOX_FLAGS,
+            "allow": sandbox::PERMISSIONS,
+            "referrerpolicy": "no-referrer",
+            "srcdoc": "{srcdoc}",
+            style: "height: {height}px",
+        }
+    }
+}

@@ -655,3 +655,8 @@ details > summary::-webkit-details-marker { display: none; }
 .mcp-entry-fields .ws-input { width: calc(180px * var(--ot-text-scale)); }
 .mcp-area { resize: vertical; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: var(--ot-font-size-mono); }
 .mcp-server .ws-switch, .mcp-server .switch { flex: none; }
+/* Sandboxed HTML surfaces (plan 01a2344c): as wide as the reply, as tall as the content says. */
+.sandbox-frame { display: block; width: 100%; border: 0; background: transparent; }
+.app-surface { min-width: 0; }
+.app-bordered { border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); overflow: hidden; }
+.app-note { display: flex; align-items: center; gap: var(--ot-space-sm); color: var(--ot-color-text-muted); }

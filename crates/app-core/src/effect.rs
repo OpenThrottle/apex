@@ -330,6 +330,32 @@ pub enum Effect {
         request_id: String,
         answers: Option<QuestionAnswers>,
     },
+    /// `chat.app.resolve` for a tool call's MCP App (plan 01a2344c). `generation` is echoed back.
+    ResolveApp {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        call_id: String,
+        generation: u64,
+    },
+    /// `chat.app.callTool` for an MCP App: the answer goes back to the app as the reply to its
+    /// request `request_id`.
+    CallAppTool {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        call_id: String,
+        request_id: serde_json::Value,
+        tool: String,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    },
+    /// Save a file an MCP App or a visual made, once the user allowed it, to the Downloads folder
+    /// under a name not taken yet; the outcome goes back to the app as the reply to `request_id`
+    /// (a visual's has none).
+    SaveAppFile {
+        call_id: String,
+        request_id: Option<serde_json::Value>,
+        name: String,
+        bytes: Vec<u8>,
+    },
     EditQueuedTurn {
         turn_id: ChatTurnId,
         prompt: String,

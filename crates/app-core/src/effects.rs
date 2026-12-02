@@ -787,6 +787,74 @@ pub(crate) async fn perform<C: AppClient>(
                 ));
             }
         }
+        Effect::ResolveApp {
+            chat_id,
+            turn_id,
+            call_id,
+            generation,
+        } => {
+            let event = match client
+                .chat_app_resolve(chat_id, turn_id, call_id.clone())
+                .await
+            {
+                Ok(app) => conversation::Event::AppResolved {
+                    generation,
+                    call_id,
+                    app,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    conversation::Event::AppResolveFailed {
+                        generation,
+                        call_id,
+                        message: failure.display().unwrap_or(failure.message),
+                    }
+                }
+            };
+            out.send(Event::Conversation(event));
+        }
+        Effect::CallAppTool {
+            chat_id,
+            turn_id,
+            call_id,
+            request_id,
+            tool,
+            arguments,
+        } => {
+            let result = client
+                .chat_app_call_tool(chat_id, turn_id, call_id.clone(), tool, arguments)
+                .await
+                .map_err(|failure| {
+                    out.failed(&failure);
+                    failure.display().unwrap_or(failure.message)
+                });
+            out.send(Event::Conversation(conversation::Event::AppToolAnswered {
+                call_id,
+                request_id,
+                result,
+            }));
+        }
+        Effect::SaveAppFile {
+            call_id,
+            request_id,
+            name,
+            bytes,
+        } => {
+            let result = match crate::downloads::downloads_dir() {
+                Some(dir) => tokio::task::spawn_blocking(move || {
+                    crate::downloads::save(&dir, &name, &bytes)
+                        .map_err(|err| format!("the file could not be saved: {err}"))
+                })
+                .await
+                .unwrap_or_else(|err| Err(format!("the file could not be saved: {err}"))),
+                None => Err("files cannot be saved on this device".to_owned()),
+            };
+            out.send(Event::Conversation(conversation::Event::AppFileSaved {
+                call_id,
+                request_id,
+                result,
+            }));
+        }
         Effect::EditQueuedTurn { turn_id, prompt } => {
             let edit = TurnEdit {
                 prompt: Some(prompt),

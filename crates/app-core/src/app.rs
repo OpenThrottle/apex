@@ -28,7 +28,9 @@ use crate::commander::{self, Activated, CommanderScreen, CommanderView};
 use crate::commander_prefs::{CommanderPrefs, RecentEntity, RecentEntityKind};
 use crate::common::{Clock, Tone};
 use crate::composer::{self, ComposerScreen};
-use crate::conversation::{self, ChatView, ConversationScreen, QuestionReply, RETRY_TOKEN};
+use crate::conversation::{
+    self, APP_MESSAGE_TOKEN, ChatView, ConversationScreen, QuestionReply, RETRY_TOKEN,
+};
 use crate::detail::{self, PlanDetailScreen, PlanDetailView};
 use crate::dictation;
 use crate::dictation_model::{self, DictationModel};
@@ -321,6 +323,20 @@ pub enum Intent {
         turn_id: String,
         request_id: String,
         answers: Option<Vec<QuestionReply>>,
+    },
+    /// A sandboxed surface in the thread (the visual or MCP App of tool call `call_id`, plan
+    /// 01a2344c) posted `json` to its host: pass on every message its relay hears. `dark` is
+    /// whether the UI shows dark now (an app's theme).
+    SurfaceMessage {
+        call_id: String,
+        json: String,
+        dark: bool,
+    },
+    /// Allow or deny what a sandboxed surface asked to do (`TurnItemView::AppAsk`).
+    AnswerAppAsk {
+        call_id: String,
+        ask_id: u64,
+        choice: PermissionChoice,
     },
     EditQueuedTurn {
         turn_id: String,
@@ -1523,7 +1539,7 @@ impl App {
                         self.composer
                             .update(composer::Event::SendFailed { token, failure }),
                     );
-                } else if token == RETRY_TOKEN
+                } else if (token == RETRY_TOKEN || token == APP_MESSAGE_TOKEN)
                     && let Some(conversation) = &mut self.conversation
                 {
                     effects.extend(conversation.update(conversation::Event::ActionFailed {
@@ -2269,6 +2285,24 @@ impl App {
                 .update(chat_list::Event::SetUtcOffset(seconds)),
             Intent::StopChat => self.conversation_intent(conversation::Event::StopTapped),
             Intent::LoadEarlierTurns => self.conversation_intent(conversation::Event::LoadEarlier),
+            Intent::SurfaceMessage {
+                call_id,
+                json,
+                dark,
+            } => self.conversation_intent(conversation::Event::SurfaceMessage {
+                call_id,
+                json,
+                dark,
+            }),
+            Intent::AnswerAppAsk {
+                call_id,
+                ask_id,
+                choice,
+            } => self.conversation_intent(conversation::Event::AppAskAnswered {
+                call_id,
+                ask_id,
+                choice,
+            }),
             Intent::AnswerPermission {
                 turn_id,
                 request_id,

@@ -524,6 +524,16 @@ RustBuffer uniffi_ot_ffi_fn_func_markdown_parse(RustBuffer markdown, RustCallSta
 RustBuffer uniffi_ot_ffi_fn_func_mcp_name_problem(RustBuffer name, RustBuffer taken, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SANDBOX_HOST_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SANDBOX_HOST_PAGE
+RustBuffer uniffi_ot_ffi_fn_func_sandbox_host_page(RustBuffer content, float text_scale, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SANDBOX_REPORTED_HEIGHT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SANDBOX_REPORTED_HEIGHT
+RustBuffer uniffi_ot_ffi_fn_func_sandbox_reported_height(RustBuffer message, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_CAN_DECREASE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_CAN_DECREASE
 int8_t uniffi_ot_ffi_fn_func_text_scale_can_decrease(RustBuffer scale, RustCallStatus *_Nonnull out_status
@@ -847,6 +857,18 @@ uint16_t uniffi_ot_ffi_checksum_func_markdown_parse(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MCP_NAME_PROBLEM
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_MCP_NAME_PROBLEM
 uint16_t uniffi_ot_ffi_checksum_func_mcp_name_problem(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SANDBOX_HOST_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SANDBOX_HOST_PAGE
+uint16_t uniffi_ot_ffi_checksum_func_sandbox_host_page(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SANDBOX_REPORTED_HEIGHT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SANDBOX_REPORTED_HEIGHT
+uint16_t uniffi_ot_ffi_checksum_func_sandbox_reported_height(void
     
 );
 #endif

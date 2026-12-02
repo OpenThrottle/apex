@@ -67,6 +67,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "reorder_plan_tasks",
     "semantic_search",
     "settle_plan_run",
+    "show_visual",
     "update_note",
     "update_plan",
     "update_project",
@@ -273,6 +274,21 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
     assert_eq!(str_at(&health, "/serverHealth/api")?, "ok");
     let auth = s.ok("auth_status", json!({})).await?;
     assert_eq!(auth["authenticated"], json!(true));
+
+    // --- show_visual ---------------------------------------------------------------------------
+    let shown = s
+        .ok(
+            "show_visual",
+            json!({"html": "<svg viewBox='0 0 10 10'></svg>", "title": " Build\ntimes "}),
+        )
+        .await?;
+    assert_eq!(shown["shown"], json!(true));
+    assert_eq!(str_at(&shown, "/title")?, "Build times");
+    let blank = s.err("show_visual", json!({"html": "  "})).await?;
+    assert!(blank.contains("html is required"), "{blank}");
+    let huge = "x".repeat(ot_client::domain::VISUAL_HTML_MAX_BYTES + 1);
+    let too_big = s.err("show_visual", json!({ "html": huge })).await?;
+    assert!(too_big.contains("bytes"), "{too_big}");
 
     // --- plans -------------------------------------------------------------------------------
     let created = s
