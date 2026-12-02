@@ -35,21 +35,22 @@ use ot_app_core::{
     MisfireChoiceView, PairView, PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView,
     PlanFilter, PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge,
     ProjectChoiceView, ProjectDetailView, ProjectEditorView, ProjectRefView,
-    ProjectRepositoryRowView, ProjectRowView, ProjectsView, QueuedTurnView, ReferenceKind,
-    ReferenceView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView, RepositoryRowView,
-    RowAction, RowActionView, RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView,
-    ScheduleDestinationChoiceView, ScheduleDetailView, ScheduleEditorView, ScheduleKind,
-    ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView, ScheduleWorkspaceChoiceView,
-    ScheduledView, ScreenView, SearchGroupView, SearchHitView, SearchView, SessionView,
-    SettingsReveal, SettingsView, SourceKind, SwatchView, Tab, TargetChoiceView, TargetGroupView,
-    TaskDetailRowView, TaskDetailView, TaskRowView, TextScale, TokenRow, Tone, ToolCallView,
-    ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown, UsageBreakdownChoiceView,
-    UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
-    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView, WeekdayChipView, WidthClass,
-    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
-    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
-    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
-    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    ProjectRepositoryRowView, ProjectRowView, ProjectsView, QuestionOptionView, QuestionOutcome,
+    QuestionReply, QuestionView, QueuedTurnView, ReferenceKind, ReferenceView, RepositoriesView,
+    RepositoryChoiceView, RepositoryDetailView, RepositoryRowView, RowAction, RowActionView,
+    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
+    ScheduleDetailView, ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView,
+    ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScreenView, SearchGroupView,
+    SearchHitView, SearchView, SessionView, SettingsReveal, SettingsView, SourceKind, SwatchView,
+    Tab, TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView,
+    TextScale, TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView,
+    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
+    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
+    UsageTileView, UsageView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
+    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup,
+    WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView, WorktreePreviewView,
+    WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind,
+    WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink,
@@ -414,6 +415,11 @@ pub enum Intent {
         request_id: String,
         choice: PermissionChoice,
         message: Option<String>,
+    },
+    AnswerQuestion {
+        turn_id: String,
+        request_id: String,
+        answers: Option<Vec<QuestionReply>>,
     },
     EditQueuedTurn {
         turn_id: String,
@@ -999,12 +1005,50 @@ pub enum TurnItemView {
         outcome: PermissionOutcome,
         message: Option<String>,
     },
+    QuestionPrompt {
+        request_id: String,
+        questions: Vec<QuestionView>,
+        in_flight: bool,
+        can_respond: bool,
+    },
+    QuestionResolved {
+        replies: Vec<QuestionReply>,
+        outcome: QuestionOutcome,
+    },
 }
 
 #[uniffi::remote(Enum)]
 pub enum PermissionOutcome {
     Allowed,
     Denied,
+    Cancelled,
+    Interrupted,
+}
+
+#[uniffi::remote(Record)]
+pub struct QuestionOptionView {
+    pub label: String,
+    pub description: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct QuestionView {
+    pub question: String,
+    pub header: Option<String>,
+    pub options: Vec<QuestionOptionView>,
+    pub multi_select: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct QuestionReply {
+    pub question: String,
+    pub answer: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum QuestionOutcome {
+    Answered,
+    Declined,
     Cancelled,
     Interrupted,
 }
@@ -2250,6 +2294,7 @@ pub struct AppView {
     pub connection: ConnectionView,
     pub commander: Option<CommanderView>,
     pub sidebar_hidden: bool,
+    pub window_title: String,
 }
 
 /// Where a dictation is: see `ot_app_core::DictationPhase`.

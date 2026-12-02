@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentStatus, ChatAccess, ChatId, ChatTurnId, Checkout, CheckoutId, Destination,
+    AgentStatus, ChatAccess, ChatAttention, ChatId, ChatTurnId, Checkout, CheckoutId, Destination,
     DriverCapabilities, IntervalUnit, MisfirePolicy, PermissionChoice, PlanId, PlanRun, ProjectId,
     Repository, RepositoryId, RunId, ScheduleId, TaskId, UsageRange, Weekday,
 };
@@ -28,7 +28,7 @@ use crate::commander::{self, Activated, CommanderScreen, CommanderView};
 use crate::commander_prefs::{CommanderPrefs, RecentEntity, RecentEntityKind};
 use crate::common::{Clock, Tone};
 use crate::composer::{self, ComposerScreen};
-use crate::conversation::{self, ChatView, ConversationScreen, RETRY_TOKEN};
+use crate::conversation::{self, ChatView, ConversationScreen, QuestionReply, RETRY_TOKEN};
 use crate::detail::{self, PlanDetailScreen, PlanDetailView};
 use crate::dictation;
 use crate::dictation_model::{self, DictationModel};
@@ -314,6 +314,13 @@ pub enum Intent {
         request_id: String,
         choice: PermissionChoice,
         message: Option<String>,
+    },
+    /// Answer a clarifying question on a running turn: one reply per question, or `None` to
+    /// decline. A blank answer keeps the card open.
+    AnswerQuestion {
+        turn_id: String,
+        request_id: String,
+        answers: Option<Vec<QuestionReply>>,
     },
     EditQueuedTurn {
         turn_id: String,
@@ -855,6 +862,10 @@ pub struct AppView {
     /// The navigation sidebar is hidden (`Intent::ToggleSidebar`). Only a wide layout has one;
     /// a narrow one keeps its tab bar whatever this says.
     pub sidebar_hidden: bool,
+    /// The window's title: what the chat in focus needs and its title (`Needs approval · Fix
+    /// flaky test`), the chat's title alone while it is idle, the app's name otherwise, and how
+    /// many other chats wait on the user (see [`crate::window_title`]).
+    pub window_title: String,
 }
 
 /// The app model.
@@ -2274,6 +2285,25 @@ impl App {
                 }
                 Err(_) => Vec::new(),
             },
+            Intent::AnswerQuestion {
+                turn_id,
+                request_id,
+                answers,
+            } => match turn_id.parse::<ChatTurnId>() {
+                Ok(turn_id) => {
+                    self.conversation_intent(conversation::Event::QuestionAnswerTapped {
+                        turn_id,
+                        request_id,
+                        answers: answers.map(|replies| {
+                            replies
+                                .into_iter()
+                                .map(|reply| (reply.question, reply.answer))
+                                .collect()
+                        }),
+                    })
+                }
+                Err(_) => Vec::new(),
+            },
             Intent::EditQueuedTurn { turn_id, prompt } => match turn_id.parse::<ChatTurnId>() {
                 Ok(turn_id) => self
                     .conversation_intent(conversation::Event::QueueEditTapped { turn_id, prompt }),
@@ -2895,7 +2925,29 @@ impl App {
             connection,
             commander,
             sidebar_hidden: self.sidebar_hidden,
+            window_title: self.window_title(),
         }
+    }
+
+    /// [`AppView::window_title`]: the focused chat's state from the sidebar's rows, which follow
+    /// the daemon's `chatChanged` stream, and the count of the other chats that wait on the user.
+    fn window_title(&self) -> String {
+        let focused = self.open_chat_id();
+        let item = focused.and_then(|id| self.chat_list.chat(id));
+        let others = self
+            .chat_list
+            .rows()
+            .iter()
+            .filter(|row| Some(row.chat.id) != focused && row.attention.is_waiting())
+            .count();
+        crate::window_title::window_title(
+            focused.map(|_| {
+                item.map_or(("", ChatAttention::Idle), |item| {
+                    (item.chat.title.as_str(), item.attention)
+                })
+            }),
+            others,
+        )
     }
 
     /// The screen on top, and its title.
@@ -3819,6 +3871,50 @@ mod tests {
     }
 
     #[test]
+    fn the_window_title_names_what_the_focused_chat_needs() {
+        use ot_client::domain::ChatAttention;
+        let mut app = app();
+        assert_eq!(app.view().window_title, "OpenThrottle");
+        let effects = intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        let Some(Effect::LoadChats { generation, .. }) = effects
+            .iter()
+            .find(|e| matches!(e, Effect::LoadChats { .. }))
+            .cloned()
+        else {
+            panic!("expected the chats to load, got {effects:?}");
+        };
+        let fix = crate::chat_list::tests::chat("Fix flaky test", 2, false);
+        let other = crate::chat_list::tests::chat("Other", 1, false);
+        let item = |chat: &ot_client::domain::Chat, attention| ot_client::domain::ChatListItem {
+            chat: chat.clone(),
+            running: true,
+            attention,
+        };
+        app.update(Event::ChatList(chat_list::Event::Loaded {
+            generation,
+            more: false,
+            page: ot_client::Page {
+                items: vec![
+                    item(&fix, ChatAttention::NeedsApproval),
+                    item(&other, ChatAttention::NeedsInput),
+                ],
+                next: None,
+            },
+        }));
+        assert_eq!(app.view().window_title, "OpenThrottle · 2 waiting");
+        intent(
+            &mut app,
+            Intent::SelectChat {
+                chat_id: Some(fix.id.to_string()),
+            },
+        );
+        assert_eq!(
+            app.view().window_title,
+            "Needs approval · Fix flaky test · 1 waiting"
+        );
+    }
+
+    #[test]
     fn cached_chats_and_their_conversations_survive_a_restart_offline() -> anyhow::Result<()> {
         let mut first = app();
         let effects = intent(&mut first, Intent::OpenTab { tab: Tab::Chats });
@@ -3837,6 +3933,7 @@ mod tests {
                 items: vec![ot_client::domain::ChatListItem {
                     chat: chat.clone(),
                     running: true,
+                    attention: ot_client::domain::ChatAttention::Working,
                 }],
                 next: None,
             },

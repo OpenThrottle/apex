@@ -27,6 +27,7 @@ use self::sanitize::{Sanitizer, find_leaks, host_paths, host_paths_with};
 pub use self::scenario::{Answer, Scenario, Turn, scenarios};
 use crate::claude::ClaudeDriver;
 use crate::{AgentDriver, AgentEvent, CommandSpec, RunRequest, Session, SessionIds};
+use ot_api::domain::QUESTION_TOOL;
 
 /// How long after the streaming marker an interrupt scenario sends SIGTERM, unless the CLI's
 /// profile says otherwise.
@@ -532,9 +533,21 @@ fn prompt_reply(line: &str, answer: Answer) -> Option<String> {
         return None;
     }
     let id = frame["request_id"].as_str()?;
+    let input = &frame["request"]["input"];
     Some(match answer {
-        Answer::Allow => ClaudeDriver::allow_response(id, &frame["request"]["input"]),
+        Answer::Allow => ClaudeDriver::allow_response(id, input),
         Answer::Deny(message) => ClaudeDriver::deny_response(id, Some(message)),
+        Answer::Question(reply) if frame["request"]["tool_name"] == QUESTION_TOOL => {
+            let answers = input["questions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|q| q["question"].as_str())
+                .map(|q| (q.to_owned(), reply.to_owned()))
+                .collect();
+            ClaudeDriver::answer_response(id, input, &answers)
+        }
+        Answer::Question(_) => ClaudeDriver::allow_response(id, input),
     })
 }
 

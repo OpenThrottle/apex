@@ -176,7 +176,11 @@ pub fn App(launch: Launch) -> Element {
         document::Stylesheet { href: TOKENS_CSS }
         document::Stylesheet { href: APP_CSS }
         match view() {
-            Some(view) => rsx! { shell::Shell { view } },
+            Some(view) => rsx! {
+                // On desktop this is the native window's title (Dock, Mission Control, ⌘`).
+                document::Title { "{view.window_title}" }
+                shell::Shell { view }
+            },
             None => rsx! { div { class: "boot", "Connecting…" } },
         }
     }

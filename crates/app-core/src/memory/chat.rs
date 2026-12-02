@@ -8,8 +8,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentAccount, AgentAccountIdentity, AgentStatus, Chat, ChatAccess, ChatEvent, ChatId,
-    ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CredentialKind,
+    AgentAccount, AgentAccountIdentity, AgentStatus, Chat, ChatAccess, ChatAttention, ChatEvent,
+    ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CredentialKind,
     DriverCapabilities, JobId, LoginStatus, ModelOption, Repository, RepositoryId, ScheduleId,
     TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis, derive_title,
 };
@@ -147,13 +147,14 @@ impl ChatState {
     }
 
     fn item(&self, chat_id: ChatId) -> Option<ChatListItem> {
-        self.chats
-            .iter()
-            .find(|c| c.id == chat_id)
-            .map(|chat| ChatListItem {
+        self.chats.iter().find(|c| c.id == chat_id).map(|chat| {
+            let running = self.running(chat_id);
+            ChatListItem {
                 chat: chat.clone(),
-                running: self.running(chat_id),
-            })
+                running,
+                attention: working_if(running),
+            }
+        })
     }
 
     fn publish_chat(&mut self, chat_id: ChatId) {
@@ -220,6 +221,15 @@ impl ChatState {
             map.insert("kind".to_owned(), Value::String(kind.to_owned()));
         }
         self.append(chat_id, Some(turn_id), kind, payload);
+    }
+}
+
+/// The demo agent never asks, so a running demo chat is only ever working.
+const fn working_if(running: bool) -> ChatAttention {
+    if running {
+        ChatAttention::Working
+    } else {
+        ChatAttention::Idle
     }
 }
 
@@ -822,9 +832,13 @@ impl MemoryDaemon {
         chats.truncate(limit);
         let items = chats
             .into_iter()
-            .map(|c| ChatListItem {
-                chat: c.clone(),
-                running: state.chat.running(c.id),
+            .map(|c| {
+                let running = state.chat.running(c.id);
+                ChatListItem {
+                    chat: c.clone(),
+                    running,
+                    attention: working_if(running),
+                }
             })
             .collect();
         Ok(Page { items, next })

@@ -1,5 +1,6 @@
 //! Chat (ADR-24): conversations with an agent outside a plan run.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -240,13 +241,65 @@ pub struct Chat {
     pub updated_at: UnixMillis,
 }
 
-/// A chat as the sidebar shows it: the row plus whether a turn is in flight.
+/// What a chat needs from the user, derived by the daemon so every client shows the same thing.
+/// A waiting agent outranks a working one: `NeedsInput` and `NeedsApproval` are only ever set
+/// while a turn runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatAttention {
+    /// Nothing in flight.
+    #[default]
+    Idle,
+    /// A turn is running or about to, and needs nothing from the user.
+    Working,
+    /// The running turn waits on a tool-permission prompt.
+    NeedsApproval,
+    /// The running turn waits on the answer to a clarifying question.
+    NeedsInput,
+}
+
+impl ChatAttention {
+    /// The state a chat is in, from whether a turn is in flight and what its running turn
+    /// waits on. An open question wins over an open prompt: both wait on the user, and a
+    /// question cannot be answered from a glance.
+    #[must_use]
+    pub const fn derive(in_flight: bool, open_prompt: bool, open_question: bool) -> Self {
+        match (in_flight, open_question, open_prompt) {
+            (false, _, _) => Self::Idle,
+            (true, true, _) => Self::NeedsInput,
+            (true, false, true) => Self::NeedsApproval,
+            (true, false, false) => Self::Working,
+        }
+    }
+
+    /// Whether the chat waits on the user.
+    #[must_use]
+    pub const fn is_waiting(self) -> bool {
+        matches!(self, Self::NeedsApproval | Self::NeedsInput)
+    }
+
+    /// Words for it, as a window title or a row shows them; empty when idle.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "",
+            Self::Working => "Working",
+            Self::NeedsApproval => "Needs approval",
+            Self::NeedsInput => "Needs input",
+        }
+    }
+}
+
+/// A chat as the sidebar shows it: the row plus whether a turn is in flight and what it needs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatListItem {
     pub chat: Chat,
     /// A turn is running, or queued with its job written (about to run).
     pub running: bool,
+    /// What the chat needs from the user (`chat.list`, `chat.get`, the `chatChanged` stream).
+    #[serde(default)]
+    pub attention: ChatAttention,
 }
 
 /// The title a chat gets from its first prompt: whitespace collapsed, cut to at most
@@ -485,6 +538,41 @@ impl FromStr for PermissionResolvedBy {
     }
 }
 
+/// The tool name Claude Code asks clarifying questions with. A request for it is a
+/// [`ChatAgentEvent::QuestionAsked`], never a tool-permission prompt.
+pub const QUESTION_TOOL: &str = "AskUserQuestion";
+
+/// One choice offered with a [`Question`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// A clarifying question the agent asks the user mid-turn. The agent waits for the answer; no
+/// access mode answers it for the user.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    /// The question itself, also the key its answer is filed under.
+    pub question: String,
+    /// A short label for it (a chip), when the agent gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    /// The choices offered; the user may also answer in their own words.
+    #[serde(default)]
+    pub options: Vec<QuestionOption>,
+    /// Several options may be picked.
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+/// The user's answers to a turn's questions: each question's text to its answer, the picked
+/// labels joined with `", "` or the user's own words.
+pub type QuestionAnswers = BTreeMap<String, String>;
+
 /// A tool-permission request of a turn, as stored: pending until `answer` is set.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -500,6 +588,21 @@ pub struct PermissionRequest {
     pub answer: Option<PermissionAnswer>,
     pub decided_by: Option<PermissionResolvedBy>,
     pub decided_at: Option<UnixMillis>,
+    /// Set when the request is a clarifying question rather than a tool prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub questions: Option<Vec<Question>>,
+    /// A question's answers, once the user gave them (an `Allow` answer). A declined,
+    /// cancelled or interrupted question is a `Deny` with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<QuestionAnswers>,
+}
+
+impl PermissionRequest {
+    /// Whether this request is a clarifying question.
+    #[must_use]
+    pub const fn is_question(&self) -> bool {
+        self.questions.is_some()
+    }
 }
 
 /// One complete agent event as stored in `chat_events.payload` (ADR-24). The row's `kind` column
@@ -515,6 +618,8 @@ pub struct PermissionRequest {
 /// | `permissionDenied` | `tool`, `message` |
 /// | `permissionRequested` | `requestId`, `tool`, `input` (JSON), `description?`, `blockedPath?` |
 /// | `permissionResolved` | `requestId`, `decision` (`{behavior: allow}` or `{behavior: deny, message?}`), `by` (`user`, `cancel` or `interrupted`) |
+/// | `questionAsked` | `requestId`, `questions` (`[{question, header?, options: [{label, description?}], multiSelect}]`) |
+/// | `questionAnswered` | `requestId`, `answers?` (question text to answer; absent when declined or unanswered), `by` |
 /// | `sessionStarted` | `sessionId`, `model?` |
 /// | `finished` | `outcome` (`{status: success}`, `{status: error, message}` or `{status: usageLimited, window?, resetsAt?}`), `result?`, `costUsd?`, `turns?`, `usage?`, `lastCallUsage?` (`{input, output, cacheRead, cacheCreation}`), `contextWindow?` |
 ///
@@ -572,6 +677,20 @@ pub enum ChatAgentEvent {
         decision: PermissionAnswer,
         by: PermissionResolvedBy,
     },
+    /// The agent paused the turn to ask the user `questions`. It stays open until a
+    /// [`ChatAgentEvent::QuestionAnswered`] with the same `request_id` follows.
+    QuestionAsked {
+        request_id: String,
+        questions: Vec<Question>,
+    },
+    /// An open question was settled: answered by the user (`answers` set), declined by them, or
+    /// left unanswered by a cancel or an interruption (`by`).
+    QuestionAnswered {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answers: Option<QuestionAnswers>,
+        by: PermissionResolvedBy,
+    },
     SessionStarted {
         session_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -610,6 +729,8 @@ impl ChatAgentEvent {
             Self::Warning { .. } => "warning",
             Self::PermissionRequested { .. } => "permissionRequested",
             Self::PermissionResolved { .. } => "permissionResolved",
+            Self::QuestionAsked { .. } => "questionAsked",
+            Self::QuestionAnswered { .. } => "questionAnswered",
             Self::SessionStarted { .. } => "sessionStarted",
             Self::Finished { .. } => "finished",
         }

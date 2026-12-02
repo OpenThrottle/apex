@@ -1,8 +1,8 @@
 //! Permission requests of a chat turn: recorded, answered once, refused after the turn settles.
 
 use ot_api::domain::{
-    ChatAccess, ChatAgentEvent, ChatId, ChatTurnId, NewChat, NewChatTurn, PermissionAnswer,
-    PermissionResolvedBy, TurnStatus,
+    ChatAccess, ChatAgentEvent, ChatAttention, ChatId, ChatTurnId, NewChat, NewChatTurn,
+    PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers, TurnStatus,
 };
 use ot_store::{Refusal, Store, StoreError};
 use serde_json::json;
@@ -225,5 +225,70 @@ async fn a_user_cannot_answer_once_the_turn_settled_but_the_runner_can_resolve()
 
     // A settled turn also takes no new request.
     assert!(ask(&store, turn, "r3").await.is_err());
+    Ok(())
+}
+
+/// The chat's attention follows its running turn: working, then needs approval while a prompt
+/// is open, needs input while a question is, and idle once the turn settles. `chat.get` and
+/// `chat.list` read the same value.
+#[tokio::test]
+async fn the_chats_attention_follows_what_its_turn_waits_on() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (chat, turn) = running_turn(&store).await?;
+    let attention = |store: &Store| {
+        let store = store.clone();
+        async move {
+            let item = store.get_chat_item(chat).await?;
+            let listed = store.chat_attentions(&[chat]).await?;
+            let one = item.map(|i| i.attention).unwrap_or_default();
+            anyhow::ensure!(
+                listed.get(&chat).copied().unwrap_or_default() == one,
+                "chat.get and chat.list disagree"
+            );
+            Ok::<_, anyhow::Error>(one)
+        }
+    };
+    assert_eq!(attention(&store).await?, ChatAttention::Working);
+
+    ask(&store, turn, "r1").await?;
+    assert_eq!(attention(&store).await?, ChatAttention::NeedsApproval);
+    store
+        .answer_permission_request(
+            turn,
+            "r1",
+            PermissionAnswer::Allow,
+            PermissionResolvedBy::User,
+        )
+        .await?;
+    assert_eq!(attention(&store).await?, ChatAttention::Working);
+
+    let question = Question {
+        question: "Which?".to_owned(),
+        header: None,
+        options: Vec::new(),
+        multi_select: false,
+    };
+    store
+        .record_question(turn, "q1", &[question], &json!({}))
+        .await?;
+    // An open prompt alongside does not hide the question.
+    ask(&store, turn, "r2").await?;
+    assert_eq!(attention(&store).await?, ChatAttention::NeedsInput);
+    store
+        .answer_question(
+            turn,
+            "q1",
+            Some(QuestionAnswers::from([(
+                "Which?".to_owned(),
+                "this".to_owned(),
+            )])),
+        )
+        .await?;
+    assert_eq!(attention(&store).await?, ChatAttention::NeedsApproval);
+
+    store
+        .finish_chat_turn(turn, TurnStatus::Completed, None, None)
+        .await?;
+    assert_eq!(attention(&store).await?, ChatAttention::Idle);
     Ok(())
 }

@@ -766,6 +766,27 @@ pub(crate) async fn perform<C: AppClient>(
                 ));
             }
         }
+        Effect::AnswerQuestion {
+            chat_id,
+            turn_id,
+            request_id,
+            answers,
+        } => {
+            // As with a permission answer, the stored `questionAnswered` event settles the card.
+            if let Err(failure) = client
+                .chat_question_answer(chat_id, turn_id, request_id.clone(), answers)
+                .await
+            {
+                out.failed(&failure);
+                out.send(Event::Conversation(
+                    conversation::Event::PermissionAnswerFailed {
+                        turn_id,
+                        request_id,
+                        message: failure.display(),
+                    },
+                ));
+            }
+        }
         Effect::EditQueuedTurn { turn_id, prompt } => {
             let edit = TurnEdit {
                 prompt: Some(prompt),

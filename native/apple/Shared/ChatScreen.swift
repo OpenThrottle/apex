@@ -253,6 +253,13 @@ private struct ItemView: View {
             }
         case let .permissionResolved(tool, summary, outcome, message):
             PermissionResolvedRow(tool: tool, summary: summary, outcome: outcome, message: message)
+        case let .questionPrompt(requestId, questions, inFlight, canRespond):
+            QuestionCard(questions: questions, inFlight: inFlight, canRespond: canRespond) { answers in
+                send(.answerQuestion(turnId: turnId, requestId: requestId, answers: answers))
+            }
+            .id(requestId)
+        case let .questionResolved(replies, outcome):
+            QuestionResolvedRows(replies: replies, outcome: outcome)
         }
     }
 }
@@ -345,6 +352,196 @@ private struct PermissionCard: View {
         #if os(iOS)
         .controlSize(.large)
         #endif
+    }
+}
+
+/// A clarifying question the agent is waiting on, under any access mode. Each question offers its
+/// options as rows (one pick, or several for a multi-select question) and a field for the user's own
+/// words; Answer is enabled once every question has an answer, and Skip tells the agent no answer
+/// came. Tap/click only, like the permission card: Esc stops the chat and Return sends the composer.
+private struct QuestionCard: View {
+    let questions: [QuestionView]
+    let inFlight: Bool
+    let canRespond: Bool
+    /// The replies, or nil to skip.
+    let answer: ([QuestionReply]?) -> Void
+    @State private var picked: [[String]] = []
+    @State private var other: [String] = []
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .md) {
+            Label {
+                Text(questions.count == 1 ? "The agent asks" : "The agent asks \(questions.count) questions")
+                    .otFont(.body, weight: .semibold)
+            } icon: {
+                Image(systemName: "questionmark.circle.fill")
+            }
+            .foregroundStyle(Tokens.Colors.toneActive)
+            ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
+                questionBlock(index, question)
+            }
+            OTHStack(spacing: .sm) {
+                if inFlight {
+                    Text("Sending\u{2026}").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+                #if os(iOS)
+                skipButton.buttonStyle(.bordered).frame(maxWidth: .infinity)
+                answerButton.buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
+                #else
+                OTSpacer(minLength: .sm)
+                skipButton.buttonStyle(.bordered)
+                answerButton.buttonStyle(.borderedProminent)
+                #endif
+            }
+        }
+        .otPadding(.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Tokens.Colors.toneActive.opacity(0.06), in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.toneActive.opacity(0.6)))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Question from the agent")
+        .onAppear {
+            if picked.count != questions.count {
+                picked = Array(repeating: [], count: questions.count)
+                other = Array(repeating: "", count: questions.count)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func questionBlock(_ index: Int, _ question: QuestionView) -> some View {
+        OTVStack(alignment: .leading, spacing: .sm) {
+            if let header = question.header {
+                Text(header).otFont(.caption, weight: .semibold).foregroundStyle(Tokens.Colors.toneActive)
+            }
+            Text(question.question)
+                .otFont(.body, weight: .semibold)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
+                optionRow(index, question.multiSelect, option)
+            }
+            TextField(
+                question.options.isEmpty ? "Your answer" : "Or answer in your own words",
+                text: Binding(
+                    get: { index < other.count ? other[index] : "" },
+                    set: { value in
+                        guard index < other.count else { return }
+                        other[index] = value
+                        // One pick: your own words replace it.
+                        if !question.multiSelect && !value.trimmingCharacters(in: .whitespaces).isEmpty {
+                            picked[index] = []
+                        }
+                    }
+                )
+            )
+            .textFieldStyle(.roundedBorder)
+            .disabled(!canRespond)
+            .accessibilityLabel("Answer to: \(question.question)")
+        }
+    }
+
+    private func optionRow(_ index: Int, _ multi: Bool, _ option: QuestionOptionView) -> some View {
+        let on = index < picked.count && picked[index].contains(option.label)
+        let icon = multi
+            ? (on ? "checkmark.square.fill" : "square")
+            : (on ? "largecircle.fill.circle" : "circle")
+        return Button {
+            guard index < picked.count else { return }
+            if multi {
+                if let at = picked[index].firstIndex(of: option.label) {
+                    picked[index].remove(at: at)
+                } else {
+                    picked[index].append(option.label)
+                }
+            } else {
+                picked[index] = [option.label]
+                other[index] = ""
+            }
+        } label: {
+            Label {
+                OTVStack(alignment: .leading, spacing: .xxs) {
+                    Text(option.label).otFont(.body)
+                    if let description = option.description {
+                        Text(description).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                    }
+                }
+            } icon: {
+                Image(systemName: icon).foregroundStyle(on ? Tokens.Colors.toneActive : Tokens.Colors.textMuted)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canRespond)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    /// One reply per question, or nil while one has no answer.
+    private var replies: [QuestionReply]? {
+        guard picked.count == questions.count else { return nil }
+        var out: [QuestionReply] = []
+        for (index, question) in questions.enumerated() {
+            var parts = picked[index]
+            let own = other[index].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !own.isEmpty { parts.append(own) }
+            guard !parts.isEmpty else { return nil }
+            out.append(QuestionReply(question: question.question, answer: parts.joined(separator: ", ")))
+        }
+        return out
+    }
+
+    private var skipButton: some View {
+        Button { answer(nil) } label: {
+            Text("Skip")
+                #if os(iOS)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                #endif
+        }
+        .disabled(!canRespond)
+        .help("Continue without an answer")
+        #if os(iOS)
+        .controlSize(.large)
+        #endif
+    }
+
+    private var answerButton: some View {
+        Button { if let replies { answer(replies) } } label: {
+            Text("Answer")
+                #if os(iOS)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                #endif
+        }
+        .disabled(!canRespond || replies == nil)
+        #if os(iOS)
+        .controlSize(.large)
+        #endif
+    }
+}
+
+private struct QuestionResolvedRows: View {
+    let replies: [QuestionReply]
+    let outcome: QuestionOutcome
+
+    var body: some View {
+        let (verb, icon): (String, String) = switch outcome {
+        case .answered: ("Answered", "checkmark")
+        case .declined: ("Skipped", "minus.circle")
+        case .cancelled: ("Cancelled", "stop.circle")
+        case .interrupted: ("Interrupted", "clock")
+        }
+        OTVStack(alignment: .leading, spacing: .xs) {
+            ForEach(Array(replies.enumerated()), id: \.offset) { _, reply in
+                Label {
+                    Text("\(verb): \(reply.question)" + (reply.answer.isEmpty ? "" : " \u{2014} \(reply.answer)"))
+                        .otFont(.caption)
+                } icon: {
+                    Image(systemName: icon)
+                }
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 }
 

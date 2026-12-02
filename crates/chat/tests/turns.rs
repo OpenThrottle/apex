@@ -22,9 +22,10 @@ use ot_jobs::{Jobs, Worker, WorkerConfig};
 use ot_store::domain::{
     AgentAccount, AgentAccountIdentity, Chat, ChatAccess, ChatId, ChatTurn, ChatTurnId,
     CheckoutKind, CredentialKind, NewChat, NewChatTurn, NewCheckout, NewRepository,
-    PermissionAnswer, PermissionResolvedBy, TurnStatus, UnattributedReason,
+    PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers, QuestionOption, TurnStatus,
+    UnattributedReason,
 };
-use ot_store::{Store, StoreError};
+use ot_store::{QUESTION_DECLINED, Store, StoreError};
 use tokio::sync::watch;
 
 /// One scripted run of the fake CLI.
@@ -304,9 +305,15 @@ impl AgentDriver for PromptDriver {
         let mut script = String::new();
         if request.permission_prompts {
             script.push_str("IFS= read -r prelude;");
+            // Like Claude Code: full access asks no tool prompt, only a clarifying question.
+            let ask = if request.permission == PermissionMode::Bypass {
+                "question"
+            } else {
+                "ask"
+            };
             for n in 1..=self.asks {
                 script.push_str(&format!(
-                    "echo 'ask req-{n} Bash'; IFS= read -r a; echo \"answer $a\";"
+                    "echo '{ask} req-{n} Bash'; IFS= read -r a; echo \"answer $a\";"
                 ));
             }
         }
@@ -336,10 +343,25 @@ impl AgentDriver for PromptDriver {
         })
     }
 
+    fn question_response(
+        &self,
+        request_id: &str,
+        _input: &serde_json::Value,
+        answers: &QuestionAnswers,
+    ) -> Option<String> {
+        Some(format!(
+            "answered {request_id} {}",
+            serde_json::to_string(answers).unwrap_or_default()
+        ))
+    }
+
     fn decoder(&self) -> Box<dyn Decoder> {
         Box::new(PromptDecoder)
     }
 }
+
+/// The question the fake CLI asks under full access.
+const COLOR: &str = "Which color?";
 
 struct PromptDecoder;
 
@@ -356,6 +378,26 @@ impl Decoder for PromptDecoder {
                     tool_use_id: None,
                     description: Some("wants to run ls".to_owned()),
                     blocked_path: None,
+                }
+            }
+            "question" => {
+                let (id, _) = rest.split_once(' ').unwrap_or((rest, ""));
+                let questions = vec![Question {
+                    question: COLOR.to_owned(),
+                    header: Some("Color".to_owned()),
+                    options: ["red", "blue"]
+                        .map(|label| QuestionOption {
+                            label: label.to_owned(),
+                            description: None,
+                        })
+                        .to_vec(),
+                    multi_select: false,
+                }];
+                AgentEvent::QuestionAsked {
+                    request_id: id.to_owned(),
+                    input: serde_json::json!({"questions": questions}),
+                    questions,
+                    tool_use_id: None,
                 }
             }
             "answer" => AgentEvent::Text(rest.to_owned()),
@@ -1185,18 +1227,96 @@ async fn the_queues_next_turn_starts_only_after_the_prompting_turn_settles() -> 
 }
 
 #[tokio::test]
-async fn full_access_never_prompts() -> anyhow::Result<()> {
+async fn full_access_still_asks_a_question_and_only_the_user_answers_it() -> anyhow::Result<()> {
     let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
     let worker = h.start_worker();
     let chat = h.prompt_chat(ChatAccess::FullAccess).await?;
-    let one = h.send(&chat, "list").await?;
-    h.wait_status(one.id, TurnStatus::Completed).await?;
-    assert!(!h.prompt.requests()[0].permission_prompts);
+    let one = h.send(&chat, "pick").await?;
+
+    let request = h.wait_pending(one.id).await?;
+    assert!(request.is_question());
+    assert!(h.prompt.requests()[0].permission_prompts);
+    // Full access answers nothing for the user: the turn waits.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(h.status(one.id).await?, TurnStatus::Running);
+    // A question is not answered as a tool prompt.
     assert!(
-        !h.kinds(chat.id)
-            .await?
-            .iter()
-            .any(|k| k == "permissionRequested")
+        h.store
+            .answer_permission_request(
+                one.id,
+                "req-1",
+                PermissionAnswer::Allow,
+                PermissionResolvedBy::User,
+            )
+            .await
+            .is_err()
+    );
+    h.store
+        .answer_question(
+            one.id,
+            "req-1",
+            Some(QuestionAnswers::from([(
+                COLOR.to_owned(),
+                "blue".to_owned(),
+            )])),
+        )
+        .await?;
+
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    assert_eq!(
+        h.texts(chat.id).await?,
+        ["answered req-1 {\"Which color?\":\"blue\"}"]
+    );
+    let kinds = h.kinds(chat.id).await?;
+    assert!(
+        !kinds.iter().any(|k| k == "permissionRequested"),
+        "{kinds:?}"
+    );
+    assert_eq!(kinds.iter().filter(|k| *k == "questionAsked").count(), 1);
+    assert_eq!(kinds.iter().filter(|k| *k == "questionAnswered").count(), 1);
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn a_declined_question_tells_the_agent_no_answer_came() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::FullAccess).await?;
+    let one = h.send(&chat, "pick").await?;
+    h.wait_pending(one.id).await?;
+    h.store.answer_question(one.id, "req-1", None).await?;
+    h.wait_status(one.id, TurnStatus::Completed).await?;
+    assert_eq!(
+        h.texts(chat.id).await?,
+        [format!("deny req-1 {QUESTION_DECLINED}")]
+    );
+    h.stop(worker).await
+}
+
+#[tokio::test]
+async fn cancel_while_a_question_is_open_resolves_it_unanswered() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.prompt_chat(ChatAccess::FullAccess).await?;
+    let one = h.send(&chat, "pick").await?;
+    h.wait_pending(one.id).await?;
+    h.store
+        .request_chat_cancel(chat.id)
+        .await?
+        .context("a turn in flight")?;
+    h.wait_status(one.id, TurnStatus::Cancelled).await?;
+    let request = h
+        .store
+        .get_permission_request(one.id, "req-1")
+        .await?
+        .context("the question")?;
+    assert_eq!(request.decided_by, Some(PermissionResolvedBy::Cancel));
+    assert_eq!(request.answers, None);
+    let kinds = h.kinds(chat.id).await?;
+    assert!(kinds.iter().any(|k| k == "questionAnswered"), "{kinds:?}");
+    assert!(
+        !kinds.iter().any(|k| k == "permissionResolved"),
+        "{kinds:?}"
     );
     h.stop(worker).await
 }

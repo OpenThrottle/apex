@@ -9,6 +9,7 @@ mod activity;
 mod agent_accounts;
 mod chat_hub;
 mod chat_permissions;
+pub use chat_permissions::DECLINED as QUESTION_DECLINED;
 mod chat_session;
 mod chats;
 mod db;

@@ -6,6 +6,14 @@
 //! subscribers and by `chat.turns` like any other event, and the table is only what makes an
 //! answer once-only and checkable.
 //!
+//! # Questions
+//!
+//! A clarifying question (`AskUserQuestion`) is a request of the same lifecycle, recorded by
+//! [`Store::record_question`] and answered by [`Store::answer_question`]. Its events are
+//! `questionAsked` / `questionAnswered`; a cancel or an interruption resolves it like a tool prompt
+//! ([`Store::answer_permission_request`] with a deny), and appends `questionAnswered` with no
+//! answers.
+//!
 //! # Settled turns
 //!
 //! A user can answer only while the turn is `RUNNING` ([`Refusal::PermissionTurnSettled`]
@@ -15,7 +23,7 @@
 
 use ot_api::domain::{
     ChatAgentEvent, ChatTurnId, PermissionAnswer, PermissionRequest, PermissionResolvedBy,
-    TurnStatus, UnixMillis,
+    QUESTION_TOOL, Question, QuestionAnswers, TurnStatus, UnixMillis,
 };
 
 use crate::chats::{get_turn_in, insert_chat_event_in};
@@ -33,6 +41,8 @@ struct RequestRow {
     deny_message: Option<String>,
     decided_by: Option<String>,
     decided_at: Option<i64>,
+    questions_json: Option<String>,
+    answers_json: Option<String>,
 }
 
 impl TryFrom<RequestRow> for PermissionRequest {
@@ -63,8 +73,42 @@ impl TryFrom<RequestRow> for PermissionRequest {
                 .transpose()
                 .map_err(StoreError::corrupt)?,
             decided_at: row.decided_at.map(UnixMillis),
+            questions: row
+                .questions_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(StoreError::corrupt)?,
+            answers: row
+                .answers_json
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(StoreError::corrupt)?,
         })
     }
+}
+
+/// What the agent is told when the user declines a question.
+pub const DECLINED: &str =
+    "The user declined to answer. Continue without the answer, or ask in your reply.";
+
+/// A request to record.
+struct NewRequest<'a> {
+    request_id: &'a str,
+    tool: &'a str,
+    input: &'a serde_json::Value,
+    description: Option<&'a str>,
+    blocked_path: Option<&'a str>,
+    questions: Option<&'a [Question]>,
+}
+
+/// Which kind of request an answer is for.
+#[derive(Clone, Copy)]
+enum Expect {
+    ToolPrompt,
+    Question,
+    Either,
 }
 
 async fn get_request_in(
@@ -76,7 +120,8 @@ async fn get_request_in(
         RequestRow,
         r#"SELECT turn_id AS "turn_id!", request_id AS "request_id!", tool AS "tool!",
                   input_json AS "input_json!", description, blocked_path,
-                  requested_at AS "requested_at!", decision, deny_message, decided_by, decided_at
+                  requested_at AS "requested_at!", decision, deny_message, decided_by, decided_at,
+                  questions_json, answers_json
            FROM chat_permission_requests WHERE turn_id = ?1 AND request_id = ?2"#,
         turn_id,
         request_id,
@@ -99,8 +144,82 @@ impl Store {
         description: Option<&str>,
         blocked_path: Option<&str>,
     ) -> Result<PermissionRequest, StoreError> {
+        let event = ChatAgentEvent::PermissionRequested {
+            request_id: request_id.to_owned(),
+            tool: tool.to_owned(),
+            input: input.clone(),
+            description: description.map(str::to_owned),
+            blocked_path: blocked_path.map(str::to_owned),
+        };
+        self.insert_request(
+            turn_id,
+            NewRequest {
+                request_id,
+                tool,
+                input,
+                description,
+                blocked_path,
+                questions: None,
+            },
+            &event,
+        )
+        .await
+    }
+
+    /// Record that the agent of the running turn `turn_id` asks the user `questions` (the
+    /// question tool's `input` is kept to answer it with), and append a `questionAsked` event.
+    /// The turn must be `RUNNING`, and `request_id` new to it.
+    pub async fn record_question(
+        &self,
+        turn_id: ChatTurnId,
+        request_id: &str,
+        questions: &[Question],
+        input: &serde_json::Value,
+    ) -> Result<PermissionRequest, StoreError> {
+        if questions.is_empty() {
+            return Err(StoreError::Invalid(
+                "a question needs a question".to_owned(),
+            ));
+        }
+        let event = ChatAgentEvent::QuestionAsked {
+            request_id: request_id.to_owned(),
+            questions: questions.to_vec(),
+        };
+        self.insert_request(
+            turn_id,
+            NewRequest {
+                request_id,
+                tool: QUESTION_TOOL,
+                input,
+                description: None,
+                blocked_path: None,
+                questions: Some(questions),
+            },
+            &event,
+        )
+        .await
+    }
+
+    async fn insert_request(
+        &self,
+        turn_id: ChatTurnId,
+        new: NewRequest<'_>,
+        event: &ChatAgentEvent,
+    ) -> Result<PermissionRequest, StoreError> {
+        let NewRequest {
+            request_id,
+            tool,
+            input,
+            description,
+            blocked_path,
+            questions,
+        } = new;
         let turn_key = turn_id.to_string();
         let input_json = input.to_string();
+        let questions_json = questions
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(StoreError::corrupt)?;
         let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;
         let turn = get_turn_in(&mut tx, &turn_key)
@@ -122,8 +241,9 @@ impl Store {
         }
         sqlx::query!(
             "INSERT INTO chat_permission_requests
-                 (turn_id, request_id, tool, input_json, description, blocked_path, requested_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (turn_id, request_id, tool, input_json, description, blocked_path, requested_at,
+                  questions_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             turn_key,
             request_id,
             tool,
@@ -131,22 +251,16 @@ impl Store {
             description,
             blocked_path,
             now,
+            questions_json,
         )
         .execute(&mut *tx)
         .await?;
-        let event = ChatAgentEvent::PermissionRequested {
-            request_id: request_id.to_owned(),
-            tool: tool.to_owned(),
-            input: input.clone(),
-            description: description.map(str::to_owned),
-            blocked_path: blocked_path.map(str::to_owned),
-        };
         let stored = insert_chat_event_in(
             &mut tx,
             &turn.chat_id.to_string(),
             Some(&turn_key),
             event.kind(),
-            &serde_json::to_value(&event).map_err(StoreError::corrupt)?,
+            &serde_json::to_value(event).map_err(StoreError::corrupt)?,
         )
         .await?;
         let request = get_request_in(&mut tx, &turn_key, request_id)
@@ -154,7 +268,36 @@ impl Store {
             .ok_or(StoreError::NotFound("permission request"))?;
         tx.commit().await?;
         self.chat_hub.publish_event(stored);
+        // The chat's attention moves (needs approval or input, or back to working).
+        self.publish_chat_changed(turn.chat_id).await;
         Ok(request)
+    }
+
+    /// Answer a pending question of a running turn, once: `Some(answers)` from the user, `None`
+    /// when they decline it. Appends a `questionAnswered` event. Refused as
+    /// [`Store::answer_permission_request`] refuses, and `Invalid` when the request is a tool
+    /// prompt, or an answer leaves a question out.
+    pub async fn answer_question(
+        &self,
+        turn_id: ChatTurnId,
+        request_id: &str,
+        answers: Option<QuestionAnswers>,
+    ) -> Result<PermissionRequest, StoreError> {
+        let answer = match &answers {
+            Some(_) => PermissionAnswer::Allow,
+            None => PermissionAnswer::Deny {
+                message: Some(DECLINED.to_owned()),
+            },
+        };
+        self.resolve(
+            turn_id,
+            request_id,
+            answer,
+            answers,
+            PermissionResolvedBy::User,
+            Expect::Question,
+        )
+        .await
     }
 
     /// Answer a pending permission request, once, and append a `permissionResolved` event.
@@ -171,6 +314,25 @@ impl Store {
         answer: PermissionAnswer,
         by: PermissionResolvedBy,
     ) -> Result<PermissionRequest, StoreError> {
+        // A user answers a question with its answers; the runner's resolutions take either kind.
+        let expect = if by == PermissionResolvedBy::User {
+            Expect::ToolPrompt
+        } else {
+            Expect::Either
+        };
+        self.resolve(turn_id, request_id, answer, None, by, expect)
+            .await
+    }
+
+    async fn resolve(
+        &self,
+        turn_id: ChatTurnId,
+        request_id: &str,
+        answer: PermissionAnswer,
+        answers: Option<QuestionAnswers>,
+        by: PermissionResolvedBy,
+        expect: Expect,
+    ) -> Result<PermissionRequest, StoreError> {
         let turn_key = turn_id.to_string();
         let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;
@@ -180,6 +342,19 @@ impl Store {
         let existing = get_request_in(&mut tx, &turn_key, request_id)
             .await?
             .ok_or(StoreError::NotFound("permission request"))?;
+        match (expect, &existing.questions) {
+            (Expect::ToolPrompt, Some(_)) => {
+                return Err(StoreError::Invalid(format!(
+                    "request {request_id} is a question: answer it with chat.question.answer"
+                )));
+            }
+            (Expect::Question, None) => {
+                return Err(StoreError::Invalid(format!(
+                    "request {request_id} is not a question"
+                )));
+            }
+            _ => {}
+        }
         if existing.answer.is_some() {
             return Err(Refusal::PermissionAlreadyAnswered {
                 turn_id,
@@ -190,15 +365,31 @@ impl Store {
         if by == PermissionResolvedBy::User && turn.status != TurnStatus::Running {
             return Err(Refusal::PermissionTurnSettled { turn_id }.into());
         }
+        if let (Some(questions), Some(answers)) = (&existing.questions, &answers)
+            && let Some(missing) = questions
+                .iter()
+                .find(|q| answers.get(&q.question).is_none_or(|a| a.trim().is_empty()))
+        {
+            return Err(StoreError::Invalid(format!(
+                "no answer to the question {:?}",
+                missing.question
+            )));
+        }
         let decision = answer.as_str();
         let deny_message = match &answer {
             PermissionAnswer::Deny { message } => message.as_deref(),
             PermissionAnswer::Allow => None,
         };
         let decided_by = by.as_str();
+        let answers_json = answers
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(StoreError::corrupt)?;
         let updated = sqlx::query!(
             "UPDATE chat_permission_requests
-             SET decision = ?3, deny_message = ?4, decided_by = ?5, decided_at = ?6
+             SET decision = ?3, deny_message = ?4, decided_by = ?5, decided_at = ?6,
+                 answers_json = ?7
              WHERE turn_id = ?1 AND request_id = ?2 AND decision IS NULL",
             turn_key,
             request_id,
@@ -206,6 +397,7 @@ impl Store {
             deny_message,
             decided_by,
             now,
+            answers_json,
         )
         .execute(&mut *tx)
         .await?
@@ -217,10 +409,18 @@ impl Store {
             }
             .into());
         }
-        let event = ChatAgentEvent::PermissionResolved {
-            request_id: request_id.to_owned(),
-            decision: answer,
-            by,
+        let event = if existing.is_question() {
+            ChatAgentEvent::QuestionAnswered {
+                request_id: request_id.to_owned(),
+                answers,
+                by,
+            }
+        } else {
+            ChatAgentEvent::PermissionResolved {
+                request_id: request_id.to_owned(),
+                decision: answer,
+                by,
+            }
         };
         let stored = insert_chat_event_in(
             &mut tx,
@@ -235,6 +435,8 @@ impl Store {
             .ok_or(StoreError::NotFound("permission request"))?;
         tx.commit().await?;
         self.chat_hub.publish_event(stored);
+        // The chat's attention moves (needs approval or input, or back to working).
+        self.publish_chat_changed(turn.chat_id).await;
         Ok(request)
     }
 
@@ -249,7 +451,7 @@ impl Store {
             r#"SELECT turn_id AS "turn_id!", request_id AS "request_id!", tool AS "tool!",
                       input_json AS "input_json!", description, blocked_path,
                       requested_at AS "requested_at!", decision, deny_message, decided_by,
-                      decided_at
+                      decided_at, questions_json, answers_json
                FROM chat_permission_requests
                WHERE turn_id = ?1 AND decision IS NULL
                ORDER BY requested_at, request_id

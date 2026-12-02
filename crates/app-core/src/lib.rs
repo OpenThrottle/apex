@@ -110,6 +110,7 @@ pub mod task;
 mod testing;
 pub mod text_scale;
 pub mod usage;
+pub mod window_title;
 pub mod worktree_settings;
 
 pub use agents::{AgentRowView, DriverChoiceView};
@@ -131,8 +132,8 @@ pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{AccessChoiceView, ChoiceView, ComposerView, TargetChoiceView, TargetGroupView};
 pub use conversation::{
-    ChatPhase, ChatView, PermissionOutcome, QueuedTurnView, ToolCallView, ToolCategory,
-    TurnItemView, TurnView, UsageView,
+    ChatPhase, ChatView, PermissionOutcome, QuestionOptionView, QuestionOutcome, QuestionReply,
+    QuestionView, QueuedTurnView, ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView,
 };
 pub use detail::{
     PlanDetailView, PlanProjectEditView, ProjectChoiceView, ReferenceKind, ReferenceView,

@@ -5,17 +5,18 @@ use std::path::Path;
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
-    Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatId, ChatListItem, ChatTurn,
-    ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities, IdQuery,
-    JobId, LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewArtifact, NewChat,
-    NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewSchedule, NewTask,
-    Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy,
-    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch,
-    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, RunId, RunMcpServer, RunSkill,
-    RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
-    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingsScope, Task, TaskDraft, TaskId,
-    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
-    WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
+    Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatAttention, ChatId, ChatListItem,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities,
+    IdQuery, JobId, LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewArtifact,
+    NewChat, NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewSchedule,
+    NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice,
+    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag,
+    ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch,
+    ResolvedCheckout, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId,
+    ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource,
+    SessionId, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
+    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorktreeSettingsPatch, activity_window,
+    derive_title, describe_in_zone,
 };
 use ot_api::{
     ApiError, Base64Bytes, Change, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
@@ -1360,14 +1361,22 @@ impl OtApiServer for Service {
             .await
             .map_err(store_error)?;
         let ids: Vec<ChatId> = rows.items.iter().map(|chat| chat.id).collect();
-        let running = self.store.running_chats(&ids).await.map_err(store_error)?;
+        let attention = self
+            .store
+            .chat_attentions(&ids)
+            .await
+            .map_err(store_error)?;
         Ok(Page {
             items: rows
                 .items
                 .into_iter()
-                .map(|chat| ChatListItem {
-                    running: running.contains(&chat.id),
-                    chat,
+                .map(|chat| {
+                    let attention = attention.get(&chat.id).copied().unwrap_or_default();
+                    ChatListItem {
+                        running: attention != ChatAttention::Idle,
+                        attention,
+                        chat,
+                    }
                 })
                 .collect(),
             next: rows
@@ -1653,6 +1662,30 @@ impl OtApiServer for Service {
                 PermissionAnswer::from_choice(decision, message),
                 PermissionResolvedBy::User,
             )
+            .await
+            .map_err(store_error)?;
+        Ok(())
+    }
+
+    async fn chat_question_answer(
+        &self,
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        answers: Option<QuestionAnswers>,
+    ) -> RpcResult<()> {
+        self.require_chat(chat_id).await?;
+        let turn = self
+            .store
+            .get_chat_turn(turn_id)
+            .await
+            .map_err(store_error)?
+            .filter(|turn| turn.chat_id == chat_id)
+            .ok_or_else(|| ApiError::NotFound("turn".to_owned()))?;
+        // As with a permission answer, the store records it and publishes `questionAnswered`; the
+        // runner picks the answers up from the table and hands them to the agent.
+        self.store
+            .answer_question(turn.id, &request_id, answers)
             .await
             .map_err(store_error)?;
         Ok(())

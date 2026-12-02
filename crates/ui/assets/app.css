@@ -305,6 +305,11 @@ details > summary::-webkit-details-marker { display: none; }
 .perm-toggle { padding: 0; }
 .perm-actions { display: flex; align-items: center; gap: var(--ot-space-sm); align-self: flex-end; }
 .perm-sending { margin: 0; }
+.question-card { border-color: var(--ot-color-tone-active); background: color-mix(in srgb, var(--ot-color-tone-active) 8%, var(--ot-color-surface)); }
+.question-card .perm-title { color: var(--ot-color-tone-active); }
+.question { display: flex; flex-direction: column; align-items: flex-start; gap: var(--ot-space-sm); align-self: stretch; }
+.question-text { font-weight: 600; user-select: text; }
+.question-other { align-self: stretch; }
 .perm-done { display: flex; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-xs) var(--ot-space-md); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .perm-done-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

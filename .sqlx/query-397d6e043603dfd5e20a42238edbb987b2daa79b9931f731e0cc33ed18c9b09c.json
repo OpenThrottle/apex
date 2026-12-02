@@ -1,0 +1,40 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.chat_id AS \"chat_id!\",\n                      MAX(r.turn_id IS NOT NULL AND r.questions_json IS NULL) AS \"prompt!: bool\",\n                      MAX(r.turn_id IS NOT NULL AND r.questions_json IS NOT NULL) AS \"question!: bool\"\n               FROM chat_turns t\n               LEFT JOIN chat_permission_requests r\n                 ON r.turn_id = t.id AND r.decision IS NULL AND t.status = 'RUNNING'\n               WHERE t.chat_id IN (SELECT value FROM json_each(?1))\n                 AND (t.status = 'RUNNING' OR (t.status = 'QUEUED' AND t.job_id IS NOT NULL))\n               GROUP BY t.chat_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_turns",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "prompt!: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "question!: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "397d6e043603dfd5e20a42238edbb987b2daa79b9931f731e0cc33ed18c9b09c"
+}

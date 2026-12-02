@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT turn_id AS \"turn_id!\", request_id AS \"request_id!\", tool AS \"tool!\",\n                      input_json AS \"input_json!\", description, blocked_path,\n                      requested_at AS \"requested_at!\", decision, deny_message, decided_by,\n                      decided_at\n               FROM chat_permission_requests\n               WHERE turn_id = ?1 AND decision IS NULL\n               ORDER BY requested_at, request_id\n               LIMIT 1",
+  "query": "SELECT turn_id AS \"turn_id!\", request_id AS \"request_id!\", tool AS \"tool!\",\n                  input_json AS \"input_json!\", description, blocked_path,\n                  requested_at AS \"requested_at!\", decision, deny_message, decided_by, decided_at,\n                  questions_json, answers_json\n           FROM chat_permission_requests WHERE turn_id = ?1 AND request_id = ?2",
   "describe": {
     "columns": [
       {
@@ -123,10 +123,32 @@
             "name": "decided_at"
           }
         }
+      },
+      {
+        "name": "questions_json",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_permission_requests",
+            "name": "questions_json"
+          }
+        }
+      },
+      {
+        "name": "answers_json",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_permission_requests",
+            "name": "answers_json"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
       false,
@@ -139,8 +161,10 @@
       true,
       true,
       true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "84c8b2b2af8c6f4a7f3531b05701e564c23fd1447b1706625727f7eda15818d9"
+  "hash": "cb1e9b13c880a4686831864c618f745adfab244086f77c03d98c47348c34cafe"
 }
