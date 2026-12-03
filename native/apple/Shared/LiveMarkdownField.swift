@@ -90,14 +90,10 @@ struct ComposerStyler {
     private func font(size: CGFloat, bold: Bool, italic: Bool, mono: Bool) -> ComposerFont {
         let weight: ComposerFont.Weight = bold ? .semibold : .regular
         #if os(macOS)
-        var result = mono
-            ? NSFont.monospacedSystemFont(ofSize: size, weight: weight)
-            : NSFont.systemFont(ofSize: size, weight: weight)
+        var result = OTFonts.platformFont(mono: mono, size: size, weight: weight)
         if italic { result = NSFontManager.shared.convert(result, toHaveTrait: .italicFontMask) }
         #else
-        var result = mono
-            ? UIFont.monospacedSystemFont(ofSize: size, weight: weight)
-            : UIFont.systemFont(ofSize: size, weight: weight)
+        var result = OTFonts.platformFont(mono: mono, size: size, weight: weight)
         if italic, let descriptor = result.fontDescriptor.withSymbolicTraits(.traitItalic) {
             result = UIFont(descriptor: descriptor, size: size)
         }
@@ -126,14 +122,14 @@ struct ComposerStyler {
         }
         if style.quote { attributes[.foregroundColor] = ComposerColor(Tokens.Colors.textMuted) }
         if style.syntax { attributes[.foregroundColor] = ComposerColor(Tokens.Colors.textMuted) }
-        if style.listMarker { attributes[.foregroundColor] = ComposerColor(Tokens.Colors.toneActive) }
+        if style.listMarker { attributes[.foregroundColor] = ComposerColor(OTTheme.toneActive) }
         if style.link {
-            attributes[.foregroundColor] = ComposerColor(Tokens.Colors.toneActive)
+            attributes[.foregroundColor] = ComposerColor(OTTheme.toneActive)
             attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
         }
         if style.chip {
-            attributes[.foregroundColor] = ComposerColor(Tokens.Colors.toneActive)
-            attributes[.backgroundColor] = ComposerColor(Tokens.Colors.toneActive.opacity(0.14))
+            attributes[.foregroundColor] = ComposerColor(OTTheme.toneActive)
+            attributes[.backgroundColor] = ComposerColor(OTTheme.toneActive.opacity(0.14))
             attributes[.underlineStyle] = nil
         }
         return attributes

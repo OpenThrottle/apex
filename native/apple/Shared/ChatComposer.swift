@@ -74,7 +74,7 @@ struct ChatComposer: View {
             .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
             .overlay(
                 RoundedRectangle(cornerRadius: Tokens.Radius.md)
-                    .stroke(liveFocused ? Tokens.Colors.toneActive : Tokens.Colors.border)
+                    .stroke(liveFocused ? OTTheme.toneActive : Tokens.Colors.border)
             )
             .onChange(of: text) { _, new in send(.setChatDraft(text: new)) }
         } else {
@@ -94,7 +94,7 @@ struct ChatComposer: View {
             .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
             .overlay(
                 RoundedRectangle(cornerRadius: Tokens.Radius.md)
-                    .stroke(focused ? Tokens.Colors.toneActive : Tokens.Colors.border)
+                    .stroke(focused ? OTTheme.toneActive : Tokens.Colors.border)
             )
             .onChange(of: text) { _, new in send(.setChatDraft(text: new)) }
             #if os(macOS)
@@ -205,7 +205,7 @@ struct ChatComposer: View {
                 .otFont(.body, weight: .medium)
         }
         .buttonStyle(.borderedProminent)
-        .tint(Tokens.Colors.toneActive)
+        .tint(OTTheme.toneActive)
         .disabled(!composer.canSend)
         .help(composer.sendDisabledReason ?? composer.sendLabel)
     }
@@ -466,7 +466,7 @@ private struct TargetsPopover: View {
                 OTSpacer(minLength: .sm)
                 Text("\(group.selectedCount)/\(group.choices.count)")
                     .otFont(.caption)
-                    .foregroundStyle(group.selectedCount > 0 ? Tokens.Colors.toneActive : Tokens.Colors.textMuted)
+                    .foregroundStyle(group.selectedCount > 0 ? OTTheme.toneActive : Tokens.Colors.textMuted)
             }
             .otPadding(.vertical, .xs)
             .contentShape(Rectangle())
@@ -513,7 +513,7 @@ private struct TargetsPopover: View {
         .otPadding(.vertical, points: 3)
         .otPadding(.horizontal, .sm)
         .background(
-            highlighted == target.id ? Tokens.Colors.toneActive.opacity(0.12) : .clear,
+            highlighted == target.id ? OTTheme.toneActive.opacity(0.12) : .clear,
             in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
         )
         .help(target.path)

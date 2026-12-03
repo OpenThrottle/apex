@@ -15,7 +15,7 @@ struct ReasonButton: View {
             if prominent {
                 Button(title, action: action)
                     .buttonStyle(.borderedProminent)
-                    .tint(Tokens.Colors.toneActive)
+                    .tint(OTTheme.toneActive)
                     .disabled(!enabled)
             } else {
                 Button(title, action: action)

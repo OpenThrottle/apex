@@ -101,11 +101,11 @@ private struct Tag: View {
     var body: some View {
         Text(text)
             .otFont(.caption, weight: .medium)
-            .foregroundStyle(active ? Tokens.Colors.toneActive : Tokens.Colors.textMuted)
+            .foregroundStyle(active ? OTTheme.toneActive : Tokens.Colors.textMuted)
             .otPadding(.vertical, .xxs)
             .otPadding(.horizontal, .sm)
             .background(
-                (active ? Tokens.Colors.toneActive : Tokens.Colors.textMuted).opacity(0.14),
+                (active ? OTTheme.toneActive : Tokens.Colors.textMuted).opacity(0.14),
                 in: Capsule()
             )
     }
@@ -141,7 +141,7 @@ private struct ContextSection: View {
             }
             if let fraction = context.fraction {
                 ProgressView(value: min(max(fraction, 0), 1))
-                    .tint(Tokens.Colors.toneActive)
+                    .tint(OTTheme.toneActive)
                     .accessibilityLabel("Context used")
             }
             ForEach(Array(context.rows.enumerated()), id: \.offset) { _, row in
@@ -169,7 +169,7 @@ private struct ActivitySection: View {
         DrawerSection(title: "Activity") {
             ForEach(Array(activity.inFlight.enumerated()), id: \.offset) { _, call in
                 OTHStack(spacing: .sm) {
-                    Circle().fill(Tokens.Colors.toneActive).frame(width: 7, height: 7)
+                    Circle().fill(OTTheme.toneActive).frame(width: 7, height: 7)
                     Text(call.name).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                         .lineLimit(1)
                     OTSpacer(minLength: .sm)
@@ -178,7 +178,7 @@ private struct ActivitySection: View {
             }
             if activity.running && activity.inFlight.isEmpty {
                 OTHStack(spacing: .sm) {
-                    Circle().fill(Tokens.Colors.toneActive).frame(width: 7, height: 7)
+                    Circle().fill(OTTheme.toneActive).frame(width: 7, height: 7)
                     Text("Working").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                 }
             }

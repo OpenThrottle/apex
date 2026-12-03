@@ -49,7 +49,7 @@ struct ScheduleEditorSheet: View {
                 .keyboardShortcut(.cancelAction)
             Button(view.saving ? "Saving…" : (view.isNew ? "Create" : "Save")) { send(.saveSchedule) }
                 .buttonStyle(.borderedProminent)
-                .tint(Tokens.Colors.toneActive)
+                .tint(OTTheme.toneActive)
                 .disabled(!view.canSave || !online)
                 .keyboardShortcut(.defaultAction)
         }
@@ -217,7 +217,7 @@ struct ScheduleEditorSheet: View {
                                     .otPadding(.vertical, .xs)
                                     .otPadding(.horizontal, .md)
                                     .background(
-                                        chip.selected ? Tokens.Colors.toneActive : Tokens.Colors.surfaceRaised,
+                                        chip.selected ? OTTheme.toneActive : Tokens.Colors.surfaceRaised,
                                         in: Capsule()
                                     )
                                     .overlay(Capsule().stroke(chip.selected ? Color.clear : Tokens.Colors.border))

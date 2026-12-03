@@ -74,7 +74,7 @@ private struct FilterChips: View {
                         .otPadding(.vertical, .sm)
                         .otPadding(.horizontal, .md)
                         .background(
-                            chip.selected ? Tokens.Colors.toneActive : Tokens.Colors.surfaceRaised,
+                            chip.selected ? OTTheme.toneActive : Tokens.Colors.surfaceRaised,
                             in: Capsule()
                         )
                         .overlay(Capsule().stroke(chip.selected ? Color.clear : Tokens.Colors.border))

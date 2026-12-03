@@ -137,7 +137,7 @@ private struct ForgeChoices: View {
                 .otPadding(.vertical, .xs)
                 .otPadding(.horizontal, .md)
                 .background(
-                    selected ? Tokens.Colors.toneActive : Tokens.Colors.surfaceRaised, in: Capsule()
+                    selected ? OTTheme.toneActive : Tokens.Colors.surfaceRaised, in: Capsule()
                 )
                 .overlay(Capsule().stroke(Tokens.Colors.border))
         }
@@ -193,7 +193,7 @@ private struct IncompleteBlock: View {
             }
             OTHStack(spacing: .md) {
                 Button(view.retrying ? "Working…" : view.retryLabel, action: retry)
-                    .buttonStyle(.borderedProminent).tint(Tokens.Colors.toneActive)
+                    .buttonStyle(.borderedProminent).tint(OTTheme.toneActive)
                     .disabled(!view.canRetry)
                 if canOpen { Button(view.openLabel, action: open).buttonStyle(.bordered) }
                 if let url = view.webUrl.flatMap(URL.init(string:)) {
@@ -261,7 +261,7 @@ private struct AddFolderSheet: View {
             CancelButton(send: send)
             if let browser = view.browser {
                 Button(browser.chooseLabel) { add(send, .folderChosen(path: browser.path)) }
-                    .buttonStyle(.borderedProminent).tint(Tokens.Colors.toneActive)
+                    .buttonStyle(.borderedProminent).tint(OTTheme.toneActive)
                     .disabled(!browser.canChoose || view.adding || view.initialise != nil)
             }
         }
@@ -417,7 +417,7 @@ private struct CloneSheet: View {
             FooterReason(text: view.canClone ? nil : view.cloneDisabledReason)
             CancelButton(send: send)
             Button(view.cloneLabel) { add(send, .startClone) }
-                .buttonStyle(.borderedProminent).tint(Tokens.Colors.toneActive)
+                .buttonStyle(.borderedProminent).tint(OTTheme.toneActive)
                 .disabled(!view.canClone)
         }
     }
@@ -429,7 +429,7 @@ private struct ResultRow: View {
     var body: some View {
         OTHStack(spacing: .md) {
             Image(systemName: result.selected ? "largecircle.fill.circle" : "circle")
-                .foregroundStyle(result.selected ? Tokens.Colors.toneActive : Tokens.Colors.textMuted)
+                .foregroundStyle(result.selected ? OTTheme.toneActive : Tokens.Colors.textMuted)
             Text(result.fullName).otFont(.body, weight: .semibold).foregroundStyle(Tokens.Colors.text)
                 .lineLimit(1).truncationMode(.middle)
             OTSpacer(minLength: .sm)
@@ -496,7 +496,7 @@ private struct AlreadyBlock: View {
             Banner(text: view.message, tone: .warning)
             Text(view.path).otFont(.mono).foregroundStyle(Tokens.Colors.textMuted).textSelection(.enabled)
             Button(view.openLabel) { add(send, .openExisting) }
-                .buttonStyle(.borderedProminent).tint(Tokens.Colors.toneActive)
+                .buttonStyle(.borderedProminent).tint(OTTheme.toneActive)
         }
     }
 }
@@ -538,7 +538,7 @@ private struct NewProjectSheet: View {
             CancelButton(send: send, disabled: view.creating)
             if view.incomplete == nil {
                 Button(view.creating ? "Working…" : view.createLabel) { add(send, .createProject) }
-                    .buttonStyle(.borderedProminent).tint(Tokens.Colors.toneActive)
+                    .buttonStyle(.borderedProminent).tint(OTTheme.toneActive)
                     .disabled(!view.canCreate || view.creating)
             }
         }
@@ -595,7 +595,7 @@ private struct PublishSheet: View {
                 .keyboardShortcut(.cancelAction)
             if view.incomplete == nil {
                 Button(view.publishing ? "Working…" : view.submitLabel) { publish(.submit) }
-                    .buttonStyle(.borderedProminent).tint(Tokens.Colors.toneActive)
+                    .buttonStyle(.borderedProminent).tint(OTTheme.toneActive)
                     .disabled(!view.canSubmit || view.publishing)
             }
         }

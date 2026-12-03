@@ -3094,6 +3094,291 @@ public func FfiConverterTypeAppView_lift(_ buf: RustBuffer) throws -> AppView {
 }
 
 
+public struct AppearancePageView: Equatable, Hashable {
+    public var schemeLabel: String
+    public var schemeHelp: String
+    public var scheme: [SchemeChoiceView]
+    public var paletteLabel: String
+    public var paletteHelp: String
+    public var palettes: [PaletteSwatchView]
+    public var accentLabel: String
+    public var accentHelp: String
+    public var accent: String?
+    public var accentDefaultLight: String
+    public var accentDefaultDark: String
+    public var canResetAccent: Bool
+    public var uiFont: FontRowView
+    public var monoFont: FontRowView
+    public var textSizeLabel: String
+    public var textSizeHelp: String
+    public var textSizePercent: UInt16
+    public var canIncreaseText: Bool
+    public var canDecreaseText: Bool
+    public var textSizeIsDefault: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(schemeLabel: String, schemeHelp: String, scheme: [SchemeChoiceView], paletteLabel: String, paletteHelp: String, palettes: [PaletteSwatchView], accentLabel: String, accentHelp: String, accent: String?, accentDefaultLight: String, accentDefaultDark: String, canResetAccent: Bool, uiFont: FontRowView, monoFont: FontRowView, textSizeLabel: String, textSizeHelp: String, textSizePercent: UInt16, canIncreaseText: Bool, canDecreaseText: Bool, textSizeIsDefault: Bool) {
+        self.schemeLabel = schemeLabel
+        self.schemeHelp = schemeHelp
+        self.scheme = scheme
+        self.paletteLabel = paletteLabel
+        self.paletteHelp = paletteHelp
+        self.palettes = palettes
+        self.accentLabel = accentLabel
+        self.accentHelp = accentHelp
+        self.accent = accent
+        self.accentDefaultLight = accentDefaultLight
+        self.accentDefaultDark = accentDefaultDark
+        self.canResetAccent = canResetAccent
+        self.uiFont = uiFont
+        self.monoFont = monoFont
+        self.textSizeLabel = textSizeLabel
+        self.textSizeHelp = textSizeHelp
+        self.textSizePercent = textSizePercent
+        self.canIncreaseText = canIncreaseText
+        self.canDecreaseText = canDecreaseText
+        self.textSizeIsDefault = textSizeIsDefault
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AppearancePageView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppearancePageView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppearancePageView {
+        return
+            try AppearancePageView(
+                schemeLabel: FfiConverterString.read(from: &buf), 
+                schemeHelp: FfiConverterString.read(from: &buf), 
+                scheme: FfiConverterSequenceTypeSchemeChoiceView.read(from: &buf), 
+                paletteLabel: FfiConverterString.read(from: &buf), 
+                paletteHelp: FfiConverterString.read(from: &buf), 
+                palettes: FfiConverterSequenceTypePaletteSwatchView.read(from: &buf), 
+                accentLabel: FfiConverterString.read(from: &buf), 
+                accentHelp: FfiConverterString.read(from: &buf), 
+                accent: FfiConverterOptionString.read(from: &buf), 
+                accentDefaultLight: FfiConverterString.read(from: &buf), 
+                accentDefaultDark: FfiConverterString.read(from: &buf), 
+                canResetAccent: FfiConverterBool.read(from: &buf), 
+                uiFont: FfiConverterTypeFontRowView.read(from: &buf), 
+                monoFont: FfiConverterTypeFontRowView.read(from: &buf), 
+                textSizeLabel: FfiConverterString.read(from: &buf), 
+                textSizeHelp: FfiConverterString.read(from: &buf), 
+                textSizePercent: FfiConverterUInt16.read(from: &buf), 
+                canIncreaseText: FfiConverterBool.read(from: &buf), 
+                canDecreaseText: FfiConverterBool.read(from: &buf), 
+                textSizeIsDefault: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppearancePageView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.schemeLabel, into: &buf)
+        FfiConverterString.write(value.schemeHelp, into: &buf)
+        FfiConverterSequenceTypeSchemeChoiceView.write(value.scheme, into: &buf)
+        FfiConverterString.write(value.paletteLabel, into: &buf)
+        FfiConverterString.write(value.paletteHelp, into: &buf)
+        FfiConverterSequenceTypePaletteSwatchView.write(value.palettes, into: &buf)
+        FfiConverterString.write(value.accentLabel, into: &buf)
+        FfiConverterString.write(value.accentHelp, into: &buf)
+        FfiConverterOptionString.write(value.accent, into: &buf)
+        FfiConverterString.write(value.accentDefaultLight, into: &buf)
+        FfiConverterString.write(value.accentDefaultDark, into: &buf)
+        FfiConverterBool.write(value.canResetAccent, into: &buf)
+        FfiConverterTypeFontRowView.write(value.uiFont, into: &buf)
+        FfiConverterTypeFontRowView.write(value.monoFont, into: &buf)
+        FfiConverterString.write(value.textSizeLabel, into: &buf)
+        FfiConverterString.write(value.textSizeHelp, into: &buf)
+        FfiConverterUInt16.write(value.textSizePercent, into: &buf)
+        FfiConverterBool.write(value.canIncreaseText, into: &buf)
+        FfiConverterBool.write(value.canDecreaseText, into: &buf)
+        FfiConverterBool.write(value.textSizeIsDefault, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppearancePageView_lift(_ buf: RustBuffer) throws -> AppearancePageView {
+    return try FfiConverterTypeAppearancePageView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAppearancePageView_lower(_ value: AppearancePageView) -> RustBuffer {
+    return FfiConverterTypeAppearancePageView.lower(value)
+}
+
+
+/**
+ * What a device stores for appearance: see `ot_app_core::AppearancePrefs`. Swift keeps the JSON
+ * text from [`appearance_prefs_to_json`] in `UserDefaults`.
+ */
+public struct AppearancePrefs: Equatable, Hashable {
+    public var scheme: AppearanceScheme
+    public var palette: String
+    public var accent: String?
+    public var uiFont: FontChoice
+    public var monoFont: FontChoice
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(scheme: AppearanceScheme, palette: String, accent: String?, uiFont: FontChoice, monoFont: FontChoice) {
+        self.scheme = scheme
+        self.palette = palette
+        self.accent = accent
+        self.uiFont = uiFont
+        self.monoFont = monoFont
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AppearancePrefs: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppearancePrefs: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppearancePrefs {
+        return
+            try AppearancePrefs(
+                scheme: FfiConverterTypeAppearanceScheme.read(from: &buf), 
+                palette: FfiConverterString.read(from: &buf), 
+                accent: FfiConverterOptionString.read(from: &buf), 
+                uiFont: FfiConverterTypeFontChoice.read(from: &buf), 
+                monoFont: FfiConverterTypeFontChoice.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppearancePrefs, into buf: inout [UInt8]) {
+        FfiConverterTypeAppearanceScheme.write(value.scheme, into: &buf)
+        FfiConverterString.write(value.palette, into: &buf)
+        FfiConverterOptionString.write(value.accent, into: &buf)
+        FfiConverterTypeFontChoice.write(value.uiFont, into: &buf)
+        FfiConverterTypeFontChoice.write(value.monoFont, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppearancePrefs_lift(_ buf: RustBuffer) throws -> AppearancePrefs {
+    return try FfiConverterTypeAppearancePrefs.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAppearancePrefs_lower(_ value: AppearancePrefs) -> RustBuffer {
+    return FfiConverterTypeAppearancePrefs.lower(value)
+}
+
+
+/**
+ * The appearance resolved to what the UI applies: see `ot_app_core::AppearanceView`.
+ */
+public struct AppearanceView: Equatable, Hashable {
+    public var palette: String
+    public var schemeAttribute: String?
+    public var accent: String?
+    public var focusRing: String?
+    public var uiFontStack: String
+    public var monoFontStack: String
+    public var uiFontFamily: String?
+    public var uiFontDesign: FontDesign
+    public var monoFontFamily: String?
+    public var cssVariables: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(palette: String, schemeAttribute: String?, accent: String?, focusRing: String?, uiFontStack: String, monoFontStack: String, uiFontFamily: String?, uiFontDesign: FontDesign, monoFontFamily: String?, cssVariables: String) {
+        self.palette = palette
+        self.schemeAttribute = schemeAttribute
+        self.accent = accent
+        self.focusRing = focusRing
+        self.uiFontStack = uiFontStack
+        self.monoFontStack = monoFontStack
+        self.uiFontFamily = uiFontFamily
+        self.uiFontDesign = uiFontDesign
+        self.monoFontFamily = monoFontFamily
+        self.cssVariables = cssVariables
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AppearanceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppearanceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppearanceView {
+        return
+            try AppearanceView(
+                palette: FfiConverterString.read(from: &buf), 
+                schemeAttribute: FfiConverterOptionString.read(from: &buf), 
+                accent: FfiConverterOptionString.read(from: &buf), 
+                focusRing: FfiConverterOptionString.read(from: &buf), 
+                uiFontStack: FfiConverterString.read(from: &buf), 
+                monoFontStack: FfiConverterString.read(from: &buf), 
+                uiFontFamily: FfiConverterOptionString.read(from: &buf), 
+                uiFontDesign: FfiConverterTypeFontDesign.read(from: &buf), 
+                monoFontFamily: FfiConverterOptionString.read(from: &buf), 
+                cssVariables: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AppearanceView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.palette, into: &buf)
+        FfiConverterOptionString.write(value.schemeAttribute, into: &buf)
+        FfiConverterOptionString.write(value.accent, into: &buf)
+        FfiConverterOptionString.write(value.focusRing, into: &buf)
+        FfiConverterString.write(value.uiFontStack, into: &buf)
+        FfiConverterString.write(value.monoFontStack, into: &buf)
+        FfiConverterOptionString.write(value.uiFontFamily, into: &buf)
+        FfiConverterTypeFontDesign.write(value.uiFontDesign, into: &buf)
+        FfiConverterOptionString.write(value.monoFontFamily, into: &buf)
+        FfiConverterString.write(value.cssVariables, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppearanceView_lift(_ buf: RustBuffer) throws -> AppearanceView {
+    return try FfiConverterTypeAppearanceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAppearanceView_lower(_ value: AppearanceView) -> RustBuffer {
+    return FfiConverterTypeAppearanceView.lower(value)
+}
+
+
 public struct AvatarImage: Equatable, Hashable {
     public var mime: String
     public var bytes: Data
@@ -6032,6 +6317,142 @@ public func FfiConverterTypeFolderEntryView_lift(_ buf: RustBuffer) throws -> Fo
 #endif
 @Sendable public func FfiConverterTypeFolderEntryView_lower(_ value: FolderEntryView) -> RustBuffer {
     return FfiConverterTypeFolderEntryView.lower(value)
+}
+
+
+public struct FontChoiceView: Equatable, Hashable {
+    public var id: String
+    public var label: String
+    public var selected: Bool
+    public var custom: Bool
+    public var stack: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, label: String, selected: Bool, custom: Bool, stack: String) {
+        self.id = id
+        self.label = label
+        self.selected = selected
+        self.custom = custom
+        self.stack = stack
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FontChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFontChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FontChoiceView {
+        return
+            try FontChoiceView(
+                id: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf), 
+                custom: FfiConverterBool.read(from: &buf), 
+                stack: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FontChoiceView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+        FfiConverterBool.write(value.custom, into: &buf)
+        FfiConverterString.write(value.stack, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFontChoiceView_lift(_ buf: RustBuffer) throws -> FontChoiceView {
+    return try FfiConverterTypeFontChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFontChoiceView_lower(_ value: FontChoiceView) -> RustBuffer {
+    return FfiConverterTypeFontChoiceView.lower(value)
+}
+
+
+public struct FontRowView: Equatable, Hashable {
+    public var label: String
+    public var help: String
+    public var choices: [FontChoiceView]
+    public var customName: String
+    public var customPlaceholder: String
+    public var customHelp: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, help: String, choices: [FontChoiceView], customName: String, customPlaceholder: String, customHelp: String) {
+        self.label = label
+        self.help = help
+        self.choices = choices
+        self.customName = customName
+        self.customPlaceholder = customPlaceholder
+        self.customHelp = customHelp
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FontRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFontRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FontRowView {
+        return
+            try FontRowView(
+                label: FfiConverterString.read(from: &buf), 
+                help: FfiConverterString.read(from: &buf), 
+                choices: FfiConverterSequenceTypeFontChoiceView.read(from: &buf), 
+                customName: FfiConverterString.read(from: &buf), 
+                customPlaceholder: FfiConverterString.read(from: &buf), 
+                customHelp: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FontRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.help, into: &buf)
+        FfiConverterSequenceTypeFontChoiceView.write(value.choices, into: &buf)
+        FfiConverterString.write(value.customName, into: &buf)
+        FfiConverterString.write(value.customPlaceholder, into: &buf)
+        FfiConverterString.write(value.customHelp, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFontRowView_lift(_ buf: RustBuffer) throws -> FontRowView {
+    return try FfiConverterTypeFontRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFontRowView_lower(_ value: FontRowView) -> RustBuffer {
+    return FfiConverterTypeFontRowView.lower(value)
 }
 
 
@@ -9190,6 +9611,72 @@ public func FfiConverterTypePairingView_lift(_ buf: RustBuffer) throws -> Pairin
 #endif
 @Sendable public func FfiConverterTypePairingView_lower(_ value: PairingView) -> RustBuffer {
     return FfiConverterTypePairingView.lower(value)
+}
+
+
+public struct PaletteSwatchView: Equatable, Hashable {
+    public var id: String
+    public var label: String
+    public var selected: Bool
+    public var light: [String]
+    public var dark: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, label: String, selected: Bool, light: [String], dark: [String]) {
+        self.id = id
+        self.label = label
+        self.selected = selected
+        self.light = light
+        self.dark = dark
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PaletteSwatchView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePaletteSwatchView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PaletteSwatchView {
+        return
+            try PaletteSwatchView(
+                id: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf), 
+                light: FfiConverterSequenceString.read(from: &buf), 
+                dark: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PaletteSwatchView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+        FfiConverterSequenceString.write(value.light, into: &buf)
+        FfiConverterSequenceString.write(value.dark, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePaletteSwatchView_lift(_ buf: RustBuffer) throws -> PaletteSwatchView {
+    return try FfiConverterTypePaletteSwatchView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePaletteSwatchView_lower(_ value: PaletteSwatchView) -> RustBuffer {
+    return FfiConverterTypePaletteSwatchView.lower(value)
 }
 
 
@@ -13305,6 +13792,64 @@ public func FfiConverterTypeScheduledWorktreesView_lift(_ buf: RustBuffer) throw
 #endif
 @Sendable public func FfiConverterTypeScheduledWorktreesView_lower(_ value: ScheduledWorktreesView) -> RustBuffer {
     return FfiConverterTypeScheduledWorktreesView.lower(value)
+}
+
+
+public struct SchemeChoiceView: Equatable, Hashable {
+    public var scheme: AppearanceScheme
+    public var label: String
+    public var selected: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(scheme: AppearanceScheme, label: String, selected: Bool) {
+        self.scheme = scheme
+        self.label = label
+        self.selected = selected
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SchemeChoiceView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSchemeChoiceView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SchemeChoiceView {
+        return
+            try SchemeChoiceView(
+                scheme: FfiConverterTypeAppearanceScheme.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                selected: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SchemeChoiceView, into buf: inout [UInt8]) {
+        FfiConverterTypeAppearanceScheme.write(value.scheme, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.selected, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSchemeChoiceView_lift(_ buf: RustBuffer) throws -> SchemeChoiceView {
+    return try FfiConverterTypeSchemeChoiceView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeSchemeChoiceView_lower(_ value: SchemeChoiceView) -> RustBuffer {
+    return FfiConverterTypeSchemeChoiceView.lower(value)
 }
 
 
@@ -17896,6 +18441,82 @@ public func FfiConverterTypeAppSurfaceView_lift(_ buf: RustBuffer) throws -> App
 
 
 
+/**
+ * Which appearance the app draws in: see `ot_app_core::AppearanceScheme`.
+ */
+
+public enum AppearanceScheme: Equatable, Hashable {
+    
+    case system
+    case light
+    case dark
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension AppearanceScheme: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAppearanceScheme: FfiConverterRustBuffer {
+    typealias SwiftType = AppearanceScheme
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AppearanceScheme {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .system
+        
+        case 2: return .light
+        
+        case 3: return .dark
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: AppearanceScheme, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .system:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .light:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .dark:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAppearanceScheme_lift(_ buf: RustBuffer) throws -> AppearanceScheme {
+    return try FfiConverterTypeAppearanceScheme.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeAppearanceScheme_lower(_ value: AppearanceScheme) -> RustBuffer {
+    return FfiConverterTypeAppearanceScheme.lower(value)
+}
+
+
+
 
 public enum AvatarState: Equatable, Hashable {
     
@@ -18927,6 +19548,168 @@ public func FfiConverterTypeEditorKey_lift(_ buf: RustBuffer) throws -> EditorKe
 #endif
 @Sendable public func FfiConverterTypeEditorKey_lower(_ value: EditorKey) -> RustBuffer {
     return FfiConverterTypeEditorKey.lower(value)
+}
+
+
+
+/**
+ * A font choice: see `ot_app_core::FontChoice`.
+ */
+
+public enum FontChoice: Equatable, Hashable {
+    
+    case system
+    case systemMono
+    case serif
+    case custom(name: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FontChoice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFontChoice: FfiConverterRustBuffer {
+    typealias SwiftType = FontChoice
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FontChoice {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .system
+        
+        case 2: return .systemMono
+        
+        case 3: return .serif
+        
+        case 4: return .custom(name: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FontChoice, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .system:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .systemMono:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .serif:
+            writeInt(&buf, Int32(3))
+        
+        
+        case let .custom(name):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(name, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFontChoice_lift(_ buf: RustBuffer) throws -> FontChoice {
+    return try FfiConverterTypeFontChoice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFontChoice_lower(_ value: FontChoice) -> RustBuffer {
+    return FfiConverterTypeFontChoice.lower(value)
+}
+
+
+
+/**
+ * How SwiftUI picks a system font when no family is named.
+ */
+
+public enum FontDesign: Equatable, Hashable {
+    
+    case `default`
+    case serif
+    case monospaced
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FontDesign: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFontDesign: FfiConverterRustBuffer {
+    typealias SwiftType = FontDesign
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FontDesign {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .`default`
+        
+        case 2: return .serif
+        
+        case 3: return .monospaced
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FontDesign, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .`default`:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .serif:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .monospaced:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFontDesign_lift(_ buf: RustBuffer) throws -> FontDesign {
+    return try FfiConverterTypeFontDesign.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFontDesign_lower(_ value: FontDesign) -> RustBuffer {
+    return FfiConverterTypeFontDesign.lower(value)
 }
 
 
@@ -22732,6 +23515,7 @@ public func FfiConverterTypeSessionDividerKind_lift(_ buf: RustBuffer) throws ->
 public enum SettingsPage: Equatable, Hashable {
     
     case general
+    case appearance
     case agents
     case worktrees
     case sourceControl
@@ -22760,15 +23544,17 @@ public struct FfiConverterTypeSettingsPage: FfiConverterRustBuffer {
         
         case 1: return .general
         
-        case 2: return .agents
+        case 2: return .appearance
         
-        case 3: return .worktrees
+        case 3: return .agents
         
-        case 4: return .sourceControl
+        case 4: return .worktrees
         
-        case 5: return .mcp
+        case 5: return .sourceControl
         
-        case 6: return .devices
+        case 6: return .mcp
+        
+        case 7: return .devices
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -22782,24 +23568,28 @@ public struct FfiConverterTypeSettingsPage: FfiConverterRustBuffer {
             writeInt(&buf, Int32(1))
         
         
-        case .agents:
+        case .appearance:
             writeInt(&buf, Int32(2))
         
         
-        case .worktrees:
+        case .agents:
             writeInt(&buf, Int32(3))
         
         
-        case .sourceControl:
+        case .worktrees:
             writeInt(&buf, Int32(4))
         
         
-        case .mcp:
+        case .sourceControl:
             writeInt(&buf, Int32(5))
         
         
-        case .devices:
+        case .mcp:
             writeInt(&buf, Int32(6))
+        
+        
+        case .devices:
+            writeInt(&buf, Int32(7))
         
         }
     }
@@ -26531,6 +27321,31 @@ fileprivate struct FfiConverterSequenceTypeFolderEntryView: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeFontChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = [FontChoiceView]
+
+    public static func write(_ value: [FontChoiceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFontChoiceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FontChoiceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FontChoiceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFontChoiceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeForgeChoiceView: FfiConverterRustBuffer {
     typealias SwiftType = [ForgeChoiceView]
 
@@ -27048,6 +27863,31 @@ fileprivate struct FfiConverterSequenceTypeOwnerChoiceView: FfiConverterRustBuff
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeOwnerChoiceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePaletteSwatchView: FfiConverterRustBuffer {
+    typealias SwiftType = [PaletteSwatchView]
+
+    public static func write(_ value: [PaletteSwatchView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePaletteSwatchView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PaletteSwatchView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PaletteSwatchView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePaletteSwatchView.read(from: &buf))
         }
         return seq
     }
@@ -27673,6 +28513,31 @@ fileprivate struct FfiConverterSequenceTypeScheduledWorktreeRowView: FfiConverte
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeScheduledWorktreeRowView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSchemeChoiceView: FfiConverterRustBuffer {
+    typealias SwiftType = [SchemeChoiceView]
+
+    public static func write(_ value: [SchemeChoiceView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSchemeChoiceView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SchemeChoiceView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SchemeChoiceView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSchemeChoiceView.read(from: &buf))
         }
         return seq
     }
@@ -28553,6 +29418,112 @@ fileprivate struct FfiConverterSequenceTypeTurnItemView: FfiConverterRustBuffer 
     }
 }
 /**
+ * The Appearance page's rows.
+ */
+public func appearancePageView(prefs: AppearancePrefs, textScale: TextScale) -> AppearancePageView  {
+    return try!  FfiConverterTypeAppearancePageView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_appearance_page_view(
+        FfiConverterTypeAppearancePrefs_lower(prefs),
+        FfiConverterTypeTextScale_lower(textScale),uniffiCallStatus
+    )
+})
+}
+/**
+ * The default appearance.
+ */
+public func appearancePrefsDefault() -> AppearancePrefs  {
+    return try!  FfiConverterTypeAppearancePrefs_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_appearance_prefs_default(uniffiCallStatus
+    )
+})
+}
+/**
+ * The prefs in stored JSON, normalised; unreadable text is the defaults.
+ */
+public func appearancePrefsFromJson(json: String) -> AppearancePrefs  {
+    return try!  FfiConverterTypeAppearancePrefs_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_appearance_prefs_from_json(
+        FfiConverterString.lower(json),uniffiCallStatus
+    )
+})
+}
+/**
+ * The stored JSON text for prefs.
+ */
+public func appearancePrefsToJson(prefs: AppearancePrefs) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_appearance_prefs_to_json(
+        FfiConverterTypeAppearancePrefs_lower(prefs),uniffiCallStatus
+    )
+})
+}
+/**
+ * The prefs resolved to what the UI applies.
+ */
+public func appearanceView(prefs: AppearancePrefs) -> AppearanceView  {
+    return try!  FfiConverterTypeAppearanceView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_appearance_view(
+        FfiConverterTypeAppearancePrefs_lower(prefs),uniffiCallStatus
+    )
+})
+}
+/**
+ * `#RRGGBB`, or none for the palette's own; a bad hex is none.
+ */
+public func appearanceWithAccent(prefs: AppearancePrefs, accent: String?) -> AppearancePrefs  {
+    return try!  FfiConverterTypeAppearancePrefs_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_appearance_with_accent(
+        FfiConverterTypeAppearancePrefs_lower(prefs),
+        FfiConverterOptionString.lower(accent),uniffiCallStatus
+    )
+})
+}
+public func appearanceWithMonoFont(prefs: AppearancePrefs, font: FontChoice) -> AppearancePrefs  {
+    return try!  FfiConverterTypeAppearancePrefs_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_appearance_with_mono_font(
+        FfiConverterTypeAppearancePrefs_lower(prefs),
+        FfiConverterTypeFontChoice_lower(font),uniffiCallStatus
+    )
+})
+}
+/**
+ * An unknown palette id is the default palette.
+ */
+public func appearanceWithPalette(prefs: AppearancePrefs, palette: String) -> AppearancePrefs  {
+    return try!  FfiConverterTypeAppearancePrefs_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_appearance_with_palette(
+        FfiConverterTypeAppearancePrefs_lower(prefs),
+        FfiConverterString.lower(palette),uniffiCallStatus
+    )
+})
+}
+public func appearanceWithScheme(prefs: AppearancePrefs, scheme: AppearanceScheme) -> AppearancePrefs  {
+    return try!  FfiConverterTypeAppearancePrefs_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_appearance_with_scheme(
+        FfiConverterTypeAppearancePrefs_lower(prefs),
+        FfiConverterTypeAppearanceScheme_lower(scheme),uniffiCallStatus
+    )
+})
+}
+public func appearanceWithUiFont(prefs: AppearancePrefs, font: FontChoice) -> AppearancePrefs  {
+    return try!  FfiConverterTypeAppearancePrefs_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_appearance_with_ui_font(
+        FfiConverterTypeAppearancePrefs_lower(prefs),
+        FfiConverterTypeFontChoice_lower(font),uniffiCallStatus
+    )
+})
+}
+/**
  * What Enter, Tab or Shift-Tab does to the draft with the selection at `selection_start..
  * selection_end` (UTF-16 code units).
  */
@@ -28601,6 +29572,28 @@ public func coreVersion() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_ot_ffi_fn_func_core_version(uniffiCallStatus
+    )
+})
+}
+/**
+ * A custom family from typed text; empty text is the system font.
+ */
+public func fontChoiceCustom(name: String) -> FontChoice  {
+    return try!  FfiConverterTypeFontChoice_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_font_choice_custom(
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+/**
+ * The font choice for a row's option id (`system`, `system-mono`, `serif`) or a typed family name.
+ */
+public func fontChoiceFromStored(stored: String) -> FontChoice  {
+    return try!  FfiConverterTypeFontChoice_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_font_choice_from_stored(
+        FfiConverterString.lower(stored),uniffiCallStatus
     )
 })
 }
@@ -28768,6 +29761,36 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
+    if (uniffi_ot_ffi_checksum_func_appearance_page_view() != 48683) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_appearance_prefs_default() != 53406) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_appearance_prefs_from_json() != 30943) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_appearance_prefs_to_json() != 33608) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_appearance_view() != 38860) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_appearance_with_accent() != 16830) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_appearance_with_mono_font() != 28740) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_appearance_with_palette() != 40685) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_appearance_with_scheme() != 54199) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_appearance_with_ui_font() != 29697) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_ot_ffi_checksum_func_composer_handle_key() != 35542) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -28778,6 +29801,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_func_core_version() != 44024) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_font_choice_custom() != 65065) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_font_choice_from_stored() != 9240) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_func_mark_first_frame() != 40951) {

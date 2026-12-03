@@ -246,7 +246,7 @@ private func tokenColor(_ token: String) -> Color {
 /// The tone of a cost-by-type segment, as the Dioxus screen colours it.
 private func segmentColor(_ key: String) -> Color {
     switch key {
-    case "input": Tokens.Colors.toneActive
+    case "input": OTTheme.toneActive
     case "cacheRead": Tokens.Colors.toneSuccess
     case "cacheWrite": Tokens.Colors.toneWarning
     default: Tokens.Colors.toneNeutral

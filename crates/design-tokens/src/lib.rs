@@ -19,17 +19,54 @@ pub struct Color {
     pub dark: String,
 }
 
+/// The palette a page or window uses until the user picks one; also the first in the registry.
+pub const DEFAULT_PALETTE: &str = "openthrottle";
+
+/// The font stacks `--ot-font-ui` and `--ot-font-mono` default to (plan 9be2c046 decision 6).
+const FONT_UI: &str = "-apple-system, BlinkMacSystemFont, \"Segoe UI\", system-ui, sans-serif";
+const FONT_MONO: &str = "ui-monospace, \"SF Mono\", Menlo, monospace";
+
+/// A named set of the colour tokens, each in both appearances.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub id: String,
+    pub label: String,
+    /// Exactly the base `[color]` token set, sorted by name.
+    pub colors: BTreeMap<String, Color>,
+}
+
+#[derive(Deserialize)]
+struct RawPalette {
+    label: String,
+    color: BTreeMap<String, Color>,
+}
+
+#[derive(Deserialize)]
+struct Raw {
+    color: BTreeMap<String, Color>,
+    space: BTreeMap<String, u32>,
+    radius: BTreeMap<String, u32>,
+    layout: BTreeMap<String, u32>,
+    #[serde(rename = "font-size")]
+    font_size: BTreeMap<String, u32>,
+    #[serde(rename = "line-height")]
+    line_height: BTreeMap<String, f64>,
+    #[serde(default)]
+    palette: BTreeMap<String, RawPalette>,
+}
+
 /// Every token, by group, each group sorted by name.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tokens {
+    /// The base colours: the default palette's values, used where no palette is chosen.
     pub color: BTreeMap<String, Color>,
+    /// The palette registry, in file order; the first is [`DEFAULT_PALETTE`].
+    pub palettes: Vec<Palette>,
     pub space: BTreeMap<String, u32>,
     pub radius: BTreeMap<String, u32>,
     pub layout: BTreeMap<String, u32>,
-    #[serde(rename = "font-size")]
     pub font_size: BTreeMap<String, u32>,
     /// Unitless multiples of the font size.
-    #[serde(rename = "line-height")]
     pub line_height: BTreeMap<String, f64>,
 }
 
@@ -37,6 +74,27 @@ pub struct Tokens {
 /// the chrome (radii) does not.
 fn scales(group: &str) -> bool {
     group != "radius"
+}
+
+#[derive(Clone, Copy)]
+enum Appearance {
+    Light,
+    Dark,
+}
+
+fn write_colors(
+    out: &mut String,
+    colors: &BTreeMap<String, Color>,
+    appearance: Appearance,
+    indent: &str,
+) {
+    for (name, color) in colors {
+        let hex = match appearance {
+            Appearance::Light => &color.light,
+            Appearance::Dark => &color.dark,
+        };
+        let _ = writeln!(out, "{indent}--ot-color-{name}: {hex};");
+    }
 }
 
 /// A ratio as the shortest decimal that keeps a fractional part (`1.0`, `1.25`).
@@ -55,6 +113,35 @@ pub enum TokenError {
     Parse(#[from] toml::de::Error),
     #[error("color {0}: {1:?} is not #RRGGBB")]
     BadColor(String, String),
+    #[error("palette {0}: missing colour token {1}")]
+    PaletteMissingToken(String, String),
+    #[error("palette {0}: {1} is not a colour token")]
+    PaletteExtraToken(String, String),
+    #[error("palette {0}: colour {1}: {2:?} is not #RRGGBB")]
+    PaletteBadColor(String, String, String),
+    #[error("the first palette must be {DEFAULT_PALETTE}")]
+    NoDefaultPalette,
+    #[error("palette {0}: its table header is not a plain `[palette.<id>]`")]
+    PaletteOrder(String),
+}
+
+/// The palette ids in the order their `[palette.<id>]` headers appear in the source. A TOML map
+/// does not keep order, and the registry order is the file's (the default first).
+fn palette_order(source: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for line in source.lines() {
+        let Some(inner) = line
+            .trim()
+            .strip_prefix("[palette.")
+            .and_then(|rest| rest.strip_suffix(']'))
+        else {
+            continue;
+        };
+        if !inner.contains('.') && !ids.iter().any(|id| id == inner) {
+            ids.push(inner.to_string());
+        }
+    }
+    ids
 }
 
 const HEADER: &str =
@@ -76,6 +163,34 @@ fn camel(name: &str) -> String {
     out
 }
 
+/// A palette checked against the base colour token set: every token, no extras, valid hexes.
+fn validate_palette(
+    id: String,
+    raw: RawPalette,
+    base: &BTreeMap<String, Color>,
+) -> Result<Palette, TokenError> {
+    for token in base.keys() {
+        if !raw.color.contains_key(token) {
+            return Err(TokenError::PaletteMissingToken(id, token.clone()));
+        }
+    }
+    for (token, color) in &raw.color {
+        if !base.contains_key(token) {
+            return Err(TokenError::PaletteExtraToken(id, token.clone()));
+        }
+        for hex in [&color.light, &color.dark] {
+            if rgb(hex).is_none() {
+                return Err(TokenError::PaletteBadColor(id, token.clone(), hex.clone()));
+            }
+        }
+    }
+    Ok(Palette {
+        id,
+        label: raw.label,
+        colors: raw.color,
+    })
+}
+
 fn rgb(hex: &str) -> Option<(u8, u8, u8)> {
     let hex = hex.strip_prefix('#')?;
     if hex.len() != 6 {
@@ -92,18 +207,65 @@ impl Tokens {
     }
 
     pub fn parse(source: &str) -> Result<Self, TokenError> {
-        let tokens: Self = toml::from_str(source)?;
-        for (name, color) in &tokens.color {
+        let raw: Raw = toml::from_str(source)?;
+        for (name, color) in &raw.color {
             for hex in [&color.light, &color.dark] {
                 if rgb(hex).is_none() {
                     return Err(TokenError::BadColor(name.clone(), hex.clone()));
                 }
             }
         }
-        Ok(tokens)
+        let mut by_id = raw.palette;
+        let mut palettes = Vec::new();
+        for id in palette_order(source) {
+            let Some(found) = by_id.remove(&id) else {
+                return Err(TokenError::PaletteOrder(id));
+            };
+            palettes.push(validate_palette(id, found, &raw.color)?);
+        }
+        if let Some(id) = by_id.into_keys().next() {
+            return Err(TokenError::PaletteOrder(id));
+        }
+        if palettes
+            .first()
+            .is_none_or(|first| first.id != DEFAULT_PALETTE)
+        {
+            return Err(TokenError::NoDefaultPalette);
+        }
+        Ok(Self {
+            color: raw.color,
+            palettes,
+            space: raw.space,
+            radius: raw.radius,
+            layout: raw.layout,
+            font_size: raw.font_size,
+            line_height: raw.line_height,
+        })
     }
 
-    /// CSS custom properties: `--ot-<group>-<name>`, dark colours under `prefers-color-scheme`.
+    /// The default palette (the first of the registry).
+    ///
+    /// # Panics
+    ///
+    /// Never for tokens that parsed: [`Tokens::parse`] refuses an empty registry.
+    #[must_use]
+    pub fn default_palette(&self) -> &Palette {
+        &self.palettes[0]
+    }
+
+    /// A palette by id.
+    #[must_use]
+    pub fn palette(&self, id: &str) -> Option<&Palette> {
+        self.palettes.iter().find(|palette| palette.id == id)
+    }
+
+    /// CSS custom properties: `--ot-<group>-<name>`.
+    ///
+    /// The base `:root` holds the default palette's light colours, so a page with no attributes
+    /// looks right. The root's attributes then pick the rest (plan 9be2c046 decision 7):
+    /// `data-palette` a palette, `data-scheme` `dark` or `light` forcing an appearance, and with
+    /// no `data-scheme` the system's `prefers-color-scheme` decides. The palette blocks come
+    /// after the base ones and are never less specific.
     #[must_use]
     pub fn to_css(&self) -> String {
         let mut css = format!("/* {HEADER} */\n\n:root {{\n");
@@ -113,6 +275,9 @@ impl Tokens {
         // The user's text size (Cmd+ / Cmd−, `ot_app_core::TextScale`): the app sets it on the
         // root element, and every size measured in text follows it (ADR-26).
         css.push_str("  --ot-text-scale: 1;\n");
+        // Default font stacks; the user's choice replaces them on the root.
+        let _ = writeln!(css, "  --ot-font-ui: {FONT_UI};");
+        let _ = writeln!(css, "  --ot-font-mono: {FONT_MONO};");
         for (group, values) in self.sizes() {
             for (name, value) in values {
                 if scales(group) {
@@ -129,30 +294,58 @@ impl Tokens {
         for (name, value) in &self.line_height {
             let _ = writeln!(css, "  --ot-line-height-{name}: {};", ratio(*value));
         }
-        css.push_str("}\n\n@media (prefers-color-scheme: dark) {\n  :root {\n");
-        for (name, color) in &self.color {
-            let _ = writeln!(css, "    --ot-color-{name}: {};", color.dark);
+        css.push_str("}\n");
+        // The default palette's dark colours, with no `data-palette` set.
+        css.push_str(
+            "\n@media (prefers-color-scheme: dark) {\n  :root:not([data-scheme=\"light\"]) {\n",
+        );
+        write_colors(&mut css, &self.color, Appearance::Dark, "    ");
+        css.push_str("  }\n}\n\n:root[data-scheme=\"dark\"] {\n");
+        write_colors(&mut css, &self.color, Appearance::Dark, "  ");
+        css.push_str("}\n");
+        for palette in &self.palettes {
+            let id = &palette.id;
+            let _ = write!(
+                css,
+                "\n/* {} */\n:root[data-palette=\"{id}\"] {{\n",
+                palette.label
+            );
+            write_colors(&mut css, &palette.colors, Appearance::Light, "  ");
+            let _ = write!(
+                css,
+                "}}\n@media (prefers-color-scheme: dark) {{\n  :root[data-palette=\"{id}\"]:not([data-scheme=\"light\"]) {{\n"
+            );
+            write_colors(&mut css, &palette.colors, Appearance::Dark, "    ");
+            let _ = write!(
+                css,
+                "  }}\n}}\n:root[data-palette=\"{id}\"][data-scheme=\"dark\"] {{\n"
+            );
+            write_colors(&mut css, &palette.colors, Appearance::Dark, "  ");
+            css.push_str("}\n");
         }
-        css.push_str("  }\n}\n");
         css
     }
 
-    /// A Swift `enum Tokens` with SwiftUI colours that follow the system appearance.
+    /// A Swift `enum Tokens`: `Tokens.Colors.*` resolve through the current palette, so call sites
+    /// need not know which palette is chosen; `Tokens.palettes` is the registry in file order.
     #[must_use]
     pub fn to_swift(&self) -> String {
         let mut swift = format!(
             "// {HEADER}\n\nimport SwiftUI\n\npublic enum Tokens {{\n    public enum Colors {{\n"
         );
-        for (name, color) in &self.color {
-            let (lr, lg, lb) = rgb(&color.light).unwrap_or_default();
-            let (dr, dg, db) = rgb(&color.dark).unwrap_or_default();
+        swift.push_str(
+            "        // Each reads `Tokens.currentPaletteId` on every access. Setting it does not redraw\n\
+             \x20       // anything: the app's appearance store sets it and then refreshes the root view.\n",
+        );
+        for name in self.color.keys() {
             let _ = writeln!(
                 swift,
-                "        public static let {} = Color(light: (0x{lr:02X}, 0x{lg:02X}, 0x{lb:02X}), dark: (0x{dr:02X}, 0x{dg:02X}, 0x{db:02X}))",
+                "        public static var {}: Color {{ Tokens.color(\"{name}\") }}",
                 camel(name)
             );
         }
         swift.push_str("    }\n");
+        swift.push_str(&self.swift_palettes());
         for (group, values) in self.sizes() {
             let _ = writeln!(
                 swift,
@@ -182,6 +375,39 @@ impl Tokens {
         swift
     }
 
+    fn swift_palettes(&self) -> String {
+        let quote = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut swift = format!(
+            "\n    /// The palette used when none is chosen, and the fallback for an unknown id.\n    \
+             public static let defaultPaletteId = \"{DEFAULT_PALETTE}\"\n\n    \
+             /// The id of the palette `Tokens.Colors` resolves through. Nothing observes it: the\n    \
+             /// appearance store sets it, then refreshes the root view.\n    \
+             nonisolated(unsafe) public static var currentPaletteId = defaultPaletteId\n\n    \
+             /// Every palette, in registry order: the default first.\n    \
+             public static let palettes: [TokensPalette] = [\n"
+        );
+        for palette in &self.palettes {
+            let _ = writeln!(
+                swift,
+                "        TokensPalette(id: \"{}\", label: \"{}\", colors: [",
+                quote(&palette.id),
+                quote(&palette.label)
+            );
+            for (name, color) in &palette.colors {
+                let (lr, lg, lb) = rgb(&color.light).unwrap_or_default();
+                let (dr, dg, db) = rgb(&color.dark).unwrap_or_default();
+                let _ = writeln!(
+                    swift,
+                    "            \"{name}\": Color(light: (0x{lr:02X}, 0x{lg:02X}, 0x{lb:02X}), dark: (0x{dr:02X}, 0x{dg:02X}, 0x{db:02X})),"
+                );
+            }
+            swift.push_str("        ]),\n");
+        }
+        swift.push_str("    ]\n");
+        swift.push_str(SWIFT_PALETTE_LOOKUP);
+        swift
+    }
+
     fn sizes(&self) -> [(&'static str, &BTreeMap<String, u32>); 4] {
         [
             ("space", &self.space),
@@ -192,7 +418,28 @@ impl Tokens {
     }
 }
 
+const SWIFT_PALETTE_LOOKUP: &str = r"
+    private static let palettesById: [String: TokensPalette] =
+        Dictionary(uniqueKeysWithValues: palettes.map { ($0.id, $0) })
+
+    /// The palette `currentPaletteId` names, or the default one for an unknown id.
+    public static var currentPalette: TokensPalette {
+        palettesById[currentPaletteId] ?? palettes[0]
+    }
+
+    static func color(_ name: String) -> Color {
+        currentPalette.colors[name] ?? palettes[0].colors[name] ?? .clear
+    }
+";
+
 const SWIFT_COLOR_HELPER: &str = r"}
+
+/// A named set of colours, each following the light or dark appearance.
+public struct TokensPalette: Identifiable, Sendable {
+    public let id: String
+    public let label: String
+    let colors: [String: Color]
+}
 
 extension Color {
     /// A colour that follows the light or dark appearance.
@@ -234,8 +481,8 @@ mod tests {
     #[test]
     fn css_has_both_appearances() -> Result<(), TokenError> {
         let css = Tokens::load()?.to_css();
-        assert!(css.contains("--ot-color-tone-active: #0A66D8;"));
-        assert!(css.contains("--ot-color-tone-active: #4C9AFF;"));
+        assert!(css.contains("--ot-color-tone-active: #0088FF;"));
+        assert!(css.contains("--ot-color-surface: #0B0D0F;"));
         assert!(css.contains("--ot-radius-md: 10px;"));
         Ok(())
     }
@@ -266,8 +513,11 @@ mod tests {
     #[test]
     fn swift_names_are_camel_case() -> Result<(), TokenError> {
         let swift = Tokens::load()?.to_swift();
+        assert!(
+            swift.contains("public static var toneActive: Color { Tokens.color(\"tone-active\") }")
+        );
         assert!(swift.contains(
-            "static let toneActive = Color(light: (0x0A, 0x66, 0xD8), dark: (0x4C, 0x9A, 0xFF))"
+            "\"tone-active\": Color(light: (0x00, 0x88, 0xFF), dark: (0x00, 0x88, 0xFF)),"
         ));
         assert!(swift.contains("public enum FontSize {"));
         assert!(swift.contains("static let title: CGFloat = 20"));
@@ -283,8 +533,108 @@ mod tests {
         assert!(
             tokens
                 .to_swift()
-                .contains("static let chartClaude = Color(")
+                .contains("static var chartClaude: Color {")
         );
+        Ok(())
+    }
+
+    const IDS: [&str; 11] = [
+        "openthrottle",
+        "one-dark-pro",
+        "dracula",
+        "nord",
+        "tokyo-night",
+        "catppuccin",
+        "monokai",
+        "solarized",
+        "github",
+        "gruvbox",
+        "night-owl",
+    ];
+
+    #[test]
+    fn the_registry_is_in_file_order_with_the_default_first() -> Result<(), TokenError> {
+        let tokens = Tokens::load()?;
+        let ids: Vec<&str> = tokens.palettes.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, IDS);
+        assert_eq!(tokens.default_palette().id, DEFAULT_PALETTE);
+        assert_eq!(tokens.default_palette().colors, tokens.color);
+        assert_eq!(
+            tokens.palette("nord").map(|p| p.label.as_str()),
+            Some("Nord")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_palette_missing_a_token_is_refused() {
+        let bad = SOURCE.replacen(
+            "[palette.dracula.color.tone-danger]",
+            "[palette.dracula.color.tone-dangerous]",
+            1,
+        );
+        match Tokens::parse(&bad) {
+            Err(TokenError::PaletteMissingToken(palette, token)) => {
+                assert_eq!(
+                    (palette.as_str(), token.as_str()),
+                    ("dracula", "tone-danger")
+                );
+            }
+            other => panic!("expected a missing token, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_palette_with_a_bad_hex_is_refused() {
+        let header = "[palette.nord.color.surface]\nlight = \"";
+        let at = SOURCE.find(header).expect("nord surface") + header.len();
+        let mut bad = SOURCE.to_string();
+        bad.replace_range(at..at + 7, "not-hex");
+        match Tokens::parse(&bad) {
+            Err(TokenError::PaletteBadColor(palette, token, hex)) => {
+                assert_eq!(
+                    (palette.as_str(), token.as_str(), hex.as_str()),
+                    ("nord", "surface", "not-hex")
+                );
+            }
+            other => panic!("expected a bad hex, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_default_palette_must_come_first() {
+        let bad = SOURCE.replacen("[palette.openthrottle]", "[palette.first]", 1);
+        assert!(Tokens::parse(&bad).is_err());
+        let swapped = SOURCE
+            .replacen("[palette.openthrottle]", "[palette.zz-tmp]", 1)
+            .replacen("[palette.dracula]", "[palette.openthrottle]", 1);
+        assert!(Tokens::parse(&swapped).is_err());
+    }
+
+    #[test]
+    fn css_switches_palette_and_scheme_by_root_attribute() -> Result<(), TokenError> {
+        let css = Tokens::load()?.to_css();
+        assert!(css.contains(":root[data-palette=\"dracula\"] {"));
+        assert!(css.contains(
+            "@media (prefers-color-scheme: dark) {\n  :root[data-palette=\"dracula\"]:not([data-scheme=\"light\"]) {"
+        ));
+        assert!(css.contains(":root[data-palette=\"dracula\"][data-scheme=\"dark\"] {"));
+        assert!(css.contains(":root:not([data-scheme=\"light\"]) {"));
+        assert!(css.contains(":root[data-scheme=\"dark\"] {"));
+        assert!(css.contains("--ot-font-ui: -apple-system,"));
+        assert!(css.contains("--ot-font-mono: ui-monospace, \"SF Mono\", Menlo, monospace;"));
+        Ok(())
+    }
+
+    #[test]
+    fn swift_has_the_palette_table() -> Result<(), TokenError> {
+        let swift = Tokens::load()?.to_swift();
+        assert!(swift.contains("public static let defaultPaletteId = \"openthrottle\""));
+        assert!(swift.contains("nonisolated(unsafe) public static var currentPaletteId"));
+        assert!(swift.contains("TokensPalette(id: \"night-owl\", label: \"Night Owl\", colors: ["));
+        let first = swift.find("TokensPalette(id: \"openthrottle\"");
+        let second = swift.find("TokensPalette(id: \"one-dark-pro\"");
+        assert!(first < second);
         Ok(())
     }
 

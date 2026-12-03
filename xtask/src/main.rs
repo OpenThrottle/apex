@@ -8,6 +8,7 @@ mod ci;
 mod codegen;
 mod commit_lint;
 mod package;
+mod port_palettes;
 mod spacing;
 mod sqlx_prepare;
 mod tokens;
@@ -58,6 +59,11 @@ enum Command {
         /// Fail if a generated file is out of date instead of writing it.
         #[arg(long)]
         check: bool,
+    },
+    /// Port OpenThrottle v1's palettes (HSL, from the monorepo's TS data) into tokens.toml.
+    PortPalettes {
+        /// The v1 monorepo checkout.
+        monorepo: PathBuf,
     },
     /// Build the SwiftUI app (macOS or the iOS simulator) with swiftc; prints the .app path.
     AppleApp {
@@ -123,6 +129,7 @@ fn main() -> anyhow::Result<()> {
         Command::Codegen { check } => codegen::run(&root, Mode::from_check(check)),
         Command::SqlxPrepare { check } => sqlx_prepare::run(&root, Mode::from_check(check)),
         Command::Tokens { check } => tokens::run(&root, Mode::from_check(check)),
+        Command::PortPalettes { monorepo } => port_palettes::run(&root, &monorepo),
         Command::AppleApp { platform, release } => apple::build(&root, platform, release).map(drop),
         Command::PackageMacos { version } => package::macos(&root, version),
         Command::PackageIos { version } => package::ios(&root, version),

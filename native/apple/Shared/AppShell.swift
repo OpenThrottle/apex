@@ -342,7 +342,7 @@ private struct PhoneShell: View {
                 .tag(tab)
             }
         }
-        .tint(Tokens.Colors.toneActive)
+        .tint(OTTheme.toneActive)
     }
 }
 #endif

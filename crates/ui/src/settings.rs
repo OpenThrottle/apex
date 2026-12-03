@@ -5,11 +5,13 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AgentRowView, DictationModelStatus, DictationSettingsView, ExtraPathView, Intent,
-    NotificationsView, ScheduledWorktreeInput, ScheduledWorktreesView, SettingsPage, SettingsView,
-    Tone, WakeView, WorktreeField, WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    AgentRowView, AppearanceScheme, DictationModelStatus, DictationSettingsView, ExtraPathView,
+    FontChoice, FontRowView, Intent, NotificationsView, PaletteSwatchView, ScheduledWorktreeInput,
+    ScheduledWorktreesView, SettingsPage, SettingsView, Tone, WakeView, WorktreeField,
+    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
 };
 
+use crate::appearance::{AppearancePrefs, update};
 use crate::common::{
     ActionButton, Banner, Field, Pill, Progress, copy_text, date_time, open_url, send,
 };
@@ -17,9 +19,10 @@ use crate::mcp::McpSection;
 use crate::pairing::DevicesSection;
 use crate::phone::PhoneAccessSection;
 use crate::settings_rows::{
-    AdvancedRow, ChoiceRow, InactiveRow, ScopeBar, SettingsSection, TextRow, ToggleRow,
+    AdvancedRow, ChoiceRow, InactiveRow, PlainRow, ScopeBar, SettingsSection, TextRow, ToggleRow,
 };
 use crate::source_control::SourceControlSection;
+use crate::text_scale::{TextScale, TextZoom, zoom};
 
 fn worktrees(input: WorktreeInput) {
     send(Intent::Worktrees { input });
@@ -49,6 +52,7 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
             PagePicker { view: view.clone() }
             match view.page {
                 SettingsPage::General => rsx! { GeneralPage { view } },
+                SettingsPage::Appearance => rsx! { AppearancePage {} },
                 SettingsPage::Agents => rsx! { AgentsPage { view } },
                 SettingsPage::Worktrees => rsx! {
                     WorktreesSection { view: view.worktrees }
@@ -733,6 +737,258 @@ fn ComposerSection(on: bool, label: String, description: String) -> Element {
                     aria_labelledby: "composer-live-markdown-title",
                     aria_describedby: "composer-live-markdown-desc",
                     onchange: move |event| send(Intent::SetLiveMarkdown { enabled: event.checked() }),
+                }
+            }
+        }
+    }
+}
+
+/// Appearance: the color scheme, palette, accent, fonts and text size, with a small live preview.
+/// Everything applies at once: the page root and the sandboxed frames follow
+/// [`crate::use_appearance`]'s signal, the text size follows [`crate::use_text_scale`]'s.
+#[component]
+fn AppearancePage() -> Element {
+    let (Some(appearance), Some(scale)) = (
+        try_use_context::<Signal<AppearancePrefs>>(),
+        try_use_context::<Signal<TextScale>>(),
+    ) else {
+        return rsx! {};
+    };
+    let prefs = appearance();
+    let page = prefs.page(scale());
+    // The accent picker shows the colour the palette would use in the scheme the page is in now.
+    let accent_default = if prefs.scheme == AppearanceScheme::Dark {
+        page.accent_default_dark.clone()
+    } else {
+        page.accent_default_light.clone()
+    };
+    let accent_value = page.accent.clone().unwrap_or(accent_default);
+    rsx! {
+        h3 { class: "section", "Appearance" }
+        div { class: "ws-page",
+            AppearancePreview {}
+            div { class: "ws-card",
+                PlainRow {
+                    id: "ap-scheme",
+                    label: page.scheme_label.clone(),
+                    description: page.scheme_help.clone(),
+                    div { class: "segmented", role: "group", aria_labelledby: "ap-scheme-title",
+                        for choice in page.scheme.iter() {
+                            {
+                                let scheme = choice.scheme;
+                                rsx! {
+                                    button {
+                                        key: "{choice.label}",
+                                        r#type: "button",
+                                        class: if choice.selected { "seg selected" } else { "seg" },
+                                        aria_pressed: "{choice.selected}",
+                                        onclick: move |_| update(appearance, |p| p.with_scheme(scheme)),
+                                        "{choice.label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                PlainRow {
+                    id: "ap-palette",
+                    label: page.palette_label.clone(),
+                    description: page.palette_help.clone(),
+                    div { class: "ap-swatches", role: "group", aria_labelledby: "ap-palette-title",
+                        for swatch in page.palettes.iter() {
+                            PaletteSwatch {
+                                key: "{swatch.id}",
+                                swatch: swatch.clone(),
+                                onchoose: move |id: String| update(appearance, |p| p.with_palette(&id)),
+                            }
+                        }
+                    }
+                }
+                PlainRow {
+                    id: "ap-accent",
+                    label: page.accent_label.clone(),
+                    description: page.accent_help.clone(),
+                    reset_label: page.can_reset_accent.then(|| "Reset".to_owned()),
+                    onreset: move |()| update(appearance, |p| p.with_accent(None)),
+                    input {
+                        r#type: "color",
+                        class: "ap-color",
+                        value: "{accent_value}",
+                        aria_labelledby: "ap-accent-title",
+                        aria_describedby: "ap-accent-desc",
+                        onchange: move |event| {
+                            let hex = event.value().to_ascii_uppercase();
+                            update(appearance, |p| p.with_accent(Some(hex)));
+                        },
+                    }
+                }
+            }
+            div { class: "ws-card",
+                FontRow {
+                    id: "ap-ui-font",
+                    row: page.ui_font.clone(),
+                    onchoose: move |font: FontChoice| update(appearance, |p| p.with_ui_font(font)),
+                }
+                FontRow {
+                    id: "ap-mono-font",
+                    row: page.mono_font.clone(),
+                    onchoose: move |font: FontChoice| update(appearance, |p| p.with_mono_font(font)),
+                }
+                PlainRow {
+                    id: "ap-text-size",
+                    label: page.text_size_label.clone(),
+                    description: page.text_size_help.clone(),
+                    reset_label: (!page.text_size_is_default).then(|| "Reset".to_owned()),
+                    onreset: move |()| zoom(scale, TextZoom::Reset),
+                    div { class: "ws-inline", role: "group", aria_labelledby: "ap-text-size-title",
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            aria_label: "Decrease text size",
+                            disabled: !page.can_decrease_text,
+                            onclick: move |_| zoom(scale, TextZoom::Decrease),
+                            "\u{2212}"
+                        }
+                        span { class: "ap-percent", "{page.text_size_percent}%" }
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            aria_label: "Increase text size",
+                            disabled: !page.can_increase_text,
+                            onclick: move |_| zoom(scale, TextZoom::Increase),
+                            "+"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A few lines drawn in the live tokens, so a change shows here as it is made.
+#[component]
+fn AppearancePreview() -> Element {
+    rsx! {
+        div { class: "ap-preview", role: "img", aria_label: "Preview of the chosen appearance",
+            div { class: "ap-preview-title", "Preview" }
+            div { class: "ap-preview-body", "The quick brown fox jumps over the lazy dog." }
+            code { class: "mono", "cargo xtask ci --fast" }
+            div { class: "ap-preview-pills",
+                span { class: "ap-preview-pill", "Active" }
+                span { class: "ap-preview-pill ok", "Passed" }
+            }
+        }
+    }
+}
+
+/// One palette as a button: its name under a strip of its colours, light and dark (the stylesheet
+/// shows the half that matches the scheme in force).
+#[component]
+fn PaletteSwatch(swatch: PaletteSwatchView, onchoose: EventHandler<String>) -> Element {
+    let id = swatch.id.clone();
+    let chips = |colors: &[String], class: &'static str| {
+        let frame = match colors {
+            [surface, _, text, ..] => format!("background: {surface}; color: {text};"),
+            _ => String::new(),
+        };
+        let dots: Vec<String> = colors.iter().skip(1).cloned().collect();
+        rsx! {
+            span { class: "ap-chips {class}", style: "{frame}", aria_hidden: "true",
+                for (index, color) in dots.into_iter().enumerate() {
+                    span { key: "{index}", class: "ap-chip", style: "background: {color};" }
+                }
+            }
+        }
+    };
+    rsx! {
+        button {
+            r#type: "button",
+            class: if swatch.selected { "ap-swatch selected" } else { "ap-swatch" },
+            aria_pressed: "{swatch.selected}",
+            onclick: move |_| onchoose.call(id.clone()),
+            {chips(&swatch.light, "light")}
+            {chips(&swatch.dark, "dark")}
+            span { class: "ap-swatch-label", "{swatch.label}" }
+        }
+    }
+}
+
+/// A font row: a select of the presets and Custom, and, once Custom is chosen, a box for the
+/// family name that commits on blur or Enter.
+#[component]
+fn FontRow(id: String, row: FontRowView, onchoose: EventHandler<FontChoice>) -> Element {
+    // Custom with no name yet is still "System" in the prefs; keep the box open until a preset
+    // is picked.
+    let mut custom_open = use_signal(|| false);
+    let custom_selected = row.choices.iter().any(|c| c.selected && c.custom);
+    let open = custom_open() || custom_selected;
+    let shown = if open {
+        "custom".to_owned()
+    } else {
+        row.choices
+            .iter()
+            .find(|c| c.selected)
+            .map(|c| c.id.clone())
+            .unwrap_or_default()
+    };
+    let name = row.custom_name.clone();
+    let mut draft = use_signal(|| name.clone());
+    use_effect(use_reactive!(|name| draft.set(name)));
+    let commit = move || {
+        let text = draft.peek().clone();
+        onchoose.call(FontChoice::custom(&text));
+    };
+    let title_id = format!("{id}-title");
+    let desc_id = format!("{id}-desc");
+    rsx! {
+        PlainRow {
+            id: id.clone(),
+            label: row.label.clone(),
+            description: row.help.clone(),
+            div { class: "ap-stack",
+                span { class: "ws-select",
+                    select {
+                        aria_labelledby: "{title_id}",
+                        aria_describedby: "{desc_id}",
+                        onchange: move |event| {
+                            let value = event.value();
+                            if value == "custom" {
+                                custom_open.set(true);
+                            } else {
+                                custom_open.set(false);
+                                onchoose.call(FontChoice::from_stored(&value));
+                            }
+                        },
+                        for choice in row.choices.iter() {
+                            option {
+                                key: "{choice.id}",
+                                value: "{choice.id}",
+                                selected: choice.id == shown,
+                                "{choice.label}"
+                            }
+                        }
+                    }
+                    crate::settings_rows::Chevron { down: true }
+                }
+                if open {
+                    input {
+                        r#type: "text",
+                        class: "ws-input",
+                        value: "{draft}",
+                        placeholder: "{row.custom_placeholder}",
+                        spellcheck: false,
+                        autocomplete: "off",
+                        aria_label: "{row.label}",
+                        aria_describedby: "{id}-custom-help",
+                        oninput: move |event| draft.set(event.value()),
+                        onblur: move |_| commit(),
+                        onkeydown: move |event| {
+                            if event.key() == Key::Enter {
+                                commit();
+                            }
+                        },
+                    }
+                    span { id: "{id}-custom-help", class: "ws-row-desc", "{row.custom_help}" }
                 }
             }
         }

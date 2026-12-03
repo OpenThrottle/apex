@@ -14,7 +14,7 @@
 //! search was answered.
 //!
 //! Settings is split into pages (OT plan a276701b), [`SettingsPage`]: General (connection, search,
-//! offline cache and dictation), Agents, Worktrees, Source control, MCP Servers and Devices (phone access and
+//! offline cache and dictation), Appearance (see [`crate::appearance`]), Agents, Worktrees, Source control, MCP Servers and Devices (phone access and
 //! pairing). The page is part of the route; this screen keeps the one on show so that opening or
 //! refreshing a page loads only what that page shows, and so the pairing poll runs only while
 //! Devices is showing. The Worktrees (OT plan 4ae66d2c) and MCP servers sections are sub-models of
@@ -43,6 +43,8 @@ pub enum SettingsPage {
     /// Connection, search, the offline cache and dictation: what opening Settings shows.
     #[default]
     General,
+    /// The colour scheme, palette, accent, fonts and text size.
+    Appearance,
     /// The agent CLIs: versions, login and the billed account.
     Agents,
     /// Where worktrees go, how their branches are named and when they are cleaned up.
@@ -57,8 +59,9 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Every page, in the order they are listed.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::General,
+        Self::Appearance,
         Self::Agents,
         Self::Worktrees,
         Self::SourceControl,
@@ -71,6 +74,7 @@ impl SettingsPage {
     pub const fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Appearance => "Appearance",
             Self::Agents => "Agents",
             Self::Worktrees => "Worktrees",
             Self::SourceControl => "Source control",
@@ -983,6 +987,8 @@ impl SettingsScreen {
                 }
                 effects
             }
+            // Held on the device: nothing to load.
+            SettingsPage::Appearance => Vec::new(),
             SettingsPage::Agents => vec![Effect::LoadAgents],
             SettingsPage::Worktrees => {
                 let mut effects = self.worktrees.update(worktree_settings::Event::Opened);
@@ -1488,6 +1494,7 @@ mod tests {
             labels,
             [
                 "General",
+                "Appearance",
                 "Agents",
                 "Worktrees",
                 "Source control",

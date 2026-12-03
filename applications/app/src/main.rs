@@ -26,7 +26,8 @@
 //! - `OT_DICTATION_FAKE_MODEL=missing|fail|stuck` pretends the speech model is missing, to show its
 //!   download in Settings › Dictation (screenshots; see `SpeechDictationEngine.swift`).
 //! - `OT_APP_SETTINGS_SECTION=mcp` opens Settings on its MCP Servers page (screenshots;
-//!   the demo has the built-in server, GitHub, Postgres and Linear).
+//!   the demo has the built-in server, GitHub, Postgres and Linear); `appearance` opens its
+//!   Appearance page.
 //! - `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen, and `OT_APP_MCP_IMPORT=1` also
 //!   opens its "Import from .mcp.json" list (screenshots; the demo's apex repository is
 //!   `00000000-0000-7000-8000-000000001389`).
@@ -158,7 +159,15 @@ fn start_intents() -> Vec<Intent> {
     if let Some(section) = var("OT_APP_SETTINGS_SECTION") {
         match section.as_str() {
             "mcp" => intents.push(Intent::OpenMcpSettings),
-            other => eprintln!("ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try mcp"),
+            "appearance" => {
+                intents.push(Intent::OpenTab { tab: Tab::Settings });
+                intents.push(Intent::OpenSettingsPage {
+                    page: ot_ui::SettingsPage::Appearance,
+                });
+            }
+            other => eprintln!(
+                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try mcp or appearance"
+            ),
         }
     }
     if let Some(repository_id) = var("OT_APP_OPEN_REPOSITORY") {
@@ -277,6 +286,7 @@ fn main() {
 fn Root() -> Element {
     let launch: Launch = use_context();
     let scale = ot_ui::use_text_scale(Some(prefs_path()));
+    let _appearance = ot_ui::use_appearance(Some(prefs_path()));
     let history = ot_ui::use_history_state();
     #[cfg(all(
         feature = "desktop",

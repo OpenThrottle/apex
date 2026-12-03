@@ -63,13 +63,17 @@ final class AppModel: ObservableObject {
         if let startTab {
             send(.openTab(tab: startTab))
         }
-        // `OT_APP_SETTINGS_SECTION=mcp` opens Settings on its MCP Servers page, as the
-        // Dioxus app does (screenshots).
+        // `OT_APP_SETTINGS_SECTION=mcp|appearance` opens Settings on its MCP Servers or Appearance
+        // page, as the Dioxus app does (screenshots).
         if let section = ProcessInfo.processInfo.environment["OT_APP_SETTINGS_SECTION"] {
-            if section == "mcp" {
+            switch section {
+            case "mcp":
                 send(.openMcpSettings)
-            } else {
-                NSLog("OT_APP_SETTINGS_SECTION: unknown section \(section); try mcp")
+            case "appearance":
+                send(.openTab(tab: .settings))
+                send(.openSettingsPage(page: .appearance))
+            default:
+                NSLog("OT_APP_SETTINGS_SECTION: unknown section \(section); try mcp or appearance")
             }
         }
         // `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen and `OT_APP_MCP_IMPORT=1` its

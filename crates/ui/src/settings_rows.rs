@@ -128,6 +128,42 @@ fn Switch(info: WorktreeFieldInfo, on: bool, onchange: EventHandler<bool>) -> El
     }
 }
 
+/// A row whose control the caller draws, for settings that are not worktree fields (the
+/// Appearance page's). `id` keeps its title and description ids unique; the title and description
+/// carry the same classes as every other row, and "Reset" shows only when `onreset` is given.
+#[component]
+pub fn PlainRow(
+    id: String,
+    label: String,
+    description: String,
+    #[props(default)] reset_label: Option<String>,
+    #[props(default)] onreset: Option<EventHandler<()>>,
+    children: Element,
+) -> Element {
+    let title_id = format!("{id}-title");
+    let desc_id = format!("{id}-desc");
+    rsx! {
+        div { class: "ws-row", "data-row": "{id}",
+            div { class: "ws-row-text",
+                div { id: "{title_id}", class: "ws-row-title", "{label}" }
+                div { id: "{desc_id}", class: "ws-row-desc", "{description}" }
+                if let (Some(reset_label), Some(onreset)) = (reset_label, onreset) {
+                    div { class: "ws-row-meta",
+                        button {
+                            r#type: "button",
+                            class: "ws-reset",
+                            aria_describedby: "{title_id}",
+                            onclick: move |_| onreset.call(()),
+                            "{reset_label}"
+                        }
+                    }
+                }
+            }
+            div { class: "ws-row-control", {children} }
+        }
+    }
+}
+
 /// A row with a pill switch.
 #[component]
 pub fn ToggleRow(

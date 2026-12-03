@@ -6,7 +6,7 @@ extension Tone {
     var color: Color {
         switch self {
         case .neutral: Tokens.Colors.toneNeutral
-        case .active: Tokens.Colors.toneActive
+        case .active: OTTheme.toneActive
         case .success: Tokens.Colors.toneSuccess
         case .warning: Tokens.Colors.toneWarning
         case .danger: Tokens.Colors.toneDanger
@@ -91,7 +91,9 @@ private struct OTFont: ViewModifier {
     func body(content: Content) -> some View {
         let pointSize = (points * scale).rounded()
         content
-            .font(.system(size: pointSize, weight: weight, design: design))
+            .font(design == .monospaced
+                ? .otMono(size: pointSize, weight: weight)
+                : .otUI(size: pointSize, weight: weight))
             .lineSpacing(max(0, (size.lineHeight - naturalLineHeight) * pointSize))
     }
 }

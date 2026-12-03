@@ -69,6 +69,7 @@
 pub mod add_repository;
 pub mod agents;
 pub mod app;
+pub mod appearance;
 pub mod avatars;
 pub mod badge;
 pub mod cache;
@@ -134,6 +135,10 @@ pub use agents::{AgentInstallView, AgentPathNoteView, AgentRowView, DriverChoice
 pub use app::{
     App, AppConfig, AppView, ConnectionEvent, ConnectionStatus, ConnectionView, Event, Intent,
     ScreenView, Tab,
+};
+pub use appearance::{
+    AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, FontChoice,
+    FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView,
 };
 pub use avatars::{AvatarCache, AvatarImage};
 pub use badge::{AvatarRef, ProjectBadge, ProjectRefView};

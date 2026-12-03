@@ -21,6 +21,7 @@ struct OpenThrottleApp: App {
         WindowGroup("OpenThrottle", id: "main") {
             #if os(macOS)
             AppShell(model: model)
+                .otAppearance()
                 .environment(\.otTextScale, CGFloat(textScaleFactor(scale: textScale)))
                 .background { TextSizeEqualsShortcut { step(textScaleIncreased) } }
                 .frame(minWidth: 720, minHeight: 520)

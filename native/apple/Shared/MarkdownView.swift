@@ -109,7 +109,7 @@ private struct MarkdownBlock: View {
         case let .code(_, text):
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(text)
-                    .font(.system(size: style.monoSize, design: .monospaced))
+                    .font(.otMono(size: style.monoSize))
                     .foregroundStyle(style.color)
                     .fixedSize()
                     .textSelection(.enabled)
@@ -161,15 +161,15 @@ private struct MarkdownList: View {
         if let checked {
             Image(systemName: checked ? "checkmark.square.fill" : "square")
                 .font(.system(size: style.size))
-                .foregroundStyle(checked ? Tokens.Colors.toneActive : Tokens.Colors.textMuted)
+                .foregroundStyle(checked ? OTTheme.toneActive : Tokens.Colors.textMuted)
                 .accessibilityLabel(checked ? "Done" : "Not done")
         } else if let start {
             Text("\(start + UInt64(index)).")
-                .font(.system(size: style.size).monospacedDigit())
+                .font(Font.otUI(size: style.size).monospacedDigit())
                 .foregroundStyle(Tokens.Colors.textMuted)
         } else {
             Text(depth % 2 == 0 ? "•" : "◦")
-                .font(.system(size: style.size))
+                .font(.otUI(size: style.size))
                 .foregroundStyle(Tokens.Colors.textMuted)
         }
     }
@@ -238,7 +238,7 @@ private struct InlineStyle {
     var references: [String: ReferenceView] = [:]
 
     var font: Font {
-        let font = Font.system(size: size, weight: weight)
+        let font = Font.otUI(size: size, weight: weight)
         return italic ? font.italic() : font
     }
 }
@@ -293,7 +293,7 @@ private let referenceScheme = "ot-ref"
 
 private func codeRun(_ text: String, style: InlineStyle) -> AttributedString {
     var code = run(text, style: style)
-    code.font = .system(size: style.monoSize, design: .monospaced)
+    code.font = .otMono(size: style.monoSize)
     code.backgroundColor = Tokens.Colors.codeBackground
     return code
 }
@@ -304,7 +304,7 @@ private func run(_ text: String, style: InlineStyle) -> AttributedString {
     if style.strikethrough { run.strikethroughStyle = .single }
     if let link = style.link {
         run.link = link
-        run.foregroundColor = Tokens.Colors.toneActive
+        run.foregroundColor = OTTheme.toneActive
     }
     return run
 }

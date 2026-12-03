@@ -23,6 +23,7 @@ extension SettingsPage {
     var icon: String {
         switch self {
         case .general: "gearshape"
+        case .appearance: "paintpalette"
         case .agents: "cpu"
         case .worktrees: "arrow.triangle.branch"
         case .sourceControl: "arrow.triangle.pull"
@@ -109,6 +110,7 @@ private struct SettingsPageForm: View {
         Form {
             switch page {
             case .general: general
+            case .appearance: AppearanceSettingsPage()
             case .agents: agents
             case .worktrees:
                 WorktreesSettingsSection(view: view.worktrees, send: send)
@@ -120,6 +122,9 @@ private struct SettingsPageForm: View {
         }
         .otFont(.body)
         .formStyle(.grouped)
+        // The palette's surface, not the system's neutral grey, behind the grouped rows.
+        .scrollContentBackground(.hidden)
+        .background(Tokens.Colors.surface)
         .confirmationDialog(
             "Revoke \(revoking?.name ?? "this device")?",
             isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),

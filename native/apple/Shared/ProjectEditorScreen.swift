@@ -190,7 +190,7 @@ struct ProjectEditorScreen: View {
             return true
         } isTargeted: { dropping = $0 }
         .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.sm)
-            .stroke(Tokens.Colors.toneActive, lineWidth: dropping ? 2 : 0))
+            .stroke(OTTheme.toneActive, lineWidth: dropping ? 2 : 0))
         #endif
     }
 
