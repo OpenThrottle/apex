@@ -8,13 +8,17 @@ let package = Package(
     name: "OpenThrottle",
     platforms: [.macOS(.v14), .iOS(.v17)],
     products: [.library(name: "OpenThrottleUI", targets: ["OpenThrottleUI"])],
+    dependencies: [
+        // Keep in step with apple/Dependencies/Package.swift: the macOS terminal panel draws with it.
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.5"),
+    ],
     targets: [
         .target(name: "ot_ffiFFI", path: "apple/FFI", publicHeadersPath: "include"),
         .target(
             name: "OpenThrottleUI",
-            dependencies: ["ot_ffiFFI"],
+            dependencies: ["ot_ffiFFI", .product(name: "SwiftTerm", package: "SwiftTerm", condition: .when(platforms: [.macOS]))],
             path: ".",
-            exclude: ["Package.swift", "apple/App", "apple/FFI", "smoke", "generated/OtFfi/ot_ffiFFI.h", "generated/OtFfi/ot_ffiFFI.modulemap", "README.md"],
+            exclude: ["Package.swift", "apple/App", "apple/FFI", "apple/Dependencies", "smoke", "generated/OtFfi/ot_ffiFFI.h", "generated/OtFfi/ot_ffiFFI.modulemap", "README.md"],
             sources: ["apple/Shared", "generated/OtFfi/ot_ffi.swift"],
             linkerSettings: [.unsafeFlags(["-L../target/debug", "-lot_ffi"])]
         ),

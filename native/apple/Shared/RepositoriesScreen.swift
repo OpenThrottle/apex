@@ -100,6 +100,9 @@ struct RepositoryDetailScreen: View {
                 header
                 if let publish = view.publish { PublishButton(view: publish, send: send) }
                 McpRepositoryBlock(view: view.mcp, send: send)
+                #if os(macOS)
+                ActionsBlock(view: view.actions, send: send)
+                #endif
                 projects
                 checkouts
             }

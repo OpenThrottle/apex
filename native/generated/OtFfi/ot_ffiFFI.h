@@ -366,6 +366,11 @@ RustBuffer uniffi_ot_ffi_fn_method_apphandle_avatar(uint64_t ptr, RustBuffer pro
 void uniffi_ot_ffi_fn_method_apphandle_send(uint64_t ptr, RustBuffer intent, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_TERMINAL_BYTES
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_TERMINAL_BYTES
+RustBuffer uniffi_ot_ffi_fn_method_apphandle_terminal_bytes(uint64_t ptr, RustBuffer terminal_id, uint64_t epoch, uint64_t from, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_APPVIEWLISTENER
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_APPVIEWLISTENER
 uint64_t uniffi_ot_ffi_fn_clone_appviewlistener(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -1160,6 +1165,12 @@ uint16_t uniffi_ot_ffi_checksum_method_apphandle_avatar(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_SEND
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_SEND
 uint16_t uniffi_ot_ffi_checksum_method_apphandle_send(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_TERMINAL_BYTES
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_TERMINAL_BYTES
+uint16_t uniffi_ot_ffi_checksum_method_apphandle_terminal_bytes(void
     
 );
 #endif

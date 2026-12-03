@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO project_actions\n                   (id, repository_id, name, command, shortcut, sort_order, created_at, updated_at)\n               VALUES (?1, ?2, ?3, ?4, ?5,\n                       (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM project_actions\n                        WHERE repository_id = ?2), ?6, ?6)\n               RETURNING id AS \"id!\", repository_id AS \"repository_id!\", name AS \"name!\",\n                         command AS \"command!\", shortcut AS \"shortcut?\", sort_order AS \"sort_order!\",\n                         created_at AS \"created_at!\", updated_at AS \"updated_at!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "name!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "command!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "command"
+          }
+        }
+      },
+      {
+        "name": "shortcut?",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "shortcut"
+          }
+        }
+      },
+      {
+        "name": "sort_order!",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "sort_order"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "project_actions",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4bd9c929c0580920a7da971bcb9e3a760dd66c86b6b18a5b8e9ba377d7434def"
+}

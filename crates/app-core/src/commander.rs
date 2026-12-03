@@ -15,6 +15,7 @@ use ot_commander::{
     Section, Shortcut, Span, first_selectable, rank,
 };
 
+use crate::actions::rows::ActionCommand;
 use crate::app::{Intent, ScreenView, Tab};
 use crate::commander_prefs::{CommanderPrefs, RecentEntity, RecentEntityKind};
 use crate::common::{OFFLINE_REASON, Tone, work_label};
@@ -780,6 +781,16 @@ pub(crate) struct Context<'a> {
     pub wide: bool,
     /// The navigation sidebar is hidden.
     pub sidebar_hidden: bool,
+    /// The current repository's actions (plan 69db36ec), each a command of the Actions group.
+    pub actions: Vec<ActionCommand>,
+}
+
+/// The id prefix of an action's command: `run-action:<action id>`.
+const RUN_ACTION_PREFIX: &str = "run-action:";
+
+/// The action id inside an action command's id; `None` for any other command.
+pub(crate) fn run_action_id(command_id: &str) -> Option<&str> {
+    command_id.strip_prefix(RUN_ACTION_PREFIX)
 }
 
 fn allowed(can: bool, reason: Option<&String>) -> Result<(), String> {
@@ -991,6 +1002,26 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             Err(OFFLINE_REASON.to_owned())
         },
     );
+    for action in &ctx.actions {
+        out.push(Command {
+            id: CommandId(format!("{RUN_ACTION_PREFIX}{}", action.action_id)),
+            title: action.name.clone(),
+            keywords: [
+                "run",
+                "action",
+                "command",
+                "script",
+                action.command.as_str(),
+            ]
+            .iter()
+            .filter(|k| !k.is_empty())
+            .map(|k| (*k).to_owned())
+            .collect(),
+            section: Section::Actions,
+            shortcut: action.shortcut.clone().map(Shortcut),
+            enabled: action.enabled.clone(),
+        });
+    }
     for command in &mut out {
         let hint = match Action::parse(&command.id.0) {
             Some(Action::Back) => Some("⌘←".to_owned()),
@@ -1089,6 +1120,7 @@ mod tests {
             pair: Ok(()),
             wide: true,
             sidebar_hidden: false,
+            actions: Vec::new(),
         })
     }
 
@@ -1102,6 +1134,7 @@ mod tests {
             pair: Ok(()),
             wide: true,
             sidebar_hidden: false,
+            actions: Vec::new(),
         })
         .into_iter()
         .filter(|c| matches!(c.id.0.as_str(), "back" | "forward"))
@@ -1312,6 +1345,7 @@ mod tests {
             pair: Err("Pair from the Mac".to_owned()),
             wide: true,
             sidebar_hidden: false,
+            actions: Vec::new(),
         });
         let mut screen = CommanderScreen::new(DEBOUNCE, CommanderPrefs::default());
         screen.set_online(true);
@@ -1391,6 +1425,7 @@ mod tests {
                 pair: Ok(()),
                 wide,
                 sidebar_hidden,
+                actions: Vec::new(),
             })
             .into_iter()
             .find(|c| c.id.0 == "toggle-sidebar")

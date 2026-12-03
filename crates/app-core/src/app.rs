@@ -17,6 +17,7 @@ use ot_client::{
 };
 use ot_commander::{Command, EntityKind, RowTarget};
 
+use crate::actions::{self, Actions, ActionsInput, ActionsSettings};
 use crate::add_repository::{self, AddRepository, AddRepositoryInput};
 use crate::agents;
 use crate::avatars::{self, AvatarKey};
@@ -59,9 +60,11 @@ use crate::session_commands::SessionCommand;
 use crate::settings::{self, SettingsPage, SettingsPageEntry, SettingsScreen, SettingsView};
 use crate::source_control::{self, SourceControlInput};
 use crate::task::{self, StepDirection, TaskDetailView};
+use crate::terminal::{self, TerminalBuffers, TerminalPanelView, Terminals};
 use crate::usage::{self, UsageBreakdown, UsageMetric, UsageScreen, UsageScreenView};
 use crate::worktree_settings::{self, WorktreeInput};
 
+mod actions_wiring;
 mod dock;
 mod schedules;
 
@@ -347,6 +350,50 @@ pub enum Intent {
     /// the catalog, the connect form, a server's manage panel, a switch or a repository override.
     Mcp {
         input: McpInput,
+    },
+
+    // ----- project actions and their terminals (plan 69db36ec) -----
+    /// Something in a repository's actions editor (on its screen): the form, delete, reorder.
+    Actions {
+        repository_id: String,
+        input: ActionsInput,
+    },
+    /// Run an action in its repository's checkout (the thread's worktree, else the main
+    /// checkout): the terminal it returns takes the focus and the panel opens.
+    RunAction {
+        action_id: String,
+    },
+    /// A chord from the UI (`cmd+alt+r`): run the current repository's action that has it.
+    RunActionShortcut {
+        chord: String,
+    },
+    /// Show or hide the terminal panel at the bottom.
+    ToggleTerminalPanel,
+    /// Make a terminal's tab the focused one.
+    FocusTerminal {
+        terminal_id: String,
+    },
+    /// Keystrokes or a paste, for a running terminal.
+    TerminalInput {
+        terminal_id: String,
+        data: Vec<u8>,
+    },
+    /// The terminal grid's size changed.
+    ResizeTerminal {
+        terminal_id: String,
+        rows: u16,
+        cols: u16,
+    },
+    StopTerminal {
+        terminal_id: String,
+    },
+    /// Run the terminal's action again in the same checkout; the new terminal takes the focus.
+    RestartTerminal {
+        terminal_id: String,
+    },
+    /// Close a terminal's tab, stopping it first when it runs.
+    DismissTerminal {
+        terminal_id: String,
     },
 
     // ----- chat (ADR-24) -----
@@ -842,6 +889,10 @@ pub enum Event {
         schedule_id: ScheduleId,
         outcome: Result<ScheduleWritten, ClientFailure>,
     },
+    /// A repository's project actions, or the checkouts a run goes to (plan 69db36ec).
+    Actions(actions::Event),
+    /// The terminals of project actions: the list, the focused one's output, a run's answer.
+    Terminal(terminal::Event),
     /// A repository's checkouts loaded.
     Repository(repositories::Event),
     /// Something came back for an add flow (folder, clone, new project).
@@ -934,6 +985,9 @@ pub struct AppConfig {
     /// folder with a native panel; otherwise Add folder browses the daemon's folders. The
     /// driver sets it from the connection.
     pub same_host: bool,
+    /// Where the terminals' bytes are kept for the UI to read (`Controller::terminal_bytes`). The
+    /// driver shares it with the controller; a default config makes its own.
+    pub terminal_buffers: std::sync::Arc<TerminalBuffers>,
 }
 
 impl Default for AppConfig {
@@ -956,6 +1010,7 @@ impl Default for AppConfig {
             dictation_available: false,
             dictation_usage: DictationUsage::default(),
             same_host: true,
+            terminal_buffers: TerminalBuffers::new(),
         }
     }
 }
@@ -1144,6 +1199,12 @@ pub struct AppView {
     /// flaky test`), the chat's title alone while it is idle, the app's name otherwise, and how
     /// many other chats wait on the user (see [`crate::window_title`]).
     pub window_title: String,
+    /// The bottom panel of project-action terminals; drawn while `open` (plan 69db36ec).
+    pub terminal_panel: TerminalPanelView,
+    /// The canonical chords (`cmd+alt+r`) of the current repository's actions, so a UI claims
+    /// only a key press that runs one (`Intent::RunActionShortcut`) and leaves every other chord
+    /// alone (plan 69db36ec).
+    pub action_chords: Vec<String>,
 }
 
 /// The app model.
@@ -1210,6 +1271,12 @@ pub struct App {
     composer_focus: u64,
     /// The `conversation_epoch` of the new thread `composer_focus` was bumped for.
     composer_focus_epoch: u64,
+    /// Project actions and the checkouts they run in (plan 69db36ec).
+    actions: Actions,
+    /// The actions editor of the repository the user last changed something in.
+    actions_settings: Option<ActionsSettings>,
+    /// The terminals of project actions and their bottom panel.
+    terminals: Terminals,
     /// The newest event id seen, status or entity (one log): where the streams resume.
     cursor: Option<i64>,
     cache: CacheData,
@@ -1326,6 +1393,9 @@ impl App {
             sidebar_hidden: false,
             composer_focus: 0,
             composer_focus_epoch: 0,
+            actions: Actions::default(),
+            actions_settings: None,
+            terminals: Terminals::new(std::sync::Arc::clone(&config.terminal_buffers)),
             config,
             link: Link::Connecting,
             stack: vec![Route::Plans],
@@ -1433,6 +1503,8 @@ impl App {
         if let Some(editor) = &mut self.schedule_editor {
             editor.set_online(online);
         }
+        self.actions.set_online(online);
+        self.terminals.set_online(online);
         if !online {
             self.catalog.mark_stale();
         }
@@ -1445,8 +1517,9 @@ impl App {
         let before = self.stack.clone();
         let deleted = deleted_route(&event);
         self.history.moved = false;
-        let effects = self.apply(event);
+        let mut effects = self.apply(event);
         self.dock_after_event();
+        effects.extend(self.actions_sync());
         if !self.history.moved && self.stack != before {
             self.history.record(before.clone());
         }
@@ -1474,6 +1547,8 @@ impl App {
                 effects
             }
             Event::Run(event) => self.run.as_mut().map_or_else(Vec::new, |r| r.update(event)),
+            Event::Actions(event) => self.actions_event(event),
+            Event::Terminal(event) => self.terminals.update(event),
             Event::Search(event) => {
                 let effects = self.search.update(event);
                 self.settings.set_search_mode(self.search.last_mode());
@@ -1818,6 +1893,8 @@ impl App {
             effects.extend(project.update(projects::Event::Refresh, exists));
         }
         effects.extend(self.add.reconnected());
+        effects.extend(self.actions.reconnect());
+        effects.extend(self.terminals.reconnect());
         // Followed while it is on screen, and whether or not it is, for notifications and for
         // the Scheduled tab's count.
         effects.extend(self.scheduled.follow());
@@ -2145,7 +2222,20 @@ impl App {
             effects.push(Effect::Persist);
             return effects;
         }
+        // Nor are project actions: the lists in use read their repository's again.
+        if let Change::ProjectActionsChanged(id) = event.change {
+            let mut effects = self.actions.changed(id);
+            effects.push(Effect::Persist);
+            return effects;
+        }
         let mut effects = vec![Effect::LoadCatalog, Effect::Persist];
+        if matches!(
+            event.change,
+            Change::RepositoryChanged(_) | Change::RepositoryDeleted(_)
+        ) {
+            // A checkout may have been added or removed.
+            effects.extend(self.actions.checkouts_changed());
+        }
         let (project_id, repository_id) = match event.change {
             Change::ProjectChanged(id) | Change::ProjectDeleted(id) => {
                 // A project's plans (and their badges) may have moved.
@@ -2155,7 +2245,9 @@ impl App {
             Change::ProjectAvatarChanged(id) => (Some(id), None),
             Change::RepositoryChanged(id) | Change::RepositoryDeleted(id) => (None, Some(id)),
             // Handled above: they are not in the catalog.
-            Change::WorktreeSettingsChanged(_) | Change::McpServersChanged => (None, None),
+            Change::WorktreeSettingsChanged(_)
+            | Change::McpServersChanged
+            | Change::ProjectActionsChanged(_) => (None, None),
             Change::ScheduleChanged(id)
             | Change::ScheduleDeleted(id)
             | Change::ScheduleRunChanged(id) => {
@@ -3072,6 +3164,16 @@ impl App {
                 self.width = width;
                 Vec::new()
             }
+            Intent::Actions { .. }
+            | Intent::RunAction { .. }
+            | Intent::RunActionShortcut { .. }
+            | Intent::ToggleTerminalPanel
+            | Intent::FocusTerminal { .. }
+            | Intent::TerminalInput { .. }
+            | Intent::ResizeTerminal { .. }
+            | Intent::StopTerminal { .. }
+            | Intent::RestartTerminal { .. }
+            | Intent::DismissTerminal { .. } => self.actions_intent(intent),
             intent => self.schedule_intent(intent),
         }
     }
@@ -3106,6 +3208,7 @@ impl App {
             pair,
             wide: self.width == WidthClass::Wide,
             sidebar_hidden: self.sidebar_hidden,
+            actions: self.action_commands(),
         })
     }
 
@@ -3133,9 +3236,15 @@ impl App {
         let intents = match row.target {
             RowTarget::Command(id) => {
                 effects.extend(self.commander.record_command(&id.0));
-                commander::Action::parse(&id.0).map_or_else(Vec::new, |action| {
-                    commander::intents(action, screen, self.stack == [Route::Plans])
-                })
+                if let Some(action_id) = commander::run_action_id(&id.0) {
+                    vec![Intent::RunAction {
+                        action_id: action_id.to_owned(),
+                    }]
+                } else {
+                    commander::Action::parse(&id.0).map_or_else(Vec::new, |action| {
+                        commander::intents(action, screen, self.stack == [Route::Plans])
+                    })
+                }
             }
             RowTarget::Entity {
                 kind: EntityKind::Plan,
@@ -3575,6 +3684,10 @@ impl App {
             view.drawer = self.composer.drawer(home);
         }
         view.drawer_open = self.composer.drawer_open(self.width);
+        let actions = self.drawer_actions();
+        if let Some(drawer) = &mut view.drawer {
+            drawer.actions = actions;
+        }
         // The conversation on screen is always the newest one, so its epoch is the current one.
         if self.composer_focus_epoch == self.conversation_epoch {
             view.focus_composer = self.composer_focus;
@@ -3650,6 +3763,8 @@ impl App {
             commander,
             sidebar_hidden: self.sidebar_hidden,
             window_title: self.window_title(),
+            terminal_panel: self.terminal_panel_view(),
+            action_chords: self.action_chords(),
         }
     }
 
@@ -3751,6 +3866,7 @@ impl App {
                     None => RepositoryDetailScreen::new(*id).view(&self.catalog),
                 };
                 view.mcp = self.settings.mcp_repository_view(*id);
+                view.actions = self.actions_settings_view(*id);
                 let title = view.name.clone();
                 (ScreenView::RepositoryDetail { view }, title)
             }
@@ -4400,9 +4516,14 @@ mod tests {
                     after: None,
                     generation: 1,
                 },
-                Effect::LoadCatalog
+                Effect::LoadCatalog,
             ]
         );
+        // The terminal list is followed from the first connection.
+        assert!(effects.contains(&Effect::SubscribeTerminals {
+            generation: 1,
+            delay: Duration::ZERO,
+        }));
         // The Threads and Scheduled lists are followed unseen too, for their tabs' counts.
         assert!(
             effects
@@ -5612,7 +5733,12 @@ mod tests {
                     repository_id: repository
                 },
                 Effect::LoadMcpServers,
-                Effect::ScanMcpImport { repository }
+                Effect::ScanMcpImport { repository },
+                // Its actions editor reads the repository's actions and where they run.
+                Effect::LoadActionCheckouts,
+                Effect::LoadProjectActions {
+                    repository_id: repository
+                },
             ]
         );
         assert_eq!(

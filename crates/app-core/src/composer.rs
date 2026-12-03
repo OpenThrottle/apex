@@ -593,6 +593,11 @@ impl ComposerScreen {
     }
 
     /// What the drivers offer; empty until the setup has loaded.
+    /// The checkouts the chat works in, or will, the working directory first.
+    pub(crate) fn targets(&self) -> &[CheckoutId] {
+        &self.targets
+    }
+
     pub(crate) fn capabilities(&self) -> &[DriverCapabilities] {
         &self.capabilities
     }

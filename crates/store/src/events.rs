@@ -27,6 +27,7 @@ const SCHEDULE_RUN_CHANGED: &str = "schedule.runChanged";
 const MCP_SERVERS_CHANGED: &str = "mcp.serversChanged";
 /// The `entity_id` of a change to the MCP servers, which names no one entity.
 const MCP_ENTITY: &str = "mcp";
+const PROJECT_ACTIONS_CHANGED: &str = "repository.actionsChanged";
 
 fn change_parts(change: Change) -> (&'static str, String) {
     match change {
@@ -45,6 +46,7 @@ fn change_parts(change: Change) -> (&'static str, String) {
         Change::ScheduleDeleted(id) => (SCHEDULE_DELETED, id.to_string()),
         Change::ScheduleRunChanged(id) => (SCHEDULE_RUN_CHANGED, id.to_string()),
         Change::McpServersChanged => (MCP_SERVERS_CHANGED, MCP_ENTITY.to_owned()),
+        Change::ProjectActionsChanged(id) => (PROJECT_ACTIONS_CHANGED, id.to_string()),
     }
 }
 
@@ -68,6 +70,7 @@ fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
         SCHEDULE_DELETED => Change::ScheduleDeleted(schedule()?),
         SCHEDULE_RUN_CHANGED => Change::ScheduleRunChanged(schedule()?),
         MCP_SERVERS_CHANGED => Change::McpServersChanged,
+        PROJECT_ACTIONS_CHANGED => Change::ProjectActionsChanged(repository()?),
         other => return Err(StoreError::corrupt(format!("unknown event kind {other}"))),
     })
 }

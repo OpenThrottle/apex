@@ -1,0 +1,528 @@
+//! One repository's actions as an editor: the list in order with each action's shortcut, a form
+//! to add or change one (name, command, shortcut), delete, and reorder.
+//!
+//! The list itself lives in [`super::Actions`]; this model holds only what the user is doing to
+//! it. A form checks what it can before asking the daemon (a blank name, a chord that needs a
+//! second modifier or is reserved, a name or chord another action holds) with the domain's own
+//! messages, and shows what the daemon still refuses next to the field it concerns.
+
+use ot_client::Conflict;
+use ot_client::domain::{
+    ActionShortcut, MAX_ACTIONS_PER_REPOSITORY, ProjectAction, ProjectActionId, RepositoryId,
+    clean_action_command, clean_action_name,
+};
+
+use super::rows::first_line;
+use super::shortcut::shortcut_hint;
+use super::{ActionWrite, WriteKind};
+use crate::client::{ClientFailure, FailureKind};
+use crate::common::{OFFLINE_REASON, Tone, conflict_message};
+use crate::effect::Effect;
+
+/// What the user does in the actions editor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActionsInput {
+    /// Open the form for a new action.
+    New,
+    /// Open the form for an action.
+    Edit {
+        action_id: String,
+    },
+    SetName {
+        text: String,
+    },
+    SetCommand {
+        text: String,
+    },
+    /// The chord as typed or recorded (`cmd+alt+r`); empty is none.
+    SetShortcut {
+        text: String,
+    },
+    Save,
+    /// Close the form without saving.
+    Cancel,
+    Delete {
+        action_id: String,
+    },
+    MoveUp {
+        action_id: String,
+    },
+    MoveDown {
+        action_id: String,
+    },
+    /// Put the actions in this order (a drag); ids left out follow in their old order.
+    Reorder {
+        action_ids: Vec<String>,
+    },
+}
+
+/// What the daemon refused, and where it belongs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Refusal {
+    Name(String),
+    Shortcut(String),
+    General(String),
+}
+
+#[derive(Clone, Debug, Default)]
+struct Form {
+    editing: Option<ProjectActionId>,
+    name: String,
+    command: String,
+    shortcut: String,
+    /// Fields the user has typed in; the others show no error until a save is tried.
+    touched: [bool; 3],
+    attempted: bool,
+    refusal: Option<Refusal>,
+}
+
+/// A form's fields, checked.
+#[derive(Debug)]
+struct Checked {
+    name: Result<String, String>,
+    command: Result<String, String>,
+    shortcut: Result<Option<ActionShortcut>, String>,
+}
+
+impl Checked {
+    fn valid(&self) -> bool {
+        self.name.is_ok() && self.command.is_ok() && self.shortcut.is_ok()
+    }
+}
+
+fn check(form: &Form, actions: &[ProjectAction]) -> Checked {
+    let editing = form
+        .editing
+        .and_then(|id| actions.iter().find(|a| a.id == id));
+    let others = || actions.iter().filter(|a| Some(a.id) != form.editing);
+    let name = clean_action_name(&form.name)
+        .map(str::to_owned)
+        .map_err(|e| e.to_string())
+        .and_then(|name| {
+            if others().any(|a| a.name.to_lowercase() == name.to_lowercase()) {
+                Err(conflict_message(&Conflict::ActionNameTaken { name }))
+            } else {
+                Ok(name)
+            }
+        });
+    let command = clean_action_command(&form.command)
+        .map(str::to_owned)
+        .map_err(|e| e.to_string());
+    let shortcut = parse_shortcut(&form.shortcut, editing.and_then(|a| a.shortcut.as_ref()))
+        .and_then(|shortcut| {
+            let taken = shortcut
+                .as_ref()
+                .and_then(|s| others().find(|a| a.shortcut.as_ref() == Some(s)));
+            match taken {
+                Some(other) => Err(conflict_message(&Conflict::ActionShortcutTaken {
+                    shortcut: form.shortcut.trim().to_owned(),
+                    action: other.name.clone(),
+                })),
+                None => Ok(shortcut),
+            }
+        });
+    Checked {
+        name,
+        command,
+        shortcut,
+    }
+}
+
+/// A typed chord: none when empty; the action's own chord is kept even if the reserved list has
+/// grown since it was saved.
+fn parse_shortcut(
+    text: &str,
+    current: Option<&ActionShortcut>,
+) -> Result<Option<ActionShortcut>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    if let Some(kept) = ActionShortcut::from_stored(text)
+        .ok()
+        .filter(|typed| current == Some(typed))
+    {
+        return Ok(Some(kept));
+    }
+    text.parse::<ActionShortcut>()
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+fn cap_reason() -> String {
+    format!("A repository may have at most {MAX_ACTIONS_PER_REPOSITORY} actions; delete one first")
+}
+
+/// The editor for one repository's actions.
+#[derive(Debug)]
+pub struct ActionsSettings {
+    repository_id: RepositoryId,
+    form: Option<Form>,
+    /// A write is on its way.
+    working: bool,
+    banner: Option<String>,
+}
+
+impl ActionsSettings {
+    #[must_use]
+    pub const fn new(repository_id: RepositoryId) -> Self {
+        Self {
+            repository_id,
+            form: None,
+            working: false,
+            banner: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn repository_id(&self) -> RepositoryId {
+        self.repository_id
+    }
+
+    fn parse_id(id: &str) -> Option<ProjectActionId> {
+        id.parse().ok()
+    }
+
+    /// Apply an input against the repository's current `actions`.
+    pub fn update(
+        &mut self,
+        input: ActionsInput,
+        actions: &[ProjectAction],
+        online: bool,
+    ) -> Vec<Effect> {
+        match input {
+            ActionsInput::New => {
+                if actions.len() < MAX_ACTIONS_PER_REPOSITORY {
+                    self.banner = None;
+                    self.form = Some(Form::default());
+                }
+                Vec::new()
+            }
+            ActionsInput::Edit { action_id } => {
+                if let Some(action) =
+                    Self::parse_id(&action_id).and_then(|id| actions.iter().find(|a| a.id == id))
+                {
+                    self.banner = None;
+                    self.form = Some(Form {
+                        editing: Some(action.id),
+                        name: action.name.clone(),
+                        command: action.command.clone(),
+                        shortcut: action
+                            .shortcut
+                            .as_ref()
+                            .map(ToString::to_string)
+                            .unwrap_or_default(),
+                        ..Form::default()
+                    });
+                }
+                Vec::new()
+            }
+            ActionsInput::SetName { text } => self.edit(0, |f| f.name = text),
+            ActionsInput::SetCommand { text } => self.edit(1, |f| f.command = text),
+            ActionsInput::SetShortcut { text } => self.edit(2, |f| f.shortcut = text),
+            ActionsInput::Cancel => {
+                self.form = None;
+                Vec::new()
+            }
+            ActionsInput::Save => self.save(actions, online),
+            ActionsInput::Delete { action_id } => {
+                let Some(id) =
+                    Self::parse_id(&action_id).filter(|id| actions.iter().any(|a| a.id == *id))
+                else {
+                    return Vec::new();
+                };
+                self.write(ActionWrite::Delete(id), online)
+            }
+            ActionsInput::MoveUp { action_id } => self.shift(&action_id, -1, actions, online),
+            ActionsInput::MoveDown { action_id } => self.shift(&action_id, 1, actions, online),
+            ActionsInput::Reorder { action_ids } => {
+                let ids: Vec<ProjectActionId> = action_ids
+                    .iter()
+                    .filter_map(|id| Self::parse_id(id))
+                    .collect();
+                self.write(ActionWrite::Reorder(ids), online)
+            }
+        }
+    }
+
+    fn edit(&mut self, field: usize, apply: impl FnOnce(&mut Form)) -> Vec<Effect> {
+        if let Some(form) = &mut self.form {
+            apply(form);
+            form.touched[field] = true;
+            form.refusal = None;
+        }
+        Vec::new()
+    }
+
+    fn save(&mut self, actions: &[ProjectAction], online: bool) -> Vec<Effect> {
+        let Some(form) = self.form.as_mut() else {
+            return Vec::new();
+        };
+        form.attempted = true;
+        let checked = check(form, actions);
+        let (Ok(name), Ok(command), Ok(shortcut)) =
+            (checked.name, checked.command, checked.shortcut)
+        else {
+            return Vec::new();
+        };
+        let write = match form.editing {
+            Some(id) => ActionWrite::update(id, name, command, shortcut),
+            None => ActionWrite::Create {
+                name,
+                command,
+                shortcut,
+            },
+        };
+        self.write(write, online)
+    }
+
+    fn shift(
+        &mut self,
+        action_id: &str,
+        by: isize,
+        actions: &[ProjectAction],
+        online: bool,
+    ) -> Vec<Effect> {
+        let Some(at) =
+            Self::parse_id(action_id).and_then(|id| actions.iter().position(|a| a.id == id))
+        else {
+            return Vec::new();
+        };
+        let Some(to) = at.checked_add_signed(by).filter(|to| *to < actions.len()) else {
+            return Vec::new();
+        };
+        let mut ids: Vec<ProjectActionId> = actions.iter().map(|a| a.id).collect();
+        ids.swap(at, to);
+        self.write(ActionWrite::Reorder(ids), online)
+    }
+
+    fn write(&mut self, write: ActionWrite, online: bool) -> Vec<Effect> {
+        if !online || self.working {
+            return Vec::new();
+        }
+        self.working = true;
+        self.banner = None;
+        vec![Effect::WriteProjectAction {
+            repository_id: self.repository_id,
+            write,
+        }]
+    }
+
+    /// A write finished.
+    pub fn written(&mut self, kind: WriteKind, failure: Option<&ClientFailure>) {
+        self.working = false;
+        let Some(failure) = failure else {
+            self.banner = None;
+            if matches!(kind, WriteKind::Create | WriteKind::Update) {
+                self.form = None;
+            }
+            return;
+        };
+        let refusal = match failure.conflict.as_deref() {
+            Some(Conflict::ActionNameTaken { .. }) => Refusal::Name(failure.message.clone()),
+            Some(Conflict::ActionShortcutTaken { .. }) => {
+                Refusal::Shortcut(failure.message.clone())
+            }
+            _ => Refusal::General(failure.message.clone()),
+        };
+        let in_form = matches!(kind, WriteKind::Create | WriteKind::Update);
+        match (&mut self.form, in_form) {
+            (Some(form), true) if failure.kind != FailureKind::Unreachable => {
+                form.refusal = Some(refusal);
+            }
+            _ => self.banner = failure.display(),
+        }
+    }
+
+    /// The editor as drawn. `loaded` is whether the repository's list has arrived.
+    #[must_use]
+    pub fn view(
+        &self,
+        actions: &[ProjectAction],
+        loaded: bool,
+        online: bool,
+    ) -> ActionsSettingsView {
+        view(Some(self), self.repository_id, actions, loaded, online)
+    }
+}
+
+/// An action in the editor's list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionSettingsRowView {
+    pub action_id: String,
+    pub name: String,
+    /// The command's first line.
+    pub command: String,
+    /// The chord as stored (`cmd+alt+r`), to edit.
+    pub shortcut: Option<String>,
+    /// "⌥⌘R", to show.
+    pub shortcut_hint: Option<String>,
+    pub can_edit: bool,
+    pub can_delete: bool,
+    pub can_move_up: bool,
+    pub can_move_down: bool,
+}
+
+/// The add or edit form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionFormView {
+    /// The action being edited; none for a new one.
+    pub action_id: Option<String>,
+    /// "New action" or "Edit action".
+    pub title: String,
+    pub name: String,
+    pub command: String,
+    /// The chord as typed.
+    pub shortcut: String,
+    /// The typed chord as a menu shows it, when it is valid.
+    pub shortcut_preview: Option<String>,
+    pub name_error: Option<String>,
+    pub command_error: Option<String>,
+    pub shortcut_error: Option<String>,
+    /// A refusal that belongs to no field.
+    pub error: Option<String>,
+    pub can_save: bool,
+    pub save_disabled_reason: Option<String>,
+}
+
+/// One repository's actions editor, ready to draw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionsSettingsView {
+    pub repository_id: String,
+    pub rows: Vec<ActionSettingsRowView>,
+    /// "12 of 50".
+    pub count_label: String,
+    pub at_cap: bool,
+    pub can_add: bool,
+    pub add_disabled_reason: Option<String>,
+    pub form: Option<ActionFormView>,
+    /// A write is on its way.
+    pub working: bool,
+    /// The list has not arrived yet.
+    pub loading: bool,
+    /// The daemon cannot be reached: nothing can be changed.
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+/// The editor of `repository_id` over `actions`, with `state` when the user has it open. Without
+/// state it is the plain list (a repository whose editor was never touched).
+#[must_use]
+pub fn view(
+    state: Option<&ActionsSettings>,
+    repository_id: RepositoryId,
+    actions: &[ProjectAction],
+    loaded: bool,
+    online: bool,
+) -> ActionsSettingsView {
+    let working = state.is_some_and(|s| s.working);
+    let can_change = online && !working;
+    let at_cap = actions.len() >= MAX_ACTIONS_PER_REPOSITORY;
+    let last = actions.len().saturating_sub(1);
+    let rows = actions
+        .iter()
+        .enumerate()
+        .map(|(at, action)| ActionSettingsRowView {
+            action_id: action.id.to_string(),
+            name: action.name.clone(),
+            command: first_line(&action.command),
+            shortcut: action.shortcut.as_ref().map(ToString::to_string),
+            shortcut_hint: action.shortcut.as_ref().map(shortcut_hint),
+            can_edit: true,
+            can_delete: can_change,
+            can_move_up: can_change && at > 0,
+            can_move_down: can_change && at < last,
+        })
+        .collect();
+    let (can_add, add_disabled_reason) = if at_cap {
+        (false, Some(cap_reason()))
+    } else if !online {
+        (false, Some(OFFLINE_REASON.to_owned()))
+    } else {
+        (true, None)
+    };
+    ActionsSettingsView {
+        repository_id: repository_id.to_string(),
+        rows,
+        count_label: format!("{} of {MAX_ACTIONS_PER_REPOSITORY}", actions.len()),
+        at_cap,
+        can_add,
+        add_disabled_reason,
+        form: state
+            .and_then(|s| s.form.as_ref())
+            .map(|form| form_view(form, actions, online, working)),
+        working,
+        loading: !loaded,
+        stale: !online,
+        banner: state.and_then(|s| s.banner.clone()),
+        banner_tone: Tone::Danger,
+    }
+}
+
+fn form_view(
+    form: &Form,
+    actions: &[ProjectAction],
+    online: bool,
+    working: bool,
+) -> ActionFormView {
+    let checked = check(form, actions);
+    let shown = |at: usize| form.touched[at] || form.attempted;
+    fn error_of<T>(result: &Result<T, String>, shown: bool) -> Option<String> {
+        match result {
+            Err(message) if shown => Some(message.clone()),
+            _ => None,
+        }
+    }
+    let refusal = |pick: fn(&Refusal) -> Option<&String>| form.refusal.as_ref().and_then(pick);
+    let name_error = error_of(&checked.name, shown(0)).or_else(|| {
+        refusal(|r| match r {
+            Refusal::Name(m) => Some(m),
+            _ => None,
+        })
+        .cloned()
+    });
+    let shortcut_error = error_of(&checked.shortcut, shown(2)).or_else(|| {
+        refusal(|r| match r {
+            Refusal::Shortcut(m) => Some(m),
+            _ => None,
+        })
+        .cloned()
+    });
+    let save_disabled_reason = if !online {
+        Some(OFFLINE_REASON.to_owned())
+    } else if working {
+        Some("Saving".to_owned())
+    } else if !checked.valid() {
+        Some("Fix the highlighted fields first".to_owned())
+    } else {
+        None
+    };
+    ActionFormView {
+        action_id: form.editing.map(|id| id.to_string()),
+        title: if form.editing.is_some() {
+            "Edit action"
+        } else {
+            "New action"
+        }
+        .to_owned(),
+        name: form.name.clone(),
+        command: form.command.clone(),
+        shortcut: form.shortcut.clone(),
+        shortcut_preview: checked
+            .shortcut
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map(shortcut_hint),
+        name_error,
+        command_error: error_of(&checked.command, shown(1)),
+        shortcut_error,
+        error: refusal(|r| match r {
+            Refusal::General(m) => Some(m),
+            _ => None,
+        })
+        .cloned(),
+        can_save: save_disabled_reason.is_none(),
+        save_disabled_reason,
+    }
+}

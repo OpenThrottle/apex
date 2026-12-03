@@ -24,17 +24,20 @@ pub enum Section {
     Plan,
     Run,
     Chat,
+    /// The current repository's saved commands (plan 69db36ec).
+    Actions,
     Settings,
     View,
 }
 
 impl Section {
     /// Every section, in display order.
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Section::Navigate,
         Section::Plan,
         Section::Run,
         Section::Chat,
+        Section::Actions,
         Section::Settings,
         Section::View,
     ];
@@ -47,6 +50,7 @@ impl Section {
             Section::Plan => "Plan",
             Section::Run => "Run",
             Section::Chat => "Thread",
+            Section::Actions => "Actions",
             Section::Settings => "Settings",
             Section::View => "View",
         }
@@ -875,7 +879,9 @@ mod tests {
         let titles: Vec<_> = Section::ALL.iter().map(Section::title).collect();
         assert_eq!(
             titles,
-            vec!["Go to", "Plan", "Run", "Thread", "Settings", "View"]
+            vec![
+                "Go to", "Plan", "Run", "Thread", "Actions", "Settings", "View"
+            ]
         );
     }
 }

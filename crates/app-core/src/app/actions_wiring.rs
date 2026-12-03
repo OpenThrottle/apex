@@ -1,0 +1,288 @@
+//! The app's wiring of project actions and their terminals (plan 69db36ec): which repository
+//! "current" means, where an action runs, what each intent reaches, and the views built from the
+//! action and terminal models. The models are [`crate::actions`] and [`crate::terminal`].
+
+use ot_client::TerminalSummary;
+use ot_client::domain::{ActionShortcut, CheckoutId, ProjectActionId, RepositoryId};
+
+use super::{App, Intent, Route};
+use crate::actions::rows::{self, ActionCommand, NO_CHECKOUT_REASON, first_line};
+use crate::actions::{
+    self, ActionRunRowView, ActionsInput, ActionsSettings, ActionsSettingsView, resolve_checkout,
+};
+use crate::chat_prefs::WidthClass;
+use crate::common::OFFLINE_REASON;
+use crate::effect::Effect;
+use crate::terminal::{Labels, TerminalPanelView};
+
+fn terminal_id(id: String) -> ot_client::TerminalId {
+    ot_client::TerminalId(id)
+}
+
+impl App {
+    /// A thread is on screen: the one open beside the chat list (wide) or over it (narrow), or
+    /// a plan's chat dock.
+    fn thread_on_screen(&self) -> bool {
+        if self.conversation.is_none() {
+            return false;
+        }
+        match self.stack.last() {
+            Some(Route::Chat) => true,
+            Some(Route::Chats) => self.width == WidthClass::Wide,
+            Some(Route::Detail(_) | Route::Task { .. }) => self.conversation_plan.is_some(),
+            _ => false,
+        }
+    }
+
+    /// The checkouts the thread on screen works in, the working directory first; empty when no
+    /// thread is on screen.
+    fn thread_targets(&self) -> Vec<CheckoutId> {
+        if !self.thread_on_screen() {
+            return Vec::new();
+        }
+        let Some(conversation) = self.conversation.as_ref() else {
+            return Vec::new();
+        };
+        if let Some(session) = conversation.session() {
+            return session.targets.iter().map(|t| t.checkout_id).collect();
+        }
+        if let Some(chat) = conversation.chat() {
+            return chat.targets.clone();
+        }
+        // A thread not started yet works where its composer says.
+        self.composer.targets().to_vec()
+    }
+
+    /// The repository of the thread on screen: where its first known target lives.
+    pub(super) fn thread_repository(&self) -> Option<RepositoryId> {
+        self.thread_targets()
+            .iter()
+            .find_map(|id| self.actions.checkout(*id))
+            .map(|c| c.repository_id)
+    }
+
+    /// The repository "current" means for actions: the thread's, else the one selected in the
+    /// sidebar (its screen is open), else none.
+    pub(super) fn actions_repository(&self) -> Option<RepositoryId> {
+        self.thread_repository()
+            .or_else(|| match self.stack.last() {
+                Some(Route::Repository(id)) => Some(*id),
+                _ => None,
+            })
+    }
+
+    /// Where a run of one of `repository_id`'s actions goes: the thread's worktree of it, else
+    /// its main checkout.
+    fn repository_checkout(&self, repository_id: RepositoryId) -> Option<CheckoutId> {
+        resolve_checkout(
+            repository_id,
+            &self.thread_targets(),
+            self.actions.checkouts(),
+        )
+    }
+
+    /// Ask for what the screen needs: the checkouts and the current repository's actions, and the
+    /// repositories of the terminals a shown panel names.
+    pub(super) fn actions_sync(&mut self) -> Vec<Effect> {
+        let needs_checkouts = self.thread_on_screen()
+            || matches!(self.stack.last(), Some(Route::Repository(_)))
+            || self.actions_settings.is_some()
+            || self.terminals.is_open();
+        let mut effects = if needs_checkouts {
+            self.actions.want_checkouts()
+        } else {
+            Vec::new()
+        };
+        let mut repositories: Vec<RepositoryId> = Vec::new();
+        repositories.extend(self.actions_repository());
+        repositories.extend(
+            self.actions_settings
+                .as_ref()
+                .map(ActionsSettings::repository_id),
+        );
+        if self.terminals.is_open() {
+            repositories.extend(self.terminals.summaries().filter_map(|t| {
+                t.checkout_id
+                    .and_then(|id| self.actions.checkout(id))
+                    .map(|c| c.repository_id)
+            }));
+        }
+        for repository_id in repositories {
+            effects.extend(self.actions.want(repository_id));
+        }
+        effects
+    }
+
+    pub(super) fn actions_event(&mut self, event: actions::Event) -> Vec<Effect> {
+        self.actions.update(&event);
+        if let actions::Event::Written {
+            repository_id,
+            kind,
+            outcome,
+        } = &event
+            && let Some(settings) = self
+                .actions_settings
+                .as_mut()
+                .filter(|s| s.repository_id() == *repository_id)
+        {
+            settings.written(*kind, outcome.as_ref().err());
+        }
+        Vec::new()
+    }
+
+    pub(super) fn actions_intent(&mut self, intent: Intent) -> Vec<Effect> {
+        match intent {
+            Intent::Actions {
+                repository_id,
+                input,
+            } => repository_id
+                .parse()
+                .map_or_else(|_| Vec::new(), |id| self.actions_input(id, input)),
+            Intent::RunAction { action_id } => action_id
+                .parse()
+                .map_or_else(|_| Vec::new(), |id| self.run_action(id)),
+            Intent::RunActionShortcut { chord } => self.run_shortcut(&chord),
+            Intent::ToggleTerminalPanel => self.terminals.toggle(),
+            Intent::FocusTerminal { terminal_id: id } => self.terminals.focus(&terminal_id(id)),
+            Intent::TerminalInput {
+                terminal_id: id,
+                data,
+            } => self.terminals.input(&terminal_id(id), data),
+            Intent::ResizeTerminal {
+                terminal_id: id,
+                rows,
+                cols,
+            } => self.terminals.resize(&terminal_id(id), rows, cols),
+            Intent::StopTerminal { terminal_id: id } => self.terminals.stop(&terminal_id(id)),
+            Intent::RestartTerminal { terminal_id: id } => self.terminals.restart(&terminal_id(id)),
+            Intent::DismissTerminal { terminal_id: id } => self.terminals.dismiss(&terminal_id(id)),
+            _ => Vec::new(),
+        }
+    }
+
+    fn actions_input(&mut self, repository_id: RepositoryId, input: ActionsInput) -> Vec<Effect> {
+        if self
+            .actions_settings
+            .as_ref()
+            .map(ActionsSettings::repository_id)
+            != Some(repository_id)
+        {
+            self.actions_settings = Some(ActionsSettings::new(repository_id));
+        }
+        let mut effects = self.actions.want(repository_id);
+        let list = self.actions.list(repository_id).to_vec();
+        let online = self.online();
+        if let Some(settings) = self.actions_settings.as_mut() {
+            effects.extend(settings.update(input, &list, online));
+        }
+        effects
+    }
+
+    /// Run an action in its repository's checkout, or say why it cannot.
+    fn run_action(&mut self, action_id: ProjectActionId) -> Vec<Effect> {
+        let Some(repository_id) = self.actions.action(action_id).map(|a| a.repository_id) else {
+            return Vec::new();
+        };
+        if !self.online() {
+            return self.terminals.refuse(OFFLINE_REASON.to_owned());
+        }
+        match self.repository_checkout(repository_id) {
+            Some(checkout_id) => vec![Effect::RunProjectAction {
+                action_id,
+                checkout_id,
+            }],
+            None => self.terminals.refuse(NO_CHECKOUT_REASON.to_owned()),
+        }
+    }
+
+    /// A chord from the UI: run the current repository's action that has it, if any.
+    fn run_shortcut(&mut self, chord: &str) -> Vec<Effect> {
+        let (Some(repository_id), Ok(chord)) = (
+            self.actions_repository(),
+            ActionShortcut::from_stored(chord),
+        ) else {
+            return Vec::new();
+        };
+        let found = self
+            .actions
+            .list(repository_id)
+            .iter()
+            .find(|a| a.shortcut.as_ref() == Some(&chord))
+            .map(|a| a.id);
+        found.map_or_else(Vec::new, |id| self.run_action(id))
+    }
+
+    // ----- views -----
+
+    /// [`AppView::action_chords`]: the shortcuts of the actions [`Self::run_shortcut`] looks in.
+    pub(super) fn action_chords(&self) -> Vec<String> {
+        self.actions_repository()
+            .map_or_else(Vec::new, |repository_id| {
+                self.actions
+                    .list(repository_id)
+                    .iter()
+                    .filter_map(|a| a.shortcut.as_ref().map(ToString::to_string))
+                    .collect()
+            })
+    }
+
+    /// The palette's Actions group.
+    pub(super) fn action_commands(&self) -> Vec<ActionCommand> {
+        let Some(repository_id) = self.actions_repository() else {
+            return Vec::new();
+        };
+        rows::commands(
+            self.actions.list(repository_id),
+            self.repository_checkout(repository_id),
+            self.online(),
+        )
+    }
+
+    /// The session drawer's Actions section: the thread's repository's actions, as they stand in
+    /// the thread's checkout. None without a thread repository or without actions.
+    pub(super) fn drawer_actions(&self) -> Option<Vec<ActionRunRowView>> {
+        let repository_id = self.thread_repository()?;
+        let actions = self.actions.list(repository_id);
+        if actions.is_empty() {
+            return None;
+        }
+        let terminals: Vec<&TerminalSummary> = self.terminals.summaries().collect();
+        Some(rows::run_rows(
+            actions,
+            self.repository_checkout(repository_id),
+            &terminals,
+            self.online(),
+        ))
+    }
+
+    /// The bottom panel, its tabs named after the actions and checkouts.
+    pub(super) fn terminal_panel_view(&self) -> TerminalPanelView {
+        let title = |t: &TerminalSummary| {
+            t.action_id
+                .and_then(|id| self.actions.action(id))
+                .map_or_else(|| first_line(&t.command), |a| a.name.clone())
+        };
+        let subtitle = |t: &TerminalSummary| {
+            t.checkout_id
+                .and_then(|id| self.actions.checkout(id))
+                .map(|c| c.display_name.clone())
+        };
+        self.terminals.view(&Labels {
+            title: &title,
+            subtitle: &subtitle,
+        })
+    }
+
+    /// A repository's actions editor as drawn on its screen.
+    pub(super) fn actions_settings_view(&self, repository_id: RepositoryId) -> ActionsSettingsView {
+        actions::settings::view(
+            self.actions_settings
+                .as_ref()
+                .filter(|s| s.repository_id() == repository_id),
+            repository_id,
+            self.actions.list(repository_id),
+            self.actions.is_loaded(repository_id),
+            self.online(),
+        )
+    }
+}

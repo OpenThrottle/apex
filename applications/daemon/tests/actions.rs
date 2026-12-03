@@ -1,0 +1,253 @@
+//! Project actions and their terminals through a real `otd`: save an action, run it in a checkout,
+//! read its output and exit, and the one-run-at-a-time and cap rules.
+
+mod common;
+
+use std::time::Duration;
+
+use common::{Daemon, PATIENCE, Timing};
+use ot_client::domain::{
+    Checkout, CheckoutKind, MAX_ACTIONS_PER_REPOSITORY, NewCheckout, NewProjectAction,
+    NewRepository, ProjectAction, Repository,
+};
+use ot_client::{
+    Base64Bytes, Change, Client, Conflict, EntityChanged, OtApiClient, Subscription, TerminalEvent,
+    TerminalExit, TerminalOutput, TerminalStatus, codes,
+};
+
+const FAST: Timing = Timing {
+    lease_ms: 5_000,
+    stub_step_ms: 20,
+};
+
+async fn setup(
+    client: &Client,
+    folder: &std::path::Path,
+) -> anyhow::Result<(Repository, Checkout)> {
+    let init = std::process::Command::new("git")
+        .arg("init")
+        .arg("--quiet")
+        .arg(folder)
+        .status()?;
+    anyhow::ensure!(init.success(), "git init failed");
+    let repo = client
+        .repository_register(NewRepository {
+            name: "app".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let checkout = client
+        .checkout_register(NewCheckout {
+            repository_id: repo.id,
+            kind: CheckoutKind::Primary,
+            path: folder.to_string_lossy().into_owned(),
+            branch: None,
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    Ok((repo, checkout))
+}
+
+async fn action(
+    client: &Client,
+    repo: &Repository,
+    name: &str,
+    command: &str,
+) -> anyhow::Result<ProjectAction> {
+    Ok(client
+        .actions_create(NewProjectAction {
+            repository_id: repo.id,
+            name: name.to_owned(),
+            command: command.to_owned(),
+            shortcut: None,
+        })
+        .await?)
+}
+
+/// Everything a terminal prints, and how it exited.
+async fn read_to_end(
+    client: &Client,
+    id: &ot_client::TerminalId,
+) -> anyhow::Result<(String, TerminalExit)> {
+    let mut output = client.terminals_subscribe_output(id.clone()).await?;
+    let mut text = Vec::new();
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            match output
+                .next()
+                .await
+                .ok_or_else(|| anyhow::anyhow!("stream ended"))??
+            {
+                TerminalOutput::Snapshot { data } => text = data.0,
+                TerminalOutput::Data { data } => text.extend(data.0),
+                TerminalOutput::Exited { exit } => {
+                    return Ok((String::from_utf8_lossy(&text).into_owned(), exit));
+                }
+            }
+        }
+    })
+    .await?
+}
+
+async fn next_change(sub: &mut Subscription<EntityChanged>) -> anyhow::Result<EntityChanged> {
+    Ok(tokio::time::timeout(Duration::from_secs(10), sub.next())
+        .await
+        .map_err(|_| anyhow::anyhow!("no entity change in time"))?
+        .ok_or_else(|| anyhow::anyhow!("subscription ended"))??)
+}
+
+async fn next_event(sub: &mut Subscription<TerminalEvent>) -> anyhow::Result<TerminalEvent> {
+    Ok(tokio::time::timeout(Duration::from_secs(10), sub.next())
+        .await
+        .map_err(|_| anyhow::anyhow!("no terminal event in time"))?
+        .ok_or_else(|| anyhow::anyhow!("subscription ended"))??)
+}
+
+#[tokio::test]
+async fn an_action_runs_in_a_checkout_and_reports_its_output_and_exit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let (repo, checkout) = setup(&client, work.path()).await?;
+
+    let mut changes: Subscription<EntityChanged> = client.entity_subscribe_changes(None).await?;
+    let mut events = client.terminals_subscribe().await?;
+    let echo = action(&client, &repo, "Echo", "echo hi").await?;
+    // The save is on the change stream (the repository registration came first).
+    loop {
+        if next_change(&mut changes).await?.change == Change::ProjectActionsChanged(repo.id) {
+            break;
+        }
+    }
+    assert_eq!(
+        client.actions_list(repo.id).await?,
+        std::slice::from_ref(&echo)
+    );
+
+    let terminal = client.actions_run(echo.id, checkout.id).await?;
+    assert_eq!(terminal.action_id, Some(echo.id));
+    assert_eq!(terminal.checkout_id, Some(checkout.id));
+    assert!(matches!(
+        next_event(&mut events).await?,
+        TerminalEvent::Started { terminal: started } if started.id == terminal.id
+    ));
+
+    let (text, exit) = read_to_end(&client, &terminal.id).await?;
+    assert!(text.contains("hi"), "output was {text:?}");
+    assert_eq!(exit, TerminalExit::Code(0));
+    assert_eq!(
+        next_event(&mut events).await?,
+        TerminalEvent::Exited {
+            id: terminal.id.clone(),
+            exit: TerminalExit::Code(0)
+        }
+    );
+
+    // Finished terminals stay listed and still replay.
+    let listed = client.terminals_list().await?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].status,
+        TerminalStatus::Exited {
+            exit: TerminalExit::Code(0)
+        }
+    );
+    assert!(read_to_end(&client, &terminal.id).await?.0.contains("hi"));
+
+    // Running again replaces the finished terminal.
+    let again = client.actions_run(echo.id, checkout.id).await?;
+    assert_ne!(again.id, terminal.id);
+    assert_eq!(client.terminals_list().await?.len(), 1);
+    client.terminals_dismiss(again.id.clone()).await?;
+    assert!(client.terminals_list().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn running_an_action_that_runs_returns_the_same_terminal_until_it_stops() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let (repo, checkout) = setup(&client, work.path()).await?;
+    let sleeper = action(&client, &repo, "Sleep", "sleep 5").await?;
+
+    let first = client.actions_run(sleeper.id, checkout.id).await?;
+    let second = client.actions_run(sleeper.id, checkout.id).await?;
+    assert_eq!(first.id, second.id);
+    assert_eq!(second.status, TerminalStatus::Running);
+
+    let stopped = client.terminals_stop(first.id.clone()).await?;
+    assert!(matches!(stopped.status, TerminalStatus::Exited { .. }));
+    // Input to a finished terminal is refused.
+    assert!(
+        client
+            .terminals_input(first.id.clone(), Base64Bytes(b"x".to_vec()))
+            .await
+            .is_err()
+    );
+
+    // Restarting a finished terminal runs it afresh.
+    let restarted = client.terminals_restart(first.id.clone()).await?;
+    assert_ne!(restarted.id, first.id);
+    assert_eq!(restarted.status, TerminalStatus::Running);
+    // Restarting a running one stops it and starts another.
+    let restarted_again = client.terminals_restart(restarted.id.clone()).await?;
+    assert_ne!(restarted_again.id, restarted.id);
+    client.terminals_dismiss(restarted_again.id).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_fifty_first_action_is_refused_and_a_phone_may_not_run_one() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let (repo, checkout) = setup(&client, work.path()).await?;
+
+    let mut first = None;
+    for n in 0..MAX_ACTIONS_PER_REPOSITORY {
+        let made = action(&client, &repo, &format!("Action {n}"), "true").await?;
+        first.get_or_insert(made);
+    }
+    let Err(refused) = client
+        .actions_create(NewProjectAction {
+            repository_id: repo.id,
+            name: "One too many".to_owned(),
+            command: "true".to_owned(),
+            shortcut: None,
+        })
+        .await
+    else {
+        anyhow::bail!("the 51st action was accepted");
+    };
+    let ot_client::ClientError::Call(object) = refused else {
+        anyhow::bail!("unexpected error: {refused}");
+    };
+    assert_eq!(object.code(), codes::ACTION_REFUSED);
+    assert_eq!(
+        Conflict::from_error(&object),
+        Some(Conflict::ActionCapReached {
+            max: u32::try_from(MAX_ACTIONS_PER_REPOSITORY)?
+        })
+    );
+    assert!(object.message().contains("at most 50 actions"));
+
+    let first = first.ok_or_else(|| anyhow::anyhow!("no action"))?;
+    let phone = otd.tcp().await?;
+    assert_eq!(
+        phone.actions_list(repo.id).await?.len(),
+        MAX_ACTIONS_PER_REPOSITORY
+    );
+    let denied = phone.actions_run(first.id, checkout.id).await;
+    assert!(
+        matches!(&denied, Err(ot_client::ClientError::Call(e)) if e.code() == codes::FORBIDDEN),
+        "{denied:?}"
+    );
+    Ok(())
+}

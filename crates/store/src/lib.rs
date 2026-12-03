@@ -25,6 +25,7 @@ mod messages;
 mod notes;
 mod output;
 mod plans;
+mod project_actions;
 mod projects;
 mod repositories;
 mod run_target;
@@ -53,7 +54,7 @@ pub use chat_hub::{
 pub use chat_session::{ChatSessionRows, ChatToolCallRow, ChatUsageRow};
 pub use chats::{CHAT_TURN_JOB, ChatPageKey, ChatPageRows, ChatTurnsPageRows};
 pub use db::open_pool;
-pub use error::{Refusal, ScheduleGuard, StoreError};
+pub use error::{ProjectActionRefusal, Refusal, ScheduleGuard, StoreError};
 pub use events::EVENT_RETENTION_DAYS;
 pub use mcp::{McpEnablements, McpImportRecord, McpImportRow, McpLookup, McpRowPatch, NewMcpRow};
 pub use ot_api::domain;

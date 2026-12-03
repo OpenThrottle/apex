@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use ot_app_core::drawer::{
     ActivityView, ChildAgentRowView, ContextView, CostView, DrawerView, EnvironmentRow, SessionView,
 };
-use ot_app_core::{CopyActionView, Intent, Tone};
+use ot_app_core::{ActionRunRowView, ActionRunState, CopyActionView, Intent, Tone};
 
 use crate::chat_list::open_chat;
 use crate::common::{Banner, Dot, Icon, Wide, copy_text, send};
@@ -65,6 +65,9 @@ pub fn Drawer(view: DrawerView, sheet: bool, copy: Vec<CopyActionView>) -> Eleme
             if let Some(agents) = &view.agents {
                 Agents { rows: agents.clone() }
             }
+            if let Some(rows) = &view.actions {
+                Actions { rows: rows.clone() }
+            }
         }
     }
 }
@@ -91,6 +94,51 @@ fn Agents(rows: Vec<ChildAgentRowView>) -> Element {
                     div { class: "drawer-path", "{row.detail}" }
                     if let Some(outcome) = &row.outcome {
                         div { class: "caption", "{outcome}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The repository's project actions with where each stands in this thread's checkout (plan
+/// 69db36ec). Run starts one in a terminal; on a running one it shows its terminal.
+#[component]
+fn Actions(rows: Vec<ActionRunRowView>) -> Element {
+    rsx! {
+        Section { title: "Actions",
+            for row in rows.iter().cloned() {
+                {
+                    let id = row.action_id.clone();
+                    let running = row.state == ActionRunState::Running;
+                    rsx! {
+                        div { key: "{row.action_id}", class: "drawer-action",
+                            div { class: "drawer-action-main",
+                                div { class: "drawer-row",
+                                    span { class: "drawer-label strong drawer-agent-title", "{row.name}" }
+                                    if let Some(hint) = &row.shortcut_hint {
+                                        kbd { class: "keys", "{hint}" }
+                                    }
+                                }
+                                div { class: "drawer-path", title: "{row.command}", "{row.command}" }
+                                if let Some(label) = &row.state_label {
+                                    div { class: "drawer-call",
+                                        Dot { tone: row.tone, active: running }
+                                        span { "{label}" }
+                                    }
+                                }
+                                if !row.can_run && let Some(reason) = &row.run_disabled_reason {
+                                    div { class: "caption", "{reason}" }
+                                }
+                            }
+                            button {
+                                class: "btn",
+                                disabled: !row.can_run,
+                                title: row.run_disabled_reason.clone().unwrap_or_default(),
+                                onclick: move |_| send(Intent::RunAction { action_id: id.clone() }),
+                                if running { "Show" } else { "Run" }
+                            }
+                        }
                     }
                 }
             }

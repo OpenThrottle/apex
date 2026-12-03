@@ -34,6 +34,9 @@
 //! - `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen, and `OT_APP_MCP_IMPORT=1` also
 //!   opens its "Import from .mcp.json" list (screenshots; the demo's apex repository is
 //!   `00000000-0000-7000-8000-000000001389`).
+//! - `OT_APP_ACTIONS_FORM=new` opens the actions editor's form on that repository, `OT_APP_RUN_ACTION=<id>`
+//!   runs an action (a terminal opens), and `OT_APP_PALETTE=<query>` opens the palette on it (screenshots).
+//! - `OT_APP_DRAWER=1` also opens the session details beside the chat `OT_APP_OPEN_CHAT` opened.
 //! - `OT_APP_REPOSITORY_FLOW`, `OT_APP_STEP_DELAY_MS` and `OT_DEMO_ONBOARDING` stage the Repositories
 //!   screen's Add and Publish sheets (screenshots; see `repository_flow`).
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
@@ -157,6 +160,9 @@ fn start_intents() -> Vec<Intent> {
             chat_id: (chat != "new").then_some(chat),
         });
     }
+    if var("OT_APP_DRAWER").is_some() {
+        intents.push(Intent::ToggleChatDrawer);
+    }
     if let Some(provider) = var("OT_APP_USAGE_PROVIDER") {
         intents.push(Intent::SetUsageProvider {
             provider: Some(provider),
@@ -201,6 +207,21 @@ fn start_intents() -> Vec<Intent> {
                 input: ot_ui::McpInput::Import(ot_ui::McpImportInput::Open { repository_id }),
             });
         }
+    }
+    if var("OT_APP_ACTIONS_FORM").is_some()
+        && let Some(repository_id) = var("OT_APP_OPEN_REPOSITORY")
+    {
+        intents.push(Intent::Actions {
+            repository_id,
+            input: ot_ui::ActionsInput::New,
+        });
+    }
+    if let Some(action_id) = var("OT_APP_RUN_ACTION") {
+        intents.push(Intent::RunAction { action_id });
+    }
+    if let Some(query) = var("OT_APP_PALETTE") {
+        intents.push(Intent::OpenCommander);
+        intents.push(Intent::SetCommanderQuery { query });
     }
     if let Some(script) = var("OT_APP_REPOSITORY_FLOW") {
         intents.extend(repository_flow(&script));
@@ -342,6 +363,8 @@ fn Root() -> Element {
                 ot_ui::toggle_sidebar();
             } else if menu::is_session_details(event) {
                 ot_ui::toggle_session_details();
+            } else if menu::is_terminal(event) {
+                ot_ui::toggle_terminal();
             }
         });
         // The OS can install or remove the speech model while the window is away: ask again.

@@ -21,6 +21,7 @@ const RESET: &str = "ot-text-reset";
 const COMMANDER: &str = "ot-open-commander";
 const SIDEBAR: &str = "ot-toggle-sidebar";
 const DETAILS: &str = "ot-toggle-session-details";
+const TERMINAL: &str = "ot-toggle-terminal";
 const BACK: &str = "ot-history-back";
 const FORWARD: &str = "ot-history-forward";
 
@@ -102,7 +103,7 @@ fn debug_help_menu() -> Result<Submenu, dioxus::desktop::muda::Error> {
     Ok(help)
 }
 
-/// The menu bar: Window, Edit, View (Toggle Sidebar, Toggle Session Details, Increase / Decrease / Actual Size), Go (Back / Forward / Open
+/// The menu bar: Window, Edit, View (Toggle Sidebar, Toggle Session Details, Toggle Terminal, Increase / Decrease / Actual Size), Go (Back / Forward / Open
 /// Commander…), and Help in debug builds.
 pub(crate) fn menu_bar() -> Menu {
     let menu = default_menus().unwrap_or_else(|err| {
@@ -114,10 +115,12 @@ pub(crate) fn menu_bar() -> Menu {
     let reset = item(RESET, "Actual Size", "CmdOrCtrl+Digit0");
     let sidebar = item(SIDEBAR, "Toggle Sidebar", "CmdOrCtrl+KeyB");
     let details = item(DETAILS, "Toggle Session Details", "CmdOrCtrl+KeyI");
+    let terminal = item(TERMINAL, "Toggle Terminal", "CmdOrCtrl+KeyJ");
     let view = Submenu::new("View", true);
     if let Err(err) = view.append_items(&[
         &sidebar,
         &details,
+        &terminal,
         &PredefinedMenuItem::separator(),
         &increase,
         &decrease,
@@ -185,6 +188,11 @@ pub(crate) fn is_session_details(event: &MenuEvent) -> bool {
     event.id().as_ref() == DETAILS
 }
 
+/// Whether a menu event is View → Toggle Terminal.
+pub(crate) fn is_terminal(event: &MenuEvent) -> bool {
+    event.id().as_ref() == TERMINAL
+}
+
 /// Whether a menu event is Go → Open Commander….
 pub(crate) fn is_commander(event: &MenuEvent) -> bool {
     event.id().as_ref() == COMMANDER
@@ -235,6 +243,7 @@ mod tests {
             "CmdOrCtrl+K",
             "CmdOrCtrl+KeyB",
             "CmdOrCtrl+KeyI",
+            "CmdOrCtrl+KeyJ",
         ] {
             assert!(
                 accelerator.parse::<Accelerator>().is_ok(),

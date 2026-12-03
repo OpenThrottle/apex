@@ -73,6 +73,30 @@ pub enum Refusal {
     /// A schedule that cannot work was refused when it was saved or fired (plan 9be2c046, D13).
     #[error("{0}")]
     Schedule(ScheduleError),
+    /// A rule of project actions refused the request.
+    #[error("{0}")]
+    ProjectAction(ProjectActionRefusal),
+}
+
+/// Why a project action was refused: each is a state of the repository's other actions, not a
+/// malformed field (those are `StoreError::Invalid`).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProjectActionRefusal {
+    /// The repository holds as many actions as it may.
+    #[error("a repository may have at most {max} actions; delete one first")]
+    CapReached { max: usize },
+    /// Another action of the repository has this name, ignoring case.
+    #[error("the repository already has an action named {name:?}")]
+    NameTaken { name: String },
+    /// Another action of the repository already uses this shortcut.
+    #[error("the shortcut {shortcut} is already used by the action {action:?}")]
+    ShortcutTaken { shortcut: String, action: String },
+}
+
+impl From<ProjectActionRefusal> for StoreError {
+    fn from(refusal: ProjectActionRefusal) -> Self {
+        Self::Refused(Refusal::ProjectAction(refusal))
+    }
 }
 
 /// Why an agent's schedule request, or one that would skip the user's approval, was refused.

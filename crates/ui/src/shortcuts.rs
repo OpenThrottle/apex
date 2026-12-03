@@ -1,6 +1,9 @@
 //! App-wide window shortcuts that the desktop menu also carries: Cmd+B (Ctrl+B off macOS) shows
-//! or hides the sidebar, Cmd+I (Ctrl+I) the session details beside a thread, and Cmd+F (Ctrl+F)
-//! focuses the chat list's filter field when it is showing (done in the page, no intent). [`ShortcutKeys`]
+//! or hides the sidebar, Cmd+I (Ctrl+I) the session details beside a thread, Cmd+J (Ctrl+J) the
+//! terminal panel, and Cmd+F (Ctrl+F) focuses the chat list's filter field when it is showing
+//! (done in the page, no intent). Cmd plus another modifier and a key is a project action's chord
+//! (plan 69db36ec): the page sends `RunActionShortcut` in the canonical form and app-core runs
+//! the current repository's action that has it; a chord no action has passes through. [`ShortcutKeys`]
 //! catches the key in the page, in the capture phase so a focused text field cannot swallow it;
 //! the menu item calls the same function. Both can fire for one press (a menu accelerator may or
 //! may not consume the key before the page sees it), so each shortcut ignores a second call in
@@ -18,10 +21,45 @@ use ot_app_core::Intent;
 
 use crate::commander::send_outside;
 
-/// Cmd+B and Cmd+I on macOS, Ctrl elsewhere, with no other modifier.
+/// Cmd+B, Cmd+I and Cmd+J on macOS, Ctrl elsewhere, with no other modifier; and the action
+/// chords, which `__RESERVED__` (the chords the app and system own) keeps clear of.
 const KEY_LISTENER: &str = r"
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+const reserved = new Set(__RESERVED__);
+const NAMED = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Space: 'space',
+  Enter: 'enter', Tab: 'tab', Minus: 'minus', Equal: 'equal', Comma: 'comma', Period: 'period',
+  Slash: 'slash', Semicolon: 'semicolon', Quote: 'quote', Backslash: 'backslash',
+  BracketLeft: 'bracketleft', BracketRight: 'bracketright', Backquote: 'backquote', Escape: 'escape' };
+// The physical key, so Option's alternate characters do not change the chord.
+const chordKey = (event) => {
+  const code = event.code || '';
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (/^F([1-9]|1[0-9]|20)$/.test(code)) return code.toLowerCase();
+  return NAMED[code] || null;
+};
+const EDITING = new Set(['left', 'right', 'up', 'down']);
 window.addEventListener('keydown', (event) => {
+  const cmd = mac ? event.metaKey : (event.ctrlKey && !event.metaKey);
+  const ctrl = mac && event.ctrlKey;
+  if (cmd && (ctrl || event.altKey || event.shiftKey)) {
+    const key = chordKey(event);
+    const chord = key && ['cmd', ctrl && 'ctrl', event.altKey && 'alt', event.shiftKey && 'shift', key]
+      .filter(Boolean).join('+');
+    // Only a chord one of the current repository's actions has (`window.__otActionChords`, kept
+    // by [`ShortcutKeys`]); any other passes through untouched.
+    const ours = window.__otActionChords || new Set();
+    if (chord && !reserved.has(chord) && ours.has(chord)) {
+      // Arrows with Shift or Option move or select by word and line in a text field: leave those
+      // to the field, and still let an action have the chord.
+      const typing = event.target && event.target.closest
+        && event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])');
+      if (!(typing && EDITING.has(key))) event.preventDefault();
+      event.stopPropagation();
+      dioxus.send('chord:' + chord);
+    }
+    return;
+  }
   const modifier = mac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
   // A held key repeats: one press is one toggle.
   if (!modifier || event.altKey || event.shiftKey || event.repeat) return;
@@ -36,7 +74,7 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
-  const key = { b: 'sidebar', i: 'details' }[event.key.toLowerCase()];
+  const key = { b: 'sidebar', i: 'details', j: 'terminal' }[event.key.toLowerCase()];
   if (key) {
     event.preventDefault();
     event.stopPropagation();
@@ -79,16 +117,36 @@ pub fn toggle_session_details() {
     send_once("details", Intent::ToggleChatDrawer);
 }
 
-/// Catches the shortcuts above anywhere in the page. Draws nothing.
+/// Shows the terminal panel at the bottom, or hides it (only hides: the terminals keep running).
+/// Safe to call twice for one press, like [`toggle_sidebar`].
+pub fn toggle_terminal() {
+    send_once("terminal", Intent::ToggleTerminalPanel);
+}
+
+/// Catches the shortcuts above anywhere in the page. Draws nothing. `chords` are the current
+/// repository's action chords (`AppView::action_chords`): the only ones the page claims.
 #[component]
-pub(crate) fn ShortcutKeys() -> Element {
+pub(crate) fn ShortcutKeys(chords: Vec<String>) -> Element {
+    use_effect(use_reactive!(|chords| {
+        let list = serde_json::to_string(&chords).unwrap_or_else(|_| "[]".to_owned());
+        document::eval(&format!("window.__otActionChords = new Set({list});"));
+    }));
     use_future(|| async move {
-        let mut listener = document::eval(KEY_LISTENER);
+        let reserved = serde_json::to_string(ot_app_core::domain::RESERVED_SHORTCUTS)
+            .unwrap_or_else(|_| "[]".to_owned());
+        let mut listener = document::eval(&KEY_LISTENER.replace("__RESERVED__", &reserved));
         while let Ok(key) = listener.recv::<String>().await {
             match key.as_str() {
                 "sidebar" => toggle_sidebar(),
                 "details" => toggle_session_details(),
-                _ => {}
+                "terminal" => toggle_terminal(),
+                _ => {
+                    if let Some(chord) = key.strip_prefix("chord:") {
+                        send_outside(Intent::RunActionShortcut {
+                            chord: chord.to_owned(),
+                        });
+                    }
+                }
             }
         }
     });

@@ -23,6 +23,7 @@ mod patch;
 mod plan;
 mod pr_url;
 mod project;
+mod project_action;
 mod remote_repository;
 mod repositories_layout;
 mod repository;
@@ -66,8 +67,8 @@ pub use forge::{ForgeKind, ForgeKindParseError, forge_kind_for_host};
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
     AgentAccountId, ArtifactId, ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId,
-    IdParseError, JobId, McpInstanceId, MessageId, NoteId, PlanId, ProjectId, RepositoryId, RunId,
-    ScheduleId, ScheduleRunId, SessionId, TaskId,
+    IdParseError, JobId, McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId, ProjectId,
+    RepositoryId, RunId, ScheduleId, ScheduleRunId, SessionId, TaskId,
 };
 pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,
@@ -99,6 +100,11 @@ pub use pr_url::{TurnPrUrl, last_pr_url};
 pub use project::{
     Abbreviation, AvatarMime, MAX_AVATAR_BYTES, NewProject, Project, ProjectColor, ProjectPatch,
     ProjectValueError, derive_abbreviation, project_color_for, project_palette,
+};
+pub use project_action::{
+    ACTION_NAME_MAX, ActionFieldError, ActionShortcut, MAX_ACTIONS_PER_REPOSITORY,
+    NewProjectAction, ProjectAction, ProjectActionPatch, RESERVED_SHORTCUTS, ShortcutError,
+    clean_action_command, clean_action_name,
 };
 pub use remote_repository::{
     CreatedRepository, NewProjectRemote, NewRemoteRepository, OwnerKind, PublishStep,

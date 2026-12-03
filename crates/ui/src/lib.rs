@@ -6,6 +6,7 @@
 //! flags, show the `*_disabled_reason`, and send `Intent`s. Colours and sizes come from the
 //! generated `tokens.css`.
 
+mod actions_editor;
 mod appearance;
 mod avatar;
 mod badge;
@@ -38,6 +39,7 @@ mod shortcuts;
 mod source_control;
 mod target_picker;
 mod task;
+mod terminal;
 mod text_scale;
 mod usage;
 
@@ -51,12 +53,12 @@ use ot_app_core::AppView;
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 pub use ot_app_core::{
-    AddAction, AddRepositoryInput, DictationEngine, DictationSink, Intent, McpImportInput,
-    McpInput, ModelAvailability, ModelSink, PublishInput, SettingsPage, SourceError, Tab,
-    WidthClass, source_from_env,
+    ActionsInput, AddAction, AddRepositoryInput, DictationEngine, DictationSink, Intent,
+    McpImportInput, McpInput, ModelAvailability, ModelSink, PublishInput, SettingsPage,
+    SourceError, Tab, WidthClass, source_from_env,
 };
 pub use repository_sheets::{FolderPanel, PanelFuture};
-pub use shortcuts::{toggle_session_details, toggle_sidebar};
+pub use shortcuts::{toggle_session_details, toggle_sidebar, toggle_terminal};
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};
 use tokio::sync::mpsc;
 
@@ -70,6 +72,9 @@ const APP_CSS: Asset = asset!("/assets/app.css");
 /// bundles the app, so a plain `cargo run -p ot-app` would otherwise open unstyled.
 const TOKENS_CSS_INLINE: &str = include_str!("../assets/tokens.css");
 const APP_CSS_INLINE: &str = include_str!("../assets/app.css");
+/// xterm.js's stylesheet (vendored, MIT; see `assets/vendor/xterm/`), always inline: the terminal
+/// script is inlined too, so nothing is fetched at runtime.
+const XTERM_CSS_INLINE: &str = include_str!("../assets/vendor/xterm/xterm.css");
 
 /// Link the stylesheets as `dx` assets under `dx serve`, which hot-reloads them, and inline them
 /// everywhere else: `cargo run`, tests and a `dx`-built bundle launched on its own.
@@ -79,11 +84,13 @@ fn Stylesheets() -> Element {
         rsx! {
             document::Stylesheet { href: TOKENS_CSS }
             document::Stylesheet { href: APP_CSS }
+            document::Style { {XTERM_CSS_INLINE} }
         }
     } else {
         rsx! {
             document::Style { {TOKENS_CSS_INLINE} }
             document::Style { {APP_CSS_INLINE} }
+            document::Style { {XTERM_CSS_INLINE} }
         }
     }
 }

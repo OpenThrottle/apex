@@ -36,8 +36,10 @@ use uuid::Uuid;
 use crate::client::{
     AppClient, ChatListStream, ChatStream, ClientFailure, CloneSource, CloneStream, Connector,
     EntityStream, FailureKind, Fallible, PublishTarget, ScheduleListStream, StatusStream,
+    TerminalEventStream, TerminalOutputStream,
 };
 
+mod actions;
 mod chat;
 mod mcp;
 mod onboarding;
@@ -127,6 +129,8 @@ struct State {
     worktree_writes: usize,
     chat: chat::ChatState,
     schedule: scheduling::ScheduleState,
+    /// Project actions and their terminals (plan 69db36ec).
+    actions_state: actions::ActionState,
     /// MCP servers (OT plan c95247a4).
     mcp: mcp::McpState,
     /// Source control settings and forge logins.
@@ -390,6 +394,7 @@ impl MemoryDaemon {
                     worktree_writes: 0,
                     chat: chat::ChatState::default(),
                     schedule: scheduling::ScheduleState::default(),
+                    actions_state: actions::ActionState::default(),
                     mcp: mcp::McpState::default(),
                     source_control: source_control::SourceControlState::default(),
                     onboarding: onboarding::OnboardingState::default(),
@@ -645,6 +650,7 @@ impl MemoryDaemon {
             }
             self.drop_chat_watchers();
             self.drop_schedule_watchers();
+            self.drop_action_watchers();
         }
     }
 
@@ -2627,6 +2633,108 @@ impl AppClient for MemoryDaemon {
     async fn subscribe_schedule_list(&self) -> Fallible<ScheduleListStream> {
         self.reach()?;
         Ok(self.subscribe_schedule_list_now())
+    }
+
+    async fn actions_list(
+        &self,
+        repository_id: RepositoryId,
+    ) -> Fallible<Vec<ot_client::domain::ProjectAction>> {
+        self.reach()?;
+        Ok(self.actions_list_now(repository_id))
+    }
+
+    async fn actions_create(
+        &self,
+        action: ot_client::domain::NewProjectAction,
+    ) -> Fallible<ot_client::domain::ProjectAction> {
+        self.reach()?;
+        self.action_create_now(action)
+    }
+
+    async fn actions_update(
+        &self,
+        id: ot_client::domain::ProjectActionId,
+        patch: ot_client::domain::ProjectActionPatch,
+    ) -> Fallible<ot_client::domain::ProjectAction> {
+        self.reach()?;
+        self.action_update_now(id, patch)
+    }
+
+    async fn actions_delete(&self, id: ot_client::domain::ProjectActionId) -> Fallible<()> {
+        self.reach()?;
+        self.action_delete_now(id)
+    }
+
+    async fn actions_reorder(
+        &self,
+        repository_id: RepositoryId,
+        ids: Vec<ot_client::domain::ProjectActionId>,
+    ) -> Fallible<Vec<ot_client::domain::ProjectAction>> {
+        self.reach()?;
+        self.action_reorder_now(repository_id, &ids)
+    }
+
+    async fn actions_run(
+        &self,
+        action_id: ot_client::domain::ProjectActionId,
+        checkout_id: CheckoutId,
+    ) -> Fallible<ot_client::TerminalSummary> {
+        self.reach()?;
+        self.action_run_now(action_id, checkout_id)
+    }
+
+    async fn terminals_list(&self) -> Fallible<Vec<ot_client::TerminalSummary>> {
+        self.reach()?;
+        Ok(self.terminals_now())
+    }
+
+    async fn terminals_restart(
+        &self,
+        id: ot_client::TerminalId,
+    ) -> Fallible<ot_client::TerminalSummary> {
+        self.reach()?;
+        self.terminal_restart_now(&id)
+    }
+
+    async fn terminals_input(&self, id: ot_client::TerminalId, data: Vec<u8>) -> Fallible<()> {
+        self.reach()?;
+        self.terminal_input_now(&id, data)
+    }
+
+    async fn terminals_resize(
+        &self,
+        id: ot_client::TerminalId,
+        rows: u16,
+        cols: u16,
+    ) -> Fallible<()> {
+        self.reach()?;
+        self.terminal_resize_now(&id, rows, cols)
+    }
+
+    async fn terminals_stop(
+        &self,
+        id: ot_client::TerminalId,
+    ) -> Fallible<ot_client::TerminalSummary> {
+        self.reach()?;
+        self.terminal_stop_now(&id)
+    }
+
+    async fn terminals_dismiss(&self, id: ot_client::TerminalId) -> Fallible<()> {
+        self.reach()?;
+        self.terminal_dismiss_now(&id)
+    }
+
+    async fn subscribe_terminals(&self) -> Fallible<TerminalEventStream> {
+        self.reach()?;
+        Ok(self.subscribe_terminals_now())
+    }
+
+    async fn subscribe_terminal_output(
+        &self,
+        id: ot_client::TerminalId,
+    ) -> Fallible<TerminalOutputStream> {
+        self.reach()?;
+        self.subscribe_terminal_output_now(&id)
     }
 }
 

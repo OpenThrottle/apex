@@ -6,6 +6,7 @@
 
 # SwiftPM build output for native/Package.swift (Xcode Previews).
 /native/.build/
+/native/apple/Dependencies/.build/
 
 # Start 🔄 Managed by OpenThrottle ot-skill-sync
 .agents/skills/*

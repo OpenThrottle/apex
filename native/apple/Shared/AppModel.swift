@@ -149,6 +149,12 @@ final class AppModel: ObservableObject {
         handle?.send(intent: intent)
     }
 
+    /// What a terminal has gained since `from` (everything, after a new `epoch`): the panel's
+    /// widget pulls its bytes here rather than carrying them in the view.
+    func terminalBytes(terminalId: String, epoch: UInt64, from: UInt64) -> TerminalBytes? {
+        handle?.terminalBytes(terminalId: terminalId, epoch: epoch, from: from)
+    }
+
     /// A project's cached picture, from the app's avatar cache (it shows offline too).
     func avatar(_ ref: AvatarRef) -> AvatarImage? {
         handle?.avatar(projectId: ref.projectId, version: ref.version)
@@ -260,6 +266,28 @@ final class AppModel: ObservableObject {
         case ("sidebar", _):
             script.removeFirst()
             send(.toggleSidebar)
+        // Project actions (plan 69db36ec): `actionform` opens the repository's add-action form,
+        // `drawer` shows the thread's details, `runaction:<name>` runs that action from them and
+        // `terminal` shows the terminal panel.
+        case let ("actionform", .repositoryDetail(detail)):
+            script.removeFirst()
+            send(.actions(repositoryId: detail.repositoryId, input: .new))
+        case ("drawer", .chatList(_, .some)), ("drawer", .chat):
+            script.removeFirst()
+            send(.toggleChatDrawer)
+        case let (_, .chatList(_, .some(chat))) where step.hasPrefix("runaction:"):
+            let name = String(step.dropFirst(10))
+            if let row = chat.drawer?.actions?.first(where: { $0.name == name }) {
+                script.removeFirst()
+                send(.runAction(actionId: row.actionId))
+            }
+        case _ where step.hasPrefix("palette:"):
+            script.removeFirst()
+            send(.openCommander)
+            send(.setCommanderQuery(query: String(step.dropFirst(8))))
+        case ("terminal", _):
+            script.removeFirst()
+            send(.toggleTerminalPanel)
         case ("newchat", .chatList):
             script.removeFirst()
             send(.selectChat(chatId: nil))

@@ -1,5 +1,7 @@
 //! Performing the effects that need a daemon client, and reporting back as events.
 
+mod actions;
+
 use std::time::Instant;
 
 use ot_client::domain::{
@@ -1762,6 +1764,16 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             });
         }
+        effect @ (Effect::LoadProjectActions { .. }
+        | Effect::LoadActionCheckouts
+        | Effect::WriteProjectAction { .. }
+        | Effect::RunProjectAction { .. }
+        | Effect::LoadTerminals
+        | Effect::TerminalInput { .. }
+        | Effect::ResizeTerminal { .. }
+        | Effect::StopTerminal { .. }
+        | Effect::RestartTerminal { .. }
+        | Effect::DismissTerminal { .. }) => actions::perform(client, effect, out).await,
         Effect::Persist
         | Effect::RepositoryDebounce { .. }
         | Effect::SubscribeClone { .. }
@@ -1772,6 +1784,9 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::Subscribe { .. }
         | Effect::SubscribeChatList { .. }
         | Effect::SubscribeScheduleList { .. }
+        | Effect::SubscribeTerminals { .. }
+        | Effect::SubscribeTerminalOutput { .. }
+        | Effect::UnsubscribeTerminalOutput
         | Effect::SubscribeChat { .. }
         | Effect::UnsubscribeChat
         | Effect::SaveChatPrefs { .. }

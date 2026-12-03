@@ -96,6 +96,10 @@ id_type!(
     ProjectId
 );
 id_type!(
+    /// A project action's id: a row of `project_actions`.
+    ProjectActionId
+);
+id_type!(
     /// A work-ledger artifact's id.
     ArtifactId
 );

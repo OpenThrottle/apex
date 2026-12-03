@@ -66,6 +66,7 @@
 //! Everything about the daemon goes through [`client::AppClient`], which the real client and
 //! [`memory::MemoryDaemon`] (the demo source, and the fake for tests) implement.
 
+pub mod actions;
 pub mod add_repository;
 pub mod agents;
 pub mod app;
@@ -121,6 +122,7 @@ pub mod settings;
 pub mod source;
 pub mod source_control;
 pub mod task;
+pub mod terminal;
 #[cfg(test)]
 mod testing;
 pub mod text_scale;
@@ -128,6 +130,10 @@ pub mod usage;
 pub mod window_title;
 pub mod worktree_settings;
 
+pub use actions::{
+    ActionFormView, ActionRunRowView, ActionRunState, ActionSettingsRowView, ActionsInput,
+    ActionsSettingsView,
+};
 pub use add_repository::{
     AddAction, AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView,
     AlreadyClonedView, CloneProgressView, CloneView, FolderBrowserView, FolderEntryView,
@@ -240,6 +246,7 @@ pub use source_control::{
     VcsRowView,
 };
 pub use task::{StepDirection, TaskDetailView};
+pub use terminal::{TerminalBytes, TerminalPanelView, TerminalTabView, TerminalView};
 pub use text_scale::{TEXT_SCALE_STEPS, TextScale};
 pub use usage::{
     UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,

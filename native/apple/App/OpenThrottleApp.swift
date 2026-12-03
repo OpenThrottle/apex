@@ -78,6 +78,11 @@ struct OpenThrottleApp: App {
                 }
                 .keyboardShortcut("i", modifiers: .command)
                 .disabled(threadOnScreen?.drawer == nil)
+                // ⌘J shows or hides the terminal panel; the terminals keep running while it is hidden.
+                Button("Toggle Terminal") {
+                    model.send(.toggleTerminalPanel)
+                }
+                .keyboardShortcut("j", modifiers: .command)
             }
             CommandGroup(after: .toolbar) {
                 Button("Increase Text Size") { step(textScaleIncreased) }
