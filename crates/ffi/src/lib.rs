@@ -34,32 +34,32 @@ use ot_app_core::{
     CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, ComposerView,
     ConnectionStatus, ConnectionView, ContextView, CostView, Credentials, DeviceRowView,
     DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
-    DrawerView, DriverChoiceView, EnvironmentRow, ExtraPathView, FilterChipView, FolderBrowserView,
-    FolderEntryView, ForgeTabView, GroupTargetKind, GroupTargetView, HighlightRange, InFlightView,
-    InitialiseView, Intent, IntervalUnitChoiceView, LastRunView, MisfireChoiceView, NewGroupView,
-    NewProjectView, OpenLinkView, OwnerChoiceView, PairView, PairingView, PermissionOutcome,
-    PhoneAccessView, PlanDetailView, PlanFilter, PlanProjectEditView, PlanRowView, PlansView,
-    PreviewFireView, ProjectBadge, ProjectChoiceView, ProjectDetailView, ProjectEditorView,
-    ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectsView, PublishIncompleteView,
-    PublishInput, PublishView, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView,
-    QueuedTurnView, ReferenceKind, ReferenceView, RemoteRepositoryRowView, RepositoriesView,
-    RepositoryChoiceView, RepositoryDetailView, RepositoryRowView, RowAction, RowActionView,
-    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
-    ScheduleDetailView, ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView,
-    ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView,
-    ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenView,
-    SearchGroupView, SearchHitView, SearchView, SessionActionView, SessionCommand,
-    SessionDividerKind, SessionDividerView, SessionView, SettingsPage, SettingsPageEntry,
-    SettingsReveal, SettingsView, SlashCommandView, SourceKind, SwatchView, Tab, TabEntry,
-    TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale,
-    TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown,
-    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView,
-    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView,
-    WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
-    WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
-    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
-    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
-    WorktreeToggleView,
+    DrawerView, DriverChoiceView, EnvironmentRow, ExtraPathView, FileMentionKind, FileMentionView,
+    FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView, GroupTargetKind,
+    GroupTargetView, HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView,
+    LastRunView, MentionKey, MisfireChoiceView, NewGroupView, NewProjectView, OpenLinkView,
+    OwnerChoiceView, PairView, PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView,
+    PlanFilter, PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge,
+    ProjectChoiceView, ProjectDetailView, ProjectEditorView, ProjectRefView,
+    ProjectRepositoryRowView, ProjectRowView, ProjectsView, PublishIncompleteView, PublishInput,
+    PublishView, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView,
+    ReferenceKind, ReferenceView, RemoteRepositoryRowView, RepositoriesView, RepositoryChoiceView,
+    RepositoryDetailView, RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView,
+    RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
+    ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView,
+    ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView, ScheduledWorktreeInput,
+    ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenView, SearchGroupView, SearchHitView,
+    SearchView, SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView,
+    SessionView, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SlashCommandView,
+    SourceKind, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
+    TaskDetailView, TaskRowView, TextScale, TokenRow, Tone, ToolCallView, ToolCategory,
+    TurnItemView, TurnView, UndoView, UsageBreakdown, UsageBreakdownChoiceView,
+    UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
+    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView, WakeView, WeekdayChipView,
+    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
+    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
+    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, DockView, FontChoice,
@@ -653,6 +653,15 @@ pub enum Intent {
     },
     SetChatDraft {
         text: String,
+    },
+    SetChatCaret {
+        position: u32,
+    },
+    MentionKey {
+        key: MentionKey,
+    },
+    PickMention {
+        index: u32,
     },
     SetChatDriver {
         driver: String,
@@ -1430,6 +1439,29 @@ pub enum SessionCommand {
     Restart,
 }
 
+#[uniffi::remote(Enum)]
+pub enum MentionKey {
+    Up,
+    Down,
+    Accept,
+    Dismiss,
+}
+
+#[uniffi::remote(Enum)]
+pub enum FileMentionKind {
+    File,
+    Dir,
+}
+
+#[uniffi::remote(Record)]
+pub struct FileMentionView {
+    pub label: String,
+    pub detail: String,
+    pub kind: FileMentionKind,
+    pub highlights: Vec<HighlightRange>,
+    pub selected: bool,
+}
+
 #[uniffi::remote(Record)]
 pub struct SlashCommandView {
     pub command: SessionCommand,
@@ -1611,6 +1643,9 @@ pub struct ComposerView {
     pub error: Option<String>,
     pub dictation: DictationView,
     pub slash_commands: Vec<SlashCommandView>,
+    pub file_mentions: Vec<FileMentionView>,
+    pub mention_indexing: bool,
+    pub draft_caret: u32,
     pub chat_refs: Vec<ChatRefView>,
     pub live_markdown: bool,
 }

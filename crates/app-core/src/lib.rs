@@ -156,8 +156,13 @@ pub use commander::{
 };
 pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
-pub use composer::{AccessChoiceView, ChoiceView, ComposerView, TargetChoiceView, TargetGroupView};
-pub use composer_editor::{EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome};
+pub use composer::{
+    AccessChoiceView, ChoiceView, ComposerView, FileMentionKind, FileMentionView, MentionKey,
+    TargetChoiceView, TargetGroupView,
+};
+pub use composer_editor::{
+    EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken,
+};
 pub use control_tip::{Control, shortcut_text};
 pub use conversation::{
     AppAskView, AppDecidedView, AppSurfaceView, ChatPhase, ChatView, OpenLinkView,

@@ -25,6 +25,7 @@ use crate::chat_prefs;
 use crate::client::{AppClient, Connector, RemoteConnector, UnixConnector};
 use crate::commander;
 use crate::commander_prefs;
+use crate::composer;
 use crate::conversation;
 use crate::dictation::{DictationEngine, DictationSink};
 use crate::dictation_model::ModelSink;
@@ -439,6 +440,15 @@ impl<K: Connector> Shared<K> {
                 tokio::spawn(async move {
                     tokio::time::sleep(delay).await;
                     out.send(Event::ChatList(chat_list::Event::FilterDebounceElapsed {
+                        token,
+                    }));
+                });
+            }
+            Effect::FileMentionDebounce { token, delay } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    out.send(Event::Composer(composer::Event::MentionDebounceElapsed {
                         token,
                     }));
                 });

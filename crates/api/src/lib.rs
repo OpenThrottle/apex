@@ -7,6 +7,7 @@ mod chat;
 mod cleanup;
 mod error;
 mod event;
+mod files;
 mod fs;
 mod id;
 mod mcp;
@@ -52,6 +53,7 @@ pub use chat::{
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
 pub use error::{ApiError, Conflict, FieldError, ScheduleField, codes};
 pub use event::{Change, EntityChanged, TaskStatusChanged};
+pub use files::{FileKind, FileMatch, FileSearchParams, FileSearchResult};
 pub use fs::{DirectoryEntry, DirectoryListing, LIST_DIRECTORIES_MAX};
 pub use id::{
     ID_RESOLVE_DEFAULT, ID_RESOLVE_MAX, ITEM_RESOLVE_MAX, IdMatch, ResolvedItem, ResolvedKind,
@@ -1194,6 +1196,17 @@ pub trait OtApi {
     /// is `INVALID`.
     #[method(name = "fs.listDirectories", param_kind = map)]
     async fn fs_list_directories(&self, path: Option<String>) -> RpcResult<DirectoryListing>;
+
+    /// Fuzzy-search the files and folders of the named checkouts, for the `@` file-mention
+    /// picker. `checkoutIds` are the checkouts to search, `query` is matched against each path
+    /// relative to its checkout (empty lists entries unranked) and `limit` caps the entries
+    /// returned. Each [`FileMatch`] carries its `checkoutId`, the relative `path`, its `kind`
+    /// (`file` or `dir`) and `matchIndices` (character indices into `path`, for highlighting).
+    /// `truncated` says more matched than `limit`; `indexing` says a checkout's index is still
+    /// being built, so the entries may be incomplete. An unknown or deregistered checkout is
+    /// `NOT_FOUND`. Read-only.
+    #[method(name = "files.search", param_kind = map)]
+    async fn files_search(&self, params: FileSearchParams) -> RpcResult<FileSearchResult>;
 
     /// What Settings > Source control shows for a scope: the version control systems (Git with its
     /// version, Jujutsu as `comingSoon`) and each forge's CLI, sign-in and resolved `enabled`

@@ -488,6 +488,19 @@ pub enum Intent {
     SetChatDraft {
         text: String,
     },
+    /// The caret in the composer's draft moved to this UTF-16 offset. Send it after
+    /// `SetChatDraft` on every edit and selection change: the `@` menu follows the caret.
+    SetChatCaret {
+        position: u32,
+    },
+    /// A key the composer's open `@` menu takes (see `ComposerView::file_mentions`).
+    MentionKey {
+        key: composer::MentionKey,
+    },
+    /// An entry of the composer's `@` menu was picked by click or tap.
+    PickMention {
+        index: u32,
+    },
     /// The composer's driver picker, on a new chat only (a chat keeps its driver). Remembered
     /// for the next new chat.
     SetChatDriver {
@@ -2917,6 +2930,13 @@ impl App {
             Intent::SetChatDraft { text } => {
                 self.composer.update(composer::Event::DraftChanged(text))
             }
+            Intent::SetChatCaret { position } => {
+                self.composer.update(composer::Event::CaretMoved(position))
+            }
+            Intent::MentionKey { key } => self.composer.update(composer::Event::MentionKey(key)),
+            Intent::PickMention { index } => self
+                .composer
+                .update(composer::Event::MentionPicked(index as usize)),
             Intent::SetChatDriver { driver } => self
                 .composer
                 .update(composer::Event::DriverSelected(driver)),

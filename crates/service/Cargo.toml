@@ -18,6 +18,7 @@ jsonrpsee = { workspace = true, features = ["server"] }
 ot-agents.workspace = true
 ot-api.workspace = true
 ot-chat.workspace = true
+ot-file-index.workspace = true
 ot-git.workspace = true
 ot-jobs.workspace = true
 ot-loop.workspace = true

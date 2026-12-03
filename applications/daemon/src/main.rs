@@ -389,10 +389,11 @@ async fn run(
     let shutdown_requested = service.shutdown_requested();
     let (shutdown_tx, shutdown) = watch::channel(false);
     let worker = service
-        .spawn_worker(shutdown)
+        .spawn_worker(shutdown.clone())
         .await
         .context("starting the job worker")?;
     service.spawn_path_retry();
+    service.spawn_file_index_sweep(shutdown);
     let serving = ot_service::serve(
         service,
         Listeners {

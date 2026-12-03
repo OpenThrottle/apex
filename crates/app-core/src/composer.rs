@@ -5,17 +5,19 @@
 
 use std::collections::HashMap;
 
-use ot_client::TurnSettings;
 use ot_client::domain::{
     AgentStatus, Chat, ChatAccess, ChatId, ChatSubject, Checkout, CheckoutId, CheckoutKind,
     DriverCapabilities, PlanId, Repository, RepositoryId,
 };
+use ot_client::{FileKind, FileMatch, FileSearchResult, TurnSettings};
 
 use crate::agents::{self, DriverChoiceView};
 use crate::chat_prefs::{ChatPrefs, DriverPrefs, WidthClass};
 use crate::chat_ref::ChatRefView;
 use crate::client::ClientFailure;
+use crate::commander::HighlightRange;
 use crate::common::{Clock, OFFLINE_REASON};
+use crate::composer_editor::{self, MentionToken};
 use crate::dictation::{self, DictationScreen, DictationView};
 use crate::dictation_usage::{DictationOutcome, DictationRecord, FIELD_CHAT_COMPOSER, count_words};
 use crate::drawer::{self, DrawerView};
@@ -24,6 +26,12 @@ use crate::session_commands::{SessionCommand, SlashCommandView};
 
 /// The driver a new chat uses when nothing says otherwise.
 pub const DEFAULT_DRIVER: &str = "claude";
+
+/// How long the `@` menu waits after the last keystroke before it searches.
+pub const MENTION_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// The most entries the `@` menu asks `files.search` for.
+pub const MENTION_LIMIT: u32 = 50;
 
 /// What can happen to the composer.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,7 +61,26 @@ pub enum Event {
     },
     /// The row of the chat on screen arrived after it opened.
     ChatLoaded(Chat),
+    /// The draft was edited. The caret is taken to follow the edit until [`Event::CaretMoved`].
     DraftChanged(String),
+    /// The caret moved to this UTF-16 offset of the draft (the selection's end).
+    CaretMoved(u32),
+    /// A key the open `@` menu takes (see [`ComposerView::file_mentions`]).
+    MentionKey(MentionKey),
+    /// The user picked this entry of the `@` menu (by click or tap).
+    MentionPicked(usize),
+    /// The `@` menu's debounce timer for `token` fired.
+    MentionDebounceElapsed {
+        token: u64,
+    },
+    /// `files.search` answered the search with `seq` (see [`Effect::SearchFiles`]).
+    FilesFound {
+        seq: u64,
+        result: Result<FileSearchResult, ClientFailure>,
+    },
+    /// The new chat is (`Some`) or is no longer (`None`) set to start in a fresh worktree of this
+    /// repository: its `@` menu then searches the repository's primary checkout.
+    NewWorktreeChanged(Option<RepositoryId>),
     ModelSelected(String),
     EffortSelected(String),
     AccessSelected(ChatAccess),
@@ -89,6 +116,39 @@ pub enum Event {
     DictationToggle,
     /// What the dictation engine reported.
     Dictation(dictation::Event),
+}
+
+/// A key the open `@` menu takes over; the UI sends it instead of the key's usual effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MentionKey {
+    /// The previous entry (wraps to the last).
+    Up,
+    /// The next entry (wraps to the first).
+    Down,
+    /// Enter or Tab: insert the selected entry.
+    Accept,
+    /// Esc: close the menu until the caret leaves this `@` word.
+    Dismiss,
+}
+
+/// Whether a menu entry is a file or a folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileMentionKind {
+    File,
+    Dir,
+}
+
+/// One entry of the `@` menu.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileMentionView {
+    /// The path inside its checkout, `/`-separated; a folder ends with `/`.
+    pub label: String,
+    /// The checkout it is in: its display name.
+    pub detail: String,
+    pub kind: FileMentionKind,
+    /// Half-open `char` ranges of `label` the query matched.
+    pub highlights: Vec<HighlightRange>,
+    pub selected: bool,
 }
 
 /// One option of a picker.
@@ -199,11 +259,37 @@ pub struct ComposerView {
     /// The `/` menu: the session commands the draft's `/word` matches, on a chat that has started.
     /// Send or pick one to run it instead of sending the draft.
     pub slash_commands: Vec<SlashCommandView>,
+    /// The `@` menu: the files and folders the draft's `@word` at the caret matches, best first,
+    /// one selected. Empty when there is no `@word`, no checkout to search, or the menu was
+    /// dismissed. While it is not empty, the UI sends Up, Down, Enter, Tab and Esc as
+    /// [`Event::MentionKey`] instead of acting on them.
+    pub file_mentions: Vec<FileMentionView>,
+    /// The menu is open and a checkout's file index is still being built, so it may be incomplete.
+    pub mention_indexing: bool,
+    /// Where the caret belongs in `draft`, as a UTF-16 offset: just after the text a menu pick
+    /// inserted, else the end of the draft or the last [`Event::CaretMoved`].
+    pub draft_caret: u32,
     /// The chats a pasted chat link can be named after (see `composer_editor::paste`).
     pub chat_refs: Vec<ChatRefView>,
     /// Draw the draft with the live Markdown editor (`composer_editor`); when false, a plain text
     /// field where Enter sends. The text sent is the same either way.
     pub live_markdown: bool,
+}
+
+/// Merge ascending character indices into half-open ranges: `[0, 1, 2, 7]` is `0..3` and `7..8`.
+fn highlight_ranges(indices: &[u32]) -> Vec<HighlightRange> {
+    let mut ranges: Vec<HighlightRange> = Vec::new();
+    for &at in indices {
+        match ranges.last_mut() {
+            Some(last) if last.end == at => last.end = at + 1,
+            Some(last) if last.end > at => {}
+            _ => ranges.push(HighlightRange {
+                start: at,
+                end: at + 1,
+            }),
+        }
+    }
+    ranges
 }
 
 /// How many characters of a folder the picker shows before cutting the middle out.
@@ -306,6 +392,49 @@ pub struct ComposerScreen {
     /// When the live dictation session started, in Unix milliseconds.
     dictation_started_ms: Option<i64>,
     pending_insert: Option<PendingInsert>,
+    /// The caret in the draft (UTF-16); `None` is the end.
+    caret: Option<u32>,
+    /// The repository a new chat will start a fresh worktree of, if it is set to.
+    worktree_repository: Option<RepositoryId>,
+    mention: Option<Mention>,
+    /// The token the user closed with Esc, by the byte offset of its `@`.
+    mention_dismissed: Option<usize>,
+    mention_token: u64,
+    mention_seq: u64,
+}
+
+/// Where a caret (UTF-16) at `caret` in `old` lands in `new` after an edit: moved by the length
+/// change when the edit is at or before it, else left; always inside `new`.
+fn edited_caret(old: &str, new: &str, caret: u32) -> u32 {
+    let prefix: u32 = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| u32::try_from(c.len_utf16()).unwrap_or(1))
+        .sum();
+    let (old_len, new_len) = (utf16_len(old), utf16_len(new));
+    let moved = if prefix <= caret {
+        caret.saturating_add(new_len).saturating_sub(old_len)
+    } else {
+        caret
+    };
+    moved.min(new_len)
+}
+
+fn utf16_len(text: &str) -> u32 {
+    u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
+}
+
+/// The `@` menu while a word is being searched for.
+#[derive(Debug)]
+struct Mention {
+    /// The byte offset of the word's `@`.
+    start: usize,
+    query: String,
+    checkouts: Vec<CheckoutId>,
+    entries: Vec<FileMatch>,
+    indexing: bool,
+    selected: usize,
 }
 
 /// The one-line warning for full access on a primary checkout.
@@ -371,6 +500,12 @@ impl ComposerScreen {
             clock: Clock::system(),
             dictation_started_ms: None,
             pending_insert: None,
+            caret: None,
+            worktree_repository: None,
+            mention: None,
+            mention_dismissed: None,
+            mention_token: 0,
+            mention_seq: 0,
         };
         screen.apply_prefs();
         screen
@@ -634,7 +769,216 @@ impl ComposerScreen {
     }
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
+        let mut effects = self.apply(event);
+        effects.extend(self.sync_mention());
+        effects
+    }
+
+    /// The checkouts the `@` menu searches, the working directory first: an existing chat's
+    /// targets, a new chat's picked targets (or its plan's checkout), a new-worktree chat's
+    /// repository primary checkout. Empty means no menu.
+    fn mention_checkouts(&self) -> Vec<CheckoutId> {
+        if self.chat_id.is_none()
+            && let Some(repository) = self.worktree_repository
+        {
+            return self
+                .checkouts
+                .iter()
+                .find(|c| c.repository_id == repository && c.kind == CheckoutKind::Primary)
+                .map(|c| c.id)
+                .into_iter()
+                .collect();
+        }
+        self.send_targets()
+            .into_iter()
+            .filter(|id| self.checkouts.iter().any(|c| c.id == *id))
+            .collect()
+    }
+
+    /// The `@` word at the caret and where to search for it, when a menu is wanted.
+    fn wanted_mention(&self) -> Option<(MentionToken, Vec<CheckoutId>)> {
+        if !self.online || !self.setup_loaded || self.read_only() {
+            return None;
+        }
+        let checkouts = self.mention_checkouts();
+        if checkouts.is_empty() {
+            return None;
+        }
+        let token = composer_editor::mention_token(&self.draft, self.caret.unwrap_or(u32::MAX))?;
+        Some((token, checkouts))
+    }
+
+    /// Bring the `@` menu in line with the draft and caret: drop it when there is no word, ask for
+    /// a search (after the debounce) when the word or the places to search changed.
+    fn sync_mention(&mut self) -> Vec<Effect> {
+        let wanted = self.wanted_mention();
+        let Some((token, checkouts)) = wanted else {
+            self.mention_dismissed = None;
+            self.close_mention();
+            return Vec::new();
+        };
+        if self.mention_dismissed == Some(token.start) {
+            self.close_mention();
+            return Vec::new();
+        }
+        self.mention_dismissed = None;
+        if let Some(open) = &mut self.mention
+            && open.start == token.start
+            && open.query == token.query
+            && open.checkouts == checkouts
+        {
+            return Vec::new();
+        }
+        // Entries belong to one `@` word in one set of checkouts. Another word or another set
+        // (a new chat's targets, a chat switch) must not offer them; typing on in the same word
+        // keeps them, to avoid flicker, until the next search answers.
+        let (entries, indexing) = match self.mention.take() {
+            Some(m) if m.start == token.start && m.checkouts == checkouts => {
+                (m.entries, m.indexing)
+            }
+            Some(_) => {
+                // A search for the old word may still be in flight: make it stale.
+                self.mention_seq += 1;
+                (Vec::new(), false)
+            }
+            None => (Vec::new(), false),
+        };
+        self.mention = Some(Mention {
+            start: token.start,
+            query: token.query,
+            checkouts,
+            entries,
+            indexing,
+            selected: 0,
+        });
+        self.mention_token += 1;
+        vec![Effect::FileMentionDebounce {
+            token: self.mention_token,
+            delay: MENTION_DEBOUNCE,
+        }]
+    }
+
+    /// Close the menu and make any search in flight stale.
+    fn close_mention(&mut self) {
+        if self.mention.take().is_some() {
+            self.mention_token += 1;
+            self.mention_seq += 1;
+        }
+    }
+
+    /// What picking `entry` writes: the path relative to the working directory (the first checkout
+    /// searched), absolute for the others; a folder ends with `/`.
+    fn mention_path(&self, open: &Mention, entry: &FileMatch) -> String {
+        let mut path = if open.checkouts.first() == Some(&entry.checkout_id) {
+            entry.path.clone()
+        } else {
+            self.checkouts
+                .iter()
+                .find(|c| c.id == entry.checkout_id)
+                .map_or_else(
+                    || entry.path.clone(),
+                    |c| format!("{}/{}", c.path.trim_end_matches('/'), entry.path),
+                )
+        };
+        if entry.kind == FileKind::Dir && !path.ends_with('/') {
+            path.push('/');
+        }
+        path
+    }
+
+    /// Insert the entry at `index` in place of the `@` word, and close the menu.
+    fn pick_mention(&mut self, index: usize) {
+        let Some((token, _)) = self.wanted_mention() else {
+            return;
+        };
+        let Some(open) = &self.mention else { return };
+        let Some(entry) = open.entries.get(index) else {
+            return;
+        };
+        let path = self.mention_path(open, entry);
+        let (draft, caret) = composer_editor::mention_insert(&self.draft, &token, &path);
+        self.draft = draft;
+        self.caret = Some(caret);
+        self.error = None;
+        self.close_mention();
+    }
+
+    fn apply(&mut self, event: Event) -> Vec<Effect> {
         match event {
+            Event::CaretMoved(caret) => {
+                self.caret = Some(caret);
+                Vec::new()
+            }
+            Event::NewWorktreeChanged(repository) => {
+                self.worktree_repository = repository;
+                Vec::new()
+            }
+            Event::MentionDebounceElapsed { token } => {
+                match self
+                    .mention
+                    .as_ref()
+                    .filter(|_| token == self.mention_token)
+                {
+                    Some(open) => {
+                        self.mention_seq += 1;
+                        vec![Effect::SearchFiles {
+                            checkout_ids: open.checkouts.clone(),
+                            query: open.query.clone(),
+                            limit: MENTION_LIMIT,
+                            seq: self.mention_seq,
+                        }]
+                    }
+                    None => Vec::new(),
+                }
+            }
+            Event::FilesFound { seq, result } => {
+                if seq == self.mention_seq
+                    && let Some(open) = &mut self.mention
+                {
+                    // A failed search (an unknown checkout, a daemon that went away) shows no
+                    // menu; the next keystroke tries again.
+                    let (mut entries, indexing) =
+                        result.map_or((Vec::new(), false), |r| (r.entries, r.indexing));
+                    entries.retain(|e| self.checkouts.iter().any(|c| c.id == e.checkout_id));
+                    open.entries = entries;
+                    open.indexing = indexing;
+                    open.selected = 0;
+                }
+                Vec::new()
+            }
+            Event::MentionKey(key) => {
+                match key {
+                    MentionKey::Up | MentionKey::Down => {
+                        if let Some(open) = &mut self.mention
+                            && !open.entries.is_empty()
+                        {
+                            let last = open.entries.len() - 1;
+                            open.selected = match key {
+                                MentionKey::Up if open.selected == 0 => last,
+                                MentionKey::Up => open.selected - 1,
+                                _ if open.selected >= last => 0,
+                                _ => open.selected + 1,
+                            };
+                        }
+                    }
+                    MentionKey::Accept => {
+                        if let Some(selected) = self.mention.as_ref().map(|m| m.selected) {
+                            self.pick_mention(selected);
+                        }
+                    }
+                    MentionKey::Dismiss => {
+                        if let Some(open) = &self.mention {
+                            self.mention_dismissed = Some(open.start);
+                            self.close_mention();
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            Event::MentionPicked(index) => {
+                self.pick_mention(index);
+                Vec::new()
+            }
             Event::LoadSetup => {
                 if !self.online || self.setup_loading {
                     return Vec::new();
@@ -704,6 +1048,7 @@ impl ComposerScreen {
                     Some(id) => self.drafts.get(&id).cloned().unwrap_or_default(),
                     None => self.new_drafts.get(&plan_id).cloned().unwrap_or_default(),
                 };
+                self.caret = None;
                 match chat {
                     Some(chat) => {
                         self.apply_chat(&chat);
@@ -725,6 +1070,9 @@ impl ComposerScreen {
                 Vec::new()
             }
             Event::DraftChanged(text) => {
+                // The caret stays where the edit left it until `CaretMoved` says: a reset to the
+                // end would make the `@` word under it look gone for a moment (Esc would forget).
+                self.caret = self.caret.map(|c| edited_caret(&self.draft, &text, c));
                 self.draft = text;
                 self.error = None;
                 Vec::new()
@@ -833,6 +1181,7 @@ impl ComposerScreen {
                 if self.sending == Some(token) {
                     self.sending = None;
                     self.draft.clear();
+                    self.caret = None;
                     self.new_drafts.remove(&self.plan_id);
                     self.drafts.remove(&chat.id);
                     self.chat_id = Some(chat.id);
@@ -885,7 +1234,7 @@ impl ComposerScreen {
                 let record =
                     self.session_record(DictationOutcome::Inserted, count_words(&transcript));
                 let draft = dictation::insert_into(&self.draft, &transcript);
-                effects.extend(self.update(Event::DraftChanged(draft)));
+                effects.extend(self.apply(Event::DraftChanged(draft)));
                 self.pending_insert = Some(PendingInsert {
                     record,
                     draft_after: self.draft.clone(),
@@ -1286,9 +1635,45 @@ impl ComposerScreen {
                     .map(SlashCommandView::of)
                     .collect()
             },
+            file_mentions: self.mention_views(),
+            mention_indexing: self.mention.as_ref().is_some_and(|m| m.indexing),
+            draft_caret: self
+                .caret
+                .unwrap_or(u32::MAX)
+                .min(u32::try_from(self.draft.encode_utf16().count()).unwrap_or(u32::MAX)),
             chat_refs: Vec::new(),
             live_markdown: !self.prefs.plain_composer,
         }
+    }
+
+    /// The `@` menu's entries.
+    fn mention_views(&self) -> Vec<FileMentionView> {
+        let Some(open) = &self.mention else {
+            return Vec::new();
+        };
+        open.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(at, entry)| {
+                let checkout = self.checkouts.iter().find(|c| c.id == entry.checkout_id)?;
+                let dir = entry.kind == FileKind::Dir;
+                let mut label = entry.path.clone();
+                if dir {
+                    label.push('/');
+                }
+                Some(FileMentionView {
+                    label,
+                    detail: checkout.display_name.clone(),
+                    kind: if dir {
+                        FileMentionKind::Dir
+                    } else {
+                        FileMentionKind::File
+                    },
+                    highlights: highlight_ranges(&entry.match_indices),
+                    selected: at == open.selected,
+                })
+            })
+            .collect()
     }
 
     /// The draft as typed.
@@ -2549,5 +2934,464 @@ mod tests {
         assert!(prefs.plain_composer);
         // The next launch reads it back.
         assert!(!ComposerScreen::new(prefs.clone()).view(false).live_markdown);
+    }
+
+    // ----- the `@` file menu -----
+
+    fn file(checkout: &Checkout, path: &str, kind: FileKind) -> FileMatch {
+        FileMatch {
+            checkout_id: checkout.id,
+            path: path.to_owned(),
+            kind,
+            match_indices: vec![0, 1, 2, 5],
+        }
+    }
+
+    fn found(entries: Vec<FileMatch>) -> Result<FileSearchResult, ClientFailure> {
+        Ok(FileSearchResult {
+            entries,
+            truncated: false,
+            indexing: false,
+        })
+    }
+
+    /// A new chat with `main` picked, online.
+    fn mentioning() -> (ComposerScreen, Vec<Checkout>) {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        screen.update(Event::TargetToggled(id_of(&checkouts, "main")));
+        (screen, checkouts)
+    }
+
+    fn debounce(effects: &[Effect]) -> u64 {
+        match effects {
+            [Effect::FileMentionDebounce { token, delay }] => {
+                assert_eq!(*delay, MENTION_DEBOUNCE);
+                *token
+            }
+            other => panic!("not one debounce: {other:?}"),
+        }
+    }
+
+    /// Type `text` (caret at its end) and run the debounce: the search it sends.
+    fn type_and_search(screen: &mut ComposerScreen, text: &str) -> (Vec<CheckoutId>, String, u64) {
+        let effects = screen.update(Event::DraftChanged(text.to_owned()));
+        let token = debounce(&effects);
+        match screen
+            .update(Event::MentionDebounceElapsed { token })
+            .as_slice()
+        {
+            [
+                Effect::SearchFiles {
+                    checkout_ids,
+                    query,
+                    limit,
+                    seq,
+                },
+            ] => {
+                assert_eq!(*limit, 50);
+                (checkout_ids.clone(), query.clone(), *seq)
+            }
+            other => panic!("not one search: {other:?}"),
+        }
+    }
+
+    fn labels_of(view: &ComposerView) -> Vec<&str> {
+        view.file_mentions
+            .iter()
+            .map(|m| m.label.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn typing_an_at_word_searches_the_picked_checkout_after_a_debounce() {
+        let (mut screen, checkouts) = mentioning();
+        let main = &checkouts[1];
+        let (ids, query, seq) = type_and_search(&mut screen, "look at @sr");
+        assert_eq!((ids, query.as_str()), (vec![main.id], "sr"));
+        assert!(
+            screen.view(false).file_mentions.is_empty(),
+            "nothing before the answer"
+        );
+        screen.update(Event::FilesFound {
+            seq,
+            result: found(vec![
+                file(main, "src/lib.rs", FileKind::File),
+                file(main, "src/app", FileKind::Dir),
+            ]),
+        });
+        let view = screen.view(false);
+        assert_eq!(labels_of(&view), ["src/lib.rs", "src/app/"]);
+        assert_eq!(view.file_mentions[0].detail, "main");
+        assert_eq!(view.file_mentions[1].kind, FileMentionKind::Dir);
+        assert_eq!(
+            view.file_mentions[0].highlights,
+            [
+                HighlightRange { start: 0, end: 3 },
+                HighlightRange { start: 5, end: 6 }
+            ]
+        );
+        assert!(view.file_mentions[0].selected && !view.file_mentions[1].selected);
+        // The same word again asks for nothing.
+        assert!(screen.update(Event::CaretMoved(11)).is_empty());
+    }
+
+    #[test]
+    fn only_the_newest_search_and_debounce_count() {
+        let (mut screen, checkouts) = mentioning();
+        let main = &checkouts[1];
+        let first = debounce(&screen.update(Event::DraftChanged("@a".to_owned())));
+        let second = debounce(&screen.update(Event::DraftChanged("@ab".to_owned())));
+        assert!(
+            screen
+                .update(Event::MentionDebounceElapsed { token: first })
+                .is_empty(),
+            "a superseded timer does nothing"
+        );
+        let searched = screen.update(Event::MentionDebounceElapsed { token: second });
+        let [Effect::SearchFiles { seq: seq2, .. }] = searched.as_slice() else {
+            panic!("no search");
+        };
+        let seq2 = *seq2;
+        // The user types on and a third search goes out before the second answers.
+        let (_, _, seq3) = type_and_search(&mut screen, "@abc");
+        assert!(seq3 > seq2);
+        screen.update(Event::FilesFound {
+            seq: seq3,
+            result: found(vec![file(main, "abc.rs", FileKind::File)]),
+        });
+        // The older answer arrives late: dropped.
+        screen.update(Event::FilesFound {
+            seq: seq2,
+            result: found(vec![file(main, "ab-old.rs", FileKind::File)]),
+        });
+        assert_eq!(labels_of(&screen.view(false)), ["abc.rs"]);
+        // An answer after the menu closed is dropped too.
+        let (_, _, late) = type_and_search(&mut screen, "@abcd");
+        screen.update(Event::DraftChanged("plain".to_owned()));
+        screen.update(Event::FilesFound {
+            seq: late,
+            result: found(vec![file(main, "late.rs", FileKind::File)]),
+        });
+        assert!(screen.view(false).file_mentions.is_empty());
+    }
+
+    /// Open the menu on `draft` with the caret at `caret` and answer the search with `names`.
+    fn open_with(
+        screen: &mut ComposerScreen,
+        checkouts: &[Checkout],
+        draft: &str,
+        caret: u32,
+        names: &[&str],
+    ) {
+        screen.update(Event::DraftChanged(String::new()));
+        screen.update(Event::CaretMoved(0));
+        let mut effects = screen.update(Event::DraftChanged(draft.to_owned()));
+        effects.extend(screen.update(Event::CaretMoved(caret)));
+        let token = effects
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Effect::FileMentionDebounce { token, .. } => Some(*token),
+                _ => None,
+            })
+            .expect("a debounce");
+        let searched = screen.update(Event::MentionDebounceElapsed { token });
+        let [Effect::SearchFiles { seq, .. }] = searched.as_slice() else {
+            panic!("no search");
+        };
+        let seq = *seq;
+        let entries = names
+            .iter()
+            .map(|n| file(&checkouts[1], n, FileKind::File))
+            .collect();
+        screen.update(Event::FilesFound {
+            seq,
+            result: found(entries),
+        });
+    }
+
+    #[test]
+    fn esc_on_a_mid_draft_word_holds_while_typing_in_it() {
+        let (mut screen, checkouts) = mentioning();
+        open_with(&mut screen, &checkouts, "see @fo and more", 7, &["foo.rs"]);
+        assert!(!screen.view(false).file_mentions.is_empty());
+        screen.update(Event::MentionKey(MentionKey::Dismiss));
+        assert!(screen.view(false).file_mentions.is_empty());
+        // The user types `o` in the word: the draft arrives first, then the caret.
+        screen.update(Event::DraftChanged("see @foo and more".to_owned()));
+        let effects = screen.update(Event::CaretMoved(8));
+        assert!(effects.is_empty(), "no search reopens: {effects:?}");
+        assert!(screen.view(false).file_mentions.is_empty());
+        // A backspace before the caret keeps it in the word too.
+        screen.update(Event::DraftChanged("see @fo and more".to_owned()));
+        assert!(screen.update(Event::CaretMoved(7)).is_empty());
+        assert!(screen.view(false).file_mentions.is_empty());
+        // Leaving the word forgets the dismissal.
+        screen.update(Event::CaretMoved(0));
+        assert!(!screen.update(Event::CaretMoved(7)).is_empty());
+    }
+
+    #[test]
+    fn a_new_word_or_checkout_set_never_offers_the_old_entries() {
+        let (mut screen, checkouts) = mentioning();
+        open_with(&mut screen, &checkouts, "@foo and @bar", 4, &["foo.rs"]);
+        assert_eq!(labels_of(&screen.view(false)), ["foo.rs"]);
+        // The caret moves to the other word: its search has not answered, so nothing to accept.
+        screen.update(Event::CaretMoved(13));
+        assert!(screen.view(false).file_mentions.is_empty());
+        screen.update(Event::MentionKey(MentionKey::Accept));
+        assert_eq!(screen.view(false).draft, "@foo and @bar");
+        // The same on a change of the checkouts searched.
+        open_with(&mut screen, &checkouts, "@foo", 4, &["foo.rs"]);
+        screen.update(Event::TargetToggled(id_of(&checkouts, "wt-a")));
+        assert!(screen.view(false).file_mentions.is_empty());
+        screen.update(Event::MentionKey(MentionKey::Accept));
+        assert_eq!(screen.view(false).draft, "@foo");
+        // Typing on in the same word keeps its entries.
+        open_with(&mut screen, &checkouts, "@fo", 3, &["foo.rs"]);
+        screen.update(Event::DraftChanged("@foo".to_owned()));
+        screen.update(Event::CaretMoved(4));
+        assert_eq!(labels_of(&screen.view(false)), ["foo.rs"]);
+    }
+
+    #[test]
+    fn up_down_wrap_and_enter_or_tab_insert_the_selected_path() {
+        let (mut screen, checkouts) = mentioning();
+        let main = &checkouts[1];
+        // The caret sits inside the word, not at the end of the draft.
+        screen.update(Event::DraftChanged("see @r then".to_owned()));
+        let token = debounce(&screen.update(Event::CaretMoved(6)));
+        let searched = screen.update(Event::MentionDebounceElapsed { token });
+        let [Effect::SearchFiles { seq, .. }] = searched.as_slice() else {
+            panic!("no search");
+        };
+        let seq = *seq;
+        screen.update(Event::FilesFound {
+            seq,
+            result: found(vec![
+                file(main, "README.md", FileKind::File),
+                file(main, "docs", FileKind::Dir),
+                file(main, "run.sh", FileKind::File),
+            ]),
+        });
+        let selected =
+            |s: &ComposerScreen| s.view(false).file_mentions.iter().position(|m| m.selected);
+        assert_eq!(selected(&screen), Some(0));
+        screen.update(Event::MentionKey(MentionKey::Up));
+        assert_eq!(selected(&screen), Some(2), "Up from the first wraps");
+        screen.update(Event::MentionKey(MentionKey::Down));
+        assert_eq!(selected(&screen), Some(0), "Down from the last wraps");
+        screen.update(Event::MentionKey(MentionKey::Down));
+        assert_eq!(selected(&screen), Some(1));
+        screen.update(Event::MentionKey(MentionKey::Accept));
+        let view = screen.view(false);
+        assert_eq!(
+            view.draft, "see @docs/  then",
+            "the word is replaced, a space follows"
+        );
+        assert_eq!(view.draft_caret, 11);
+        assert!(view.file_mentions.is_empty() && !view.mention_indexing);
+    }
+
+    #[test]
+    fn escape_closes_the_menu_until_the_word_changes() {
+        let (mut screen, checkouts) = mentioning();
+        let main = &checkouts[1];
+        let (_, _, seq) = type_and_search(&mut screen, "@a");
+        screen.update(Event::FilesFound {
+            seq,
+            result: found(vec![file(main, "a.rs", FileKind::File)]),
+        });
+        screen.update(Event::MentionKey(MentionKey::Dismiss));
+        assert!(screen.view(false).file_mentions.is_empty());
+        // Typing on in the same word keeps it closed.
+        assert!(
+            screen
+                .update(Event::DraftChanged("@ab".to_owned()))
+                .is_empty()
+        );
+        assert!(screen.view(false).file_mentions.is_empty());
+        // Leaving the word and starting another opens it again.
+        screen.update(Event::DraftChanged("@ab ".to_owned()));
+        let effects = screen.update(Event::DraftChanged("@ab @c".to_owned()));
+        debounce(&effects);
+        // Keys with no menu do nothing.
+        let (mut idle, _) = mentioning();
+        assert!(
+            idle.update(Event::MentionKey(MentionKey::Accept))
+                .is_empty()
+        );
+        assert_eq!(idle.view(false).draft, "");
+    }
+
+    #[test]
+    fn the_menu_only_opens_for_a_real_token() {
+        let (mut screen, _) = mentioning();
+        for draft in [
+            "mail a@b.com",
+            "mid@word",
+            "plain",
+            "```\n@src\n```",
+            "`@src`",
+            "`code` and `@src`",
+            "``a ` @src``",
+        ] {
+            assert!(
+                screen
+                    .update(Event::DraftChanged(draft.to_owned()))
+                    .is_empty(),
+                "{draft:?}"
+            );
+        }
+        for draft in ["@", "x\n@s", "`lone @s", "``` \n```\n@s"] {
+            debounce(&screen.update(Event::DraftChanged(draft.to_owned())));
+        }
+    }
+
+    #[test]
+    fn no_target_no_menu_and_offline_no_menu() {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        assert!(
+            screen
+                .update(Event::DraftChanged("@a".to_owned()))
+                .is_empty()
+        );
+        screen.update(Event::TargetToggled(id_of(&checkouts, "main")));
+        screen.set_online(false);
+        assert!(
+            screen
+                .update(Event::DraftChanged("@ab".to_owned()))
+                .is_empty()
+        );
+        screen.set_online(true);
+        debounce(&screen.update(Event::DraftChanged("@abc".to_owned())));
+    }
+
+    #[test]
+    fn a_failed_search_shows_no_menu() {
+        let (mut screen, checkouts) = mentioning();
+        let main = &checkouts[1];
+        let (_, _, seq) = type_and_search(&mut screen, "@a");
+        screen.update(Event::FilesFound {
+            seq,
+            result: found(vec![file(main, "a.rs", FileKind::File)]),
+        });
+        let (_, _, seq) = type_and_search(&mut screen, "@ab");
+        screen.update(Event::FilesFound {
+            seq,
+            result: Err(ClientFailure::new(
+                crate::client::FailureKind::NotFound,
+                "no such checkout".to_owned(),
+            )),
+        });
+        assert!(screen.view(false).file_mentions.is_empty());
+    }
+
+    #[test]
+    fn indexing_is_reported_while_the_menu_is_open() {
+        let (mut screen, _) = mentioning();
+        let (_, _, seq) = type_and_search(&mut screen, "@a");
+        screen.update(Event::FilesFound {
+            seq,
+            result: Ok(FileSearchResult {
+                entries: Vec::new(),
+                truncated: false,
+                indexing: true,
+            }),
+        });
+        let view = screen.view(false);
+        assert!(view.mention_indexing && view.file_mentions.is_empty());
+        screen.update(Event::DraftChanged("done".to_owned()));
+        assert!(!screen.view(false).mention_indexing);
+    }
+
+    #[test]
+    fn an_existing_chat_searches_its_targets_working_directory_first() {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        let mut existing = chat("Existing", 1, false);
+        existing.targets = vec![id_of(&checkouts, "wt-b"), id_of(&checkouts, "main")];
+        screen.update(Event::Opened {
+            chat_id: Some(existing.id),
+            chat: Some(existing),
+            plan_id: None,
+        });
+        let (ids, _, seq) = type_and_search(&mut screen, "@x");
+        assert_eq!(ids, [id_of(&checkouts, "wt-b"), id_of(&checkouts, "main")]);
+        // The working directory's files insert relative, the other target's absolute.
+        let wt_b = checkouts
+            .iter()
+            .find(|c| c.display_name == "wt-b")
+            .expect("wt-b");
+        let main = checkouts
+            .iter()
+            .find(|c| c.display_name == "main")
+            .expect("main");
+        screen.update(Event::FilesFound {
+            seq,
+            result: found(vec![
+                file(wt_b, "x/one.rs", FileKind::File),
+                file(main, "x/two.rs", FileKind::File),
+            ]),
+        });
+        screen.update(Event::MentionPicked(1));
+        assert_eq!(screen.view(false).draft, "@/work/main/x/two.rs ");
+        let (_, _, seq) = type_and_search(&mut screen, "@x");
+        screen.update(Event::FilesFound {
+            seq,
+            result: found(vec![file(wt_b, "x/one.rs", FileKind::File)]),
+        });
+        screen.update(Event::MentionPicked(0));
+        assert_eq!(screen.view(false).draft, "@x/one.rs ");
+    }
+
+    #[test]
+    fn a_new_worktree_chat_searches_the_repositorys_primary_checkout() {
+        let (mut screen, checkouts) = ready(ChatPrefs::default());
+        let primary = checkouts
+            .iter()
+            .find(|c| c.display_name == "main")
+            .expect("main");
+        screen.update(Event::NewWorktreeChanged(Some(primary.repository_id)));
+        let (ids, _, seq) = type_and_search(&mut screen, "@l");
+        assert_eq!(ids, [primary.id]);
+        screen.update(Event::FilesFound {
+            seq,
+            result: found(vec![file(primary, "lib.rs", FileKind::File)]),
+        });
+        screen.update(Event::MentionKey(MentionKey::Accept));
+        assert_eq!(
+            screen.view(false).draft,
+            "@lib.rs ",
+            "relative: the worktree has the same tree"
+        );
+        screen.update(Event::NewWorktreeChanged(None));
+        assert!(
+            screen
+                .update(Event::DraftChanged("@l".to_owned()))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_path_with_whitespace_is_quoted() {
+        let (mut screen, checkouts) = mentioning();
+        let main = &checkouts[1];
+        let (_, _, seq) = type_and_search(&mut screen, "@my");
+        screen.update(Event::FilesFound {
+            seq,
+            result: found(vec![
+                file(main, "my notes/a b.md", FileKind::File),
+                file(main, "my dir", FileKind::Dir),
+            ]),
+        });
+        screen.update(Event::MentionKey(MentionKey::Accept));
+        assert_eq!(screen.view(false).draft, "@\"my notes/a b.md\" ");
+        let (_, _, seq) = type_and_search(&mut screen, "@my");
+        screen.update(Event::FilesFound {
+            seq,
+            result: found(vec![file(main, "my dir", FileKind::Dir)]),
+        });
+        screen.update(Event::MentionKey(MentionKey::Accept));
+        assert_eq!(screen.view(false).draft, "@\"my dir/\" ");
     }
 }

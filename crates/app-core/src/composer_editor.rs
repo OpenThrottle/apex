@@ -24,6 +24,11 @@
 //!   are the platform's.
 //!
 //! Pasting a chat link inserts a titled chip instead ([`paste`]).
+//!
+//! The `@` file menu ([`mention_token`], [`mention_insert`]): a token is an `@` at the start of the
+//! draft or after whitespace, up to the caret, outside a code fence and an inline code span.
+//! Picking a path replaces the whole word with `@path `, quoting a path with whitespace as
+//! `@"a b/c.md" ` (the form Claude Code's own picker inserts and reads back).
 
 use std::ops::Range;
 
@@ -293,6 +298,107 @@ fn edit(text: String, start: usize, end: usize) -> KeyOutcome {
         selection_end: utf16_len(&text[..end]),
         text,
     })
+}
+
+/// The `@` word at the caret that the file menu searches for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MentionToken {
+    /// The byte offset of the `@`.
+    pub start: usize,
+    /// The byte offset just past the word the caret is in (what a pick replaces).
+    pub end: usize,
+    /// What follows the `@` up to the caret.
+    pub query: String,
+}
+
+/// The `@` token the caret (UTF-16 offset) is in, if any: the `@` opens the draft or follows
+/// whitespace (so `a@b.com` and mid-word `@` never match), the word has no second `@`, and the
+/// caret is neither in a fenced code block nor in an inline code span.
+#[must_use]
+pub fn mention_token(text: &str, caret: u32) -> Option<MentionToken> {
+    let caret = byte_offset(text, caret);
+    let before = &text[..caret];
+    let start = before
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(at, c)| at + c.len_utf8());
+    let query = before[start..].strip_prefix('@')?;
+    if query.contains('@') {
+        return None;
+    }
+    let line_from = line_start(text, start);
+    let line = &text[line_from..line_end(text, start)];
+    // A fence line (its info string included) and the lines between fences are code.
+    if matches!(fence_state(text, line_from), Fence::Inside)
+        || is_fence(line)
+        || is_fence_open(line)
+        || in_code_span(line, start - line_from)
+    {
+        return None;
+    }
+    let end = text[caret..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |at| caret + at);
+    Some(MentionToken {
+        start,
+        end,
+        query: query.to_owned(),
+    })
+}
+
+/// Whether byte `at` of `line` is inside an inline code span: between a backtick run and the next
+/// run of the same length. A run with no match is literal text.
+fn in_code_span(line: &str, at: usize) -> bool {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut open: Option<usize> = None;
+    for (i, c) in line.char_indices() {
+        if c == '`' {
+            open.get_or_insert(i);
+        } else if let Some(first) = open.take() {
+            runs.push((first, i));
+        }
+    }
+    if let Some(first) = open {
+        runs.push((first, line.len()));
+    }
+    let mut i = 0;
+    while i < runs.len() {
+        let width = runs[i].1 - runs[i].0;
+        match runs[i + 1..].iter().position(|r| r.1 - r.0 == width) {
+            Some(offset) => {
+                let close = i + 1 + offset;
+                if at >= runs[i].1 && at < runs[close].0 {
+                    return true;
+                }
+                i = close + 1;
+            }
+            None => i += 1,
+        }
+    }
+    false
+}
+
+/// What picking `path` writes: `@path `, or `@"path" ` when the path has whitespace.
+#[must_use]
+pub fn mention_text(path: &str) -> String {
+    if path.contains(char::is_whitespace) && !path.contains('"') {
+        format!("@\"{path}\" ")
+    } else {
+        format!("@{path} ")
+    }
+}
+
+/// `text` with the token replaced by `@path `, and the caret (UTF-16) just after it.
+#[must_use]
+pub fn mention_insert(text: &str, token: &MentionToken, path: &str) -> (String, u32) {
+    let inserted = mention_text(path);
+    let mut out = String::with_capacity(text.len() + inserted.len());
+    out.push_str(&text[..token.start]);
+    out.push_str(&inserted);
+    let caret = utf16_len(&out);
+    out.push_str(&text[token.end..]);
+    (out, caret)
 }
 
 /// Tab and Shift-Tab: shift every list line the selection touches by one level. A level is the

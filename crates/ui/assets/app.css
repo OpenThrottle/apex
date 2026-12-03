@@ -340,6 +340,12 @@ details > summary::-webkit-details-marker { display: none; }
 .slash-menu { display: flex; flex-direction: column; gap: var(--ot-space-xxs); padding: var(--ot-space-xs); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); }
 .slash-menu button { display: flex; align-items: baseline; gap: var(--ot-space-sm); border: 0; background: none; text-align: left; padding: var(--ot-space-xs) var(--ot-space-md); border-radius: var(--ot-radius-sm); }
 .slash-menu button:hover { background: var(--ot-color-border); }
+.slash-menu.mention-menu { max-height: 40vh; overflow-y: auto; }
+.slash-menu button.selected { background: var(--ot-color-border); }
+.mention-icon { flex: none; align-self: center; width: 1em; height: 1em; color: var(--ot-color-text-muted); }
+.mention-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mention-match { font-weight: 700; }
+.mention-hint { padding: var(--ot-space-xs) var(--ot-space-md); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .slash-name { font-family: var(--ot-font-mono); font-size: var(--ot-font-size-mono); font-weight: 500; }
 .slash-description { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tools { display: flex; flex-direction: column; gap: var(--ot-space-xs); }

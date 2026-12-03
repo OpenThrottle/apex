@@ -11,6 +11,15 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
   `cargo xtask sqlx-prepare`. It also owns the in-process event channel (task status changes).
 - `jobs`: the leased `jobs` table that replaces BullMQ; jobs must survive a crash mid-run.
 - `search`: FTS5 + sqlite-vec hybrid search with local embeddings.
+- `file-index`: a folder's paths for `@` file mentions: `FileIndex::build` walks it in parallel with the `ignore`
+  crate (`.gitignore`, `.ignore`, `.git/info/exclude` and global excludes, with or without a git repo; hidden
+  entries kept, `.git/` never listed, symlinks not followed, capped at 200,000 entries) and `search` fuzzy-matches
+  the relative paths with `nucleo-matcher`'s path config, basename hits first on ties. Entries can be inserted and
+  removed in place: `WatchedIndex` keeps one current with a `notify` watcher (create, remove and rename applied in
+  place; an ignore-file change rescans its folder; an overflow rebuilds). `IndexRegistry` holds one per canonical
+  root, built lazily (concurrent first queries share one scan, a query waits about 150 ms and then answers from the
+  partial index with `indexing: true`) and evicted after 15 idle minutes. Sync and blocking; `service` owns one
+  registry and serves `files.search` from it inside `spawn_blocking`.
 - `import`: the re-runnable v1 Postgres to SQLite importer behind `ot import v1` (ADR-18): upserts by v1
   id, v1 wins for imported rows, v2-created rows are never touched; copies v1's embeddings into the
   search index. Retired at cutover.

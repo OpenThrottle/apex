@@ -20,9 +20,9 @@ use ot_client::domain::{
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FieldError,
-    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpImportPick,
-    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FieldError, FileSearchParams,
+    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, McpCatalogEntry,
+    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
     McpOAuthStarted, McpSecretSaved, NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo,
     PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
     ResolvedItem, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
@@ -314,6 +314,12 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         path: Option<String>,
     ) -> impl Future<Output = Fallible<DirectoryListing>> + Send;
+    /// Fuzzy-search the files and folders of registered checkouts (`files.search`), for the
+    /// composer's `@` menu. An unknown checkout is `NotFound`.
+    fn search_files(
+        &self,
+        params: FileSearchParams,
+    ) -> impl Future<Output = Fallible<FileSearchResult>> + Send;
     /// Checkouts with whether each is busy: one repository's, or every registered one (the chat
     /// composer's targets) when `repository_id` is `None`.
     fn checkout_list(
@@ -1006,6 +1012,12 @@ impl AppClient for ot_client::Client {
 
     async fn list_directories(&self, path: Option<String>) -> Fallible<DirectoryListing> {
         OtApiClient::fs_list_directories(self, path)
+            .await
+            .map_err(failure)
+    }
+
+    async fn search_files(&self, params: FileSearchParams) -> Fallible<FileSearchResult> {
+        OtApiClient::files_search(self, params)
             .await
             .map_err(failure)
     }
