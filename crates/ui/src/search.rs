@@ -13,7 +13,7 @@ pub fn SearchScreen(view: SearchView) -> Element {
             ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
             div { class: "searchbox",
                 input {
-                    class: "input",
+                    class: "field",
                     r#type: "search",
                     placeholder: "Search plans, tasks, notes and chats",
                     // Uncontrolled: the view lags typing by a frame, and re-setting the value would move the caret.

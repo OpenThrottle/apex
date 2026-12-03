@@ -2,13 +2,13 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AppView, ConnectionView, Intent, ScreenView, SessionActionView, SettingsPageEntry,
-    StepDirection, Tab, WidthClass,
+    AppView, ConnectionView, Control, Intent, ScreenView, SessionActionView, SettingsPageEntry,
+    StepDirection, Tab, TabEntry, WidthClass,
 };
 
 use crate::chat::ChatScreen;
 use crate::chat_list::{ChatListScreen, open_chat};
-use crate::common::{Banner, Icon, Pill, Wide, send};
+use crate::common::{Banner, Dot, Icon, Wide, control_tooltip, send};
 use crate::drawer::{Drawer, DrawerSheet};
 use crate::scheduled::ScheduledLayout;
 use crate::{commander, detail, plans, projects, run, search, settings, task, usage};
@@ -88,6 +88,7 @@ document.addEventListener('keydown', (event) => {
 await new Promise(() => {});
 ";
 
+const ICON_SIDEBAR: &str = "M3 5h18v14H3zM9 5v14";
 const ICON_DRAWER: &str = "M3 5h18v14H3zM15 5v14";
 
 #[derive(Clone, Default)]
@@ -326,9 +327,10 @@ pub fn Shell(view: AppView) -> Element {
                 can_dictate,
                 dock_expanded,
             }
-            TabBar { selected: view.tab, settings_pages: view.settings_pages.clone() }
+            TabBar { selected: view.tab, tabs: view.tabs.clone(), settings_pages: view.settings_pages.clone() }
             div { class: "main",
                 Header {
+                    sidebar_hidden: view.sidebar_hidden,
                     title: view.title.clone(),
                     can_go_back: view.can_go_back,
                     connection: view.connection.clone(),
@@ -396,6 +398,7 @@ pub fn Shell(view: AppView) -> Element {
 
 #[component]
 fn Header(
+    sidebar_hidden: bool,
     title: String,
     can_go_back: bool,
     connection: ConnectionView,
@@ -403,8 +406,26 @@ fn Header(
     inspector: Option<bool>,
     session_actions: Option<Vec<SessionActionView>>,
 ) -> Element {
+    let sidebar = if sidebar_hidden {
+        Control::ShowSidebar
+    } else {
+        Control::HideSidebar
+    };
+    let details = if drawer == Some(true) {
+        Control::HideSessionDetails
+    } else {
+        Control::ShowSessionDetails
+    };
     rsx! {
         header { class: "header",
+            button {
+                class: "icon-btn sidebar-toggle",
+                aria_label: sidebar.label(),
+                aria_pressed: "{!sidebar_hidden}",
+                title: control_tooltip(sidebar),
+                onclick: move |_| crate::shortcuts::toggle_sidebar(),
+                Icon { d: ICON_SIDEBAR }
+            }
             if can_go_back {
                 button { class: "back", aria_label: "Back", onclick: move |_| send(Intent::Back), "‹" }
             }
@@ -415,9 +436,9 @@ fn Header(
             if let Some(open) = drawer {
                 button {
                     class: if open { "icon-btn pressed" } else { "icon-btn" },
-                    aria_label: if open { "Hide session details" } else { "Show session details" },
+                    aria_label: details.label(),
                     aria_pressed: "{open}",
-                    title: if open { "Hide session details (Cmd+I)" } else { "Show session details (Cmd+I)" },
+                    title: control_tooltip(details),
                     onclick: move |_| send(Intent::ToggleChatDrawer),
                     Icon { d: ICON_DRAWER }
                 }
@@ -439,30 +460,38 @@ fn Header(
                 onclick: move |_| send(Intent::Refresh),
                 "↻"
             }
-            div { title: connection.detail.clone().unwrap_or_default(),
-                Pill { label: connection.label.clone(), tone: connection.tone }
+            // The tone's dot alone; the label shows beside it on hover, the tooltip carries the
+            // detail, and a screen reader hears the whole status.
+            span {
+                class: "conn",
+                role: "status",
+                title: connection.detail.clone().unwrap_or_else(|| connection.label.clone()),
+                aria_label: [Some(connection.label.clone()), connection.detail.clone()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                span { class: "conn-label", aria_hidden: "true", "{connection.label}" }
+                Dot { tone: connection.tone, active: false }
             }
         }
     }
 }
 
 #[component]
-fn TabBar(selected: Tab, settings_pages: Vec<SettingsPageEntry>) -> Element {
+fn TabBar(selected: Tab, tabs: Vec<TabEntry>, settings_pages: Vec<SettingsPageEntry>) -> Element {
     rsx! {
         nav { class: "tabs",
             div { class: "brand", "OpenThrottle" }
-            TabButton { tab: Tab::Plans, selected, label: "Plans", icon: "M4 6h16M4 12h16M4 18h10" }
-            TabButton { tab: Tab::Chats, selected, label: "Threads", icon: "M4 5h16v11H9l-5 4zM8 9h8M8 12h5" }
-            TabButton { tab: Tab::Scheduled, selected, label: "Scheduled", icon: "M12 7v5l3 2M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z" }
-            TabButton { tab: Tab::Projects, selected, label: "Projects", icon: "M3 7h6l2 2h10v10H3zM3 7V5h6l2 2" }
-            TabButton { tab: Tab::Repositories, selected, label: "Repositories", icon: "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9" }
-            TabButton { tab: Tab::Search, selected, label: "Search", icon: "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4" }
-            TabButton { tab: Tab::Usage, selected, label: "Usage", icon: "M4 20V10M10 20V4M16 20v-8M22 20H2" }
-            TabButton {
-                tab: Tab::Settings,
-                selected,
-                label: "Settings",
-                icon: "M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2",
+            for entry in tabs {
+                TabButton {
+                    key: "{tab_label(entry.tab)}",
+                    tab: entry.tab,
+                    selected,
+                    label: tab_label(entry.tab),
+                    icon: tab_icon(entry.tab),
+                    count: entry.count,
+                }
             }
             // Settings' pages, only while it is selected (empty otherwise).
             if !settings_pages.is_empty() {
@@ -487,8 +516,41 @@ fn TabBar(selected: Tab, settings_pages: Vec<SettingsPageEntry>) -> Element {
     }
 }
 
+const fn tab_label(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Plans => "Plans",
+        Tab::Chats => "Threads",
+        Tab::Scheduled => "Scheduled",
+        Tab::Projects => "Projects",
+        Tab::Repositories => "Repositories",
+        Tab::Search => "Search",
+        Tab::Usage => "Usage",
+        Tab::Settings => "Settings",
+    }
+}
+
+/// One 24-unit stroke path per tab. The Threads bubble spans x 4..20, as Plans does.
+const fn tab_icon(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Plans => "M4 6h16M4 12h16M4 18h10",
+        Tab::Chats => {
+            "M12 4.5c4.1 0 7.5 2.8 7.5 6.3s-3.4 6.3-7.5 6.3c-1 0-1.9-.2-2.8-.5L5 18.5l1.2-3.4C5.1 14 4.5 12.5 4.5 10.8c0-3.5 3.4-6.3 7.5-6.3z"
+        }
+        Tab::Scheduled => "M12 7v5l3 2M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z",
+        Tab::Projects => "M3 7h6l2 2h10v10H3zM3 7V5h6l2 2",
+        Tab::Repositories => {
+            "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9"
+        }
+        Tab::Search => "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4",
+        Tab::Usage => "M4 20V10M10 20V4M16 20v-8M22 20H2",
+        Tab::Settings => {
+            "M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"
+        }
+    }
+}
+
 #[component]
-fn TabButton(tab: Tab, selected: Tab, label: String, icon: String) -> Element {
+fn TabButton(tab: Tab, selected: Tab, label: String, icon: String, count: Option<u32>) -> Element {
     let class = if tab == selected {
         "tab selected"
     } else {
@@ -507,6 +569,9 @@ fn TabButton(tab: Tab, selected: Tab, label: String, icon: String) -> Element {
                 path { d: "{icon}" }
             }
             span { class: "tab-label", "{label}" }
+            if let Some(count) = count {
+                span { class: "tab-count", "{count}" }
+            }
         }
     }
 }

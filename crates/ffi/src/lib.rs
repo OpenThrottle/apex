@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use ot_app_core::Control;
 use ot_app_core::charts::{
     BarSegment, ChartPoint, PathCommand, ProportionBar, SeriesPath, Tick, TimeSeriesChart, XLabel,
 };
@@ -49,9 +50,9 @@ use ot_app_core::{
     ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenView,
     SearchGroupView, SearchHitView, SearchView, SessionActionView, SessionCommand,
     SessionDividerKind, SessionDividerView, SessionView, SettingsPage, SettingsPageEntry,
-    SettingsReveal, SettingsView, SlashCommandView, SourceKind, SwatchView, Tab, TargetChoiceView,
-    TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale, TokenRow, Tone,
-    ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown,
+    SettingsReveal, SettingsView, SlashCommandView, SourceKind, SwatchView, Tab, TabEntry,
+    TargetChoiceView, TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale,
+    TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown,
     UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView,
     UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView,
     WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
@@ -324,6 +325,13 @@ pub fn sandbox_host_page(content: String, text_scale: f32) -> String {
 #[uniffi::export]
 pub fn sandbox_reported_height(message: String) -> Option<f64> {
     ot_app_core::sandbox::reported_height(&message)
+}
+
+/// One tab to list, in display order: see `ot_app_core::TabEntry`.
+#[uniffi::remote(Record)]
+pub struct TabEntry {
+    pub tab: Tab,
+    pub count: Option<u32>,
 }
 
 #[uniffi::remote(Enum)]
@@ -704,6 +712,9 @@ pub enum Intent {
     ClearDockSubject,
     OpenDockChat,
     ToggleSidebar,
+    SetSidebarHidden {
+        hidden: bool,
+    },
     SetWidthClass {
         width: WidthClass,
     },
@@ -3278,6 +3289,7 @@ pub struct AppView {
     pub screen: ScreenView,
     pub title: String,
     pub tab: Tab,
+    pub tabs: Vec<TabEntry>,
     pub can_go_back: bool,
     pub can_go_history_back: bool,
     pub can_go_forward: bool,
@@ -3740,6 +3752,29 @@ impl PairFlow {
 #[uniffi::export]
 pub fn mcp_name_problem(name: String, taken: Vec<String>) -> Option<String> {
     core_mcp_name_problem(&name, &taken)
+}
+
+/// An icon-only control with a tooltip: see `ot_app_core::Control`.
+#[uniffi::remote(Enum)]
+pub enum Control {
+    NewThread,
+    NewGroup,
+    HideSidebar,
+    ShowSidebar,
+    HideSessionDetails,
+    ShowSessionDetails,
+}
+
+/// The control's accessibility label ("New thread").
+#[uniffi::export]
+pub fn control_label(control: Control) -> String {
+    control.label().to_owned()
+}
+
+/// The control's tooltip with its shortcut when bound ("New thread (⌘N)"); `mac` picks ⌘ over Ctrl+.
+#[uniffi::export]
+pub fn control_tooltip(control: Control, mac: bool) -> String {
+    control.tooltip(mac)
 }
 
 /// The text size the user picked with Cmd+ / Cmd− / Cmd 0: see `ot_app_core::TextScale`.

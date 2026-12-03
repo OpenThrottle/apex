@@ -167,6 +167,8 @@ pub struct ScheduledScreen {
     loaded: bool,
     live: bool,
     opened: bool,
+    /// Followed for the tab's count whether or not it is on screen ([`Self::follow`]).
+    counting: bool,
     online: bool,
     error: Option<String>,
     toggling: HashSet<ScheduleId>,
@@ -199,6 +201,7 @@ impl ScheduledScreen {
             loaded: false,
             live: false,
             opened: false,
+            counting: false,
             online: false,
             error: None,
             toggling: HashSet::new(),
@@ -230,13 +233,18 @@ impl ScheduledScreen {
         }
     }
 
-    /// Load and follow the list again after a reconnect, if it is on screen or watched.
-    pub(crate) fn reconnect(&mut self) -> Vec<Effect> {
-        if self.opened || self.is_watching() {
-            self.refresh(Duration::ZERO)
-        } else {
-            Vec::new()
-        }
+    /// Follow the list from now on, on screen or not, so the tab's count stays live: loads it
+    /// (again, after a reconnect).
+    pub(crate) fn follow(&mut self) -> Vec<Effect> {
+        self.counting = true;
+        self.refresh(Duration::ZERO)
+    }
+
+    /// How many schedules the list holds (deleted ones are not listed); `None` until loaded.
+    pub(crate) fn count(&self) -> Option<u32> {
+        self.loaded
+            .then(|| u32::try_from(self.rows.len()).ok())
+            .flatten()
     }
 
     /// The notification a change calls for, if any, and note that its run has been seen.
@@ -398,7 +406,7 @@ impl ScheduledScreen {
             Event::StreamEnded { generation } => {
                 if generation == self.sub_generation
                     && self.online
-                    && (self.opened || self.is_watching())
+                    && (self.opened || self.is_watching() || self.counting)
                 {
                     self.refresh(RESUBSCRIBE_DELAY)
                 } else {

@@ -311,7 +311,7 @@ fn ExtraPathBlock(view: ExtraPathView) -> Element {
             }
             div { class: "actions",
                 input {
-                    class: "input",
+                    class: "field",
                     value: "{draft}",
                     disabled: !view.can_change,
                     placeholder: "/opt/homebrew/bin",
@@ -973,7 +973,7 @@ fn FontRow(id: String, row: FontRowView, onchoose: EventHandler<FontChoice>) -> 
                 if open {
                     input {
                         r#type: "text",
-                        class: "ws-input",
+                        class: "field ws-input",
                         value: "{draft}",
                         placeholder: "{row.custom_placeholder}",
                         spellcheck: false,

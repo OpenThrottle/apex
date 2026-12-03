@@ -94,6 +94,7 @@ struct PairingFlowView: View {
                     )
                     .lineLimit(1...4)
                     .otFont(.mono)
+                    .otField()
                     .autocorrectionDisabled()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
@@ -112,6 +113,7 @@ struct PairingFlowView: View {
                         "Name",
                         text: Binding(get: { view.deviceName }, set: { model.setName($0) })
                     )
+                    .otField()
                 }
                 Section {
                     Button {

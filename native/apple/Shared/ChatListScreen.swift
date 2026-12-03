@@ -63,15 +63,17 @@ struct ChatListScreen: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { send(.startNewChatGroup(chatId: nil)) } label: {
-                    Label("New Group", systemImage: "folder.badge.plus")
+                    Label(controlLabel(control: .newGroup), systemImage: "folder.badge.plus")
                 }
                 .disabled(!view.canWrite || view.archived)
+                .help(controlTooltip(control: .newGroup, mac: true))
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { send(.openChat(chatId: nil)) } label: {
-                    Label("New Thread", systemImage: "square.and.pencil")
+                    Label(controlLabel(control: .newThread), systemImage: "square.and.pencil")
                 }
                 .disabled(!view.canWrite)
+                .help(controlTooltip(control: .newThread, mac: true))
             }
         }
         #endif
@@ -96,7 +98,7 @@ struct ChatListScreen: View {
     #if os(macOS)
     private var filterField: some View {
         TextField("Filter threads", text: $filterText)
-            .textFieldStyle(.roundedBorder)
+            .otField(focused: filterFocused)
             .otFont(.body)
             .focused($filterFocused)
             .onExitCommand { filterText = "" }
@@ -112,30 +114,36 @@ struct ChatListScreen: View {
 
     private var newChatBar: some View {
         OTVStack(alignment: .leading, spacing: .xs) {
-            if view.canFilter { filterField }
-            Button { send(.selectChat(chatId: nil)) } label: {
-                Label("New Thread", systemImage: "square.and.pencil")
-                    .otFont(.body, weight: .medium)
-                    .frame(maxWidth: .infinity)
-            }
-            .controlSize(.large)
-            .disabled(!view.canWrite)
-            .help(view.writeDisabledReason ?? "Start a new thread")
-            if !view.archived {
-                Button { send(.startNewChatGroup(chatId: nil)) } label: {
-                    Label("New Group", systemImage: "folder.badge.plus")
-                        .otFont(.body, weight: .medium)
-                        .frame(maxWidth: .infinity)
+            OTHStack(spacing: .sm) {
+                if view.canFilter { filterField }
+                else { Spacer(minLength: 0) }
+                controlButton(.newThread, systemImage: "square.and.pencil", enabled: view.canWrite) {
+                    send(.selectChat(chatId: nil))
                 }
-                .controlSize(.large)
-                .disabled(!view.canWrite)
-                .help("Start a group to organise threads in")
+                if !view.archived {
+                    controlButton(.newGroup, systemImage: "folder.badge.plus", enabled: view.canWrite) {
+                        send(.startNewChatGroup(chatId: nil))
+                    }
+                }
             }
             if !view.canWrite, let reason = view.writeDisabledReason {
                 Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
         }
         .otPadding(.md)
+    }
+
+    /// An icon-only button whose tooltip and accessibility label come from app-core.
+    private func controlButton(
+        _ control: Control, systemImage: String, enabled: Bool, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+        }
+        .buttonStyle(.borderless)
+        .disabled(!enabled)
+        .help(view.writeDisabledReason ?? controlTooltip(control: control, mac: true))
+        .accessibilityLabel(controlLabel(control: control))
     }
     #endif
 
@@ -151,7 +159,7 @@ struct ChatListScreen: View {
             if view.loading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                EmptyState(icon: "bubble.left.and.bubble.right", text: view.emptyMessage ?? "No threads yet.")
+                EmptyState(icon: "bubble.left", text: view.emptyMessage ?? "No threads yet.")
                     .frame(maxHeight: .infinity)
             }
         } else {
@@ -304,7 +312,7 @@ private struct ChatRow: View {
         OTHStack(alignment: .firstTextBaseline, spacing: .sm) {
             if renaming {
                 TextField("Title", text: $draft)
-                    .textFieldStyle(.roundedBorder)
+                    .otField(focused: focused)
                     .otFont(.body)
                     .focused($focused)
                     .onSubmit(commit)
@@ -318,7 +326,7 @@ private struct ChatRow: View {
                     OTHStack(spacing: .sm) {
                         if row.pinned {
                             Image(systemName: "pin.fill")
-                                .font(.system(size: 9))
+                                .otFont(.micro)
                                 .foregroundStyle(Tokens.Colors.textMuted)
                                 .accessibilityLabel("Pinned")
                         }
@@ -353,7 +361,7 @@ private struct ChatRow: View {
                         // started) would otherwise read "in 0 sec.".
                         if row.scheduled {
                             Image(systemName: "clock.arrow.circlepath")
-                                .font(.system(size: 9))
+                                .otFont(.micro)
                                 .foregroundStyle(Tokens.Colors.textMuted)
                                 .accessibilityHidden(true)
                             Text(row.scheduleName.map { "Scheduled · \($0)" } ?? "Scheduled")
@@ -364,7 +372,7 @@ private struct ChatRow: View {
                         }
                         if let plan = row.planTitle {
                             Image(systemName: "list.bullet.rectangle")
-                                .font(.system(size: 9))
+                                .otFont(.micro)
                                 .foregroundStyle(Tokens.Colors.textMuted)
                                 .accessibilityHidden(true)
                             Text(plan)
@@ -470,7 +478,7 @@ private struct GroupHeader: View {
             Button { send(.toggleChatGroup(groupId: groupId)) } label: {
                 OTHStack(spacing: .sm) {
                     Image(systemName: section.collapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
+                        .otFont(.micro, weight: .semibold)
                         .accessibilityHidden(true)
                     Text(section.title)
                         .otFont(.caption, weight: .semibold)
@@ -514,7 +522,7 @@ private struct NameField: View {
 
     var body: some View {
         TextField(label, text: $draft)
-            .textFieldStyle(.roundedBorder)
+            .otField(focused: focused)
             .otFont(.body)
             .focused($focused)
             .onSubmit(commit)
@@ -588,7 +596,7 @@ private struct GroupDrop: ViewModifier {
                 } isTargeted: { targeted in
                     if targeted { over = key } else if over == key { over = nil }
                 }
-                .background(over == key ? OTTheme.toneActive.opacity(0.12) : .clear)
+                .background(over == key ? OTTheme.selection : .clear)
         } else {
             content
         }
@@ -609,7 +617,7 @@ private struct MoreButton<Items: View>: View {
                 .foregroundStyle(hovering ? Tokens.Colors.text : Tokens.Colors.textMuted)
                 .frame(width: 24, height: 24)
                 .background(
-                    hovering ? Tokens.Colors.text.opacity(0.16) : .clear,
+                    hovering ? Tokens.Colors.text.opacity(Tokens.Opacity.hover) : .clear,
                     in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
                 )
                 .contentShape(Rectangle())
@@ -650,7 +658,7 @@ private struct UndoToast: View {
         .otPadding(.horizontal, .md)
         .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
         .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.border))
-        .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+        .shadow(color: .black.opacity(Tokens.Opacity.shadow), radius: 8, y: 2)
     }
 }
 

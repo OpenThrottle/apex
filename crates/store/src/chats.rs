@@ -781,6 +781,17 @@ impl Store {
         get_chat_in(&mut conn, &id.to_string()).await
     }
 
+    /// How many chats the default list holds: not deleted, not archived.
+    pub async fn count_chats(&self) -> Result<u32, StoreError> {
+        let count = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "count!: i64" FROM chats
+               WHERE deleted_at IS NULL AND archived_at IS NULL"#
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        u32::try_from(count).map_err(StoreError::corrupt)
+    }
+
     /// One page of the sidebar: pinned first, then `updated_at` newest first, then id, leaving out
     /// soft-deleted and archived chats. With `archived`, the page of archived chats instead,
     /// `updated_at` newest first then id, pin ignored (their keys carry `pinned = false`). Keyset

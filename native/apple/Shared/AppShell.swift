@@ -120,7 +120,7 @@ extension Tab {
     var icon: String {
         switch self {
         case .plans: "list.bullet.rectangle"
-        case .chats: "bubble.left.and.bubble.right"
+        case .chats: "bubble.left"
         case .scheduled: "clock.arrow.circlepath"
         case .projects: "folder"
         case .repositories: "externaldrive.connected.to.line.below"
@@ -129,8 +129,6 @@ extension Tab {
         case .settings: "gearshape"
         }
     }
-
-    static let all: [Tab] = [.plans, .chats, .scheduled, .projects, .repositories, .search, .usage, .settings]
 }
 
 #if os(macOS)
@@ -175,12 +173,21 @@ private struct MacShell: View {
 
     private var tabs: some View {
         List(selection: selection) {
-            ForEach(Tab.all, id: \.self) { tab in
+            ForEach(model.view?.tabs ?? [], id: \.tab) { entry in
+                let tab = entry.tab
                 // The sidebar's system font ignores the user's text size; the token font follows it,
                 // and the symbol follows the font. The system label spacing does not grow with it.
                 OTHStack(spacing: .sm) {
                     Image(systemName: tab.icon)
                     Text(tab.label)
+                    // Smaller than the label, so a row is as tall with a count as without.
+                    if let count = entry.count {
+                        Spacer(minLength: 0)
+                        Text("\(count)")
+                            .otFont(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(Tokens.Colors.textMuted)
+                    }
                 }
                 .otFont(.body)
                 .accessibilityElement(children: .combine)
@@ -196,18 +203,26 @@ private struct MacShell: View {
                 }
             }
         }
-        .navigationSplitViewColumnWidth(min: 160, ideal: 190, max: 260)
+        // The system sidebar button belongs to this column and cannot carry a tooltip; `body` adds
+        // our own in its place, which stays in the toolbar while the sidebar is hidden.
+        .toolbar(removing: .sidebarToggle)
+        // Last, so the split view reads it. Wide enough for "Repositories" beside its count.
+        .navigationSplitViewColumnWidth(min: 190, ideal: 200, max: 260)
     }
 
     /// The split view's columns, from the model's `sidebarHidden` (⌘B). Hiding the sidebar leaves
     /// `hidden` showing: the content and detail of a three-column split, the detail of a two-column
-    /// one. The toolbar's own sidebar button writes through, so both stay in step.
+    /// one. The toolbar's own sidebar button writes through, so both stay in step. The setter sends
+    /// the value, never a toggle: the split view can write more than once for one click before the
+    /// new view arrives, and a toggle compared against the old view would flip the sidebar back.
+    /// `.automatic` says nothing about the sidebar (a split view built on a tab switch can write it),
+    /// so it changes nothing.
     private func columns(hidden: NavigationSplitViewVisibility) -> Binding<NavigationSplitViewVisibility> {
         Binding(
             get: { model.view?.sidebarHidden == true ? hidden : .all },
             set: { new in
-                let wantHidden = new == hidden || new == .detailOnly
-                if wantHidden != (model.view?.sidebarHidden == true) { model.send(.toggleSidebar) }
+                guard new != .automatic else { return }
+                model.send(.setSidebarHidden(hidden: new == hidden || new == .detailOnly))
             }
         )
     }
@@ -217,6 +232,18 @@ private struct MacShell: View {
     }
 
     var body: some View {
+        splitView
+            // Our sidebar button, with its tooltip, once for all three split views below (`tabs`
+            // removes the system one).
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    SidebarToggle(hidden: model.view?.sidebarHidden == true) { model.send(.toggleSidebar) }
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var splitView: some View {
         if model.view?.tab == .scheduled, let list = model.scheduleList {
             // Scheduled: tabs, then the schedule list, then the open schedule. The editor is a sheet.
             NavigationSplitView(columnVisibility: columns(hidden: .doubleColumn)) {
@@ -235,11 +262,7 @@ private struct MacShell: View {
                     }
                 }
                 .navigationTitle(model.scheduleDetail?.name ?? "Scheduled")
-                .toolbar {
-                    ToolbarItem(placement: .primaryAction) {
-                        if let connection = model.view?.connection { ConnectionPill(connection: connection) }
-                    }
-                }
+                .toolbar { ConnectionToolbarItem(connection: model.view?.connection) }
                 .background(Tokens.Colors.surface)
             }
             .sheet(isPresented: Binding(
@@ -271,6 +294,22 @@ private struct MacShell: View {
     }
 }
 
+/// The toolbar's sidebar button, with the action and shortcut as its tooltip (app-core's words).
+/// One click sends one `toggleSidebar`; the split view's own button is removed, so the column
+/// binding is not written by a click on it.
+private struct SidebarToggle: View {
+    let hidden: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        let control: Control = hidden ? .showSidebar : .hideSidebar
+        Button(action: toggle) {
+            Label(controlLabel(control: control), systemImage: "sidebar.left")
+        }
+        .help(controlTooltip(control: control, mac: true))
+    }
+}
+
 /// The conversation column: the open chat, or a prompt to pick or start one.
 private struct ChatDetail: View {
     @ObservedObject var model: AppModel
@@ -297,7 +336,7 @@ private struct ChatDetail: View {
             if let chat {
                 ChatScreen(view: chat, send: model.send, online: model.view?.connection.online ?? true)
             } else {
-                EmptyState(icon: "bubble.left.and.bubble.right", text: "Select a thread, or start a new one.")
+                EmptyState(icon: "bubble.left", text: "Select a thread, or start a new one.")
                     .frame(maxHeight: .infinity)
             }
         }
@@ -316,9 +355,7 @@ private struct ChatDetail: View {
                     ChatDrawerToggle(open: chat.drawerOpen) { model.send(.toggleChatDrawer) }
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                if let connection = model.view?.connection { ConnectionPill(connection: connection) }
-            }
+            ConnectionToolbarItem(connection: model.view?.connection)
         }
         .background(Tokens.Colors.surface)
     }
@@ -329,7 +366,7 @@ private struct PhoneShell: View {
 
     var body: some View {
         TabView(selection: model.tab) {
-            ForEach(Tab.all, id: \.self) { tab in
+            ForEach(model.view?.tabs.map(\.tab) ?? [], id: \.self) { tab in
                 // One screen exists at a time; the other tabs are empty until selected.
                 Group {
                     if model.view?.tab == tab {
@@ -386,9 +423,7 @@ struct ScreenContainer: View {
                             }
                         }
                         #endif
-                        ToolbarItem(placement: .primaryAction) {
-                            ConnectionPill(connection: view.connection)
-                        }
+                        ConnectionToolbarItem(connection: view.connection)
                     }
                 } else {
                     Text("Connecting…")
@@ -403,20 +438,46 @@ struct ScreenContainer: View {
     }
 }
 
+/// The connection state: its tone's dot alone, with the label beside it while the pointer is over it.
+/// The tooltip carries the detail, and VoiceOver reads the whole status.
 struct ConnectionPill: View {
     let connection: ConnectionView
+    @State private var hovering = false
 
     var body: some View {
-        OTHStack(spacing: .sm) {
-            Circle().fill(connection.tone.color).frame(width: 7, height: 7)
-            Text(connection.label)
-                .otFont(.caption, weight: .medium)
-                .foregroundStyle(Tokens.Colors.text)
+        OTHStack(spacing: .xs) {
+            if hovering {
+                Text(connection.label)
+                    .otFont(.caption, weight: .medium)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                    .transition(.opacity)
+            }
+            Circle().fill(connection.tone.color).frame(width: Tokens.Layout.dot, height: Tokens.Layout.dot)
         }
-        .otPadding(.vertical, .xxs)
-        .otPadding(.horizontal, .md)
-        .background(connection.tone.color.opacity(0.14), in: Capsule())
+        .otPadding(.horizontal, .xs)
+        .contentShape(Rectangle())
+        .onHover { over in withAnimation(.easeOut(duration: 0.15)) { hovering = over } }
         .help(connection.detail ?? connection.label)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([connection.label, connection.detail].compactMap { $0 }.joined(separator: ", "))
+    }
+}
+
+/// The toolbar item that holds `ConnectionPill`, without the shared glass capsule macOS 26 draws
+/// behind toolbar items, so only the dot shows.
+struct ConnectionToolbarItem: ToolbarContent {
+    let connection: ConnectionView?
+
+    var body: some ToolbarContent {
+        if #available(iOS 26, macOS 26, *) {
+            ToolbarItem(placement: .primaryAction) { pill }.sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .primaryAction) { pill }
+        }
+    }
+
+    @ViewBuilder private var pill: some View {
+        if let connection { ConnectionPill(connection: connection) }
     }
 }
 

@@ -1817,6 +1817,10 @@ impl OtApiServer for Service {
         })
     }
 
+    async fn chat_count(&self) -> RpcResult<u32> {
+        self.store.count_chats().await.map_err(store_error)
+    }
+
     async fn chat_get(&self, id: ChatId) -> RpcResult<Option<ChatListItem>> {
         self.store.get_chat_item(id).await.map_err(store_error)
     }

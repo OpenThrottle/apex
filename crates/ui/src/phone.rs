@@ -62,7 +62,7 @@ pub fn PhoneAccessSection(view: PhoneAccessView) -> Element {
                 label { class: "field",
                     div { class: "field-label", "Listen on (host:port)" }
                     input {
-                        class: "input",
+                        class: "field",
                         value: "{shown_bind}",
                         disabled: !view.can_change,
                         placeholder: "0.0.0.0:7420",
@@ -72,7 +72,7 @@ pub fn PhoneAccessSection(view: PhoneAccessView) -> Element {
                 label { class: "field",
                     div { class: "field-label", "Tell phones to use (comma-separated; empty for automatic)" }
                     input {
-                        class: "input",
+                        class: "field",
                         value: "{shown_advertise}",
                         disabled: !view.can_change,
                         placeholder: "192.168.1.20:7420, my-mac.tailnet.ts.net:7420",

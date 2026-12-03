@@ -417,6 +417,12 @@ impl PlansScreen {
         }
     }
 
+    /// Every plan the daemon holds, whatever the filter: the Plans tab's count. From the cache
+    /// until the first load.
+    pub(crate) fn total(&self) -> u32 {
+        PlanFilter::All.count(&self.counts)
+    }
+
     /// The list without a catalog: no project badges.
     #[must_use]
     pub fn view(&self) -> PlansView {

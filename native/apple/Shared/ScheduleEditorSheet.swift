@@ -213,7 +213,7 @@ struct ScheduleEditorSheet: View {
                             Button { send(.toggleScheduleWeekday(weekday: chip.weekday)) } label: {
                                 Text(chip.label)
                                     .otFont(.caption, weight: .semibold)
-                                    .foregroundStyle(chip.selected ? Color.white : Tokens.Colors.text)
+                                    .foregroundStyle(chip.selected ? Tokens.Colors.onAccent : Tokens.Colors.text)
                                     .otPadding(.vertical, .xs)
                                     .otPadding(.horizontal, .md)
                                     .background(
@@ -422,7 +422,7 @@ private struct ModelTextField: View {
                 TextField(title, text: $text, prompt: prompt.map { Text($0) })
             }
         }
-        .textFieldStyle(.roundedBorder)
+        .otField()
         .onChange(of: text) { _, new in if new != value { onChange(new) } }
         .onChange(of: value) { _, new in if new != text { text = new } }
     }

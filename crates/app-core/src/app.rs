@@ -80,6 +80,30 @@ pub enum Tab {
     Settings,
 }
 
+impl Tab {
+    /// Every tab, in the order the sidebar, the bottom bar and the palette list them.
+    pub const ORDER: [Self; 8] = [
+        Self::Chats,
+        Self::Plans,
+        Self::Scheduled,
+        Self::Projects,
+        Self::Repositories,
+        Self::Search,
+        Self::Usage,
+        Self::Settings,
+    ];
+}
+
+/// One tab to list in the tab bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabEntry {
+    pub tab: Tab,
+    /// How many items the tab's list holds: Threads, Plans, Scheduled, Projects and
+    /// Repositories only. `None` when it is zero or not known yet (nothing is drawn), and for
+    /// the other tabs.
+    pub count: Option<u32>,
+}
+
 /// What the user can do. Ids are the strings the views carry; one that does not parse is ignored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
@@ -573,6 +597,12 @@ pub enum Intent {
     /// Hide the navigation sidebar (the tabs column on a wide window), or show it again (⌘B,
     /// Ctrl+B off Apple platforms). Not remembered across launches.
     ToggleSidebar,
+    /// Hide or show the navigation sidebar, idempotently: the binding a UI hands its framework
+    /// (SwiftUI's `NavigationSplitView(columnVisibility:)` writes its value back, sometimes more
+    /// than once per click while the view is still on its way), where a toggle would flip twice.
+    SetSidebarHidden {
+        hidden: bool,
+    },
     /// The window's width class. The UI sends it at startup and again whenever the window crosses
     /// its wide/narrow breakpoint (macOS is always wide, iOS narrow); until then the app assumes
     /// wide. It picks which remembered drawer state, or default, a chat opens with.
@@ -1078,6 +1108,8 @@ pub struct AppView {
     pub title: String,
     /// The selected tab.
     pub tab: Tab,
+    /// The tabs to list, in display order.
+    pub tabs: Vec<TabEntry>,
     /// `Intent::Back` does something: a screen is stacked on the tab's root. It drives the
     /// navigation bar's back button, which goes up the stack, never across tabs.
     pub can_go_back: bool,
@@ -1773,8 +1805,9 @@ impl App {
             effects.extend(project.update(projects::Event::Refresh, exists));
         }
         effects.extend(self.add.reconnected());
-        // Followed while it is on screen, and for notifications whether or not it is.
-        effects.extend(self.scheduled.reconnect());
+        // Followed while it is on screen, and whether or not it is, for notifications and for
+        // the Scheduled tab's count.
+        effects.extend(self.scheduled.follow());
         if let Some(schedule) = self.schedule.as_mut().filter(|s| {
             in_stack(
                 &self.stack,
@@ -1809,6 +1842,9 @@ impl App {
         let chats_open = self.chat_list.is_open();
         if chats_open {
             effects.extend(self.chat_list.update(chat_list::Event::Refresh));
+        } else {
+            // Followed unseen too, for the Threads tab's count.
+            effects.extend(self.chat_list.follow());
         }
         if chats_open || dock.drives_conversation {
             effects.extend(self.composer.update(composer::Event::LoadSetup));
@@ -3008,6 +3044,10 @@ impl App {
                 self.sidebar_hidden = !self.sidebar_hidden;
                 Vec::new()
             }
+            Intent::SetSidebarHidden { hidden } => {
+                self.sidebar_hidden = hidden;
+                Vec::new()
+            }
             Intent::SetWidthClass { width } => {
                 self.width = width;
                 Vec::new()
@@ -3534,6 +3574,29 @@ impl App {
         effects
     }
 
+    /// The count the tab shows, from what the app already holds: the plans' totals across every
+    /// status (the Plans list's "All"), the chats and schedules the lists show by default
+    /// (not archived or deleted), the projects, and the repositories not archived (what the
+    /// list shows until "show archived" is on). Zero and unknown draw nothing.
+    fn tab_count(&self, tab: Tab) -> Option<u32> {
+        let count = |n: usize| u32::try_from(n).ok();
+        match tab {
+            Tab::Plans => Some(self.plans.total()),
+            Tab::Chats => self.chat_list.count(),
+            Tab::Scheduled => self.scheduled.count(),
+            Tab::Projects => count(self.catalog.projects().len()),
+            Tab::Repositories => count(
+                self.catalog
+                    .repositories()
+                    .iter()
+                    .filter(|r| r.archived_at.is_none())
+                    .count(),
+            ),
+            Tab::Search | Tab::Usage | Tab::Settings => None,
+        }
+        .filter(|n| *n > 0)
+    }
+
     /// The app as a UI should draw it.
     #[must_use]
     pub fn view(&self) -> AppView {
@@ -3553,6 +3616,13 @@ impl App {
             screen,
             title,
             tab,
+            tabs: Tab::ORDER
+                .into_iter()
+                .map(|tab| TabEntry {
+                    tab,
+                    count: self.tab_count(tab),
+                })
+                .collect(),
             can_go_back: self.stack.len() > 1,
             can_go_history_back: self.history.can_go_back(),
             can_go_forward: self.history.can_go_forward(),
@@ -3906,6 +3976,25 @@ mod tests {
     }
 
     #[test]
+    fn view_lists_tabs_threads_first() {
+        let app = app();
+        let tabs: Vec<Tab> = app.view().tabs.iter().map(|entry| entry.tab).collect();
+        assert_eq!(
+            tabs,
+            [
+                Tab::Chats,
+                Tab::Plans,
+                Tab::Scheduled,
+                Tab::Projects,
+                Tab::Repositories,
+                Tab::Search,
+                Tab::Usage,
+                Tab::Settings,
+            ]
+        );
+    }
+
+    #[test]
     fn commander_recents_record_plans_and_tasks_opened_anywhere_with_known_titles() {
         let mut app = app();
         let p = plan("Spikes", WorkStatus::InProgress, 1);
@@ -4064,6 +4153,215 @@ mod tests {
         );
     }
 
+    /// The count each tab shows.
+    fn count_of(app: &App, tab: Tab) -> Option<u32> {
+        app.view()
+            .tabs
+            .iter()
+            .find(|entry| entry.tab == tab)
+            .and_then(|entry| entry.count)
+    }
+
+    fn repository(name: &str, archived: bool) -> Repository {
+        Repository {
+            id: RepositoryId::new_v7(),
+            name: name.to_owned(),
+            remote_url: None,
+            default_branch: None,
+            created_at: ot_client::domain::UnixMillis(1),
+            updated_at: ot_client::domain::UnixMillis(1),
+            archived_at: archived.then_some(ot_client::domain::UnixMillis(2)),
+        }
+    }
+
+    /// A connected app whose lists are followed, and the generations of the chat and schedule
+    /// loads that started.
+    fn followed_app() -> (App, u64, u64) {
+        let mut app = app();
+        let effects = app.update(Event::StatusSubscribed);
+        let chats = effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::LoadChats { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .expect("the chat list is followed");
+        let schedules = effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::LoadSchedules { generation } => Some(*generation),
+                _ => None,
+            })
+            .expect("the schedule list is followed");
+        (app, chats, schedules)
+    }
+
+    #[test]
+    fn tab_counts_are_empty_until_a_list_is_known_and_never_zero() {
+        let (mut app, ..) = followed_app();
+        assert!(app.view().tabs.iter().all(|entry| entry.count.is_none()));
+        // Loaded and empty is zero: nothing is drawn.
+        app.update(plans_loaded(1, false, Vec::new(), None));
+        app.update(Event::Catalog(catalog::Event::Loaded {
+            projects: Vec::new(),
+            repositories: Vec::new(),
+        }));
+        assert!(app.view().tabs.iter().all(|entry| entry.count.is_none()));
+    }
+
+    #[test]
+    fn tab_counts_match_each_list_and_follow_creates_and_deletes() {
+        let (mut app, chats, schedules) = followed_app();
+        let snapshot = |status, created| plans::PlanSnapshot {
+            plan: plan("p", status, created),
+            tasks: Vec::new(),
+        };
+
+        // Plans: every plan, whatever its status (the list's "All").
+        app.update(plans_loaded(
+            1,
+            false,
+            vec![
+                snapshot(WorkStatus::Pending, 1),
+                snapshot(WorkStatus::Completed, 2),
+                snapshot(WorkStatus::Canceled, 3),
+            ],
+            None,
+        ));
+        assert_eq!(count_of(&app, Tab::Plans), Some(3));
+
+        // Projects and repositories: archived repositories are not listed by default.
+        let kept = repository("kept", false);
+        app.update(Event::Catalog(catalog::Event::Loaded {
+            projects: vec![summary_with_avatar(None), summary_with_avatar(None)],
+            repositories: vec![
+                kept.clone(),
+                repository("old", true),
+                repository("b", false),
+            ],
+        }));
+        assert_eq!(count_of(&app, Tab::Projects), Some(2));
+        assert_eq!(count_of(&app, Tab::Repositories), Some(2));
+        app.update(Event::Catalog(catalog::Event::Loaded {
+            projects: vec![summary_with_avatar(None)],
+            repositories: vec![kept],
+        }));
+        assert_eq!(count_of(&app, Tab::Projects), Some(1));
+        assert_eq!(count_of(&app, Tab::Repositories), Some(1));
+
+        // Threads: every page loaded, so the rows are the count, live from the stream.
+        let first = chat_list::tests::item("one", 1, false, false);
+        let second = chat_list::tests::item("two", 2, false, false);
+        app.update(Event::ChatList(chat_list::Event::Loaded {
+            generation: chats,
+            more: false,
+            page: ot_client::Page {
+                items: vec![first.clone(), second.clone()],
+                next: None,
+            },
+        }));
+        assert_eq!(count_of(&app, Tab::Chats), Some(2));
+        let third = chat_list::tests::item("three", 3, false, false);
+        let changed = |app: &mut App, item| {
+            app.update(Event::ChatList(chat_list::Event::Changed {
+                generation: 1,
+                item,
+            }))
+        };
+        assert_eq!(changed(&mut app, third.clone()), []);
+        assert_eq!(count_of(&app, Tab::Chats), Some(3));
+        let mut deleted = third;
+        deleted.chat.deleted_at = Some(ot_client::domain::UnixMillis(9));
+        changed(&mut app, deleted);
+        assert_eq!(count_of(&app, Tab::Chats), Some(2));
+        let mut archived = first;
+        archived.chat.archived_at = Some(ot_client::domain::UnixMillis(9));
+        changed(&mut app, archived);
+        assert_eq!(count_of(&app, Tab::Chats), Some(1));
+
+        // Scheduled: a deleted schedule leaves the count.
+        let (one, two) = (
+            scheduled::tests::item("one", 1, true),
+            scheduled::tests::item("two", 2, false),
+        );
+        app.update(Event::Scheduled(scheduled::Event::Loaded {
+            generation: schedules,
+            items: vec![one.clone(), two],
+        }));
+        assert_eq!(count_of(&app, Tab::Scheduled), Some(2));
+        let mut gone = one;
+        gone.schedule.deleted_at = Some(ot_client::domain::UnixMillis(9));
+        app.update(Event::Scheduled(scheduled::Event::Changed {
+            generation: schedules,
+            change: ot_client::ScheduleListChanged {
+                event_id: 1,
+                item: gone,
+            },
+        }));
+        assert_eq!(count_of(&app, Tab::Scheduled), Some(1));
+
+        // No other tab has one.
+        for tab in [Tab::Search, Tab::Usage, Tab::Settings] {
+            assert_eq!(count_of(&app, tab), None);
+        }
+    }
+
+    #[test]
+    fn a_paged_thread_list_takes_its_count_from_the_daemon() {
+        let (mut app, chats, _) = followed_app();
+        let items: Vec<_> = (1..=3)
+            .map(|n| chat_list::tests::item("t", n, false, false))
+            .collect();
+        let next = ot_client::Cursor::for_chat(false, items[0].chat.updated_at, items[0].chat.id);
+        let token = |effects: &[Effect]| {
+            effects.iter().find_map(|e| match e {
+                Effect::CountChats { token } => Some(*token),
+                _ => None,
+            })
+        };
+        // More pages follow: the rows are not the count, so it is asked for.
+        let effects = app.update(Event::ChatList(chat_list::Event::Loaded {
+            generation: chats,
+            more: false,
+            page: ot_client::Page {
+                items: items.clone(),
+                next: Some(next),
+            },
+        }));
+        assert_eq!(count_of(&app, Tab::Chats), None, "unknown until answered");
+        let first = token(&effects).expect("the count is asked for");
+        app.update(Event::ChatList(chat_list::Event::Counted {
+            token: first,
+            total: 120,
+        }));
+        assert_eq!(count_of(&app, Tab::Chats), Some(120));
+
+        // A chat created elsewhere, on a page not loaded: the count is asked for again, and an
+        // answer to the earlier ask is dropped.
+        let effects = app.update(Event::ChatList(chat_list::Event::Changed {
+            generation: 1,
+            item: chat_list::tests::item("new", 1, false, false),
+        }));
+        let second = token(&effects).expect("a chat came: ask again");
+        app.update(Event::ChatList(chat_list::Event::Counted {
+            token: first,
+            total: 7,
+        }));
+        assert_eq!(count_of(&app, Tab::Chats), Some(120));
+        app.update(Event::ChatList(chat_list::Event::Counted {
+            token: second,
+            total: 121,
+        }));
+        assert_eq!(count_of(&app, Tab::Chats), Some(121));
+
+        // A chat already listed changing (a turn running) does not change the count.
+        let effects = app.update(Event::ChatList(chat_list::Event::Changed {
+            generation: 1,
+            item: items[1].clone(),
+        }));
+        assert_eq!(token(&effects), None);
+    }
+
     #[test]
     fn connecting_subscribes_from_the_cursor_and_the_stream_triggers_the_reload() {
         let mut app = App::new(AppConfig::default(), None, 0);
@@ -4072,8 +4370,9 @@ mod tests {
             app.update(Event::Connection(ConnectionEvent::Connected)),
             [Effect::Subscribe { since: None }]
         );
+        let effects = app.update(Event::StatusSubscribed);
         assert_eq!(
-            app.update(Event::StatusSubscribed),
+            effects[..2],
             [
                 Effect::LoadPlans {
                     filter: PlanFilter::All,
@@ -4084,6 +4383,13 @@ mod tests {
                 Effect::LoadCatalog
             ]
         );
+        // The Threads and Scheduled lists are followed unseen too, for their tabs' counts.
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadChats { .. }))
+        );
+        assert!(effects.contains(&Effect::LoadSchedules { generation: 1 }));
     }
 
     #[test]
@@ -4105,7 +4411,7 @@ mod tests {
                 .any(|e| matches!(e, Effect::SubscribeScheduleList { .. }))
         );
 
-        // Off, the list is no longer followed after the next reconnect (it is not on screen).
+        // Off, the list is still followed after the next reconnect: the tab's count needs it.
         let saved = intent(&mut app, Intent::SetNotificationsEnabled { enabled: false });
         assert!(matches!(saved.as_slice(), [Effect::SaveNotifyPrefs { prefs }] if !prefs.enabled));
         app.update(Event::Connection(ConnectionEvent::Lost {
@@ -4114,7 +4420,7 @@ mod tests {
         app.update(Event::Connection(ConnectionEvent::Connected));
         let again = app.update(Event::StatusSubscribed);
         assert!(
-            !again
+            again
                 .iter()
                 .any(|e| matches!(e, Effect::LoadSchedules { .. })),
             "{again:?}"
@@ -4998,6 +5304,22 @@ mod tests {
         assert_eq!(intent(&mut app, Intent::ToggleSidebar), []);
         assert!(app.view().sidebar_hidden);
         intent(&mut app, Intent::ToggleSidebar);
+        assert!(!app.view().sidebar_hidden);
+    }
+
+    #[test]
+    fn setting_the_sidebar_hidden_twice_hides_it_once() {
+        let mut app = app();
+        // A split view writes its visibility back again before the new view arrives: the
+        // repeat must not show the sidebar again, as a second toggle would.
+        assert_eq!(
+            intent(&mut app, Intent::SetSidebarHidden { hidden: true }),
+            []
+        );
+        intent(&mut app, Intent::SetSidebarHidden { hidden: true });
+        assert!(app.view().sidebar_hidden);
+        intent(&mut app, Intent::SetSidebarHidden { hidden: false });
+        intent(&mut app, Intent::SetSidebarHidden { hidden: false });
         assert!(!app.view().sidebar_hidden);
     }
 

@@ -14,8 +14,10 @@ use ot_app_core::{
 };
 use ot_app_core::{CopyActionView, RowAction, RowActionView};
 
-use crate::common::{Banner, Dot, Empty, Icon, copy_text, now_ms, relative_time, send};
-use ot_app_core::Tone;
+use crate::common::{
+    Banner, Dot, Empty, Icon, control_tooltip, copy_text, now_ms, relative_time, send,
+};
+use ot_app_core::{Control, Tone};
 
 pub(crate) const ICON_PIN: &str = "M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z";
 const ICON_NEW: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
@@ -91,24 +93,30 @@ pub fn ChatListScreen(view: ChatListView, wide: bool) -> Element {
                 }
             } else {
                 div { class: "chat-list-top",
-                if view.can_filter {
-                    FilterField { initial: view.filter.clone(), searching: view.filter_searching }
-                }
-                button {
-                    class: "btn new-chat",
-                    disabled: !can_write,
-                    title: view.write_disabled_reason.clone().unwrap_or_else(|| "Start a new thread".to_owned()),
-                    onclick: move |_| open_chat(wide, None),
-                    Icon { d: ICON_NEW }
-                    "New thread"
-                }
-                button {
-                    class: "btn new-group",
-                    disabled: !can_write,
-                    title: "Start a group to organise threads in",
-                    onclick: move |_| send(Intent::StartNewChatGroup { chat_id: None }),
-                    Icon { d: ICON_NEW_GROUP }
-                    "New group"
+                div { class: "chat-list-controls",
+                    if view.can_filter {
+                        FilterField { initial: view.filter.clone(), searching: view.filter_searching }
+                    } else {
+                        div { class: "chat-list-controls-gap" }
+                    }
+                    button {
+                        class: "icon-btn new-chat",
+                        disabled: !can_write,
+                        aria_label: Control::NewThread.label(),
+                        title: view.write_disabled_reason.clone().unwrap_or_else(|| control_tooltip(Control::NewThread)),
+                        onclick: move |_| open_chat(wide, None),
+                        Icon { d: ICON_NEW }
+                    }
+                    if !archived {
+                        button {
+                            class: "icon-btn new-group",
+                            disabled: !can_write,
+                            aria_label: Control::NewGroup.label(),
+                            title: view.write_disabled_reason.clone().unwrap_or_else(|| control_tooltip(Control::NewGroup)),
+                            onclick: move |_| send(Intent::StartNewChatGroup { chat_id: None }),
+                            Icon { d: ICON_NEW_GROUP }
+                        }
+                    }
                 }
                 if !can_write && let Some(reason) = &view.write_disabled_reason {
                     div { class: "caption", "{reason}" }
@@ -638,7 +646,7 @@ fn FilterField(initial: String, searching: bool) -> Element {
     rsx! {
         input {
             id: CHAT_FILTER_ID,
-            class: "input chat-filter",
+            class: "field chat-filter",
             r#type: "search",
             aria_label: "Filter threads",
             aria_busy: "{searching}",
@@ -689,7 +697,7 @@ fn NameField(
     let mut on_blur = commit.clone();
     rsx! {
         input {
-            class: "input rename-input",
+            class: "field rename-input",
             aria_label: label,
             value: "{draft}",
             onmounted: move |event| async move {

@@ -541,6 +541,8 @@ pub trait AppClient: Send + Sync + 'static {
         limit: Option<u32>,
         archived: bool,
     ) -> impl Future<Output = Fallible<Page<ChatListItem>>> + Send;
+    /// How many chats the default list holds (`chat.count`).
+    fn chat_count(&self) -> impl Future<Output = Fallible<u32>> + Send;
     fn chat_get(&self, id: ChatId) -> impl Future<Output = Fallible<Option<ChatListItem>>> + Send;
     /// A plan's chat: its newest chat that is not deleted, or none (`chat.forPlan`).
     fn chat_for_plan(
@@ -1366,6 +1368,10 @@ impl AppClient for ot_client::Client {
         OtApiClient::chat_list(self, after, limit, archived.then_some(true))
             .await
             .map_err(failure)
+    }
+
+    async fn chat_count(&self) -> Fallible<u32> {
+        OtApiClient::chat_count(self).await.map_err(failure)
     }
 
     async fn chat_get(&self, id: ChatId) -> Fallible<Option<ChatListItem>> {

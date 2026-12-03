@@ -239,6 +239,11 @@ pub enum Event {
         more: bool,
         failure: ClientFailure,
     },
+    /// How many chats the default list holds, from [`Effect::CountChats`]; `token` echoes it.
+    Counted {
+        token: u64,
+        total: u32,
+    },
     /// The list stream is established. `generation` echoes [`Effect::SubscribeChatList`].
     Subscribed {
         generation: u64,
@@ -515,6 +520,13 @@ pub struct ChatListScreen {
     /// The list stream is established.
     live: bool,
     opened: bool,
+    /// Followed for the tab's count although the sidebar was never opened ([`Self::follow`]).
+    watching: bool,
+    /// How many chats the default list holds, from `chat.count`; used while the loaded rows are
+    /// not the whole list (more pages, or the archived view). `None` until asked.
+    total: Option<u32>,
+    /// Bumped by every count asked for, so an older answer is dropped.
+    count_token: u64,
     online: bool,
     error: Option<String>,
     undo: Option<Undo>,
@@ -579,6 +591,9 @@ impl ChatListScreen {
             loaded: false,
             live: false,
             opened: false,
+            watching: false,
+            total: None,
+            count_token: 0,
             online: false,
             error: None,
             undo: None,
@@ -868,9 +883,35 @@ impl ChatListScreen {
         })
     }
 
+    /// Follow the list from now on, on screen or not, so the tab's count stays live. Loads it
+    /// unless it is live already; a reconnect loads it again.
+    pub(crate) fn follow(&mut self) -> Vec<Effect> {
+        self.watching = true;
+        if self.opened || (self.loaded && self.live) {
+            Vec::new()
+        } else {
+            self.refresh(Duration::ZERO)
+        }
+    }
+
+    /// How many chats the default list holds, for the tab. Exact and live while every page of it
+    /// is loaded; otherwise the daemon's count; `None` until known.
+    pub(crate) fn count(&self) -> Option<u32> {
+        if !self.archived && self.loaded && self.next.is_none() {
+            return u32::try_from(self.rows.len()).ok();
+        }
+        self.total
+    }
+
+    fn count_effect(&mut self) -> Effect {
+        self.count_token += 1;
+        Effect::CountChats {
+            token: self.count_token,
+        }
+    }
+
     fn refresh(&mut self, delay: Duration) -> Vec<Effect> {
         // Opened offline: the reconnect loads it.
-        self.opened = true;
         if !self.online {
             return Vec::new();
         }
@@ -1354,13 +1395,18 @@ impl ChatListScreen {
     fn handle_chat(&mut self, event: Event) -> Vec<Effect> {
         match event {
             Event::Opened => {
-                if self.opened && self.loaded && self.live {
+                let was_open = self.opened;
+                self.opened = true;
+                if was_open && self.loaded && self.live {
                     Vec::new()
                 } else {
                     self.refresh(Duration::ZERO)
                 }
             }
-            Event::Refresh => self.refresh(Duration::ZERO),
+            Event::Refresh => {
+                self.opened = true;
+                self.refresh(Duration::ZERO)
+            }
             Event::ArchivedToggled => {
                 self.archived = !self.archived;
                 self.rows.clear();
@@ -1487,7 +1533,18 @@ impl ChatListScreen {
                     self.rows = page.items;
                 }
                 self.sort();
-                self.read_open_chat()
+                let mut effects = self.read_open_chat();
+                // The rows are not the whole default list: ask how long it is.
+                if !more && (self.archived || self.next.is_some()) {
+                    effects.push(self.count_effect());
+                }
+                effects
+            }
+            Event::Counted { token, total } => {
+                if token == self.count_token {
+                    self.total = Some(total);
+                }
+                Vec::new()
             }
             Event::LoadFailed {
                 generation,
@@ -1528,12 +1585,23 @@ impl ChatListScreen {
                 if item.running && self.manual_unread == Some(item.chat.id) {
                     self.manual_unread = None;
                 }
+                let was_listed = self.rows.iter().any(|row| row.chat.id == item.chat.id);
+                let belongs = item.chat.deleted_at.is_none() && item.chat.archived_at.is_none();
                 self.upsert(item);
                 // A turn settled on the chat being looked at: it is read already.
-                self.read_open_chat()
+                let mut effects = self.read_open_chat();
+                // The rows are not the whole default list, so a chat that came, went or moved
+                // between the lists changes a count they cannot give.
+                if self.archived || (self.next.is_some() && (!was_listed || !belongs)) {
+                    effects.push(self.count_effect());
+                }
+                effects
             }
             Event::StreamEnded { generation } => {
-                if generation == self.sub_generation && self.online && self.opened {
+                if generation == self.sub_generation
+                    && self.online
+                    && (self.opened || self.watching)
+                {
                     self.refresh(RESUBSCRIBE_DELAY)
                 } else {
                     Vec::new()
@@ -1969,7 +2037,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn item(title: &str, updated: i64, pinned: bool, running: bool) -> ChatListItem {
+    pub(crate) fn item(title: &str, updated: i64, pinned: bool, running: bool) -> ChatListItem {
         ChatListItem {
             chat: chat(title, updated, pinned),
             running,

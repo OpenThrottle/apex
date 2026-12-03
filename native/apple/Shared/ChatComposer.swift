@@ -125,11 +125,7 @@ struct ChatComposer: View {
                 submit: submit
             )
             .otPadding(.md)
-            .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
-            .overlay(
-                RoundedRectangle(cornerRadius: Tokens.Radius.md)
-                    .stroke(liveFocused ? OTTheme.toneActive : Tokens.Colors.border)
-            )
+            .otFieldSurface(focused: liveFocused, radius: Tokens.Radius.md)
             .onChange(of: text) { _, new in send(.setChatDraft(text: new)) }
         } else {
             plainField
@@ -145,11 +141,7 @@ struct ChatComposer: View {
             .task(id: focusRequest) { if focusRequest != 0 { focused = true } }
             .disabled(!composer.canEdit)
             .otPadding(.md)
-            .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
-            .overlay(
-                RoundedRectangle(cornerRadius: Tokens.Radius.md)
-                    .stroke(focused ? OTTheme.toneActive : Tokens.Colors.border)
-            )
+            .otFieldSurface(focused: focused, radius: Tokens.Radius.md)
             .onChange(of: text) { _, new in send(.setChatDraft(text: new)) }
             #if os(macOS)
             .onKeyPress(.return, phases: .down) { press in
@@ -498,8 +490,7 @@ private struct TargetsPopover: View {
             }
         }
         .otPadding(.sm)
-        .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
-        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.border))
+        .otFieldSurface(focused: searchFocused, radius: Tokens.Radius.md)
     }
 
     private func move(_ delta: Int) {

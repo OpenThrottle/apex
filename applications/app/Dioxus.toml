@@ -4,3 +4,5 @@ name = "OpenThrottle"
 [bundle]
 identifier = "ai.openthrottle.apex.dioxus"
 publisher = "OpenThrottle"
+# The SwiftUI app's icon, so both apps share one source (native/README.md).
+icon = ["../../native/apple/Assets.xcassets/AppIcon.appiconset/AppIcon.png"]

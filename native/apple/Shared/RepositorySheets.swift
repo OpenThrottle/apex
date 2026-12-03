@@ -77,7 +77,7 @@ private struct SyncedField: View {
 
     var body: some View {
         TextField(placeholder.isEmpty ? label : placeholder, text: $draft)
-            .textFieldStyle(.roundedBorder)
+            .otField()
             .otFont(mono ? .mono : .body)
             .focused($focused)
             .disabled(disabled)

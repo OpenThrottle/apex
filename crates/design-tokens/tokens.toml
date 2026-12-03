@@ -36,6 +36,18 @@ dark = "#20262D"
 light = "#CCCCCC"
 dark = "#20262D"
 
+# Text fields (plan styling pass): one background, border and focus border for every input.
+[color.input-background]
+light = "#FFFFFF"
+dark = "#0B0D0F"
+
+[color.input-border]
+light = "#CCCCCC"
+dark = "#20262D"
+[color.input-border-focus]
+light = "#0088FF"
+dark = "#0088FF"
+
 [color.tone-neutral]
 light = "#737373"
 dark = "#7C8C9C"
@@ -58,6 +70,11 @@ dark = "#EF4444"
 
 # Usage charts (plan ed3dae8b): one colour per agent provider, so a provider reads the same in the
 # legend, the lines and the share bars. `chart-other` is the fallback for a provider without its own.
+# Text and glyphs laid on a tone-active fill (a selected segment, a switch knob, a pill).
+[color.on-accent]
+light = "#FFFFFF"
+dark = "#FFFFFF"
+
 [color.chart-claude]
 light = "#EA7210"
 dark = "#E23670"
@@ -85,8 +102,9 @@ sm = 6
 md = 10
 
 # Widths that hold text: the tab sidebar, the chat list beside a conversation, and the widest a
-# conversation's column of text grows.
+# conversation's column of text grows. dot: a status dot (the connection state, a run's state).
 [layout]
+dot = 8
 sidebar = 188
 list = 272
 reading = 820
@@ -98,7 +116,21 @@ tight = 1.25
 body = 1.5
 code = 1.5
 
+# Alphas for a tone or text colour over a surface (`opacity` or `color-mix`); the colour they wrap
+# supplies the hue, so an accent override tints them too. selection: a selected row, a chat
+# bubble, a drop target. wash: a tinted card. hover: a chip under the pointer. scrim: behind a
+# modal. outline: a tinted card's border. shadow: the black under a menu, toast or modal. disabled: a control that cannot be used.
+[opacity]
+wash = 0.08
+selection = 0.12
+hover = 0.16
+disabled = 0.4
+scrim = 0.35
+outline = 0.6
+shadow = 0.18
+
 [font-size]
+micro = 9
 caption = 11
 body = 13
 mono = 12
@@ -153,6 +185,15 @@ dark = "#20262D"
 [palette.openthrottle.color.quote-rule]
 light = "#CCCCCC"
 dark = "#20262D"
+[palette.openthrottle.color.input-background]
+light = "#FFFFFF"
+dark = "#0B0D0F"
+[palette.openthrottle.color.input-border]
+light = "#CCCCCC"
+dark = "#20262D"
+[palette.openthrottle.color.input-border-focus]
+light = "#0088FF"
+dark = "#0088FF"
 [palette.openthrottle.color.tone-neutral]
 light = "#737373"
 dark = "#7C8C9C"
@@ -168,6 +209,9 @@ dark = "#E88C30"
 [palette.openthrottle.color.tone-danger]
 light = "#EF4444"
 dark = "#EF4444"
+[palette.openthrottle.color.on-accent]
+light = "#FFFFFF"
+dark = "#FFFFFF"
 [palette.openthrottle.color.chart-claude]
 light = "#EA7210"
 dark = "#E23670"
@@ -204,6 +248,15 @@ dark = "#3A3F4B"
 [palette.one-dark-pro.color.quote-rule]
 light = "#DCDFE4"
 dark = "#3E4451"
+[palette.one-dark-pro.color.input-background]
+light = "#FAFAFA"
+dark = "#1F2228"
+[palette.one-dark-pro.color.input-border]
+light = "#DCDFE4"
+dark = "#3E4451"
+[palette.one-dark-pro.color.input-border-focus]
+light = "#3775F1"
+dark = "#61AFEF"
 [palette.one-dark-pro.color.tone-neutral]
 light = "#6B7280"
 dark = "#818998"
@@ -219,6 +272,9 @@ dark = "#D19A66"
 [palette.one-dark-pro.color.tone-danger]
 light = "#E45949"
 dark = "#E06C75"
+[palette.one-dark-pro.color.on-accent]
+light = "#FFFFFF"
+dark = "#FFFFFF"
 [palette.one-dark-pro.color.chart-claude]
 light = "#E45949"
 dark = "#E06C75"
@@ -255,6 +311,15 @@ dark = "#3B3E4E"
 [palette.dracula.color.quote-rule]
 light = "#DDDDD5"
 dark = "#44475A"
+[palette.dracula.color.input-background]
+light = "#F8F8F2"
+dark = "#21222C"
+[palette.dracula.color.input-border]
+light = "#DDDDD5"
+dark = "#44475A"
+[palette.dracula.color.input-border-focus]
+light = "#5736BA"
+dark = "#BF95F9"
 [palette.dracula.color.tone-neutral]
 light = "#666666"
 dark = "#8E9ABE"
@@ -270,6 +335,9 @@ dark = "#FFB86B"
 [palette.dracula.color.tone-danger]
 light = "#C63A2A"
 dark = "#FF5757"
+[palette.dracula.color.on-accent]
+light = "#FFFFFF"
+dark = "#FFFFFF"
 [palette.dracula.color.chart-claude]
 light = "#9D154C"
 dark = "#FF7AC6"
@@ -306,6 +374,15 @@ dark = "#454D5F"
 [palette.nord.color.quote-rule]
 light = "#D1D7E0"
 dark = "#454D5F"
+[palette.nord.color.input-background]
+light = "#ECEFF4"
+dark = "#20242C"
+[palette.nord.color.input-border]
+light = "#D1D7E0"
+dark = "#454D5F"
+[palette.nord.color.input-border-focus]
+light = "#5882AD"
+dark = "#87BFCF"
 [palette.nord.color.tone-neutral]
 light = "#556077"
 dark = "#98A1B3"
@@ -321,6 +398,9 @@ dark = "#EBCA89"
 [palette.nord.color.tone-danger]
 light = "#A7444E"
 dark = "#BE6069"
+[palette.nord.color.on-accent]
+light = "#FFFFFF"
+dark = "#FFFFFF"
 [palette.nord.color.chart-claude]
 light = "#AD5438"
 dark = "#D18771"
@@ -357,6 +437,15 @@ dark = "#2B2D3B"
 [palette.tokyo-night.color.quote-rule]
 light = "#C1C4CD"
 dark = "#303141"
+[palette.tokyo-night.color.input-background]
+light = "#D6D7DC"
+dark = "#181925"
+[palette.tokyo-night.color.input-border]
+light = "#C1C4CD"
+dark = "#303141"
+[palette.tokyo-night.color.input-border-focus]
+light = "#315481"
+dark = "#81A5F3"
 [palette.tokyo-night.color.tone-neutral]
 light = "#575D75"
 dark = "#898EB3"
@@ -372,6 +461,9 @@ dark = "#E1B060"
 [palette.tokyo-night.color.tone-danger]
 light = "#94424D"
 dark = "#F48BA9"
+[palette.tokyo-night.color.on-accent]
+light = "#FFFFFF"
+dark = "#FFFFFF"
 [palette.tokyo-night.color.chart-claude]
 light = "#954E28"
 dark = "#FFA366"
@@ -408,6 +500,15 @@ dark = "#313244"
 [palette.catppuccin.color.quote-rule]
 light = "#BCC0CD"
 dark = "#3C3D53"
+[palette.catppuccin.color.input-background]
+light = "#EFF1F5"
+dark = "#181825"
+[palette.catppuccin.color.input-border]
+light = "#BCC0CD"
+dark = "#3C3D53"
+[palette.catppuccin.color.input-border-focus]
+light = "#8839EF"
+dark = "#CAA6F7"
 [palette.catppuccin.color.tone-neutral]
 light = "#6C6F84"
 dark = "#A6ADC9"
@@ -423,6 +524,9 @@ dark = "#FAB285"
 [palette.catppuccin.color.tone-danger]
 light = "#CE0D31"
 dark = "#F38CA9"
+[palette.catppuccin.color.on-accent]
+light = "#FFFFFF"
+dark = "#FFFFFF"
 [palette.catppuccin.color.chart-claude]
 light = "#E34FBC"
 dark = "#F5C2E7"
@@ -459,6 +563,15 @@ dark = "#3A3B35"
 [palette.monokai.color.quote-rule]
 light = "#DDDDD5"
 dark = "#42443C"
+[palette.monokai.color.input-background]
+light = "#F8F8F2"
+dark = "#23241E"
+[palette.monokai.color.input-border]
+light = "#DDDDD5"
+dark = "#42443C"
+[palette.monokai.color.input-border-focus]
+light = "#628321"
+dark = "#A9E236"
 [palette.monokai.color.tone-neutral]
 light = "#6E6E5E"
 dark = "#A3A38F"
@@ -474,6 +587,9 @@ dark = "#FD9621"
 [palette.monokai.color.tone-danger]
 light = "#C3225D"
 dark = "#F92472"
+[palette.monokai.color.on-accent]
+light = "#FFFFFF"
+dark = "#FFFFFF"
 [palette.monokai.color.chart-claude]
 light = "#C3225D"
 dark = "#F92472"
@@ -510,6 +626,15 @@ dark = "#123E49"
 [palette.solarized.color.quote-rule]
 light = "#DBD4BD"
 dark = "#144552"
+[palette.solarized.color.input-background]
+light = "#FDF6E2"
+dark = "#002833"
+[palette.solarized.color.input-border]
+light = "#DBD4BD"
+dark = "#144552"
+[palette.solarized.color.input-border-focus]
+light = "#2586CB"
+dark = "#2586CB"
 [palette.solarized.color.tone-neutral]
 light = "#92A0A0"
 dark = "#839495"
@@ -525,6 +650,9 @@ dark = "#859900"
 [palette.solarized.color.tone-danger]
 light = "#E5231F"
 dark = "#E5231F"
+[palette.solarized.color.on-accent]
+light = "#FFFFFF"
+dark = "#FFFFFF"
 [palette.solarized.color.chart-claude]
 light = "#B38600"
 dark = "#B38600"
@@ -561,6 +689,15 @@ dark = "#272D34"
 [palette.github.color.quote-rule]
 light = "#D8DEE4"
 dark = "#31373F"
+[palette.github.color.input-background]
+light = "#FFFFFF"
+dark = "#0B0F14"
+[palette.github.color.input-border]
+light = "#D8DEE4"
+dark = "#31373F"
+[palette.github.color.input-border-focus]
+light = "#096CDC"
+dark = "#318DF6"
 [palette.github.color.tone-neutral]
 light = "#66717F"
 dark = "#838B95"
@@ -576,6 +713,9 @@ dark = "#D69D24"
 [palette.github.color.tone-danger]
 light = "#CB202B"
 dark = "#F8655D"
+[palette.github.color.on-accent]
+light = "#FFFFFF"
+dark = "#FFFFFF"
 [palette.github.color.chart-claude]
 light = "#BA3683"
 dark = "#D3559A"
@@ -612,6 +752,15 @@ dark = "#413C3A"
 [palette.gruvbox.color.quote-rule]
 light = "#D8CDB6"
 dark = "#4D4542"
+[palette.gruvbox.color.input-background]
+light = "#FCF4D4"
+dark = "#242424"
+[palette.gruvbox.color.input-border]
+light = "#D8CDB6"
+dark = "#4D4542"
+[palette.gruvbox.color.input-border-focus]
+light = "#D7550F"
+dark = "#FE721B"
 [palette.gruvbox.color.tone-neutral]
 light = "#78685E"
 dark = "#8F8076"
@@ -627,6 +776,9 @@ dark = "#FBC02D"
 [palette.gruvbox.color.tone-danger]
 light = "#C8261E"
 dark = "#F94C43"
+[palette.gruvbox.color.on-accent]
+light = "#FFFFFF"
+dark = "#FFFFFF"
 [palette.gruvbox.color.chart-claude]
 light = "#D7550F"
 dark = "#FE721B"
@@ -663,6 +815,15 @@ dark = "#172836"
 [palette.night-owl.color.quote-rule]
 light = "#D9DCE3"
 dark = "#1C3040"
+[palette.night-owl.color.input-background]
+light = "#FAFAFA"
+dark = "#011628"
+[palette.night-owl.color.input-border]
+light = "#D9DCE3"
+dark = "#1C3040"
+[palette.night-owl.color.input-border-focus]
+light = "#4670D2"
+dark = "#85A9FF"
 [palette.night-owl.color.tone-neutral]
 light = "#676F7E"
 dark = "#7E959A"
@@ -678,6 +839,9 @@ dark = "#C1DC6F"
 [palette.night-owl.color.tone-danger]
 light = "#EC563C"
 dark = "#EE5853"
+[palette.night-owl.color.on-accent]
+light = "#FFFFFF"
+dark = "#FFFFFF"
 [palette.night-owl.color.chart-claude]
 light = "#D96226"
 dark = "#F69079"

@@ -379,11 +379,13 @@ private struct PhoneAccessSection: View {
                 }
             }
             TextField("Listen on (host:port)", text: $bind, prompt: Text("0.0.0.0:7420"))
+                .otField()
                 .disabled(!phone.canChange)
             TextField(
                 "Tell phones to use (comma-separated)", text: $advertise,
                 prompt: Text("192.168.1.20:7420, my-mac.tailnet.ts.net:7420")
             )
+            .otField()
             .disabled(!phone.canChange)
             Button("Save addresses") {
                 send(.setPhoneAddresses(bind: bind, advertise: advertise))

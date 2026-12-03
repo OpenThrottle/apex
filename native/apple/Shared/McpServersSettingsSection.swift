@@ -223,7 +223,7 @@ private struct McpImportRow: View {
                     ),
                     prompt: Text(rename.placeholder)
                 )
-                .textFieldStyle(.roundedBorder)
+                .otField()
                 .autocorrectionDisabled()
                 .frame(maxWidth: 270)
             }
@@ -454,7 +454,7 @@ private struct McpConnectFormView: View {
                     error: problem
                 ) {
                     TextField("Name", text: $name, prompt: Text(view.defaultName))
-                        .textFieldStyle(.roundedBorder)
+                        .otField()
                         .autocorrectionDisabled()
                 }
                 if custom { customFields }
@@ -493,7 +493,7 @@ private struct McpConnectFormView: View {
                             ),
                             prompt: Text("Paste the value")
                         )
-                        .textFieldStyle(.roundedBorder)
+                        .otField()
                         .frame(maxWidth: 270)
                     }
                 }
@@ -537,16 +537,16 @@ private struct McpConnectFormView: View {
         if http {
             field("URL", "An http or https address that speaks MCP.") {
                 TextField("URL", text: $url, prompt: Text("https://example.com/mcp"))
-                    .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                    .otField().autocorrectionDisabled()
             }
         } else {
             field("Command", "The program to run, such as npx or uvx.") {
                 TextField("Command", text: $command, prompt: Text("npx"))
-                    .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                    .otField().autocorrectionDisabled()
             }
             field("Arguments", "Separated by spaces.") {
                 TextField("Arguments", text: $args, prompt: Text("-y @example/server"))
-                    .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                    .otField().autocorrectionDisabled()
             }
         }
         ForEach($entries) { $entry in
@@ -556,16 +556,16 @@ private struct McpConnectFormView: View {
                         "Name of \(entryWord)", text: $entry.key,
                         prompt: Text(http ? "Authorization" : "API_KEY")
                     )
-                    .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                    .otField().autocorrectionDisabled()
                     if entry.secret {
                         SecureField(
                             "Value of \(entryWord)", text: $entry.value,
                             prompt: Text("Value, saved in the Keychain")
                         )
-                        .textFieldStyle(.roundedBorder)
+                        .otField()
                     } else {
                         TextField("Value of \(entryWord)", text: $entry.value, prompt: Text("Value"))
-                            .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                            .otField().autocorrectionDisabled()
                     }
                 }
             } trailing: {
@@ -756,14 +756,14 @@ private struct McpOAuthBlock: View {
         } trailing: {
             OTVStack(alignment: .trailing, spacing: .sm) {
                 TextField("Client ID", text: $clientId, prompt: Text("Client ID"))
-                    .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                    .otField().autocorrectionDisabled()
                     .frame(maxWidth: 220)
                 SecureField(
                     "Client secret", text: $clientSecret,
                     prompt: Text(view.clientSecretHint == nil
                         ? "Client secret (if it has one)" : "New client secret")
                 )
-                .textFieldStyle(.roundedBorder)
+                .otField()
                 .frame(maxWidth: 220)
                 Button("Save client", action: saveClient)
                     .buttonStyle(.bordered)
@@ -809,7 +809,7 @@ private struct McpSecretRow: View {
                     "New value for \(secret.label)", text: $draft,
                     prompt: Text(secret.saved ? "Paste a new value" : "Paste the value")
                 )
-                .textFieldStyle(.roundedBorder)
+                .otField()
                 .frame(maxWidth: 220)
                 .disabled(!secret.canSave)
                 .onSubmit(save)
@@ -859,12 +859,7 @@ private struct McpToolsEditor: View {
                 TextEditor(text: $draft)
                     .otFont(.mono)
                     .scrollContentBackground(.hidden)
-                    .otPadding(.xs)
-                    .background(Tokens.Colors.surface, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Tokens.Radius.sm)
-                            .strokeBorder(Tokens.Colors.border, lineWidth: 1)
-                    )
+                    .otField()
                     .frame(width: 220, height: scale(64))
                     .disabled(!tools.canSave)
                     .accessibilityLabel("Allowed tools")

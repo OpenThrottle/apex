@@ -51,6 +51,7 @@ struct Raw {
     font_size: BTreeMap<String, u32>,
     #[serde(rename = "line-height")]
     line_height: BTreeMap<String, f64>,
+    opacity: BTreeMap<String, f64>,
     #[serde(default)]
     palette: BTreeMap<String, RawPalette>,
 }
@@ -68,6 +69,10 @@ pub struct Tokens {
     pub font_size: BTreeMap<String, u32>,
     /// Unitless multiples of the font size.
     pub line_height: BTreeMap<String, f64>,
+    /// Unitless alphas (0 to 1) for a tone or text colour laid over a surface: a selection fill,
+    /// a hover chip, a disabled control. They apply to whatever colour they wrap, so an accent
+    /// override tints them too.
+    pub opacity: BTreeMap<String, f64>,
 }
 
 /// Whether a size group follows the user's text size (ADR-26): everything measured in text does,
@@ -240,6 +245,7 @@ impl Tokens {
             layout: raw.layout,
             font_size: raw.font_size,
             line_height: raw.line_height,
+            opacity: raw.opacity,
         })
     }
 
@@ -293,6 +299,9 @@ impl Tokens {
         // Unitless, so a line height scales with its own font size.
         for (name, value) in &self.line_height {
             let _ = writeln!(css, "  --ot-line-height-{name}: {};", ratio(*value));
+        }
+        for (name, value) in &self.opacity {
+            let _ = writeln!(css, "  --ot-opacity-{name}: {};", ratio(*value));
         }
         css.push_str("}\n");
         // The default palette's dark colours, with no `data-palette` set.
@@ -366,6 +375,16 @@ impl Tokens {
             let _ = writeln!(
                 swift,
                 "        public static let {}: CGFloat = {}",
+                camel(name),
+                ratio(*value)
+            );
+        }
+        swift.push_str("    }\n");
+        swift.push_str("\n    public enum Opacity {\n");
+        for (name, value) in &self.opacity {
+            let _ = writeln!(
+                swift,
+                "        public static let {}: Double = {}",
                 camel(name),
                 ratio(*value)
             );
@@ -507,6 +526,16 @@ mod tests {
         let swift = tokens.to_swift();
         assert!(swift.contains("public enum LineHeight {"));
         assert!(swift.contains("static let body: CGFloat = 1.5"));
+        Ok(())
+    }
+
+    #[test]
+    fn opacities_are_unitless() -> Result<(), TokenError> {
+        let tokens = Tokens::load()?;
+        assert!(tokens.to_css().contains("--ot-opacity-selection: 0.12;"));
+        let swift = tokens.to_swift();
+        assert!(swift.contains("public enum Opacity {"));
+        assert!(swift.contains("static let selection: Double = 0.12"));
         Ok(())
     }
 

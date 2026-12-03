@@ -2257,6 +2257,11 @@ impl AppClient for MemoryDaemon {
         self.chat_page(after, limit, archived)
     }
 
+    async fn chat_count(&self) -> Fallible<u32> {
+        self.reach()?;
+        Ok(self.chat_default_count())
+    }
+
     async fn chat_get(&self, id: ChatId) -> Fallible<Option<ChatListItem>> {
         self.reach()?;
         Ok(self.chat_row(id))
