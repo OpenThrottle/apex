@@ -96,7 +96,7 @@ pub fn Targets(composer: ComposerView, disabled: bool) -> Element {
                         "Up to {composer.max_targets}. The first is where the agent starts."
                     }
                     input {
-                        class: "target-search",
+                        class: "field target-search",
                         r#type: "text",
                         placeholder: "Search folders and branches",
                         aria_label: "Search targets",

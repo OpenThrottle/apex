@@ -399,6 +399,12 @@ pub enum Effect {
         /// The archived chats, not the chat list.
         archived: bool,
     },
+    /// `chat.count`: how many chats the default list holds, answered as
+    /// `chat_list::Event::Counted` with the same `token`. A failure is dropped: the tab shows no
+    /// count.
+    CountChats {
+        token: u64,
+    },
     /// After `delay`, follow the sidebar (`chat.subscribeList`), replacing any earlier follow.
     SubscribeChatList {
         generation: u64,

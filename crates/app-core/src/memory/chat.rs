@@ -966,6 +966,18 @@ impl MemoryDaemon {
         self.state().chat.checkouts.clone()
     }
 
+    /// How many chats the default list holds (not archived, not deleted).
+    pub(super) fn chat_default_count(&self) -> u32 {
+        let count = self
+            .state()
+            .chat
+            .chats
+            .iter()
+            .filter(|c| c.deleted_at.is_none() && c.archived_at.is_none())
+            .count();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
+
     pub(super) fn chat_page(
         &self,
         after: Option<Cursor>,

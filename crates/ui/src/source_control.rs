@@ -190,7 +190,7 @@ fn TextRow(view: SourceControlTextView, locked: bool, oncommit: EventHandler<Str
         Row { info: view.info.clone(), locked,
             input {
                 r#type: "text",
-                class: "ws-input",
+                class: "field ws-input",
                 value: "{draft}",
                 placeholder: "{view.placeholder}",
                 spellcheck: false,
@@ -404,7 +404,7 @@ fn CredentialEditor(forge: String, view: ForgeCredentialView, locked: bool) -> E
             }
             input {
                 r#type: "text",
-                class: "ws-input",
+                class: "field ws-input",
                 value: "{username}",
                 placeholder: "{view.username_label}",
                 aria_label: "{view.username_label}",
@@ -415,7 +415,7 @@ fn CredentialEditor(forge: String, view: ForgeCredentialView, locked: bool) -> E
             }
             input {
                 r#type: "password",
-                class: "ws-input",
+                class: "field ws-input",
                 value: "{token}",
                 placeholder: "{view.token_label}",
                 aria_label: "{view.token_label}",
@@ -499,7 +499,7 @@ fn HostMappingsCard(view: HostMappingsView, locked: bool) -> Element {
             div { class: "ws-row sc-mapping",
                 input {
                     r#type: "text",
-                    class: "ws-input",
+                    class: "field ws-input",
                     value: "{host}",
                     placeholder: "git.example.com",
                     aria_label: "Host",

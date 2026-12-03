@@ -287,7 +287,7 @@ pub fn Composer(
                 }
                 textarea {
                     id: "composer-input",
-                    class: if live { "composer-input live" } else { "composer-input" },
+                    class: if live { "field composer-input live" } else { "field composer-input" },
                     "data-live": "{live}",
                     rows: "{rows}",
                     onmounted: move |event| {

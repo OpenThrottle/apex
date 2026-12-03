@@ -612,6 +612,16 @@ RustBuffer uniffi_ot_ffi_fn_func_composer_highlight(RustBuffer text, RustCallSta
 RustBuffer uniffi_ot_ffi_fn_func_composer_paste(RustBuffer text, uint32_t selection_start, uint32_t selection_end, RustBuffer pasted, RustBuffer chats, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CONTROL_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CONTROL_LABEL
+RustBuffer uniffi_ot_ffi_fn_func_control_label(RustBuffer control, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CONTROL_TOOLTIP
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CONTROL_TOOLTIP
+RustBuffer uniffi_ot_ffi_fn_func_control_tooltip(RustBuffer control, int8_t mac, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CORE_VERSION
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CORE_VERSION
 RustBuffer uniffi_ot_ffi_fn_func_core_version(RustCallStatus *_Nonnull out_status
@@ -1030,6 +1040,18 @@ uint16_t uniffi_ot_ffi_checksum_func_composer_highlight(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_COMPOSER_PASTE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_COMPOSER_PASTE
 uint16_t uniffi_ot_ffi_checksum_func_composer_paste(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CONTROL_LABEL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CONTROL_LABEL
+uint16_t uniffi_ot_ffi_checksum_func_control_label(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CONTROL_TOOLTIP
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CONTROL_TOOLTIP
+uint16_t uniffi_ot_ffi_checksum_func_control_tooltip(void
     
 );
 #endif

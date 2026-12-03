@@ -126,19 +126,6 @@ struct SettingsRow<Control: View>: View {
 /// Width of a text control on the Mac; on iOS it takes what the row leaves.
 private let controlWidth: CGFloat = 270
 
-private extension View {
-    /// A bordered field surface drawn from the tokens.
-    func settingsFieldChrome() -> some View {
-        otPadding(.vertical, points: Tokens.Space.xs + 1)
-            .otPadding(.horizontal, .sm)
-            .background(Tokens.Colors.surface, in: RoundedRectangle(cornerRadius: Tokens.Radius.sm))
-            .overlay(
-                RoundedRectangle(cornerRadius: Tokens.Radius.sm)
-                    .strokeBorder(Tokens.Colors.border, lineWidth: 1)
-            )
-    }
-}
-
 // MARK: - Rows
 
 /// A row with a switch.
@@ -204,7 +191,7 @@ struct SettingsTextRow: View {
                 .multilineTextAlignment(.leading)
                 .otFont(.body)
                 .foregroundStyle(Tokens.Colors.text)
-                .settingsFieldChrome()
+                .otField(focused: focused)
                 #if os(macOS)
                 .frame(width: controlWidth)
                 #else
@@ -253,7 +240,7 @@ struct SettingsInactiveRow: View {
                         .multilineTextAlignment(.trailing)
                         .otFont(.body)
                         .foregroundStyle(Tokens.Colors.text)
-                        .settingsFieldChrome()
+                        .otField(focused: focused)
                         .frame(width: 64)
                         #if os(iOS)
                         .keyboardType(.numberPad)

@@ -40,7 +40,7 @@ pub fn PlansScreen(view: PlansView) -> Element {
                         Badge { badge: project.badge.clone(), size: BadgeSize::Small }
                     }
                     select {
-                        class: "input picker",
+                        class: "field picker",
                         aria_label: "Filter by project",
                         value: "{selected_project}",
                         onchange: move |e| {

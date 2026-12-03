@@ -99,7 +99,7 @@ fn FieldError(text: Option<String>) -> Element {
 fn Pick(label: String, options: Vec<Option4>, onpick: EventHandler<String>) -> Element {
     rsx! {
         select {
-            class: "input picker full",
+            class: "field picker full",
             aria_label: "{label}",
             onchange: move |event| onpick.call(event.value()),
             for (value, text, selected, enabled) in options.iter() {
@@ -127,7 +127,7 @@ fn Basics(view: ScheduleEditorView) -> Element {
         label { class: "form-field",
             span { class: "field-label", "Name" }
             input {
-                class: "input",
+                class: "field",
                 initial_value: "{view.name}",
                 autofocus: view.is_new,
                 oninput: move |e| send(Intent::SetScheduleName { name: e.value() }),
@@ -137,7 +137,7 @@ fn Basics(view: ScheduleEditorView) -> Element {
         label { class: "form-field",
             span { class: "field-label", "Prompt" }
             textarea {
-                class: "input area",
+                class: "field area",
                 rows: "5",
                 placeholder: "What should the agent do each time?",
                 initial_value: "{view.prompt}",
@@ -175,7 +175,7 @@ fn Timing(view: ScheduleEditorView) -> Element {
                 div { class: "form-field",
                     span { class: "field-label", "Time" }
                     input {
-                        class: "input time",
+                        class: "field time",
                         r#type: "time",
                         aria_label: "Time",
                         value: "{view.time}",
@@ -207,14 +207,14 @@ fn Timing(view: ScheduleEditorView) -> Element {
                     span { class: "field-label", "Date and time" }
                     div { class: "colour-row",
                         input {
-                            class: "input time",
+                            class: "field time",
                             r#type: "date",
                             aria_label: "Date",
                             value: "{view.once_date}",
                             oninput: move |e| send(Intent::SetScheduleOnceDate { date: e.value() }),
                         }
                         input {
-                            class: "input time",
+                            class: "field time",
                             r#type: "time",
                             aria_label: "Time",
                             value: "{view.once_time}",
@@ -228,7 +228,7 @@ fn Timing(view: ScheduleEditorView) -> Element {
                     span { class: "field-label", "Every" }
                     div { class: "colour-row",
                         input {
-                            class: "input number",
+                            class: "field number",
                             aria_label: "Every",
                             inputmode: "numeric",
                             initial_value: "{view.every}",
@@ -264,7 +264,7 @@ fn Timing(view: ScheduleEditorView) -> Element {
         label { class: "form-field",
             span { class: "field-label", "Time zone" }
             input {
-                class: "input",
+                class: "field",
                 list: "schedule-zones",
                 initial_value: "{view.timezone}",
                 oninput: move |e| send(Intent::SetScheduleTimezone { timezone: e.value() }),
@@ -302,7 +302,7 @@ fn Timing(view: ScheduleEditorView) -> Element {
                 }
                 if view.kind == ScheduleKind::Cron {
                     input {
-                        class: "input",
+                        class: "field",
                         aria_label: "Cron expression",
                         placeholder: "0 9 * * 1-5",
                         spellcheck: "false",
@@ -316,7 +316,7 @@ fn Timing(view: ScheduleEditorView) -> Element {
                 label { class: "form-field",
                     span { class: "field-label", "Worktrees kept" }
                     input {
-                        class: "input number",
+                        class: "field number",
                         inputmode: "numeric",
                         aria_label: "Worktrees kept",
                         initial_value: "{view.keep_worktrees}",
@@ -328,7 +328,7 @@ fn Timing(view: ScheduleEditorView) -> Element {
                 label { class: "form-field",
                     span { class: "field-label", "Remove after (days)" }
                     input {
-                        class: "input number",
+                        class: "field number",
                         inputmode: "numeric",
                         aria_label: "Remove worktrees after days",
                         placeholder: "Never",
@@ -523,7 +523,7 @@ fn Workspace(view: ScheduleEditorView) -> Element {
             label { class: "form-field",
                 span { class: "field-label", "Base branch" }
                 input {
-                    class: "input",
+                    class: "field",
                     placeholder: "{view.base_branch_placeholder}",
                     initial_value: "{view.base_branch}",
                     oninput: move |e| send(Intent::SetScheduleBaseBranch { branch: e.value() }),
@@ -602,7 +602,7 @@ fn Agent(view: ScheduleEditorView) -> Element {
             label { class: "form-field",
                 span { class: "field-label", "Allowed commands" }
                 textarea {
-                    class: "input area code",
+                    class: "field area code",
                     rows: "3",
                     placeholder: "pnpm run social:x-post *",
                     initial_value: "{view.allowed_commands}",
@@ -638,7 +638,7 @@ fn Options(view: ScheduleEditorView) -> Element {
         label { class: "form-field",
             span { class: "field-label", "Timeout (minutes)" }
             input {
-                class: "input number",
+                class: "field number",
                 inputmode: "numeric",
                 initial_value: "{view.timeout}",
                 oninput: move |e| send(Intent::SetScheduleTimeout { minutes: e.value() }),

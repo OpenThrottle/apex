@@ -23,7 +23,8 @@ const KEY_LISTENER: &str = r"
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 window.addEventListener('keydown', (event) => {
   const modifier = mac ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
-  if (!modifier || event.altKey || event.shiftKey) return;
+  // A held key repeats: one press is one toggle.
+  if (!modifier || event.altKey || event.shiftKey || event.repeat) return;
   if (event.key.toLowerCase() === 'f') {
     // Focus the chat sidebar's filter when it is on screen; otherwise leave the key alone.
     const field = document.getElementById('chat-filter');

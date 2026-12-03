@@ -106,7 +106,7 @@ pub fn UsageScreen(view: UsageScreenView) -> Element {
                     }
                 }
                 select {
-                    class: "input usage-provider",
+                    class: "field usage-provider",
                     aria_label: "Provider",
                     onchange: move |e| {
                         let value = e.value();

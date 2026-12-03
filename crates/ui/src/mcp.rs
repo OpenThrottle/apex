@@ -317,7 +317,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
                     input {
                         id: "mcp-name",
                         r#type: "text",
-                        class: "ws-input",
+                        class: "field ws-input",
                         value: "{name}",
                         placeholder: "{view.default_name}",
                         spellcheck: false,
@@ -376,7 +376,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
                         div { class: "ws-row-text mcp-entry-fields",
                             input {
                                 r#type: "text",
-                                class: "ws-input",
+                                class: "field ws-input",
                                 aria_label: "Name of {entry_word} {index + 1}",
                                 placeholder: if http { "Authorization" } else { "API_KEY" },
                                 value: "{entry.key}",
@@ -390,7 +390,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
                             }
                             input {
                                 r#type: if entry.secret { "password" } else { "text" },
-                                class: "ws-input",
+                                class: "field ws-input",
                                 aria_label: "Value of {entry_word} {index + 1}",
                                 placeholder: if entry.secret { "Value, saved in the Keychain" } else { "Value" },
                                 value: "{entry.value}",
@@ -498,7 +498,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
                         input {
                             id: "mcp-secret-{index}",
                             r#type: "password",
-                            class: "ws-input",
+                            class: "field ws-input",
                             placeholder: "Paste the value",
                             value: "{secrets().get(index).cloned().unwrap_or_default()}",
                             spellcheck: false,
@@ -560,7 +560,7 @@ fn TextBox(
             div { class: "ws-row-control",
                 input {
                     r#type: "text",
-                    class: "ws-input",
+                    class: "field ws-input",
                     aria_label: "{title}",
                     value: "{value}",
                     placeholder: "{placeholder}",
@@ -756,7 +756,7 @@ fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
             div { class: "ws-row-control ws-row-actions",
                 input {
                     r#type: "text",
-                    class: "ws-input",
+                    class: "field ws-input",
                     aria_label: "Client ID",
                     placeholder: "Client ID",
                     value: "{client_id}",
@@ -767,7 +767,7 @@ fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
                 }
                 input {
                     r#type: "password",
-                    class: "ws-input",
+                    class: "field ws-input",
                     aria_label: "Client secret",
                     placeholder: if view.client_secret_hint.is_some() { "New client secret" } else { "Client secret (if it has one)" },
                     value: "{client_secret}",
@@ -829,7 +829,7 @@ fn SecretRow(instance_id: String, secret: McpSecretRowView) -> Element {
             div { class: "ws-row-control ws-row-actions",
                 input {
                     r#type: "password",
-                    class: "ws-input",
+                    class: "field ws-input",
                     aria_label: "New value for {secret.label}",
                     placeholder: if secret.saved { "Paste a new value" } else { "Paste the value" },
                     value: "{draft}",
@@ -877,7 +877,7 @@ fn ToolsEditor(instance_id: String, tools: McpToolsView) -> Element {
             }
             div { class: "ws-row-control ws-row-actions",
                 textarea {
-                    class: "ws-input mcp-area",
+                    class: "field ws-input mcp-area",
                     aria_label: "Allowed tools",
                     rows: "3",
                     placeholder: "{tools.placeholder}",
@@ -1109,7 +1109,7 @@ fn ImportRow(row: McpImportRowView) -> Element {
                 div { class: "ws-row-control",
                     input {
                         r#type: "text",
-                        class: "ws-input",
+                        class: "field ws-input",
                         aria_label: "Import {row.key} as",
                         value: "{rename.text}",
                         placeholder: "{rename.placeholder}",

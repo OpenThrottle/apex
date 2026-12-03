@@ -110,7 +110,7 @@ fn PairingCode(pairing: PairingView) -> Element {
             } else {
                 Banner { text: "This code is too long for a QR code: paste it instead.".to_owned(), tone: Tone::Warning }
             }
-            textarea { class: "input code", readonly: true, rows: "3", "{pairing.payload}" }
+            textarea { class: "field code", readonly: true, rows: "3", "{pairing.payload}" }
             div { class: "fields",
                 super::common::Field { label: "Reach it at", value: pairing.addresses.join(", ") }
                 super::common::Field { label: "Certificate", value: pairing.fingerprint.clone() }

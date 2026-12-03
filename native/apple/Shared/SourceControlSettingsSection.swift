@@ -179,7 +179,7 @@ private struct SourceControlTextRow: View {
         SourceControlRow(info: view.info, locked: locked, onReset: onReset) {
             TextField(view.info.label, text: $draft, prompt: Text(view.placeholder))
                 .labelsHidden()
-                .textFieldStyle(.roundedBorder)
+                .otField()
                 .otFont(.body)
                 .frame(width: 240)
                 .focused($focused)
@@ -350,9 +350,9 @@ private struct CredentialEditor: View {
                 Text(hint).otFont(.caption, design: .monospaced).foregroundStyle(Tokens.Colors.textMuted)
             }
             TextField(view.usernameLabel, text: $username)
-                .textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+                .otField().frame(maxWidth: 320)
             SecureField(view.tokenLabel, text: $token)
-                .textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+                .otField().frame(maxWidth: 320)
             OTHStack(spacing: .sm) {
                 Button(view.saveLabel) {
                     input(.credentialSubmitted(
@@ -413,7 +413,7 @@ private struct HostMappingsCard: View {
                 Divider().overlay(Tokens.Colors.border)
                 OTHStack(spacing: .md) {
                     TextField("git.example.com", text: $host)
-                        .textFieldStyle(.roundedBorder)
+                        .otField()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

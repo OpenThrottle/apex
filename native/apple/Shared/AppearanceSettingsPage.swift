@@ -274,7 +274,7 @@ private struct FontRow: View {
                 OTVStack(alignment: .leading, spacing: .xs) {
                     TextField(row.label, text: $draft, prompt: Text(row.customPlaceholder))
                         .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
+                        .otField()
                         .focused($focused)
                         .onSubmit(commit)
                         .onChange(of: focused) { _, isFocused in

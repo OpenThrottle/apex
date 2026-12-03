@@ -58,6 +58,7 @@ pub(crate) const AGENT_ALLOWED: &[&str] = &[
     "search.query",
     "activity.byDate",
     "activity.last",
+    "chat.count",
     "chat.get",
     "chat.groups",
     "chat.list",

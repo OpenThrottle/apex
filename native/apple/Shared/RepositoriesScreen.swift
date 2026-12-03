@@ -135,7 +135,7 @@ struct RepositoryDetailScreen: View {
             OTVStack(alignment: .leading, spacing: .xs) {
                 OTHStack(spacing: .md) {
                     TextField("Repository name", text: $draft)
-                        .textFieldStyle(.roundedBorder)
+                        .otField()
                         .disabled(!view.canRename)
                     Button("Rename") { send(.renameRepository(name: newName)) }
                         .buttonStyle(.bordered)

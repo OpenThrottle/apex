@@ -268,6 +268,11 @@ fn window_size() -> dioxus::desktop::LogicalSize<f64> {
     dioxus::desktop::LogicalSize::new(width, height)
 }
 
+/// The app icon, the same hand-supplied PNG the SwiftUI app's asset catalog compiles.
+#[cfg(feature = "desktop")]
+const APP_ICON: &[u8] =
+    include_bytes!("../../../native/apple/Assets.xcassets/AppIcon.appiconset/AppIcon.png");
+
 fn main() {
     let launch = Launch {
         source: source(),
@@ -290,6 +295,13 @@ fn main() {
             .with_title("OpenThrottle")
             .with_inner_size(window_size()),
     );
+    // The window icon on Windows and Linux; macOS has none, and a bundle takes the Dock icon from
+    // `Dioxus.toml`. A PNG that fails to decode keeps the default rather than stopping launch.
+    #[cfg(feature = "desktop")]
+    let config = match dioxus::desktop::icon_from_memory(APP_ICON) {
+        Ok(icon) => config.with_icon(icon),
+        Err(_) => config,
+    };
     // On Windows the webview's own file-drop handler swallows HTML drag and drop, which the chat
     // sidebar uses to move threads into groups.
     #[cfg(all(feature = "desktop", target_os = "windows"))]

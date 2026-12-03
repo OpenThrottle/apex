@@ -2,12 +2,19 @@
 
 use dioxus::prelude::*;
 use ot_app_core::driver::Controller;
-use ot_app_core::{Intent, Tone};
+use ot_app_core::{Control, Intent, Tone};
 
 /// Sends an intent to the app model.
 pub(crate) fn send(intent: Intent) {
     let controller: Controller = consume_context();
     controller.intent(intent);
+}
+
+/// The hover text of an icon-only control, from app-core: the action and its shortcut, written
+/// with ⌘ on macOS and `Ctrl+` elsewhere (the shortcuts listen for the same modifier, see
+/// `shortcuts.rs`).
+pub(crate) fn control_tooltip(control: Control) -> String {
+    control.tooltip(cfg!(target_os = "macos"))
 }
 
 /// Writes `text` to the system clipboard. The text goes to the page as a JSON string, so nothing in

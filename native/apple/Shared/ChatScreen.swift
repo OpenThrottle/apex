@@ -206,7 +206,7 @@ struct ChatThread: View {
                             ProgressView().frame(maxWidth: .infinity).otPadding(.xl)
                         } else {
                             EmptyState(
-                                icon: "bubble.left.and.bubble.right",
+                                icon: "bubble.left",
                                 text: view.emptyMessage ?? "Ask the agent anything. It runs in the targets you pick below."
                             )
                         }
@@ -248,7 +248,7 @@ private struct TurnBlock: View {
                     .otPadding(.vertical, .md)
                     .otPadding(.horizontal, .md)
                     .background(
-                        OTTheme.toneActive.opacity(0.12),
+                        OTTheme.selection,
                         in: RoundedRectangle(cornerRadius: Tokens.Radius.md)
                     )
             }
@@ -341,7 +341,7 @@ private struct ItemView: View {
             .otPadding(.horizontal, .md)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                Tokens.Colors.toneWarning.opacity(0.12),
+                Tokens.Colors.toneWarning.opacity(Tokens.Opacity.selection),
                 in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
             )
         case let .warning(message):
@@ -355,7 +355,7 @@ private struct ItemView: View {
             .otPadding(.horizontal, .md)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                Tokens.Colors.toneWarning.opacity(0.12),
+                Tokens.Colors.toneWarning.opacity(Tokens.Opacity.selection),
                 in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
             )
         case let .visual(id, _, label, html):
@@ -503,8 +503,8 @@ private struct ChildAskCard: View {
         }
         .otPadding(.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Tokens.Colors.toneWarning.opacity(0.06), in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
-        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.toneWarning.opacity(0.6)))
+        .background(Tokens.Colors.toneWarning.opacity(Tokens.Opacity.wash), in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.toneWarning.opacity(Tokens.Opacity.outline)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)
     }
@@ -604,7 +604,7 @@ private struct PermissionCard: View {
             }
             if denyReason {
                 TextField("Reason, if you deny (optional)", text: $message)
-                    .textFieldStyle(.roundedBorder)
+                    .otField()
                     .submitLabel(.send)
                     .onSubmit { if canRespond { respond(.deny) } }
                     .onKeyPress(.escape) { .handled }
@@ -628,8 +628,8 @@ private struct PermissionCard: View {
         }
         .otPadding(.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Tokens.Colors.toneWarning.opacity(0.06), in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
-        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.toneWarning.opacity(0.6)))
+        .background(Tokens.Colors.toneWarning.opacity(Tokens.Opacity.wash), in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.toneWarning.opacity(Tokens.Opacity.outline)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Permission request for \(tool)")
     }
@@ -694,8 +694,8 @@ private struct QuestionCard: View {
         }
         .otPadding(.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(OTTheme.toneActive.opacity(0.06), in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
-        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(OTTheme.toneActive.opacity(0.6)))
+        .background(OTTheme.wash, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(OTTheme.outline))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Question from the agent")
         .onAppear {
@@ -733,7 +733,7 @@ private struct QuestionCard: View {
                     }
                 )
             )
-            .textFieldStyle(.roundedBorder)
+            .otField()
             .disabled(!canRespond)
             .accessibilityLabel("Answer to: \(question.question)")
         }
@@ -1009,7 +1009,7 @@ private struct QueuedRow: View {
             if editing {
                 TextField("Message", text: $draft, axis: .vertical)
                     .otFont(.body)
-                    .textFieldStyle(.roundedBorder)
+                    .otField()
                     .onSubmit(save)
                 Button("Save", action: save).buttonStyle(.borderless)
                 Button("Cancel") { editing = false }.buttonStyle(.borderless)

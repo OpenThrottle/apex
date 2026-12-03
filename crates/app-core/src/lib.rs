@@ -83,6 +83,7 @@ pub mod commander_prefs;
 pub mod common;
 pub mod composer;
 pub mod composer_editor;
+pub mod control_tip;
 pub mod conversation;
 pub mod detail;
 pub mod dictation;
@@ -135,7 +136,7 @@ pub use add_repository::{
 pub use agents::{AgentInstallView, AgentPathNoteView, AgentRowView, DriverChoiceView};
 pub use app::{
     App, AppConfig, AppView, ConnectionEvent, ConnectionStatus, ConnectionView, Event, Intent,
-    ScreenView, Tab,
+    ScreenView, Tab, TabEntry,
 };
 pub use appearance::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, FontChoice,
@@ -157,6 +158,7 @@ pub use commander_prefs::CommanderPrefs;
 pub use common::{Clock, OFFLINE_REASON, Tone, conflict_message};
 pub use composer::{AccessChoiceView, ChoiceView, ComposerView, TargetChoiceView, TargetGroupView};
 pub use composer_editor::{EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome};
+pub use control_tip::{Control, shortcut_text};
 pub use conversation::{
     AppAskView, AppDecidedView, AppSurfaceView, ChatPhase, ChatView, OpenLinkView,
     PermissionOutcome, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView,

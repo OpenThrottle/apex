@@ -660,7 +660,7 @@ fn QuestionCard(
                         let multi = question.multi_select;
                         rsx! {
                             input {
-                                class: "input question-other",
+                                class: "field question-other",
                                 r#type: "text",
                                 placeholder: if question.options.is_empty() { "Your answer" } else { "Or answer in your own words" },
                                 aria_label: "Answer to: {question.question}",
@@ -812,7 +812,7 @@ fn PermissionCard(
             }
             if deny_reason {
                 input {
-                    class: "input perm-reason",
+                    class: "field perm-reason",
                     r#type: "text",
                     placeholder: "Reason, if you deny (optional)",
                     aria_label: "Reason for denying {tool}, optional",
@@ -1042,7 +1042,7 @@ fn QueuedRow(turn: QueuedTurnView) -> Element {
             Icon { d: ICON_CLOCK, class: "muted" }
             if editing() {
                 input {
-                    class: "input",
+                    class: "field",
                     aria_label: "Queued message",
                     value: "{draft}",
                     onmounted: move |event| async move {

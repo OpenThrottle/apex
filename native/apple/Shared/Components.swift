@@ -17,10 +17,11 @@ extension Tone {
 /// A design-token text size. Every piece of text in the app takes one, so the user's text size
 /// (⌘+ / ⌘− on macOS, Dynamic Type on iOS) reaches all of it.
 enum OTTextSize {
-    case caption, body, mono, headline, title
+    case micro, caption, body, mono, headline, title
 
     var points: CGFloat {
         switch self {
+        case .micro: Tokens.FontSize.micro
         case .caption: Tokens.FontSize.caption
         case .body: Tokens.FontSize.body
         case .mono: Tokens.FontSize.mono
@@ -32,6 +33,7 @@ enum OTTextSize {
     /// The Dynamic Type style the size follows on iOS.
     var textStyle: Font.TextStyle {
         switch self {
+        case .micro: .caption2
         case .caption: .caption
         case .body, .mono: .body
         case .headline: .headline
@@ -42,7 +44,7 @@ enum OTTextSize {
     var defaultWeight: Font.Weight {
         switch self {
         case .headline, .title: .semibold
-        case .caption, .body, .mono: .regular
+        case .micro, .caption, .body, .mono: .regular
         }
     }
 
@@ -53,7 +55,7 @@ enum OTTextSize {
     /// The line height token, as a multiple of the font size (ADR-26).
     var lineHeight: CGFloat {
         switch self {
-        case .caption, .body: Tokens.LineHeight.body
+        case .micro, .caption, .body: Tokens.LineHeight.body
         case .mono: Tokens.LineHeight.code
         case .headline, .title: Tokens.LineHeight.tight
         }
@@ -279,5 +281,47 @@ struct EmptyState: View {
         }
         .frame(maxWidth: .infinity)
         .otPadding(.xl)
+    }
+}
+
+// MARK: - Text fields
+
+extension OTTheme {
+    /// The border of a focused text field: the user's accent when they picked one.
+    static var inputFocus: Color { OTAccent.shared.color ?? Tokens.Colors.inputBorderFocus }
+}
+
+extension View {
+    /// The one text-field surface: the input background and border, with the focus border while
+    /// `focused`. Padding is the caller's, so a container (the chat composer) can wear it too.
+    func otFieldSurface(focused: Bool, radius: CGFloat = Tokens.Radius.sm) -> some View {
+        background(Tokens.Colors.inputBackground, in: RoundedRectangle(cornerRadius: radius))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius)
+                    .strokeBorder(focused ? OTTheme.inputFocus : Tokens.Colors.inputBorder, lineWidth: 1)
+            )
+    }
+
+    /// The one text-field style, for every `TextField`, `SecureField` and `TextEditor`: plain
+    /// text on the input surface with token padding. It tracks focus itself; a field whose caller
+    /// already holds a `FocusState` uses `otField(focused:)` instead.
+    func otField() -> some View { modifier(OTField()) }
+
+    /// `otField()` for a field the caller focuses itself: pass that focus state's value.
+    func otField(focused: Bool) -> some View {
+        textFieldStyle(.plain)
+            .otPadding(.vertical, .xs)
+            .otPadding(.horizontal, .sm)
+            .otFieldSurface(focused: focused)
+    }
+}
+
+private struct OTField: ViewModifier {
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($focused)
+            .otField(focused: focused)
     }
 }

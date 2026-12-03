@@ -210,7 +210,7 @@ pub fn TextRow(
         RowFrame { info: info.clone(), onreset,
             input {
                 r#type: "text",
-                class: "ws-input",
+                class: "field ws-input",
                 value: "{draft}",
                 placeholder: "{view.placeholder}",
                 spellcheck: false,
@@ -306,7 +306,7 @@ pub fn InactiveRow(
                     input {
                         r#type: "text",
                         inputmode: "numeric",
-                        class: "ws-input ws-number",
+                        class: "field ws-input ws-number",
                         value: "{draft}",
                         aria_labelledby: "{title_id}",
                         aria_describedby: "{described}",

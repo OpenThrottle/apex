@@ -105,7 +105,7 @@ private struct Tag: View {
             .otPadding(.vertical, .xxs)
             .otPadding(.horizontal, .sm)
             .background(
-                (active ? OTTheme.toneActive : Tokens.Colors.textMuted).opacity(0.14),
+                (active ? OTTheme.toneActive : Tokens.Colors.textMuted).opacity(Tokens.Opacity.selection),
                 in: Capsule()
             )
     }
@@ -206,11 +206,13 @@ struct ChatDrawerToggle: View {
     let open: Bool
     let toggle: () -> Void
 
+    private var control: Control { open ? .hideSessionDetails : .showSessionDetails }
+
     var body: some View {
         Button(action: toggle) {
-            Label(open ? "Hide session details" : "Show session details", systemImage: "sidebar.right")
+            Label(controlLabel(control: control), systemImage: "sidebar.right")
         }
-        .help(open ? "Hide session details (⌘I)" : "Show session details (⌘I)")
+        .help(controlTooltip(control: control, mac: true))
         #if os(iOS)
         // On the Mac the View menu carries ⌘I.
         .keyboardShortcut("i", modifiers: .command)

@@ -321,7 +321,7 @@ fn OwnerPicker(
     rsx! {
         div { class: "form-field",
             select {
-                class: "input picker full",
+                class: "field picker full",
                 aria_label: "Owner",
                 onchange: move |e| {
                     let value = e.value();
@@ -420,7 +420,7 @@ fn CloneSheet(view: CloneView) -> Element {
                     onpick: move |owner| add(AddRepositoryInput::SelectOwner { owner }),
                 }
                 input {
-                    class: "input",
+                    class: "field",
                     aria_label: "Search",
                     placeholder: "Search",
                     disabled: running,
@@ -458,7 +458,7 @@ fn CloneSheet(view: CloneView) -> Element {
                 label { class: "form-field",
                     span { class: "field-label", "URL" }
                     input {
-                        class: "input",
+                        class: "field",
                         disabled: running,
                         initial_value: "{view.url}",
                         oninput: move |e| add(AddRepositoryInput::SetUrl { text: e.value() }),
@@ -479,7 +479,7 @@ fn Destination(value: String, is_default: bool, disabled: bool) -> Element {
         label { class: "form-field",
             span { class: "field-label", "Destination" }
             input {
-                class: "input mono",
+                class: "field mono",
                 disabled,
                 // A default shows as the placeholder, so an empty box means "the default".
                 placeholder: "{value}",
@@ -579,7 +579,7 @@ fn NewProjectSheet(view: NewProjectView) -> Element {
                     label { class: "form-field",
                         span { class: "field-label", "Name" }
                         input {
-                            class: "input",
+                            class: "field",
                             autofocus: true,
                             initial_value: "{view.name}",
                             oninput: move |e| add(AddRepositoryInput::SetName { text: e.value() }),
@@ -684,7 +684,7 @@ fn PublishSheet(view: PublishView) -> Element {
                     label { class: "form-field",
                         span { class: "field-label", "Name" }
                         input {
-                            class: "input",
+                            class: "field",
                             initial_value: "{view.name}",
                             oninput: move |e| publish(PublishInput::SetName { text: e.value() }),
                         }

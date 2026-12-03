@@ -70,8 +70,10 @@ pub(crate) fn apply_script(view: &AppearanceView) -> String {
          root.style.setProperty('--ot-font-ui', {ui});\n\
          root.style.setProperty('--ot-font-mono', {mono});\n\
          const accent = {accent};\n\
-         if (accent) {{ root.style.setProperty('--ot-color-tone-active', accent); }}\n\
-         else {{ root.style.removeProperty('--ot-color-tone-active'); }}\n",
+         for (const name of ['--ot-color-tone-active', '--ot-color-input-border-focus']) {{\n\
+         if (accent) {{ root.style.setProperty(name, accent); }}\n\
+         else {{ root.style.removeProperty(name); }}\n\
+         }}\n",
         palette = json(&view.palette),
         ui = json(&view.ui_font_stack),
         mono = json(&view.mono_font_stack),
@@ -187,7 +189,9 @@ mod tests {
         assert!(script.contains("root.dataset.palette = \"openthrottle\""));
         assert!(script.contains("const scheme = null;"));
         assert!(script.contains("const accent = null;"));
-        assert!(script.contains("removeProperty('--ot-color-tone-active')"));
+        assert!(script.contains("'--ot-color-tone-active'"));
+        assert!(script.contains("'--ot-color-input-border-focus'"));
+        assert!(script.contains("removeProperty(name)"));
         // Never the whole style attribute: the text size lives on the same element.
         assert!(!script.contains("cssText") && !script.contains("setAttribute"));
         let view = AppearancePrefs::default()

@@ -150,7 +150,7 @@ pub fn ProjectDetailScreen(view: ProjectDetailView) -> Element {
                     }
                 } else {
                     select {
-                        class: "input picker",
+                        class: "field picker",
                         aria_label: "Repository to link",
                         disabled: !view.can_link,
                         title: view.link_disabled_reason.clone().unwrap_or_default(),
@@ -220,7 +220,7 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
                 label { class: "form-field",
                     span { class: "field-label", "Name" }
                     input {
-                        class: "input",
+                        class: "field",
                         // Uncontrolled: the view lags typing by a frame, and re-setting the value would move the caret.
                         initial_value: "{view.name}",
                         autofocus: view.is_new,
@@ -233,7 +233,7 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
                 label { class: "form-field",
                     span { class: "field-label", "Description" }
                     textarea {
-                        class: "input area",
+                        class: "field area",
                         rows: "3",
                         initial_value: "{view.description}",
                         oninput: move |e| send(Intent::SetProjectDescription { description: e.value() }),
@@ -242,7 +242,7 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
                 label { class: "form-field",
                     span { class: "field-label", "Abbreviation" }
                     input {
-                        class: "input abbreviation",
+                        class: "field abbreviation",
                         placeholder: "{view.abbreviation_placeholder}",
                         initial_value: "{view.abbreviation}",
                         autocapitalize: "characters",
@@ -286,7 +286,7 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
                     div { class: "colour-row",
                         input {
                             key: "{colour_epoch}",
-                            class: "input hex",
+                            class: "field hex",
                             aria_label: "Colour as a hex code",
                             placeholder: "#RRGGBB",
                             initial_value: "{view.color_hex}",
@@ -486,7 +486,7 @@ pub fn RepositoryDetailScreen(view: RepositoryDetailView) -> Element {
                 div { class: "rename",
                     input {
                         key: "{view.repository_id}",
-                        class: "input",
+                        class: "field",
                         aria_label: "Repository name",
                         initial_value: "{view.name}",
                         disabled: !view.can_rename,

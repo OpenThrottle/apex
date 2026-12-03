@@ -18,6 +18,7 @@ use ot_commander::{
 use crate::app::{Intent, ScreenView, Tab};
 use crate::commander_prefs::{CommanderPrefs, RecentEntity, RecentEntityKind};
 use crate::common::{OFFLINE_REASON, Tone, work_label};
+use crate::control_tip::Control;
 use crate::effect::Effect;
 use crate::plans::PlanFilter;
 use crate::search::lexical_notice;
@@ -658,17 +659,6 @@ pub(crate) enum Action {
     PairPhone,
 }
 
-const TABS: [Tab; 8] = [
-    Tab::Plans,
-    Tab::Chats,
-    Tab::Scheduled,
-    Tab::Projects,
-    Tab::Repositories,
-    Tab::Search,
-    Tab::Usage,
-    Tab::Settings,
-];
-
 const fn tab_slug(tab: Tab) -> &'static str {
     match tab {
         Tab::Plans => "plans",
@@ -732,7 +722,7 @@ const fn filter_keywords(filter: PlanFilter) -> &'static [&'static str] {
 
 impl Action {
     fn all() -> Vec<Self> {
-        let mut all: Vec<Self> = TABS.into_iter().map(Self::Go).collect();
+        let mut all: Vec<Self> = Tab::ORDER.into_iter().map(Self::Go).collect();
         all.extend(PlanFilter::ALL.into_iter().map(Self::Filter));
         all.extend([
             Self::Back,
@@ -818,7 +808,7 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
             enabled,
         });
     };
-    for tab in TABS {
+    for tab in Tab::ORDER {
         add(
             Action::Go(tab),
             format!("Go to {}", tab_title(tab)),
@@ -1003,10 +993,10 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
     );
     for command in &mut out {
         let hint = match Action::parse(&command.id.0) {
-            Some(Action::Back) => "⌘←",
-            Some(Action::Forward) => "⌘→",
-            Some(Action::ToggleSidebar) => "⌘B",
-            Some(Action::ToggleSessionDetails) => "⌘I",
+            Some(Action::Back) => Some("⌘←".to_owned()),
+            Some(Action::Forward) => Some("⌘→".to_owned()),
+            Some(Action::ToggleSidebar) => Control::HideSidebar.shortcut(true),
+            Some(Action::ToggleSessionDetails) => Control::HideSessionDetails.shortcut(true),
             // ⌘N starts a thread on the Threads tab only; elsewhere the row has no shortcut.
             Some(Action::NewChat)
                 if matches!(
@@ -1014,11 +1004,11 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
                     ScreenView::ChatList { .. } | ScreenView::Chat { .. }
                 ) =>
             {
-                "⌘N"
+                Control::NewThread.shortcut(true)
             }
             _ => continue,
         };
-        command.shortcut = Some(Shortcut(hint.to_owned()));
+        command.shortcut = hint.map(Shortcut);
     }
     out
 }

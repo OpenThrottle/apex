@@ -895,6 +895,11 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::ChatList(event));
         }
+        Effect::CountChats { token } => {
+            if let Ok(total) = client.chat_count().await {
+                out.send(Event::ChatList(chat_list::Event::Counted { token, total }));
+            }
+        }
         Effect::RenameChat { chat_id, title } => {
             let result = client.chat_rename(chat_id, title).await;
             out.send(Event::ChatList(chat_action(out, result, |chat| {

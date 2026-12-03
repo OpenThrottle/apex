@@ -94,7 +94,7 @@ private struct ScheduleRow: View {
             }
         }
         .otPadding(.md)
-        .background(selected ? OTTheme.toneActive.opacity(0.12) : Color.clear)
+        .background(selected ? OTTheme.selection : Color.clear)
         .accessibilityElement(children: .contain)
     }
 }

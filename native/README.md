@@ -19,5 +19,5 @@
 - `apple/Assets.xcassets/`: the asset catalog. Every build compiles it with `xcrun actool` into
   `Assets.car` and merges the icon keys into the bundle's Info.plist. `AppIcon.png` (1024x1024, opaque)
   is the single source: iOS uses it as is, macOS gets its 16-512pt sizes cut from it with `sips` at build
-  time. **The icon is a placeholder** (a gauge on the brand blue), drawn by
-  `swift native/apple/scripts/make-icon.swift <out.png>`; replace the PNG with real art.
+  time. `AppIcon.png` is hand-supplied art (the gauge logo): replace the file to change the icon, and
+  nothing regenerates it. The Dioxus app uses the same PNG for its window and bundle icon.

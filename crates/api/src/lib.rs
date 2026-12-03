@@ -803,6 +803,11 @@ pub trait OtApi {
         archived: Option<bool>,
     ) -> RpcResult<Page<ChatListItem>>;
 
+    /// How many chats `chat.list` lists by default (not archived, not deleted): the sidebar's
+    /// count, without paging for it.
+    #[method(name = "chat.count")]
+    async fn chat_count(&self) -> RpcResult<u32>;
+
     /// A chat, soft-deleted or not, with its running flag; null when there is none.
     #[method(name = "chat.get", param_kind = map)]
     async fn chat_get(&self, id: ChatId) -> RpcResult<Option<ChatListItem>>;

@@ -97,6 +97,11 @@ extension FontChoice {
 /// `Tone.active` and every other "active" colour: the accent when one is set, else the palette's.
 enum OTTheme {
     static var toneActive: Color { OTAccent.shared.color ?? Tokens.Colors.toneActive }
+    /// A selected row, a chat bubble, a drop target: the accent at the selection opacity.
+    static var selection: Color { toneActive.opacity(Tokens.Opacity.selection) }
+    /// A tinted card's fill and its outline: the accent at the wash and outline opacities.
+    static var wash: Color { toneActive.opacity(Tokens.Opacity.wash) }
+    static var outline: Color { toneActive.opacity(Tokens.Opacity.outline) }
 }
 
 /// The accent, held apart from the main-actor store so any view can read it; being `@Observable`,

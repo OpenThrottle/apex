@@ -40,17 +40,17 @@ struct ProjectEditorScreen: View {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 previewRow
                 field("Name") {
-                    TextField("Name", text: $name).textFieldStyle(.roundedBorder)
+                    TextField("Name", text: $name).otField()
                     FieldError(text: view.nameError)
                 }
                 field("Description") {
                     TextField("Description", text: $details, axis: .vertical)
                         .lineLimit(3...6)
-                        .textFieldStyle(.roundedBorder)
+                        .otField()
                 }
                 field("Abbreviation") {
                     TextField("Abbreviation", text: $abbreviation, prompt: Text(view.abbreviationPlaceholder))
-                        .textFieldStyle(.roundedBorder)
+                        .otField()
                         #if os(iOS)
                         .textInputAutocapitalization(.characters)
                         #endif
@@ -147,7 +147,7 @@ struct ProjectEditorScreen: View {
                 ), supportsOpacity: false)
                 .fixedSize()
                 TextField("Colour as a hex code", text: $hex, prompt: Text("#RRGGBB"))
-                    .textFieldStyle(.roundedBorder)
+                    .otField()
                     .frame(maxWidth: 140)
                     .onChange(of: hex) { _, new in if new != view.colorHex { send(.setProjectColor(hex: new)) } }
                 Button("Shuffle") { send(.shuffleProjectColor(seed: newSeed())) }.buttonStyle(.bordered)

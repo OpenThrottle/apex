@@ -85,7 +85,7 @@ async fn open_close_and_toggle() -> anyhow::Result<()> {
     assert!(!open.stale);
     let titles: Vec<&str> = open.groups.iter().map(|g| g.title.as_str()).collect();
     assert_eq!(titles, ["Go to", "Plan", "Thread", "Settings", "View"]);
-    assert_eq!(open.selected.as_deref(), Some("cmd:go-plans"));
+    assert_eq!(open.selected.as_deref(), Some("cmd:go-chats"));
 
     controller.intent(Intent::ToggleCommander);
     frames
