@@ -37,6 +37,7 @@ use crate::dictation;
 use crate::dictation_model::{self, DictationModel};
 use crate::dictation_settings;
 use crate::dictation_usage::{DictationRecord, DictationUsage};
+use crate::dock::Dock;
 use crate::effect::Effect;
 use crate::mcp_settings::{self, McpInput};
 use crate::notifications::NotifyPrefs;
@@ -57,10 +58,11 @@ use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::session_commands::SessionCommand;
 use crate::settings::{self, SettingsPage, SettingsPageEntry, SettingsScreen, SettingsView};
 use crate::source_control::{self, SourceControlInput};
-use crate::task::{self, TaskDetailView};
+use crate::task::{self, StepDirection, TaskDetailView};
 use crate::usage::{self, UsageBreakdown, UsageMetric, UsageScreen, UsageScreenView};
 use crate::worktree_settings::{self, WorktreeInput};
 
+mod dock;
 mod schedules;
 
 /// The top-level destinations. The tab stays highlighted while a plan or run opened from it is
@@ -94,6 +96,14 @@ pub enum Intent {
     OpenTask {
         plan_id: String,
         task_id: String,
+    },
+    /// Step to the previous or next task of the plan, from the task on screen, wrapping at both
+    /// ends; it opens the target the way `OpenTask` does from a sibling (route replaced, no
+    /// reload). Resolved here rather than from an id the UI captured, so a keyboard shortcut
+    /// registered once keeps stepping from wherever the screen is now. Does nothing off a task
+    /// screen, before the plan's tasks load, or when the plan has a single task.
+    StepTask {
+        direction: StepDirection,
     },
     /// Open what a resolved reference in a description names (`ReferenceView::id`): its plan, or
     /// its task. An id that is not one of the screen's resolved references is ignored.
@@ -493,7 +503,9 @@ pub enum Intent {
         enabled: bool,
     },
     /// Send the draft (the return key): it queues while a turn runs. A draft that is exactly a
-    /// session command (`/clear`, `/compact`, `/restart`) runs it instead.
+    /// session command (`/clear`, `/compact`, `/restart`) runs it instead. While a plan or task
+    /// screen's dock drives the conversation, the turn carries the dock's subject, as with
+    /// `SendDockChat`.
     SendChat,
     /// Clear, compact or restart the agent session of the conversation on screen (the chat menu,
     /// or an entry of the composer's `/` menu, which also empties the draft).
@@ -529,6 +541,35 @@ pub enum Intent {
     /// Open or close the plan and task inspector (details and run configuration, OT plan
     /// 2472466d), and remember it for the current width class. One choice covers both screens.
     ToggleInspector,
+    /// Show or hide the inspector, idempotently: the presentation binding a UI hands its framework
+    /// (SwiftUI's `.inspector(isPresented:)` writes its value back), where a toggle could fire
+    /// twice and reopen it. Saves only when the value changes.
+    SetInspectorOpen {
+        open: bool,
+    },
+    /// Expand the plan chat dock into its thread, or collapse it to its composer row (the expand
+    /// button), and remember it for the current width class. Ignored unless a plan or task
+    /// screen is on top.
+    ToggleChatDock,
+    /// Expand or collapse the plan chat dock, idempotently: Escape, the collapse control and the
+    /// narrow sheet's presentation binding (SwiftUI's `isPresented` writes its value back, where a
+    /// toggle could fire twice and reopen it). Saves only when the value changes. Ignored unless
+    /// a plan or task screen is on top.
+    SetChatDockExpanded {
+        expanded: bool,
+    },
+    /// Send the dock's draft (the return key in the dock's composer) to the plan's chat, creating
+    /// the chat on the plan's first message. The turn carries the chip's subject: the plan, and
+    /// the task on a task screen. A collapsed dock expands. Like `SendChat` otherwise: it queues
+    /// while a turn runs, and a draft that is exactly a session command runs it. Ignored unless a
+    /// plan or task screen is on top.
+    SendDockChat,
+    /// Clear the dock's chip: turns go without a subject until the screen shows another one (a
+    /// step to another task, or between the plan and a task, brings the chip back).
+    ClearDockSubject,
+    /// Open the plan's chat on the Chats tab as a normal chat (pushed over the list on a narrow
+    /// window, beside it on a wide one). Ignored until the plan has a chat (`DockView::chat_id`).
+    OpenDockChat,
     /// Hide the navigation sidebar (the tabs column on a wide window), or show it again (⌘B,
     /// Ctrl+B off Apple platforms). Not remembered across launches.
     ToggleSidebar,
@@ -733,6 +774,11 @@ pub enum Event {
         result: Result<ChatSent, ClientFailure>,
     },
     Catalog(catalog::Event),
+    /// `chat.forPlan` answered for the plan chat dock of `plan_id`.
+    PlanChatLoaded {
+        plan_id: PlanId,
+        outcome: Result<Option<ot_client::domain::ChatListItem>, ClientFailure>,
+    },
     Scheduled(scheduled::Event),
     ScheduleDetail(schedule_detail::Event),
     ScheduleEditor(schedule_editor::Event),
@@ -1088,6 +1134,15 @@ pub struct App {
     chat_list: ChatListScreen,
     conversation: Option<ConversationScreen>,
     composer: ComposerScreen,
+    /// The plan chat dock of the plan on screen, or last on screen (see [`crate::dock`]).
+    dock: Option<Dock>,
+    /// The plan whose dock the conversation and composer belong to now; `None` while they are
+    /// the Chats tab's.
+    conversation_plan: Option<PlanId>,
+    /// The Chats tab's conversation, set aside while a dock drives the app's one conversation:
+    /// `Some(chat)` (`Some(None)` for a new chat) is shown again when the Chats tab opens. `None`
+    /// when nothing was open there.
+    parked_chat: Option<Option<ChatId>>,
     /// The agent CLIs and driver capabilities last read, for a screen opened later.
     agent_setup: Option<(Vec<AgentStatus>, Vec<DriverCapabilities>)>,
     /// The ⌘K palette, over whatever screen is on top.
@@ -1200,6 +1255,9 @@ impl App {
             chat_list,
             conversation: None,
             composer,
+            dock: None,
+            conversation_plan: None,
+            parked_chat: None,
             agent_setup: None,
             commander: CommanderScreen::new(
                 config.commander_debounce,
@@ -1343,6 +1401,7 @@ impl App {
         let deleted = deleted_route(&event);
         self.history.moved = false;
         let effects = self.apply(event);
+        self.dock_after_event();
         if !self.history.moved && self.stack != before {
             self.history.record(before.clone());
         }
@@ -1413,6 +1472,7 @@ impl App {
             }
             Event::Commander(event) => self.commander_event(event),
             Event::ChatSendFinished { token, result } => self.chat_send_finished(token, result),
+            Event::PlanChatLoaded { plan_id, outcome } => self.plan_chat_loaded(plan_id, outcome),
             Event::Catalog(event) => {
                 self.catalog.update(event);
                 self.catalog_changed()
@@ -1613,6 +1673,10 @@ impl App {
         let showing = match self.stack.last() {
             Some(Route::Chat) => true,
             Some(Route::Chats) => self.width == WidthClass::Wide,
+            // An expanded dock shows its plan's chat.
+            Some(Route::Detail(_) | Route::Task { .. }) => {
+                self.conversation_plan.is_some() && self.composer.dock_expanded(self.width)
+            }
             _ => false,
         };
         showing.then_some(chat_id)
@@ -1741,17 +1805,23 @@ impl App {
         if matches!(self.stack.last(), Some(Route::Settings(_))) {
             effects.extend(self.settings.update(settings::Event::Refresh));
         }
-        if self.chat_list.is_open() {
+        let dock = self.dock_reload();
+        let chats_open = self.chat_list.is_open();
+        if chats_open {
             effects.extend(self.chat_list.update(chat_list::Event::Refresh));
+        }
+        if chats_open || dock.drives_conversation {
             effects.extend(self.composer.update(composer::Event::LoadSetup));
             if let Some(conversation) = &mut self.conversation {
                 effects.extend(conversation.update(conversation::Event::Refresh));
             }
         }
+        effects.extend(dock.effects);
         effects
     }
 
     fn conversation_event(&mut self, event: conversation::Event) -> Vec<Effect> {
+        let open_before = self.dock_open_turns();
         let loaded_chat = match &event {
             conversation::Event::Loaded {
                 chat: Some(item), ..
@@ -1771,6 +1841,7 @@ impl App {
         {
             effects.extend(self.composer.update(composer::Event::ChatLoaded(chat)));
         }
+        effects.extend(self.refresh_after_dock_turn(&open_before));
         effects
     }
 
@@ -1785,6 +1856,7 @@ impl App {
             Ok(sent) => {
                 let running = !sent.queued;
                 self.chat_list.upsert_chat(sent.chat.clone(), running);
+                self.dock_chat_sent(&sent.chat);
                 let applies = self.conversation.as_ref().is_some_and(|c| {
                     c.chat_id() == Some(sent.chat.id) || (c.chat_id().is_none() && mine)
                 });
@@ -1818,17 +1890,34 @@ impl App {
         effects
     }
 
-    /// Show the conversation for `chat_id` (`None`: a new chat), unless it is the one showing.
+    /// Show the conversation for `chat_id` (`None`: a new chat) on the Chats tab, unless it is
+    /// the one showing. A conversation a plan's dock set aside stays set aside no more.
     fn show_conversation(&mut self, chat_id: Option<ChatId>) -> Vec<Effect> {
-        if self
-            .conversation
-            .as_ref()
-            .is_some_and(|c| c.chat_id() == chat_id)
-        {
+        self.parked_chat = None;
+        self.show_conversation_in(chat_id, None, None)
+    }
+
+    /// Show the conversation for `chat_id` (`None`: a new chat), unless it is the one showing,
+    /// for the dock of `plan` (`None`: the Chats tab). `found` is the chat's row when the caller
+    /// has it. The chat already showing just changes hands.
+    fn show_conversation_in(
+        &mut self,
+        chat_id: Option<ChatId>,
+        plan: Option<PlanId>,
+        found: Option<ot_client::domain::ChatListItem>,
+    ) -> Vec<Effect> {
+        let showing = self.conversation.as_ref().is_some_and(|c| {
+            c.chat_id() == chat_id && (chat_id.is_some() || self.conversation_plan == plan)
+        });
+        self.conversation_plan = plan;
+        if showing {
             return Vec::new();
         }
         self.remember();
-        let known = chat_id.and_then(|id| self.chat_list.chat(id)).cloned();
+        let known = chat_id
+            .and_then(|id| self.chat_list.chat(id))
+            .cloned()
+            .or(found);
         self.conversation_epoch += 1;
         let mut conversation = ConversationScreen::new(chat_id, known.as_ref())
             .with_epoch(self.conversation_epoch)
@@ -1842,9 +1931,11 @@ impl App {
         let chat = known
             .map(|item| item.chat)
             .or_else(|| conversation.chat().cloned());
-        let mut effects = self
-            .composer
-            .update(composer::Event::Opened { chat_id, chat });
+        let mut effects = self.composer.update(composer::Event::Opened {
+            chat_id,
+            chat,
+            plan_id: plan,
+        });
         effects.extend(conversation.update(conversation::Event::Opened));
         self.conversation = Some(conversation);
         effects.extend(self.composer.update(composer::Event::LoadSetup));
@@ -2266,6 +2357,27 @@ impl App {
                 effects.extend(self.remember_task(plan_id, task_id, None, None));
                 effects
             }
+            Intent::StepTask { direction } => {
+                let Some(&Route::Task { plan_id, task_id }) = self.stack.last() else {
+                    return Vec::new();
+                };
+                let target = self
+                    .detail
+                    .as_ref()
+                    .filter(|d| d.plan_id() == plan_id)
+                    .and_then(|d| {
+                        let tasks = d.tasks();
+                        let index = tasks.iter().position(|t| t.id == task_id)?;
+                        task::neighbour(tasks, index, direction).map(|t| t.id)
+                    });
+                match target {
+                    Some(target) => self.intent(Intent::OpenTask {
+                        plan_id: plan_id.to_string(),
+                        task_id: target.to_string(),
+                    }),
+                    None => Vec::new(),
+                }
+            }
             Intent::OpenReference { id } => {
                 let target = self.detail.as_ref().and_then(|d| d.reference_target(&id));
                 match target {
@@ -2566,9 +2678,17 @@ impl App {
                 Err(_) => Vec::new(),
             },
             Intent::DeleteChat { chat_id } => match chat_id.parse() {
-                Ok(chat_id) => self
-                    .chat_list
-                    .update(chat_list::Event::DeleteTapped { chat_id }),
+                Ok(chat_id) => {
+                    let effects = self
+                        .chat_list
+                        .update(chat_list::Event::DeleteTapped { chat_id });
+                    if effects.contains(&Effect::DeleteChat { chat_id })
+                        && let Some(dock) = &mut self.dock
+                    {
+                        dock.forget(chat_id);
+                    }
+                    effects
+                }
                 Err(_) => Vec::new(),
             },
             Intent::UndoDeleteChat => self.chat_list.update(chat_list::Event::UndoTapped),
@@ -2813,12 +2933,12 @@ impl App {
             Intent::SetLiveMarkdown { enabled } => self
                 .composer
                 .update(composer::Event::LiveMarkdownChanged(enabled)),
-            Intent::SendChat => match SessionCommand::parse(self.composer.draft()) {
-                Some(command) if self.conversation_chat_id().is_some() => {
-                    self.session_command(command)
-                }
-                _ => self.composer.update(composer::Event::SendTapped),
-            },
+            Intent::SendChat => self.send_draft(),
+            Intent::SendDockChat => self.send_dock_draft(),
+            Intent::ToggleChatDock => self.toggle_dock(),
+            Intent::SetChatDockExpanded { expanded } => self.set_dock_expanded(expanded),
+            Intent::ClearDockSubject => self.clear_dock_subject(),
+            Intent::OpenDockChat => self.open_dock_chat(),
             Intent::RunSessionCommand { command } => self.session_command(command),
             Intent::StartDictation | Intent::ToggleDictation
                 if self.composer.dictation_needs_model() =>
@@ -2876,6 +2996,13 @@ impl App {
             Intent::ToggleInspector => {
                 let open = self.composer.inspector_open(self.width);
                 self.composer.set_inspector_open(self.width, !open)
+            }
+            Intent::SetInspectorOpen { open } => {
+                if self.composer.inspector_open(self.width) == open {
+                    Vec::new()
+                } else {
+                    self.composer.set_inspector_open(self.width, open)
+                }
             }
             Intent::ToggleSidebar => {
                 self.sidebar_hidden = !self.sidebar_hidden;
@@ -3180,9 +3307,12 @@ impl App {
                     }
                     self.detail = Some(screen);
                 }
-                self.detail
+                let mut effects = self
+                    .detail
                     .as_mut()
-                    .map_or_else(Vec::new, |d| d.update(detail::Event::Opened))
+                    .map_or_else(Vec::new, |d| d.update(detail::Event::Opened));
+                effects.extend(self.enter_dock(plan_id));
+                effects
             }
             Some(Route::Run { plan_id, run_id }) => {
                 let same = self
@@ -3267,16 +3397,17 @@ impl App {
                 effects
             }
             Some(Route::Chats) => {
-                let mut effects = self.chat_list.update(chat_list::Event::Opened);
+                let mut effects = self.restore_parked_chat();
+                effects.extend(self.chat_list.update(chat_list::Event::Opened));
                 effects.extend(self.composer.update(composer::Event::LoadSetup));
                 effects
             }
             Some(Route::Chat) => {
+                let mut effects = self.restore_parked_chat();
                 if self.conversation.is_none() {
-                    self.show_conversation(None)
-                } else {
-                    Vec::new()
+                    effects.extend(self.show_conversation(None));
                 }
+                effects
             }
             Some(Route::Scheduled) => self.scheduled.update(scheduled::Event::Opened),
             Some(Route::Schedule(id)) => {
@@ -3469,6 +3600,7 @@ impl App {
                     None => PlanDetailScreen::new(*plan_id).view(),
                 };
                 view.inspector_open = self.composer.inspector_open(self.width);
+                view.dock = self.dock_view(*plan_id, None);
                 let title = view.title.clone();
                 (ScreenView::PlanDetail { view }, title)
             }
@@ -3478,6 +3610,7 @@ impl App {
                     None => task::view(&PlanDetailScreen::new(*plan_id), *task_id),
                 };
                 view.inspector_open = self.composer.inspector_open(self.width);
+                view.dock = self.dock_view(*plan_id, Some(*task_id));
                 let title = view.title.clone();
                 (ScreenView::TaskDetail { view }, title)
             }
@@ -4006,7 +4139,15 @@ mod tests {
                 plan_id: plan_id.to_string(),
             },
         );
-        assert_eq!(effects, [Effect::LoadPlan { plan_id }, Effect::LoadAgents]);
+        assert_eq!(
+            effects,
+            [
+                Effect::LoadPlan { plan_id },
+                Effect::LoadAgents,
+                Effect::LoadPlanChat { plan_id }
+            ],
+            "the plan and its chat, for the dock"
+        );
         assert_eq!(screen_name(&app), "detail");
         assert!(app.view().can_go_back);
 
@@ -4138,6 +4279,89 @@ mod tests {
     }
 
     #[test]
+    fn stepping_walks_every_task_and_wraps_at_both_ends() {
+        let mut app = app();
+        let p = plan("Spikes", WorkStatus::InProgress, 1);
+        let tasks: Vec<_> = (1..=4)
+            .map(|n| task(p.id, n, WorkStatus::Pending))
+            .collect();
+        let step = |app: &mut App, direction| intent(app, Intent::StepTask { direction });
+        let on = |app: &App| match app.view().screen {
+            ScreenView::TaskDetail { view } => view.task_id,
+            other => panic!("not a task: {other:?}"),
+        };
+        assert!(
+            step(&mut app, StepDirection::Next).is_empty(),
+            "off a task screen it does nothing"
+        );
+        intent(
+            &mut app,
+            Intent::OpenPlan {
+                plan_id: p.id.to_string(),
+            },
+        );
+        app.update(Event::Detail(detail::Event::Loaded {
+            plan_id: p.id,
+            plan: Some(p.clone()),
+            tasks: tasks.clone(),
+            runs: Vec::new(),
+        }));
+
+        // From every position, → reaches the next and ← the previous, wrapping at the ends.
+        for (i, from) in tasks.iter().enumerate() {
+            open_task(&mut app, p.id, from.id);
+            assert_eq!(
+                step(&mut app, StepDirection::Next),
+                [],
+                "stepping needs no reload"
+            );
+            assert_eq!(on(&app), tasks[(i + 1) % 4].id.to_string());
+            intent(&mut app, Intent::Back);
+            open_task(&mut app, p.id, from.id);
+            step(&mut app, StepDirection::Previous);
+            assert_eq!(on(&app), tasks[(i + 3) % 4].id.to_string());
+            intent(&mut app, Intent::Back);
+        }
+
+        // Holding → from task 1 walks all four and comes back round (the bug stopped at task 2).
+        open_task(&mut app, p.id, tasks[0].id);
+        let walked: Vec<_> = (0..4)
+            .map(|_| {
+                step(&mut app, StepDirection::Next);
+                on(&app)
+            })
+            .collect();
+        let expected: Vec<_> = [1, 2, 3, 0].map(|i| tasks[i].id.to_string()).to_vec();
+        assert_eq!(walked, expected);
+        intent(&mut app, Intent::Back);
+        assert_eq!(
+            screen_name(&app),
+            "detail",
+            "one Back after any number of steps"
+        );
+
+        // A one-task plan does not step.
+        let lone = plan("Lone", WorkStatus::InProgress, 1);
+        let only = task(lone.id, 1, WorkStatus::Pending);
+        intent(
+            &mut app,
+            Intent::OpenPlan {
+                plan_id: lone.id.to_string(),
+            },
+        );
+        app.update(Event::Detail(detail::Event::Loaded {
+            plan_id: lone.id,
+            plan: Some(lone.clone()),
+            tasks: vec![only.clone()],
+            runs: Vec::new(),
+        }));
+        open_task(&mut app, lone.id, only.id);
+        assert!(step(&mut app, StepDirection::Next).is_empty());
+        assert!(step(&mut app, StepDirection::Previous).is_empty());
+        assert_eq!(on(&app), only.id.to_string());
+    }
+
+    #[test]
     fn a_task_opened_away_from_its_plan_loads_the_plan_and_follows_status() {
         let mut app = app();
         let p = plan("Spikes", WorkStatus::InProgress, 1);
@@ -4151,7 +4375,11 @@ mod tests {
                     task_id: t.id.to_string(),
                 }
             ),
-            [Effect::LoadPlan { plan_id: p.id }, Effect::LoadAgents]
+            [
+                Effect::LoadPlan { plan_id: p.id },
+                Effect::LoadAgents,
+                Effect::LoadPlanChat { plan_id: p.id }
+            ]
         );
         assert_eq!(app.view().title, "Loading…");
         app.update(Event::Detail(detail::Event::Loaded {
@@ -4832,6 +5060,50 @@ mod tests {
         next.update(Event::Connection(ConnectionEvent::Connected));
         open_plan(&mut next, plan_id);
         assert!(!open(&next));
+    }
+
+    #[test]
+    fn setting_the_inspector_open_saves_only_a_change_per_width_class() {
+        let mut app = app();
+        let plan_id = PlanId::new_v7();
+        let open = |app: &App| match app.view().screen {
+            ScreenView::PlanDetail { view } => view.inspector_open,
+            other => panic!("not a plan: {other:?}"),
+        };
+        open_plan(&mut app, plan_id);
+
+        // Wide starts open: setting it open again (a binding writing its value back) saves nothing.
+        assert!(intent(&mut app, Intent::SetInspectorOpen { open: true }).is_empty());
+        assert!(open(&app));
+
+        // A new value saves once; the same value written back saves nothing and stays closed.
+        let effects = intent(&mut app, Intent::SetInspectorOpen { open: false });
+        let [Effect::SaveChatPrefs { prefs }] = effects.as_slice() else {
+            panic!("expected one save, got {effects:?}");
+        };
+        assert_eq!(
+            (prefs.inspector_wide, prefs.inspector_narrow),
+            (Some(false), None)
+        );
+        assert!(intent(&mut app, Intent::SetInspectorOpen { open: false }).is_empty());
+        assert!(!open(&app));
+
+        // Narrow keeps its own value: closed by default, so closing saves nothing; opening saves.
+        intent(
+            &mut app,
+            Intent::SetWidthClass {
+                width: WidthClass::Narrow,
+            },
+        );
+        assert!(intent(&mut app, Intent::SetInspectorOpen { open: false }).is_empty());
+        let effects = intent(&mut app, Intent::SetInspectorOpen { open: true });
+        let [Effect::SaveChatPrefs { prefs }] = effects.as_slice() else {
+            panic!("expected one save, got {effects:?}");
+        };
+        assert_eq!(
+            (prefs.inspector_wide, prefs.inspector_narrow),
+            (Some(false), Some(true))
+        );
     }
 
     #[test]

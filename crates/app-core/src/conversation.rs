@@ -1269,6 +1269,22 @@ impl ConversationScreen {
         }
     }
 
+    /// The turns running or about to.
+    pub(crate) fn open_turn_ids(&self) -> Vec<ChatTurnId> {
+        self.turns
+            .iter()
+            .filter(|t| t.is_open())
+            .map(|t| t.turn.id)
+            .collect()
+    }
+
+    /// Whether any of `turns` has ended (settled) by now.
+    pub(crate) fn any_settled(&self, turns: &[ChatTurnId]) -> bool {
+        self.turns
+            .iter()
+            .any(|t| turns.contains(&t.turn.id) && t.turn.status.is_settled())
+    }
+
     fn open_turn(&self) -> Option<&TurnState> {
         self.turns.iter().rev().find(|t| t.is_open())
     }
@@ -1876,11 +1892,14 @@ impl ConversationScreen {
                     prompt: turn.prompt.clone(),
                     driver: None,
                     settings: TurnSettings {
+                        // A retry keeps what the turn was about.
+                        subject: turn.subject,
                         model: turn.model.clone(),
                         effort: turn.effort.clone(),
                         access: Some(turn.access),
                         targets: (!turn.targets.is_empty()).then(|| turn.targets.clone()),
                         worktree: None,
+                        plan_id: None,
                     },
                 };
                 self.retrying = true;
@@ -2741,6 +2760,7 @@ pub(crate) mod tests {
 
     pub(crate) fn turn(chat_id: ChatId, seq: i64, status: TurnStatus, prompt: &str) -> ChatTurn {
         ChatTurn {
+            subject: None,
             id: ChatTurnId::new_v7(),
             chat_id,
             seq,
@@ -3695,11 +3715,13 @@ pub(crate) mod tests {
                 prompt: "second".to_owned(),
                 driver: None,
                 settings: TurnSettings {
+                    subject: None,
                     model: Some("opus".to_owned()),
                     effort: Some("high".to_owned()),
                     access: Some(ChatAccess::Supervised),
                     targets: Some(failed.targets.clone()),
                     worktree: None,
+                    plan_id: None,
                 },
             }]
         );

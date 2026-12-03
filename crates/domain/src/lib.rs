@@ -49,10 +49,10 @@ pub use agent::{
 pub use chat::{
     AgentSession, AgentSessionEnd, CHAT_GROUP_NAME_MAX, CHILD_REQUEST_EVENT, Chat, ChatAccess,
     ChatAgentEvent, ChatAttention, ChatChild, ChatEvent, ChatGroup, ChatListItem, ChatParseError,
-    ChatRunOutcome, ChatTurn, ChildRequest, ChildState, DERIVED_TITLE_MAX, DriverCapabilities,
-    ModelOption, NewChat, NewChatTurn, PermissionAnswer, PermissionChoice, PermissionRequest,
-    PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers, QuestionOption, TokenUsage,
-    TurnEdit, TurnStatus, derive_title,
+    ChatRunOutcome, ChatSubject, ChatTurn, ChildRequest, ChildState, DERIVED_TITLE_MAX,
+    DriverCapabilities, ModelOption, NewChat, NewChatTurn, PermissionAnswer, PermissionChoice,
+    PermissionRequest, PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers,
+    QuestionOption, TokenUsage, TurnEdit, TurnStatus, derive_title,
 };
 pub use clone::{
     CloneEvent, CloneStart, CloneState, CloneStatus, clone_owner_and_name, clone_url_host,

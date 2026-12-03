@@ -565,9 +565,14 @@ pub enum Effect {
     SendQueuedTurnNow {
         turn_id: ChatTurnId,
     },
+    /// Find the plan's chat for its chat dock (`chat.forPlan`).
+    LoadPlanChat {
+        plan_id: PlanId,
+    },
     /// Read the drivers' capabilities and the registered checkouts, for the composer.
     LoadChatSetup,
-    /// `chat.send`. `token` is echoed back to tell which send finished.
+    /// `chat.send`. `token` is echoed back to tell which send finished. With no `chat_id`, a
+    /// `settings.plan_id` makes the new chat that plan's chat, in the one call.
     SendChat {
         token: u64,
         chat_id: Option<ChatId>,

@@ -206,11 +206,13 @@ async fn delegate_task(shared: Arc<Shared>, args: Delegate) -> ToolResult {
                     args.prompt.clone(),
                     args.driver.clone(),
                     Some(TurnSettings {
+                        subject: None,
                         model: args.model.clone(),
                         effort: args.effort.clone(),
                         access: args.access.map(ChatAccess::from),
                         targets: None,
                         worktree: None,
+                        plan_id: None,
                     }),
                     Some(target.clone()),
                 )

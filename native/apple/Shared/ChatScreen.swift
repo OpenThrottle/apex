@@ -182,7 +182,7 @@ private struct SessionDividerRow: View {
 
 // MARK: - Thread
 
-private struct ChatThread: View {
+struct ChatThread: View {
     let view: ChatView
     let send: (Intent) -> Void
 
@@ -952,9 +952,11 @@ private struct CodeBlock: View {
 
 // MARK: - Run phase and queue
 
-private struct PhaseStrip: View {
+struct PhaseStrip: View {
     let view: ChatView
     let send: (Intent) -> Void
+    /// Whether Esc stops the turn. The chat dock sets it false: there Esc collapses the dock.
+    var escapeStops = true
 
     var body: some View {
         OTHStack(spacing: .sm) {
@@ -966,7 +968,7 @@ private struct PhaseStrip: View {
             Button { send(.stopChat) } label: { Label("Stop", systemImage: "stop.fill") }
                 .disabled(!view.canStop)
                 .help(view.stopDisabledReason ?? "Stop the running turn (Esc)")
-                .keyboardShortcut(.cancelAction)
+                .keyboardShortcut(escapeStops ? .cancelAction : nil)
         }
         .otPadding(.vertical, .sm)
         .otPadding(.horizontal, .lg)

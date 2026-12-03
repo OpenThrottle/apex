@@ -1,7 +1,7 @@
 //! The task detail: one task's fields and requirements, with steps to its neighbours in the plan.
 
 use dioxus::prelude::*;
-use ot_app_core::{Intent, TaskDetailView};
+use ot_app_core::{Intent, StepDirection, TaskDetailView};
 
 use crate::common::{Empty, Field, Pill, date_time, send};
 use crate::inspector::DetailLayout;
@@ -9,7 +9,7 @@ use crate::markdown::Markdown;
 use crate::shell::ScreenBanner;
 
 #[component]
-pub fn TaskScreen(view: TaskDetailView) -> Element {
+pub fn TaskScreen(view: TaskDetailView, online: bool) -> Element {
     let plan_id = view.plan_id.clone();
     let open_task = use_callback(move |task_id: String| {
         send(Intent::OpenTask {
@@ -17,10 +17,12 @@ pub fn TaskScreen(view: TaskDetailView) -> Element {
             task_id,
         });
     });
-    let open = move |task_id: String| move |_| open_task.call(task_id.clone());
+    let step = |direction| move |_| send(Intent::StepTask { direction });
     rsx! {
         DetailLayout {
             open: view.inspector_open,
+            dock: view.dock.clone(),
+            online,
             inspector: rsx! {
                 Inspector { view: view.clone(), onopen: open_task }
             },
@@ -53,11 +55,11 @@ pub fn TaskScreen(view: TaskDetailView) -> Element {
                 }
                 if view.previous_task_id.is_some() || view.next_task_id.is_some() {
                     div { class: "actions step",
-                        if let Some(id) = view.previous_task_id.clone() {
-                            button { class: "btn", onclick: open(id), "‹ Previous task" }
-                        }
-                        if let Some(id) = view.next_task_id.clone() {
-                            button { class: "btn step-next", onclick: open(id), "Next task ›" }
+                        button { class: "btn", onclick: step(StepDirection::Previous), "‹ Previous task" }
+                        button {
+                            class: "btn step-next",
+                            onclick: step(StepDirection::Next),
+                            "Next task ›"
                         }
                     }
                 }

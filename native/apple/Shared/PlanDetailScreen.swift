@@ -5,6 +5,8 @@ import SwiftUI
 struct PlanDetailScreen: View {
     let view: PlanDetailView
     let send: (Intent) -> Void
+    /// Whether the dock's text field has focus (plan screens have no key shortcuts to stand down).
+    @State private var dockFocused = false
 
     var body: some View {
         ScrollView {
@@ -23,6 +25,7 @@ struct PlanDetailScreen: View {
             .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .chatDock(view.dock, focused: $dockFocused, send: send)
         .detailInspector(open: view.inspectorOpen, send: send) {
             fields
             ActionButton(

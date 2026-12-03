@@ -404,6 +404,11 @@ pub struct ChatRowView {
     /// The schedule's name, for the marker's hover text and secondary line. `None` until the
     /// schedules list has loaded: say just "Scheduled".
     pub schedule_name: Option<String>,
+    /// The plan whose chat this is (plan 43854e09): draw its title as a marker, the way a
+    /// scheduled chat is marked. Open the plan with `Intent::OpenPlan`.
+    pub plan_id: Option<String>,
+    /// The plan's title, for the marker. `None` until the app knows the plan: draw no marker yet.
+    pub plan_title: Option<String>,
     /// The best-matching text, for a row the filter found; `None` outside the filter.
     pub snippet: Option<String>,
     /// The conversation open next to the list.
@@ -1705,6 +1710,8 @@ impl ChatListScreen {
                             scheduled: false,
                             schedule_id: None,
                             schedule_name: None,
+                            plan_id: None,
+                            plan_title: None,
                             snippet: None,
                             selected: selected == Some(id),
                             actions: Vec::new(),
@@ -1764,6 +1771,8 @@ impl ChatListScreen {
                 scheduled: item.chat.schedule_id.is_some(),
                 schedule_id: item.chat.schedule_id.map(|id| id.to_string()),
                 schedule_name: None,
+                plan_id: item.chat.plan_id.map(|id| id.to_string()),
+                plan_title: None,
                 snippet: None,
                 selected: selected == Some(item.chat.id),
                 actions: self.row_actions(item),
@@ -1952,6 +1961,7 @@ pub(crate) mod tests {
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
+            plan_id: None,
             pr_url: None,
             group_id: None,
             created_at: UnixMillis(updated),

@@ -595,3 +595,80 @@ async fn archive_unread_and_fork_work_through_the_driver() -> anyhow::Result<()>
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn the_plan_dock_creates_the_plans_chat_and_the_chats_tab_marks_it() -> anyhow::Result<()> {
+    let daemon = quick();
+    let (controller, frames) = start(&daemon, None);
+    let view = frames
+        .until("the plans list", |v| {
+            common::plans(v).is_some_and(|p| !p.rows.is_empty())
+        })
+        .await?;
+    let plan = common::plans(&view)
+        .and_then(|p| p.rows.first())
+        .ok_or_else(|| anyhow::anyhow!("a plan"))?
+        .clone();
+    controller.intent(Intent::OpenPlan {
+        plan_id: plan.id.clone(),
+    });
+    let dock_of = |v: &AppView| common::detail(v).map(|d| d.dock.clone());
+    let view = frames
+        .until("the dock's new chat", |v| {
+            dock_of(v).is_some_and(|d| d.thread.as_ref().is_some_and(|t| t.composer.ready))
+        })
+        .await?;
+    let dock = dock_of(&view).ok_or_else(|| anyhow::anyhow!("dock"))?;
+    assert!(dock.chat_id.is_none(), "the demo plan has no chat yet");
+    let composer = dock
+        .thread
+        .ok_or_else(|| anyhow::anyhow!("thread"))?
+        .composer;
+    if let Some(target) = composer
+        .target_groups
+        .first()
+        .and_then(|g| g.choices.first())
+    {
+        controller.intent(Intent::ToggleChatTarget {
+            checkout_id: target.id.clone(),
+        });
+    }
+    controller.intent(Intent::SetChatDraft {
+        text: "Split the last task in two".to_owned(),
+    });
+    frames
+        .until("a sendable draft", |v| {
+            dock_of(v).is_some_and(|d| d.thread.is_some_and(|t| t.composer.can_send))
+        })
+        .await?;
+    controller.intent(Intent::SendDockChat);
+    let view = frames
+        .until("the reply, in the plan's new chat", |v| {
+            dock_of(v).is_some_and(|d| {
+                d.expanded
+                    && d.chat_id.is_some()
+                    && d.thread.is_some_and(|t| {
+                        t.turns.len() == 1 && t.phase == ChatPhase::Idle && !t.loading
+                    })
+            })
+        })
+        .await?;
+    let chat_id = dock_of(&view)
+        .and_then(|d| d.chat_id)
+        .ok_or_else(|| anyhow::anyhow!("the chat"))?;
+
+    controller.intent(Intent::OpenTab { tab: Tab::Chats });
+    frames
+        .until("the plan chat's row, marked with the plan", |v| {
+            list(v).is_some_and(|l| {
+                l.sections.iter().flat_map(|s| &s.rows).any(|r| {
+                    r.id == chat_id
+                        && r.plan_id.as_deref() == Some(plan.id.as_str())
+                        && r.plan_title.as_deref() == Some(plan.title.as_str())
+                        && r.title == "Split the last task in two"
+                })
+            })
+        })
+        .await?;
+    Ok(())
+}

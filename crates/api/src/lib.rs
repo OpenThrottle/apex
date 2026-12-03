@@ -784,6 +784,12 @@ pub trait OtApi {
     #[method(name = "chat.children", param_kind = map)]
     async fn chat_children(&self, chat_id: ChatId) -> RpcResult<Vec<ChatChild>>;
 
+    /// A plan's chat (one per plan, shared by the plan screen and its task screens): the newest
+    /// of the plan's chats that is not soft-deleted, with its running flag; null when the plan
+    /// has none. Create one with `chat.create`'s `planId`.
+    #[method(name = "chat.forPlan", param_kind = map)]
+    async fn chat_for_plan(&self, plan_id: PlanId) -> RpcResult<Option<ChatListItem>>;
+
     /// One page of the sidebar: pinned chats first, then the most recently active, soft-deleted
     /// and archived chats left out, each with whether a turn is running. With `archived: true`
     /// (absent or null is false) only the archived chats are listed instead, by `updatedAt` newest first,
@@ -932,7 +938,9 @@ pub trait OtApi {
     /// default to the chat's last settings, or the driver's defaults for a new chat; every one
     /// must be listed by the driver, and the targets must be registered checkouts, at most the
     /// driver's maximum, at least one when it requires one. The chat remembers the settings used.
-    /// Clients send checkout ids, never paths: the daemon resolves them.
+    /// Clients send checkout ids, never paths: the daemon resolves them. With no `chatId`,
+    /// `settings.planId` makes the new chat that plan's chat; an unknown plan is `NOT_FOUND` and
+    /// nothing is created.
     #[method(name = "chat.send", param_kind = map)]
     async fn chat_send(
         &self,

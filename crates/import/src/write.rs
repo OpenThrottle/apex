@@ -1275,6 +1275,7 @@ async fn chats(
                 (None, None) => TurnStatus::Interrupted,
             };
             let turn = ChatTurn {
+                subject: None,
                 id: turn_id,
                 chat_id,
                 seq: i64::try_from(index)? + 1,

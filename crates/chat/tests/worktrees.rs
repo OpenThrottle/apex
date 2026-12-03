@@ -876,6 +876,7 @@ async fn a_chat_started_in_a_new_worktree_works_there() -> anyhow::Result<()> {
                 access: ChatAccess::Supervised,
                 targets: Vec::new(),
                 enqueue: false,
+                subject: None,
             },
             &request,
         )

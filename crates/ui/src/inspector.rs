@@ -4,21 +4,33 @@
 //! it; the toolbar button is in the shell's header.
 
 use dioxus::prelude::*;
-use ot_app_core::Intent;
+use ot_app_core::{DockView, Intent};
+
+use crate::dock::Dock;
 
 use crate::common::{Icon, Wide, send};
 
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
 
 /// A detail screen with its inspector: `children` scroll in the main column, `inspector` is the
-/// column (wide) or sheet (narrow) while `open`.
+/// column (wide) or sheet (narrow) while `open`. The plan chat `dock` sits under the main column,
+/// beside the inspector.
 #[component]
-pub fn DetailLayout(open: bool, inspector: Element, children: Element) -> Element {
+pub fn DetailLayout(
+    open: bool,
+    dock: DockView,
+    online: bool,
+    inspector: Element,
+    children: Element,
+) -> Element {
     let wide: Wide = use_context();
     let wide = wide.0();
     rsx! {
         div { class: if wide { "detail-layout wide" } else { "detail-layout" },
-            div { class: "detail-main", {children} }
+            div { class: "detail-column",
+                div { class: "detail-main", {children} }
+                Dock { dock: dock.clone(), online }
+            }
             if open {
                 if wide {
                     aside { class: "drawer inspector", aria_label: "Details",
@@ -27,7 +39,7 @@ pub fn DetailLayout(open: bool, inspector: Element, children: Element) -> Elemen
                 } else {
                     div {
                         class: "drawer-backdrop",
-                        onclick: move |_| send(Intent::ToggleInspector),
+                        onclick: move |_| send(Intent::SetInspectorOpen { open: false }),
                     }
                     aside { class: "drawer inspector sheet", role: "dialog", aria_label: "Details",
                         div { class: "drawer-body inspector-body",
@@ -37,7 +49,7 @@ pub fn DetailLayout(open: bool, inspector: Element, children: Element) -> Elemen
                                     class: "icon-btn",
                                     aria_label: "Hide details",
                                     title: "Hide details",
-                                    onclick: move |_| send(Intent::ToggleInspector),
+                                    onclick: move |_| send(Intent::SetInspectorOpen { open: false }),
                                     Icon { d: ICON_CLOSE }
                                 }
                             }

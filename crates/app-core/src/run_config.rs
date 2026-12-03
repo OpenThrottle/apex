@@ -33,6 +33,17 @@ fn text(section: Option<&Value>, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The checkout a plan's `run_config` names in `workspace.checkoutId`: the plan's own working
+/// folder, which a new plan chat starts in. `None` when it names none or not a valid id.
+#[must_use]
+pub fn plan_checkout(config: Option<&Value>) -> Option<ot_client::domain::CheckoutId> {
+    text(
+        config.and_then(|config| config.get("workspace")),
+        "checkoutId",
+    )
+    .and_then(|id| id.parse().ok())
+}
+
 impl RunSettings {
     /// Read the `run` section of a plan's `run_config`.
     #[must_use]

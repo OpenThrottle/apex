@@ -30,6 +30,8 @@ pub const KIND_TURN_REMOVED: &str = "turnRemoved";
 pub const KIND_AGENT_SESSION_STARTED: &str = "agentSessionStarted";
 
 /// One thing on the live channel.
+// Short-lived values on a broadcast channel; boxing the sidebar row would touch every subscriber.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatStreamItem {
     /// A row of `chat_events`, published after it committed.

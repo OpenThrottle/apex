@@ -310,6 +310,7 @@ async fn chat_with_reply(
             access: ChatAccess::Supervised,
             targets: Vec::new(),
             enqueue: true,
+            subject: None,
         })
         .await?;
     fx.store.start_chat_turn(turn.id).await?;

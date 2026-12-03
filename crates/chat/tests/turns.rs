@@ -20,10 +20,10 @@ use ot_agents::{
 use ot_chat::{ChatConfig, ChatRunner};
 use ot_jobs::{Jobs, Worker, WorkerConfig};
 use ot_store::domain::{
-    AgentAccount, AgentAccountIdentity, AgentSessionEnd, Chat, ChatAccess, ChatId, ChatTurn,
-    ChatTurnId, CheckoutKind, CredentialKind, NewChat, NewChatTurn, NewCheckout, NewRepository,
-    PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers, QuestionOption, TurnStatus,
-    UnattributedReason,
+    AgentAccount, AgentAccountIdentity, AgentSessionEnd, Chat, ChatAccess, ChatId, ChatSubject,
+    ChatTurn, ChatTurnId, CheckoutKind, CredentialKind, NewChat, NewChatTurn, NewCheckout, NewPlan,
+    NewRepository, NewTask, PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers,
+    QuestionOption, TurnStatus, UnattributedReason,
 };
 use ot_store::{QUESTION_DECLINED, Store, StoreError};
 use tokio::sync::watch;
@@ -595,6 +595,7 @@ impl Harness {
                 access: chat.access,
                 targets: chat.targets.clone(),
                 enqueue: false,
+                subject: None,
             })
             .await
     }
@@ -927,6 +928,7 @@ fn compact_turn(chat: &Chat, prompt: &str) -> NewChatTurn {
         access: chat.access,
         targets: chat.targets.clone(),
         enqueue: true,
+        subject: None,
     }
 }
 
@@ -1034,6 +1036,141 @@ async fn without_native_compaction_the_summary_seeds_a_new_session() -> anyhow::
     assert_eq!(requests[3].session, Session::Resume("stub-3".to_owned()));
     assert_eq!(requests[3].append_system_prompt, None);
 
+    h.stop(worker).await
+}
+
+impl Harness {
+    /// A plan of three tasks; the ids are the plan's, then each task's in run order.
+    async fn plan_of_three(
+        &self,
+    ) -> anyhow::Result<(ot_store::domain::PlanId, Vec<ot_store::domain::TaskId>)> {
+        let plan = self
+            .store
+            .create_plan(NewPlan {
+                title: "Ship the thing".to_owned(),
+                author: "a".to_owned(),
+                category: "c".to_owned(),
+                ..NewPlan::default()
+            })
+            .await?;
+        let mut tasks = Vec::new();
+        for (order, title) in ["First", "Second", "Third"].into_iter().enumerate() {
+            let mut task = NewTask::new(plan.id, title);
+            task.sort_order = Some(i64::try_from(order)?);
+            tasks.push(self.store.create_task(task).await?.id);
+        }
+        Ok((plan.id, tasks))
+    }
+
+    async fn send_about(&self, chat: &Chat, subject: ChatSubject) -> Result<ChatTurn, StoreError> {
+        self.store
+            .send_chat_turn(NewChatTurn {
+                chat_id: chat.id,
+                prompt: "rewrite this task's description".to_owned(),
+                model: chat.model.clone(),
+                effort: chat.effort.clone(),
+                access: chat.access,
+                targets: chat.targets.clone(),
+                enqueue: false,
+                subject: Some(subject),
+            })
+            .await
+    }
+}
+
+/// A turn about a task tells the agent the plan and the task, with the task's place in run order;
+/// a turn about nothing is told nothing.
+#[tokio::test]
+async fn a_turn_with_a_subject_names_its_plan_and_task_to_the_agent() -> anyhow::Result<()> {
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+    let (plan_id, tasks) = h.plan_of_three().await?;
+
+    let plain = h.send(&chat, "hello").await?;
+    h.wait_status(plain.id, TurnStatus::Completed).await?;
+    let about = h
+        .send_about(
+            &chat,
+            ChatSubject {
+                plan_id,
+                task_id: Some(tasks[1]),
+            },
+        )
+        .await?;
+    assert_eq!(about.subject.and_then(|s| s.task_id), Some(tasks[1]));
+    h.wait_status(about.id, TurnStatus::Completed).await?;
+
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert_eq!(requests[0].append_system_prompt, None);
+    let system = requests[1]
+        .append_system_prompt
+        .clone()
+        .context("no system prompt")?;
+    assert_eq!(
+        system,
+        format!(
+            "You are working with the user on an OpenThrottle plan. Plan: Ship the thing (id {plan_id}). The user is looking at task 2 of 3: Second (id {}). When they say \"this plan\" or \"this task\" they mean these. Read and change plans and tasks with the OpenThrottle MCP tools (ot-mcp); never ask the user for an id.",
+            tasks[1]
+        )
+    );
+    h.stop(worker).await
+}
+
+/// A task deleted while its turn waited, or one of another plan, leaves the plan alone; a plan
+/// deleted too leaves no prompt.
+#[tokio::test]
+async fn a_missing_task_falls_back_to_the_plan_and_a_missing_plan_to_nothing() -> anyhow::Result<()>
+{
+    let h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let worker = h.start_worker();
+    let chat = h.stub_chat().await?;
+    let (plan_id, tasks) = h.plan_of_three().await?;
+    let (_, others) = h.plan_of_three().await?;
+
+    h.store.delete_task(tasks[2]).await?;
+    let gone = h
+        .send_about(
+            &chat,
+            ChatSubject {
+                plan_id,
+                task_id: Some(tasks[2]),
+            },
+        )
+        .await?;
+    h.wait_status(gone.id, TurnStatus::Completed).await?;
+    let foreign = h
+        .send_about(
+            &chat,
+            ChatSubject {
+                plan_id,
+                task_id: Some(others[0]),
+            },
+        )
+        .await?;
+    h.wait_status(foreign.id, TurnStatus::Completed).await?;
+    h.store.delete_plan(plan_id).await?;
+    let none = h
+        .send_about(
+            &chat,
+            ChatSubject {
+                plan_id,
+                task_id: None,
+            },
+        )
+        .await?;
+    h.wait_status(none.id, TurnStatus::Completed).await?;
+
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    for request in &requests[..2] {
+        let system = request
+            .append_system_prompt
+            .as_deref()
+            .context("no system prompt")?;
+        assert!(system.contains(&plan_id.to_string()), "{system}");
+        assert!(!system.contains("looking at"), "{system}");
+    }
+    assert_eq!(requests[2].append_system_prompt, None);
     h.stop(worker).await
 }
 

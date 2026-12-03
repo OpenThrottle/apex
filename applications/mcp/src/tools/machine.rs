@@ -216,6 +216,7 @@ pub(crate) async fn delegate(
         .map_or_else(|| parent.driver.clone(), str::to_owned);
     let same_driver = driver == parent.driver;
     let settings = TurnSettings {
+        subject: None,
         model: child
             .model
             .map(str::to_owned)
@@ -227,6 +228,7 @@ pub(crate) async fn delegate(
         access: Some(child.access.unwrap_or(ceiling)),
         targets: Some(vec![target.id]),
         worktree: None,
+        plan_id: None,
     };
     let sent = remote
         .chat_send(None, child.prompt.to_owned(), Some(driver), Some(settings))

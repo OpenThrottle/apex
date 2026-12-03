@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", title AS \"title!\", title_set_by_user AS \"title_set_by_user!: bool\",\n                  pinned AS \"pinned!: bool\", driver AS \"driver!\", model, effort,\n                  access AS \"access!\", targets AS \"targets!\",\n                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id\n                           ORDER BY s.seq DESC LIMIT 1) AS \"resume_session_id?: String\",\n                          schedule_id,\n                  deleted_at, archived_at, unread AS \"unread!: bool\", forked_from_chat_id, parent_chat_id, pr_url, group_id,\n                  created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n           FROM chats WHERE id = ?1",
+  "query": "SELECT id AS \"id!\", title AS \"title!\",\n                          title_set_by_user AS \"title_set_by_user!: bool\",\n                          pinned AS \"pinned!: bool\", driver AS \"driver!\", model, effort,\n                          access AS \"access!\", targets AS \"targets!\",\n                          (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id\n                           ORDER BY s.seq DESC LIMIT 1) AS \"resume_session_id?: String\",\n                          schedule_id,\n                          deleted_at, archived_at, unread AS \"unread!: bool\", forked_from_chat_id, parent_chat_id, plan_id, pr_url, group_id,\n                          created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n                   FROM chats\n                   WHERE deleted_at IS NULL AND archived_at IS NOT NULL\n                     AND (updated_at, id) < (?1, ?2)\n                   ORDER BY updated_at DESC, id DESC\n                   LIMIT ?3",
   "describe": {
     "columns": [
       {
@@ -180,8 +180,19 @@
         }
       },
       {
-        "name": "pr_url",
+        "name": "plan_id",
         "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "pr_url",
+        "ordinal": 17,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -192,7 +203,7 @@
       },
       {
         "name": "group_id",
-        "ordinal": 17,
+        "ordinal": 18,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -203,7 +214,7 @@
       },
       {
         "name": "created_at!",
-        "ordinal": 18,
+        "ordinal": 19,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -214,7 +225,7 @@
       },
       {
         "name": "updated_at!",
-        "ordinal": 19,
+        "ordinal": 20,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -225,7 +236,7 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 3
     },
     "nullable": [
       false,
@@ -246,9 +257,10 @@
       true,
       true,
       true,
+      true,
       false,
       false
     ]
   },
-  "hash": "352ce468203a74dc2a967f01183615f99970de244edaff438099d8a50016b462"
+  "hash": "42f1182c7343d6c871ba0b0f2dff3f6b74a4bf84384849e7854a185a5f268ec4"
 }

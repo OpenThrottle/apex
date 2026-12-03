@@ -4,7 +4,7 @@
 //! [`crate::schedule_detail`] and [`crate::schedule_editor`].
 
 use ot_client::ScheduleListItem;
-use ot_client::domain::ScheduleId;
+use ot_client::domain::{PlanId, ScheduleId};
 
 use super::{App, Intent, Route};
 use crate::chat_list::ChatListView;
@@ -16,7 +16,8 @@ use crate::scheduled::{self, ScheduleWritten};
 
 impl App {
     /// The chat sidebar with each scheduled chat's schedule named, when the schedules list has
-    /// loaded (a chat a schedule made carries a "Scheduled" marker either way).
+    /// loaded (a chat a schedule made carries a "Scheduled" marker either way), and each plan
+    /// chat's plan titled, when the app knows the plan.
     pub(super) fn chat_list_view(&self) -> ChatListView {
         let mut view = self.chat_list.view(self.selected_chat());
         for row in view.sections.iter_mut().flat_map(|s| s.rows.iter_mut()) {
@@ -26,6 +27,11 @@ impl App {
                 .and_then(|id| id.parse::<ScheduleId>().ok())
                 .and_then(|id| self.scheduled.name_of(id))
                 .map(str::to_owned);
+            row.plan_title = row
+                .plan_id
+                .as_deref()
+                .and_then(|id| id.parse::<PlanId>().ok())
+                .and_then(|id| self.known_plan_title(id));
         }
         view
     }

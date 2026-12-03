@@ -50,11 +50,13 @@ async fn checkout(client: &Client, path: &Path) -> anyhow::Result<CheckoutId> {
 
 fn supervised(target: CheckoutId) -> Option<TurnSettings> {
     Some(TurnSettings {
+        subject: None,
         model: Some("sonnet".to_owned()),
         effort: Some("low".to_owned()),
         access: Some(ChatAccess::Supervised),
         targets: Some(vec![target]),
         worktree: None,
+        plan_id: None,
     })
 }
 

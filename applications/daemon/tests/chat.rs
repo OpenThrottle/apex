@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use common::{Daemon, Timing, is_code};
 use ot_client::domain::{
-    ChatAccess, CheckoutId, CheckoutKind, NewCheckout, NewRepository, TurnEdit, TurnStatus,
+    ChatAccess, ChatSubject, CheckoutId, CheckoutKind, NewCheckout, NewPlan, NewRepository, PlanId,
+    TurnEdit, TurnStatus,
 };
 use ot_client::{ChatStreamEvent, Client, OtApiClient, Subscription, TurnSettings, codes};
 
@@ -190,6 +191,105 @@ async fn a_folder_added_to_extra_path_shows_its_agents_at_once() -> anyhow::Resu
 }
 
 #[tokio::test]
+async fn a_subject_is_kept_on_the_turn_and_a_missing_plan_is_refused() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = start(dir.path()).await?;
+    let client = otd.unix().await?;
+    let target = checkout(&client, dir.path()).await?;
+    let plan = client
+        .plan_create(NewPlan {
+            title: "A plan".to_owned(),
+            author: "a".to_owned(),
+            category: "c".to_owned(),
+            ..NewPlan::default()
+        })
+        .await?;
+    let about = |plan_id| {
+        Some(TurnSettings {
+            targets: Some(vec![target]),
+            subject: Some(ChatSubject {
+                plan_id,
+                task_id: None,
+            }),
+            ..TurnSettings::default()
+        })
+    };
+    let missing = client
+        .chat_send(None, "hi".to_owned(), None, about(PlanId::new_v7()))
+        .await;
+    assert!(is_code(&missing, codes::NOT_FOUND));
+    assert!(client.chat_list(None, None, None).await?.items.is_empty());
+
+    let sent = client
+        .chat_send(None, "hi".to_owned(), None, about(plan.id))
+        .await?;
+    assert_eq!(sent.turn.subject.map(|s| s.plan_id), Some(plan.id));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_send_with_no_chat_and_a_plan_creates_the_plans_chat() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = start(dir.path()).await?;
+    let client = otd.unix().await?;
+    let target = checkout(&client, dir.path()).await?;
+    let plan = client
+        .plan_create(NewPlan {
+            title: "A plan".to_owned(),
+            author: "a".to_owned(),
+            category: "c".to_owned(),
+            ..NewPlan::default()
+        })
+        .await?;
+    let for_plan = |plan_id| {
+        Some(TurnSettings {
+            targets: Some(vec![target]),
+            plan_id: Some(plan_id),
+            ..TurnSettings::default()
+        })
+    };
+
+    // An unknown plan is NOT_FOUND and nothing is created.
+    let missing = client
+        .chat_send(None, "hi".to_owned(), None, for_plan(PlanId::new_v7()))
+        .await;
+    assert!(is_code(&missing, codes::NOT_FOUND));
+    assert!(client.chat_list(None, None, None).await?.items.is_empty());
+
+    let sent = client
+        .chat_send(None, "hi".to_owned(), None, for_plan(plan.id))
+        .await?;
+    assert_eq!(sent.chat.plan_id, Some(plan.id));
+    assert_eq!(
+        sent.turn.subject, None,
+        "the plan is not the turn's subject"
+    );
+    let found = client.chat_for_plan(plan.id).await?;
+    assert_eq!(found.map(|item| item.chat.id), Some(sent.chat.id));
+
+    // Sending to an existing chat ignores the plan.
+    let other = client
+        .plan_create(NewPlan {
+            title: "Another".to_owned(),
+            author: "a".to_owned(),
+            category: "c".to_owned(),
+            ..NewPlan::default()
+        })
+        .await?;
+    let again = client
+        .chat_send(
+            Some(sent.chat.id),
+            "more".to_owned(),
+            None,
+            for_plan(other.id),
+        )
+        .await?;
+    assert_eq!(again.chat.plan_id, Some(plan.id));
+    assert!(client.chat_for_plan(other.id).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn send_validates_against_the_driver_and_the_registry() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = start(dir.path()).await?;
@@ -204,11 +304,13 @@ async fn send_validates_against_the_driver_and_the_registry() -> anyhow::Result<
             "hi".to_owned(),
             None,
             Some(TurnSettings {
+                subject: None,
                 model: model.map(str::to_owned),
                 effort: effort.map(str::to_owned),
                 access: None,
                 targets: Some(targets),
                 worktree: None,
+                plan_id: None,
             }),
         )
     };
@@ -557,11 +659,13 @@ async fn real_chat_resumes(driver: &str, model: &str, effort: Option<&str>) -> a
     std::fs::create_dir(&work)?;
     let settings = |target| {
         Some(TurnSettings {
+            subject: None,
             model: Some(model.to_owned()),
             effort: effort.map(str::to_owned),
             access: None,
             targets: Some(vec![target]),
             worktree: None,
+            plan_id: None,
         })
     };
 

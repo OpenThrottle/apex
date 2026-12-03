@@ -93,7 +93,7 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
 }
 
 #[component]
-fn Thread(view: ChatView) -> Element {
+pub(crate) fn Thread(view: ChatView) -> Element {
     rsx! {
         // column-reverse keeps the newest content in view without any scrolling code.
         div { class: "thread",
@@ -983,7 +983,7 @@ fn Code(title: &'static str, text: String, error: bool) -> Element {
 }
 
 #[component]
-fn PhaseStrip(view: ChatView) -> Element {
+pub(crate) fn PhaseStrip(view: ChatView) -> Element {
     rsx! {
         div { class: "phase",
             if view.phase != ChatPhase::Idle {

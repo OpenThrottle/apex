@@ -222,6 +222,7 @@ impl Rig {
                 access: ChatAccess::Supervised,
                 targets: vec![checkout.id],
                 enqueue: false,
+                subject: None,
             })
             .await?;
         for (kind, payload) in [

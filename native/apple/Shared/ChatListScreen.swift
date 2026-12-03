@@ -362,6 +362,17 @@ private struct ChatRow: View {
                                 .lineLimit(1)
                             Text("·").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                         }
+                        if let plan = row.planTitle {
+                            Image(systemName: "list.bullet.rectangle")
+                                .font(.system(size: 9))
+                                .foregroundStyle(Tokens.Colors.textMuted)
+                                .accessibilityHidden(true)
+                            Text(plan)
+                                .otFont(.caption)
+                                .foregroundStyle(Tokens.Colors.textMuted)
+                                .lineLimit(1)
+                            Text("·").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                        }
                         if row.updatedAtMs > 0 {
                             Text(
                                 min(Date(timeIntervalSince1970: TimeInterval(row.updatedAtMs) / 1000), .now),
