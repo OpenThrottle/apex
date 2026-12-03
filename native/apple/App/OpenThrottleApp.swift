@@ -28,7 +28,11 @@ struct OpenThrottleApp: App {
                 .environment(\.daemonService, daemon)
                 .task { daemon.registerIfNeeded() }
                 // Register the agent again if launchd never starts it (the first launch after an update).
-                .task(id: model.view?.connection.status == .online) {
+                // `healRound` is in the id because this task can start before the one above arms the
+                // retries; without it the watch would find nothing to do and never run again.
+                .task(id: DaemonWatchKey(
+                    online: model.view?.connection.status == .online, round: daemon.healRound
+                )) {
                     await daemon.watch(online: model.view?.connection.status == .online)
                 }
                 // Repair a stale MCP registration, then offer to connect Claude Code (once ever).
