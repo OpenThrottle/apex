@@ -49,6 +49,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // cutover. Only `ot` may use it.
     ("ot-import", &["ot-store", "ot-search", "ot-schedule"]),
     ("ot-agents", &["ot-api"]),
+    // A folder's paths for `@` mentions: walked with .gitignore, fuzzy-matched, kept live by a watcher.
+    ("ot-file-index", &["ot-api"]),
     (
         "ot-loop",
         &["ot-store", "ot-jobs", "ot-search", "ot-agents", "ot-git"],
@@ -62,7 +64,14 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-usage", &["ot-store", "ot-jobs", "ot-agents"]),
     (
         "ot-service",
-        &["ot-loop", "ot-chat", "ot-usage", "ot-oauth", "ot-power"],
+        &[
+            "ot-loop",
+            "ot-chat",
+            "ot-usage",
+            "ot-oauth",
+            "ot-power",
+            "ot-file-index",
+        ],
     ),
     ("otd", &["ot-service"]),
     ("ot-client", &["ot-api"]),

@@ -8,6 +8,7 @@ mod agent;
 mod clone;
 mod create;
 mod dispatch;
+mod files;
 mod folders;
 mod forge;
 mod host_fs;
@@ -168,6 +169,8 @@ pub struct Config {
     /// Waking the Mac for a schedule and holding it awake mid-run; a no-op off macOS. Tests inject
     /// an [`ot_power::FakePower`].
     pub power: Arc<dyn ot_power::Power>,
+    /// How `files.search` builds and evicts its per-folder indexes. Tests shorten it.
+    pub file_index: ot_file_index::RegistryConfig,
 }
 
 /// Which transcripts the usage scan reads.
@@ -237,6 +240,7 @@ impl Default for Config {
             mcp_apps: default_mcp_apps(),
             path: None,
             power: ot_power::system(),
+            file_index: ot_file_index::RegistryConfig::default(),
         }
     }
 }
@@ -322,6 +326,8 @@ pub struct Service {
     oauth: Arc<oauth::McpOAuthFlows>,
     /// The `repository_clone` jobs' progress and results, by job id.
     clones: clone::Clones,
+    /// One lazily built, idle-evicted index per folder, behind `files.search`.
+    file_index: ot_file_index::IndexRegistry,
 }
 
 impl Service {
@@ -379,6 +385,7 @@ impl Service {
             Arc::clone(&forges),
             ReaperConfig::new(worktree_defaults),
         );
+        let file_index = ot_file_index::IndexRegistry::new(config.file_index.clone());
         Ok(Self {
             store,
             runs,
@@ -413,6 +420,7 @@ impl Service {
             mcp,
             oauth,
             clones: clone::Clones::default(),
+            file_index,
         })
     }
 

@@ -369,6 +369,24 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::ChatList(event));
         }
+        Effect::SearchFiles {
+            checkout_ids,
+            query,
+            limit,
+            seq,
+        } => {
+            let result = client
+                .search_files(ot_client::FileSearchParams {
+                    checkout_ids,
+                    query,
+                    limit,
+                })
+                .await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::Composer(composer::Event::FilesFound { seq, result }));
+        }
         Effect::Ping => {
             let started = Instant::now();
             let event = match client.ping().await {
@@ -1762,6 +1780,7 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::PrepareNotifications
         | Effect::CommanderDebounce { .. }
         | Effect::ChatFilterDebounce { .. }
+        | Effect::FileMentionDebounce { .. }
         | Effect::SaveCommanderPrefs { .. }
         | Effect::StartDictation { .. }
         | Effect::StopDictation { .. }

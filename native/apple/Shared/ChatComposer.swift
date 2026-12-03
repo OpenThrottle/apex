@@ -30,6 +30,13 @@ struct ChatComposer: View {
     @State private var text: String
     @State private var showTargets = false
     @FocusState private var focused: Bool
+    /// The caret's UTF-16 offset in the live field; nil until it reports one (the plain field has no
+    /// selection API on the deployment target, so app-core's caret-at-end default holds there).
+    @State private var caret: UInt32?
+    @State private var caretRequest: CaretRequest?
+    @State private var caretRequests: UInt64 = 0
+    /// Set when a menu pick was sent: the next model draft that differs from the field is taken.
+    @State private var picking = false
 
     init(
         composer: ComposerView, send: @escaping (Intent) -> Void, focusRequest: UInt64 = 0,
@@ -69,9 +76,7 @@ struct ChatComposer: View {
                 .help(composer.sendDisabledReason ?? composer.sendLabel)
             }
         }
-        .onChange(of: composer.draft) { _, draft in
-            if draft.isEmpty || text.isEmpty { text = draft }
-        }
+        .onChange(of: composer.draft) { _, draft in syncDraft(draft) }
         .onChange(of: focused) { _, now in fieldFocus?.wrappedValue = now }
         .onDisappear { fieldFocus?.wrappedValue = false }
     }
@@ -85,6 +90,7 @@ struct ChatComposer: View {
             }
             DictationStrip(dictation: composer.dictation, send: send)
             if !composer.slashCommands.isEmpty { slashMenu }
+            if mentionsShown { mentionMenu }
             field
             toolbar
             if let warning = composer.driverWarning {
@@ -101,9 +107,7 @@ struct ChatComposer: View {
         .otPadding(.md)
         .otMaxWidth(.reading)
         .frame(maxWidth: .infinity)
-        .onChange(of: composer.draft) { _, draft in
-            if draft.isEmpty || text.isEmpty { text = draft }
-        }
+        .onChange(of: composer.draft) { _, draft in syncDraft(draft) }
         // A finished dictation appends to the model's draft: take it, even over typed text (the
         // draft already holds that typing).
         .onChange(of: composer.dictation.phase) { old, new in
@@ -122,11 +126,12 @@ struct ChatComposer: View {
             LiveMarkdownField(
                 text: $text, placeholder: "Message \(composer.driverName)", chatRefs: composer.chatRefs,
                 enabled: composer.canEdit, focusRequest: focusRequest, focused: $liveFocused,
-                submit: submit
+                submit: submit, mentionKey: mentionsOpen ? sendMentionKey : nil,
+                caretRequest: caretRequest, onCaret: caretMoved
             )
             .otPadding(.md)
             .otFieldSurface(focused: liveFocused, radius: Tokens.Radius.md)
-            .onChange(of: text) { _, new in send(.setChatDraft(text: new)) }
+            .onChange(of: text) { _, new in draftChanged(new) }
         } else {
             plainField
         }
@@ -142,14 +147,134 @@ struct ChatComposer: View {
             .disabled(!composer.canEdit)
             .otPadding(.md)
             .otFieldSurface(focused: focused, radius: Tokens.Radius.md)
-            .onChange(of: text) { _, new in send(.setChatDraft(text: new)) }
+            .onChange(of: text) { _, new in draftChanged(new) }
+            // While the `@` menu is open it takes these keys, and Return must not send.
+            .onKeyPress(.upArrow, phases: .down) { _ in mentionKeyPress(.up) }
+            .onKeyPress(.downArrow, phases: .down) { _ in mentionKeyPress(.down) }
+            .onKeyPress(.tab, phases: .down) { _ in mentionKeyPress(.accept) }
+            .onKeyPress(.escape, phases: .down) { _ in mentionKeyPress(.dismiss) }
             #if os(macOS)
             .onKeyPress(.return, phases: .down) { press in
+                if mentionsOpen, mentionKeyPress(.accept) == .handled { return .handled }
                 guard !press.modifiers.contains(.shift) else { return .ignored }
                 submit()
                 return .handled
             }
+            #else
+            .onKeyPress(.return, phases: .down) { _ in mentionKeyPress(.accept) }
             #endif
+    }
+
+    // MARK: The `@` menu
+
+    /// The menu has rows to pick from (and the full composer, which draws it, is showing).
+    private var mentionsOpen: Bool { dock != .row && !composer.fileMentions.isEmpty }
+    private var mentionsShown: Bool {
+        dock != .row && (!composer.fileMentions.isEmpty || composer.mentionIndexing)
+    }
+
+    private func sendMentionKey(_ key: MentionKey) {
+        if key == .accept { picking = true }
+        send(.mentionKey(key: key))
+    }
+
+    private func mentionKeyPress(_ key: MentionKey) -> KeyPress.Result {
+        guard mentionsOpen else { return .ignored }
+        // The rows are the last render's: once the caret has left the `@word`, Return and Tab
+        // keep their normal action.
+        if key == .accept, !caretInMentionWord(text, caret: Int(caret ?? UInt32.max)) { return .ignored }
+        sendMentionKey(key)
+        return .handled
+    }
+
+    /// The field's text changed: tell app-core. It moves its caret with the edit and the field
+    /// reports the real one right after (resending the old one here would put it a key behind).
+    private func draftChanged(_ new: String) {
+        send(.setChatDraft(text: new))
+    }
+
+    private func caretMoved(_ position: UInt32) {
+        guard caret != position else { return }
+        caret = position
+        send(.setChatCaret(position: position))
+    }
+
+    /// The model's draft changed. It feeds the field when cleared or restored into an empty field,
+    /// or when a menu pick rewrote it (with the caret the pick names).
+    private func syncDraft(_ draft: String) {
+        if picking, draft != text {
+            picking = false
+            caret = composer.draftCaret
+            caretRequests += 1
+            caretRequest = CaretRequest(id: caretRequests, offset: Int(composer.draftCaret))
+            text = draft
+        } else if draft.isEmpty || text.isEmpty {
+            text = draft
+        }
+    }
+
+    /// The `@` menu: the files and folders the draft's `@word` matches, or an indexing hint.
+    private var mentionMenu: some View {
+        OTVStack(alignment: .leading, spacing: .xs) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    OTVStack(alignment: .leading, spacing: .xxs) {
+                        ForEach(Array(composer.fileMentions.enumerated()), id: \.offset) { index, mention in
+                            mentionRow(index, mention)
+                        }
+                    }
+                }
+                .frame(maxHeight: 240)
+                .fixedSize(horizontal: false, vertical: true)
+                .onChange(of: composer.fileMentions.firstIndex(where: \.selected)) { _, index in
+                    if let index { proxy.scrollTo(index) }
+                }
+            }
+            if composer.mentionIndexing {
+                Text("Indexing files…")
+                    .otFont(.caption)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                    .otPadding(.horizontal, .sm)
+            }
+        }
+        .otPadding(.sm)
+        .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.border))
+        .accessibilityLabel("Files")
+    }
+
+    private func mentionRow(_ index: Int, _ mention: FileMentionView) -> some View {
+        Button {
+            picking = true
+            send(.pickMention(index: UInt32(index)))
+        } label: {
+            OTHStack(spacing: .sm) {
+                Image(systemName: mention.kind == .dir ? "folder" : "doc")
+                    .foregroundStyle(Tokens.Colors.textMuted)
+                    .accessibilityHidden(true)
+                Text(highlighted(mention.label, mention.highlights, base: Tokens.Colors.text))
+                    .otFont(.mono)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if !mention.detail.isEmpty {
+                    Text(mention.detail)
+                        .otFont(.caption)
+                        .foregroundStyle(Tokens.Colors.textMuted)
+                        .lineLimit(1)
+                }
+                OTSpacer(minLength: .sm)
+            }
+            .otPadding(.vertical, .xs)
+            .otPadding(.horizontal, .sm)
+            .background(
+                mention.selected ? OTTheme.toneActive.opacity(0.12) : .clear,
+                in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .id(index)
+        .accessibilityAddTraits(mention.selected ? .isSelected : [])
     }
 
     /// The `/` menu: session commands matching the draft. Picking one runs it.

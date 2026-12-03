@@ -121,6 +121,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "device.revoke",
     "entity.subscribeChanges",
     "entity.unsubscribeChanges",
+    "files.search",
     "forge.clearCredential",
     "forge.setCredential",
     "id.resolve",

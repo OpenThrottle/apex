@@ -1,0 +1,21 @@
+[package]
+name = "ot-file-index"
+description = "A folder's paths for @ file mentions: a gitignore-aware walk, an in-place editable index and fuzzy path search."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ignore.workspace = true
+notify.workspace = true
+nucleo-matcher.workspace = true
+ot-api.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

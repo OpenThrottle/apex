@@ -32,6 +32,12 @@ struct LiveMarkdownField: View {
     let focusRequest: UInt64
     @Binding var focused: Bool
     let submit: () -> Void
+    /// Set when the `@` menu is open: the menu's keys (Up, Down, Return, Tab, Esc) go here.
+    var mentionKey: ((MentionKey) -> Void)?
+    /// Where the caret goes when this changes (a menu pick rewrote the draft).
+    var caretRequest: CaretRequest?
+    /// The selection's end moved, as a UTF-16 offset.
+    var onCaret: (UInt32) -> Void = { _ in }
     private let scale = OTScale()
 
     var body: some View {
@@ -44,13 +50,43 @@ struct LiveMarkdownField: View {
             }
             LiveMarkdownTextView(
                 text: $text, chatRefs: chatRefs, enabled: enabled, focusRequest: focusRequest,
-                focused: $focused, textScale: scale.factor, submit: submit
+                focused: $focused, textScale: scale.factor, submit: submit, mentionKey: mentionKey,
+                caretRequest: caretRequest, onCaret: onCaret
             )
         }
     }
 }
 
 // MARK: - Styling
+
+/// Whether the caret (a UTF-16 offset, clamped to the text) is inside an `@word`: the `@` opens the
+/// text or follows whitespace, and no whitespace or second `@` sits between it and the caret. A
+/// quick check of the field's own text for the keys the `@` menu takes, since the menu itself
+/// shows the last render; app-core's rules (code spans, fences) stay the authority on opening it.
+func caretInMentionWord(_ text: String, caret: Int) -> Bool {
+    let units = Array(text.utf16)
+    var at = min(max(caret, 0), units.count)
+    while at > 0 {
+        let unit = units[at - 1]
+        if unit == 0x40 {  // @
+            return at == 1 || isWhitespaceUnit(units[at - 2])
+        }
+        if isWhitespaceUnit(unit) { return false }
+        at -= 1
+    }
+    return false
+}
+
+private func isWhitespaceUnit(_ unit: UInt16) -> Bool {
+    guard let scalar = Unicode.Scalar(unit) else { return false }
+    return scalar.properties.isWhitespace
+}
+
+/// A request to put the caret at a UTF-16 offset. `id` makes a repeat of the same offset a new request.
+struct CaretRequest: Equatable {
+    let id: UInt64
+    let offset: Int
+}
 
 /// How the highlight runs draw, at one text size.
 struct ComposerStyler {
@@ -212,6 +248,9 @@ struct LiveMarkdownTextView: NSViewRepresentable {
     @Binding var focused: Bool
     let textScale: CGFloat
     let submit: () -> Void
+    let mentionKey: ((MentionKey) -> Void)?
+    let caretRequest: CaretRequest?
+    let onCaret: (UInt32) -> Void
 
     private var styler: ComposerStyler { ComposerStyler(size: (Tokens.FontSize.body * textScale).rounded()) }
 
@@ -276,6 +315,11 @@ struct LiveMarkdownTextView: NSViewRepresentable {
         }
         if coordinator.styledSize != styler.size { restyle = true }
         if restyle { coordinator.restyle(textView) }
+        if let request = caretRequest, request.id != coordinator.lastCaretRequest {
+            coordinator.lastCaretRequest = request.id
+            let length = (textView.string as NSString).length
+            textView.setSelectedRange(NSRange(location: min(max(request.offset, 0), length), length: 0))
+        }
         if focusRequest != 0, coordinator.lastFocusRequest != focusRequest {
             coordinator.lastFocusRequest = focusRequest
             DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
@@ -297,6 +341,7 @@ struct LiveMarkdownTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: LiveMarkdownTextView
         var lastFocusRequest: UInt64 = 0
+        var lastCaretRequest: UInt64 = 0
         var styledSize: CGFloat = 0
 
         init(_ parent: LiveMarkdownTextView) { self.parent = parent }
@@ -315,8 +360,36 @@ struct LiveMarkdownTextView: NSViewRepresentable {
             if parent.text != textView.string { parent.text = textView.string }
         }
 
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            let range = textView.selectedRange()
+            let caret = UInt32(clamping: range.location + range.length)
+            // Deferred: the selection also changes while SwiftUI is updating this view.
+            DispatchQueue.main.async { [weak self] in self?.parent.onCaret(caret) }
+        }
+
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             guard !textView.hasMarkedText() else { return false }
+            // The `@` menu, while it is open, takes the keys it names.
+            // Return and Tab only while the caret is still inside an `@word` of the text now.
+            let selected = textView.selectedRange()
+            let inWord = caretInMentionWord(textView.string, caret: selected.location + selected.length)
+            if let mentionKey = parent.mentionKey,
+               inWord || ![#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:))].contains(selector) {
+                switch selector {
+                case #selector(NSResponder.moveUp(_:)): mentionKey(.up)
+                case #selector(NSResponder.moveDown(_:)): mentionKey(.down)
+                case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)):
+                    mentionKey(.accept)
+                case #selector(NSResponder.cancelOperation(_:)): mentionKey(.dismiss)
+                default: break
+                }
+                if [#selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)),
+                    #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)),
+                    #selector(NSResponder.cancelOperation(_:))].contains(selector) {
+                    return true
+                }
+            }
             let key: EditorKey
             switch selector {
             case #selector(NSResponder.insertNewline(_:)): key = .enter
@@ -370,6 +443,25 @@ struct LiveMarkdownTextView: NSViewRepresentable {
 
 final class ComposerUITextView: UITextView {
     var onPaste: ((String) -> Bool)?
+    /// Set while the `@` menu is open: a hardware keyboard's menu keys go here.
+    var onMentionKey: ((MentionKey) -> Void)?
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if let onMentionKey, markedTextRange == nil {
+            var handled = false
+            for press in presses {
+                switch press.key?.keyCode {
+                case .keyboardUpArrow: onMentionKey(.up); handled = true
+                case .keyboardDownArrow: onMentionKey(.down); handled = true
+                case .keyboardReturnOrEnter, .keyboardTab: onMentionKey(.accept); handled = true
+                case .keyboardEscape: onMentionKey(.dismiss); handled = true
+                default: break
+                }
+            }
+            if handled { return }
+        }
+        super.pressesBegan(presses, with: event)
+    }
 
     override func paste(_ sender: Any?) {
         if let pasted = UIPasteboard.general.string, onPaste?(pasted) == true { return }
@@ -385,6 +477,9 @@ struct LiveMarkdownTextView: UIViewRepresentable {
     @Binding var focused: Bool
     let textScale: CGFloat
     let submit: () -> Void
+    let mentionKey: ((MentionKey) -> Void)?
+    let caretRequest: CaretRequest?
+    let onCaret: (UInt32) -> Void
 
     /// Touch screens draw the body token one step larger, as `otFont` does.
     private var styler: ComposerStyler {
@@ -416,6 +511,7 @@ struct LiveMarkdownTextView: UIViewRepresentable {
         coordinator.parent = self
         textView.isEditable = enabled
         textView.alpha = enabled ? 1 : 0.6
+        textView.onMentionKey = mentionKey
         var restyle = false
         if textView.text != text {
             textView.text = text
@@ -424,6 +520,11 @@ struct LiveMarkdownTextView: UIViewRepresentable {
         }
         if coordinator.styledSize != styler.size { restyle = true }
         if restyle { coordinator.restyle(textView) }
+        if let request = caretRequest, request.id != coordinator.lastCaretRequest {
+            coordinator.lastCaretRequest = request.id
+            let length = (textView.text as NSString).length
+            textView.selectedRange = NSRange(location: min(max(request.offset, 0), length), length: 0)
+        }
         if focusRequest != 0, coordinator.lastFocusRequest != focusRequest {
             coordinator.lastFocusRequest = focusRequest
             DispatchQueue.main.async { textView.becomeFirstResponder() }
@@ -440,6 +541,7 @@ struct LiveMarkdownTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: LiveMarkdownTextView
         var lastFocusRequest: UInt64 = 0
+        var lastCaretRequest: UInt64 = 0
         var styledSize: CGFloat = 0
         /// True while an app-core edit is applied, so the delegate lets it through.
         private var applying = false
@@ -461,6 +563,13 @@ struct LiveMarkdownTextView: UIViewRepresentable {
             if parent.text != textView.text { parent.text = textView.text }
         }
 
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            let range = textView.selectedRange
+            let caret = UInt32(clamping: range.location + range.length)
+            // Deferred: the selection also changes while SwiftUI is updating this view.
+            DispatchQueue.main.async { [weak self] in self?.parent.onCaret(caret) }
+        }
+
         func textViewDidBeginEditing(_ textView: UITextView) {
             DispatchQueue.main.async { self.parent.focused = true }
         }
@@ -471,6 +580,13 @@ struct LiveMarkdownTextView: UIViewRepresentable {
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
             guard !applying, textView.markedTextRange == nil else { return true }
+            // The on-screen Return picks the highlighted file while the `@` menu is open.
+            let caretAt = textView.selectedRange.location + textView.selectedRange.length
+            if replacement == "\n", let mentionKey = parent.mentionKey,
+               caretInMentionWord(textView.text, caret: caretAt) {
+                mentionKey(.accept)
+                return false
+            }
             let selection = textView.selectedRange
             let outcome: KeyOutcome
             if replacement == "\n" {

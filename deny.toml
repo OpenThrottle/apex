@@ -34,6 +34,16 @@ allow = ["NCSA"]
 crate = "webpki-root-certs"
 allow = ["CDLA-Permissive-2.0"]
 
+# CC0-1.0 (public-domain dedication) for the filesystem watcher, and BSL-1.0 (Boost, permissive) for the
+# xxhash-rust it hashes with: `ot-file-index` keeps each folder's index current with notify (plan 5bd47b38).
+[[licenses.exceptions]]
+crate = "notify"
+allow = ["CC0-1.0"]
+
+[[licenses.exceptions]]
+crate = "xxhash-rust"
+allow = ["BSL-1.0"]
+
 [licenses.private]
 # Workspace crates are `publish = false`; their licence is the repo's.
 ignore = true

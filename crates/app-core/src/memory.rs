@@ -2,6 +2,7 @@
 //! output, and switches to make it unreachable. It implements [`AppClient`], so it is the demo
 //! source for the UIs and the benchmark, and the fake the headless tests run the app against.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -21,13 +22,13 @@ use ot_client::domain::{
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict,
-    Cursor, DirectoryListing, EntityChanged, IdMatch, McpCatalogEntry, McpImportPick,
-    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpSecretSaved, NewMcpInstance, Page, PhoneAccess, PhoneAccessUpdate,
-    PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem, ResolvedKind, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings, UsageSummary,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit,
-    plan_page_limit,
+    Cursor, DirectoryListing, EntityChanged, FileKind, FileMatch, FileSearchParams,
+    FileSearchResult, IdMatch, McpCatalogEntry, McpImportPick, McpImportScan, McpImported,
+    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved,
+    NewMcpInstance, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
+    ResolvedItem, ResolvedKind, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -149,6 +150,10 @@ struct Inner {
     resolves: AtomicUsize,
     /// How long the simulated chat turn waits between steps, in milliseconds.
     chat_step_ms: AtomicU64,
+    /// The paths `files.search` serves, per checkout (a trailing `/` marks a folder).
+    files: Mutex<HashMap<CheckoutId, Vec<String>>>,
+    /// Every `files.search` answered: the checkouts and the query.
+    file_searches: Mutex<Vec<(Vec<CheckoutId>, String)>>,
     demo: Demo,
 }
 
@@ -397,6 +402,8 @@ impl MemoryDaemon {
                 plan_pages: AtomicUsize::new(0),
                 resolves: AtomicUsize::new(0),
                 chat_step_ms: AtomicU64::new(40),
+                files: Mutex::new(HashMap::new()),
+                file_searches: Mutex::new(Vec::new()),
                 demo: Demo::default(),
             }),
         }
@@ -647,6 +654,26 @@ impl MemoryDaemon {
             u64::try_from(step.as_millis()).unwrap_or(u64::MAX),
             Ordering::SeqCst,
         );
+    }
+
+    /// The paths `files.search` serves for a checkout; a trailing `/` marks a folder.
+    pub fn set_files(&self, checkout_id: CheckoutId, paths: &[&str]) {
+        let paths = paths.iter().map(|p| (*p).to_owned()).collect();
+        self.inner
+            .files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(checkout_id, paths);
+    }
+
+    /// The `files.search` calls answered so far, oldest first: the checkouts and the query.
+    #[must_use]
+    pub fn file_searches(&self) -> Vec<(Vec<CheckoutId>, String)> {
+        self.inner
+            .file_searches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Pair a phone as the real flow ends: the device appears in the list.
@@ -2112,6 +2139,62 @@ impl AppClient for MemoryDaemon {
     async fn list_directories(&self, path: Option<String>) -> Fallible<DirectoryListing> {
         self.reach()?;
         self.list_directories_now(path)
+    }
+
+    async fn search_files(&self, params: FileSearchParams) -> Fallible<FileSearchResult> {
+        self.reach()?;
+        self.inner
+            .file_searches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((params.checkout_ids.clone(), params.query.clone()));
+        let known = self.checkouts_now();
+        let files = self
+            .inner
+            .files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let query: Vec<char> = params.query.to_lowercase().chars().collect();
+        let mut entries = Vec::new();
+        for checkout_id in &params.checkout_ids {
+            if !known.iter().any(|c| c.id == *checkout_id) {
+                return Err(ClientFailure::new(
+                    FailureKind::NotFound,
+                    "no such checkout".to_owned(),
+                ));
+            }
+            for listed in files.get(checkout_id).into_iter().flatten() {
+                let (path, kind) = match listed.strip_suffix('/') {
+                    Some(dir) => (dir, FileKind::Dir),
+                    None => (listed.as_str(), FileKind::File),
+                };
+                // A subsequence match, as a fuzzy matcher would, with the matched characters.
+                let mut wanted = query.iter().peekable();
+                let mut match_indices = Vec::new();
+                for (at, c) in path.to_lowercase().chars().enumerate() {
+                    if wanted.next_if_eq(&&c).is_some() {
+                        match_indices.push(u32::try_from(at).unwrap_or(u32::MAX));
+                    }
+                }
+                if wanted.peek().is_none() {
+                    entries.push(FileMatch {
+                        checkout_id: *checkout_id,
+                        path: path.to_owned(),
+                        kind,
+                        match_indices,
+                    });
+                }
+            }
+        }
+        entries.sort_by(|a, b| a.path.len().cmp(&b.path.len()).then(a.path.cmp(&b.path)));
+        let limit = params.limit as usize;
+        let truncated = entries.len() > limit;
+        entries.truncate(limit);
+        Ok(FileSearchResult {
+            entries,
+            truncated,
+            indexing: false,
+        })
     }
 
     async fn checkout_list(&self, repository_id: Option<RepositoryId>) -> Fallible<Vec<Checkout>> {

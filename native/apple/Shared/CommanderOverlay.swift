@@ -253,7 +253,7 @@ extension CommanderRowKind {
 
 /// `text` with the half-open ranges emphasised. Ranges count Unicode scalars (Rust `char`s), not
 /// Swift `Character`s, and are clamped to the text.
-private func highlighted(_ text: String, _ ranges: [HighlightRange], base: Color) -> AttributedString {
+func highlighted(_ text: String, _ ranges: [HighlightRange], base: Color) -> AttributedString {
     let scalars = Array(text.unicodeScalars)
     var marks = [Bool](repeating: false, count: scalars.count)
     for range in ranges {

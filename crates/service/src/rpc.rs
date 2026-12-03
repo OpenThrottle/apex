@@ -24,18 +24,18 @@ use ot_api::domain::{
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
     ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, Conflict,
-    Cursor, DaemonInfo, DelegateTarget, DirectoryListing, ForgeCredentialStatus,
-    ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpImportPick, McpImportScan, McpImported,
-    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved,
-    McpSecretSaved, ModelCacheInfo, NewMcpInstance, NewWorktree, OtApiServer, Page, PairedDevice,
-    PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    ProjectAvatar, ProjectSummary, PrunedBranch, ResolvedItem, RpcResult, RunTarget,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
-    SessionTarget, SessionToolCall, SettingEntry, SourceControlStatus, TurnSettings, UsageSummary,
-    Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, id_resolve_limit, item_resolve_ids,
-    plan_page_limit, schedule_runs_limit,
+    Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FileSearchParams, FileSearchResult,
+    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpImportPick,
+    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, NewMcpInstance, NewWorktree,
+    OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
+    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
+    ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext,
+    SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    SourceControlStatus, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
+    chat_turns_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -2754,6 +2754,10 @@ impl OtApiServer for Service {
 
     async fn fs_list_directories(&self, path: Option<String>) -> RpcResult<DirectoryListing> {
         crate::host_fs::list_directories(&self.store, path.as_deref()).await
+    }
+
+    async fn files_search(&self, params: FileSearchParams) -> RpcResult<FileSearchResult> {
+        Self::search_files(self, params).await
     }
 
     async fn source_control_status(

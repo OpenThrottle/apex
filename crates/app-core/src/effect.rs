@@ -627,6 +627,21 @@ pub enum Effect {
         generation: u64,
     },
 
+    // ----- the composer's `@` file menu -----
+    /// After `delay`, report the composer's `MentionDebounceElapsed { token }`.
+    FileMentionDebounce {
+        token: u64,
+        delay: Duration,
+    },
+    /// `files.search` over the checkouts the chat works in. `seq` is echoed back so an answer to
+    /// an older query is dropped.
+    SearchFiles {
+        checkout_ids: Vec<CheckoutId>,
+        query: String,
+        limit: u32,
+        seq: u64,
+    },
+
     // ----- scheduled runs (plan 9be2c046) -----
     /// Tell the user a scheduled run settled: the shell posts a local notification (or the driver
     /// logs it) and, when it is tapped, sends `Intent::SelectChat` with `chat_id`. `run_id` names

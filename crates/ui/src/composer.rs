@@ -10,12 +10,13 @@
 //! earlier can lag the last keystroke), and keeps the mirror's scroll equal to the textarea's.
 
 use dioxus::prelude::*;
+use ot_app_core::HighlightRange;
 use ot_app_core::composer_editor::{
     self, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
 };
 use ot_app_core::{
     ChoiceView, ComposerView, DictationModelStatus, DictationPhase, DictationView,
-    DriverChoiceView, Intent,
+    DriverChoiceView, FileMentionKind, FileMentionView, Intent, MentionKey,
 };
 
 use crate::common::{Icon, send};
@@ -29,17 +30,46 @@ const ICON_MIC: &str =
 /// The mic with a plus: dictation needs its speech model first.
 const ICON_MIC_SETUP: &str = "M10 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM17 10v2a7 7 0 0 1-14 0v-2M10 19v3M20 2v6M17 5h6";
 const ICON_WAVE: &str = "M3 12h1M7 8v8M11 5v14M15 8v8M19 10v4";
+const ICON_FILE: &str = "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5";
+const ICON_DIR: &str = "M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
 const ICON_DISCARD: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM15 9l-6 6M9 9l6 6";
 
 /// Installed once per textarea: sends the editor's keys as `["key", name, start, end, value]` and
 /// a pasted chat link as `["paste", start, end, text]` (each with its default prevented; Rust
-/// decides what it becomes), and keeps the mirror scrolled with the textarea.
+/// decides what it becomes), and keeps the mirror scrolled with the textarea. While the `@` menu
+/// is open (`data-mentions`), Up, Down, Enter, Tab and Esc go as `["mention", name]` instead (Enter
+/// and Tab only while the field's own text has the caret inside an `@word`), and
+/// the caret (the selection's end, in UTF-16 units) goes as `["caret", offset]` after every
+/// input or selection change, a tick later so the draft it belongs to has been sent first.
 const FIELD_SCRIPT: &str = r"
 const el = document.getElementById('composer-input');
 const mirror = document.getElementById('composer-mirror');
 if (el) {
   const sync = () => { const m = document.getElementById('composer-mirror'); if (m) m.scrollTop = el.scrollTop; };
   el.addEventListener('scroll', sync);
+  el.addEventListener('keydown', (event) => {
+    if (el.dataset.mentions !== 'true' || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+    let name = null;
+    if (event.key === 'ArrowUp') name = 'up';
+    else if (event.key === 'ArrowDown') name = 'down';
+    else if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) name = 'accept';
+    else if (event.key === 'Escape') name = 'dismiss';
+    if (name === null) return;
+    // `data-mentions` is the last render's: when the caret has already left the `@` word (a space
+    // typed a moment ago), the key keeps its normal action.
+    if (name === 'accept' && !/(^|\s)@[^\s@]*$/.test(el.value.slice(0, el.selectionEnd))) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    dioxus.send(['mention', name]);
+  });
+  let caretPending = false;
+  const caret = () => {
+    if (caretPending) return;
+    caretPending = true;
+    setTimeout(() => { caretPending = false; dioxus.send(['caret', el.selectionEnd]); }, 0);
+  };
+  document.addEventListener('selectionchange', () => { if (document.activeElement === el) caret(); });
+  for (const name of ['input', 'focus', 'keyup', 'mouseup']) el.addEventListener(name, caret);
   el.addEventListener('paste', (event) => {
     if (el.dataset.live !== 'true') return;
     const text = event.clipboardData ? event.clipboardData.getData('text/plain') : '';
@@ -81,6 +111,80 @@ fn put_in_field(edit: &EditorEdit) {
          if (m) m.scrollTop = el.scrollTop; }}",
         edit.selection_start, edit.selection_end
     ));
+}
+
+/// Scrolls the menu's selected row into view.
+fn scroll_selected_mention_into_view() {
+    document::eval(
+        "const row = document.querySelector('.mention-menu [aria-selected=\"true\"]'); \
+         if (row) row.scrollIntoView({ block: 'nearest' });",
+    );
+}
+
+/// `label` cut into runs, each flagged when it lies in a highlight range (`char` indices, as the
+/// ranges are). Ranges that are out of order or past the end are clamped, never panic.
+fn highlight_segments(label: &str, highlights: &[HighlightRange]) -> Vec<(String, bool)> {
+    let chars: Vec<char> = label.chars().collect();
+    let mut segments = Vec::new();
+    let mut at = 0usize;
+    let push = |from: usize, to: usize, on: bool, segments: &mut Vec<(String, bool)>| {
+        if from < to {
+            segments.push((chars[from..to].iter().collect(), on));
+        }
+    };
+    for range in highlights {
+        let start = (range.start as usize).clamp(at, chars.len());
+        let end = (range.end as usize).clamp(start, chars.len());
+        push(at, start, false, &mut segments);
+        push(start, end, true, &mut segments);
+        at = end;
+    }
+    push(at, chars.len(), false, &mut segments);
+    segments
+}
+
+/// The `@` menu: the files and folders the draft's `@word` matches, or an indexing hint while the
+/// checkout's file index is still being built. A click picks a row; the keys are the page script's.
+#[component]
+fn MentionMenu(
+    mentions: Vec<FileMentionView>,
+    indexing: bool,
+    onpick: EventHandler<u32>,
+) -> Element {
+    rsx! {
+        div { class: "slash-menu mention-menu", role: "listbox", aria_label: "Files",
+            for (index , mention) in mentions.iter().cloned().enumerate() {
+                button {
+                    key: "{index}",
+                    class: if mention.selected { "selected" } else { "" },
+                    role: "option",
+                    aria_selected: "{mention.selected}",
+                    // Keep the textarea focused through the click.
+                    onmousedown: move |event| event.prevent_default(),
+                    onclick: move |_| onpick.call(u32::try_from(index).unwrap_or(u32::MAX)),
+                    Icon {
+                        d: if mention.kind == FileMentionKind::Dir { ICON_DIR } else { ICON_FILE },
+                        class: "mention-icon",
+                    }
+                    span { class: "slash-name mention-label",
+                        for (segment , on) in highlight_segments(&mention.label, &mention.highlights) {
+                            if on {
+                                b { class: "mention-match", "{segment}" }
+                            } else {
+                                "{segment}"
+                            }
+                        }
+                    }
+                    if !mention.detail.is_empty() {
+                        span { class: "slash-description", "{mention.detail}" }
+                    }
+                }
+            }
+            if indexing {
+                div { class: "mention-hint", role: "status", "Indexing files…" }
+            }
+        }
+    }
 }
 
 /// What the page's key listener sent back unhandled: do what the key would have done.
@@ -223,6 +327,28 @@ pub fn Composer(
             refs.set(chat_refs);
         }
     }));
+    // A menu pick changes the draft behind the field's back: the next model draft that differs
+    // from the field's text is taken, with the caret `draft_caret` names.
+    let mut picked = use_signal(|| false);
+    let (pick_draft, pick_caret) = (composer.draft.clone(), composer.draft_caret);
+    use_effect(use_reactive!(|pick_draft, pick_caret| {
+        if *picked.peek() && pick_draft != *text.peek() {
+            picked.set(false);
+            put_in_field(&EditorEdit {
+                text: pick_draft.clone(),
+                selection_start: pick_caret,
+                selection_end: pick_caret,
+            });
+            text.set(pick_draft);
+        }
+    }));
+    let mentions_open = online && !composer.file_mentions.is_empty();
+    let selected_mention = composer.file_mentions.iter().position(|m| m.selected);
+    use_effect(use_reactive!(|selected_mention| {
+        if selected_mention.is_some() {
+            scroll_selected_mention_into_view();
+        }
+    }));
     let editable = composer.can_edit && online;
     let can_send = composer.can_send && online;
     if *sendable.peek() != can_send {
@@ -281,6 +407,16 @@ pub fn Composer(
                     }
                 }
             }
+            if online && (!composer.file_mentions.is_empty() || composer.mention_indexing) {
+                MentionMenu {
+                    mentions: composer.file_mentions.clone(),
+                    indexing: composer.mention_indexing,
+                    onpick: move |index| {
+                        picked.set(true);
+                        send(Intent::PickMention { index });
+                    },
+                }
+            }
             div { class: if live { "composer-field live" } else { "composer-field" },
                 if live {
                     Mirror { runs: composer_editor::highlight(&text.read()) }
@@ -289,6 +425,7 @@ pub fn Composer(
                     id: "composer-input",
                     class: if live { "field composer-input live" } else { "field composer-input" },
                     "data-live": "{live}",
+                    "data-mentions": "{mentions_open}",
                     rows: "{rows}",
                     onmounted: move |event| {
                         field.set(Some(event.data()));
@@ -327,6 +464,20 @@ pub fn Composer(
                                             KeyOutcome::Ignore => native_key(key),
                                         }
                                     }
+                                    Some("caret") => send(Intent::SetChatCaret { position: number(1) }),
+                                    Some("mention") => {
+                                        let key = match message.get(1).and_then(serde_json::Value::as_str) {
+                                            Some("up") => MentionKey::Up,
+                                            Some("down") => MentionKey::Down,
+                                            Some("accept") => MentionKey::Accept,
+                                            Some("dismiss") => MentionKey::Dismiss,
+                                            _ => continue,
+                                        };
+                                        if key == MentionKey::Accept {
+                                            picked.set(true);
+                                        }
+                                        send(Intent::MentionKey { key });
+                                    }
                                     Some("paste") => {
                                         let pasted = message
                                             .get(3)
@@ -355,10 +506,17 @@ pub fn Composer(
                     oninput: move |event| {
                         let value = event.value();
                         text.set(value.clone());
+                        picked.set(false);
                         send(Intent::SetChatDraft { text: value });
                     },
                     onkeydown: move |event| {
                         if event.is_composing() {
+                            return;
+                        }
+                        // The page script takes the menu's keys; this is its fallback.
+                        if mentions_open
+                            && matches!(event.key(), Key::ArrowUp | Key::ArrowDown | Key::Escape | Key::Tab)
+                        {
                             return;
                         }
                         let modifiers = event.modifiers();
@@ -368,7 +526,9 @@ pub fn Composer(
                             submit();
                             return;
                         }
-                        // The live editor's other keys are the page script's.
+                        // The live editor's other keys are the page script's. An Enter the menu took
+                        // never gets here (the script stops it); one it let go (the caret already
+                        // left the `@word`) sends.
                         if !live && event.key() == Key::Enter && !modifiers.shift() {
                             event.prevent_default();
                             submit();
@@ -618,7 +778,30 @@ fn DictationStrip(dictation: DictationView) -> Element {
 mod tests {
     use ot_app_core::Intent;
 
-    use super::send_intent;
+    use ot_app_core::HighlightRange;
+
+    use super::{highlight_segments, send_intent};
+
+    fn range(start: u32, end: u32) -> HighlightRange {
+        HighlightRange { start, end }
+    }
+
+    #[test]
+    fn highlights_cut_the_label_into_bold_and_plain_runs() {
+        let runs = highlight_segments("src/lib.rs", &[range(0, 3), range(4, 5)]);
+        let runs: Vec<(&str, bool)> = runs.iter().map(|(t, on)| (t.as_str(), *on)).collect();
+        assert_eq!(
+            runs,
+            [("src", true), ("/", false), ("l", true), ("ib.rs", false)]
+        );
+    }
+
+    #[test]
+    fn highlights_are_char_indices_and_clamped() {
+        let runs = highlight_segments("é/ü", &[range(2, 9), range(0, 1)]);
+        assert_eq!(runs, [("é/".to_owned(), false), ("ü".to_owned(), true)]);
+        assert_eq!(highlight_segments("a", &[]), [("a".to_owned(), false)]);
+    }
 
     #[test]
     fn the_docks_composer_sends_to_the_plan_chat() {
