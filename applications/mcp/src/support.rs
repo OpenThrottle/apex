@@ -82,13 +82,17 @@ fn conflict_message(conflict: Conflict) -> String {
                 names.join(", ")
             );
         }
+        Conflict::NotARepository { .. } => {
+            "ask the user whether to git init and commit it, then call again with initialise: true"
+        }
         Conflict::RunTargetNone { .. } => "set a repository on the plan or its project",
         Conflict::AvatarTooLarge { .. }
         | Conflict::AvatarType { .. }
         | Conflict::PermissionAlreadyAnswered { .. }
         | Conflict::PermissionTurnSettled { .. }
         | Conflict::AppUnavailable { .. }
-        | Conflict::ChildrenRunning { .. } => {
+        | Conflict::ChildrenRunning { .. }
+        | Conflict::PublishIncomplete { .. } => {
             return conflict.to_string();
         }
     };

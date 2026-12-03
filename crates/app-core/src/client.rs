@@ -6,6 +6,11 @@ use std::sync::Arc;
 
 use ot_client::PrunedBranch;
 use ot_client::domain::{
+    AddedFolder, CloneEvent, CloneStart, CloneStatus, CreatedRepository, ForgeKind, JobId,
+    McpField, McpScope, NewProjectRemote, PublishedRepository, RemoteOwner, RemoteRepository,
+    SearchSource, SettingKey, SettingsScope, WorktreeSettingsPatch,
+};
+use ot_client::domain::{
     AgentStatus, AvatarMime, Chat, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatListItem,
     ChatTurn, ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, NewProject,
     NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanPatch, PlanRun, ProjectId,
@@ -13,20 +18,17 @@ use ot_client::domain::{
     ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TurnEdit, UsageRange,
     WorkStatus,
 };
-use ot_client::domain::{
-    ForgeKind, McpField, McpScope, SearchSource, SettingKey, SettingsScope, WorktreeSettingsPatch,
-};
 use ot_client::{
     AgentSessionChange, Base64Bytes, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnsPage, Conflict, Cursor, EntityChanged, FieldError, ForgeCredentialStatus,
-    ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpImportPick, McpImportScan, McpImported,
-    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved,
-    NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo, PathUpdate, PhoneAccess,
-    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem, ScheduleListChanged,
-    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, SettingEntry, SourceControlStatus, TaskStatusChanged, TurnSettings,
-    UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval,
-    WorktreeSettingsState, codes,
+    ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FieldError,
+    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpImportPick,
+    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpSecretSaved, NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo,
+    PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
+    ResolvedItem, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
+    ScheduledWorktree, ScheduledWorktreeSize, SettingEntry, SourceControlStatus, TaskStatusChanged,
+    TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
+    WorktreeRemoval, WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -61,6 +63,9 @@ pub struct ClientFailure {
     /// For [`FailureKind::Field`]: the schedule field at fault, so an editor shows `message`
     /// beside it.
     pub field: Option<FieldError>,
+    /// For [`FailureKind::Conflict`]: the typed conflict, so a model can act on it (a folder that
+    /// is not a repository offers to initialise it) instead of showing `message`.
+    pub conflict: Option<Box<Conflict>>,
 }
 
 impl ClientFailure {
@@ -70,6 +75,18 @@ impl ClientFailure {
             kind,
             message: message.into(),
             field: None,
+            conflict: None,
+        }
+    }
+
+    /// A conflict (ADR-25), with its plain sentence as the message.
+    #[must_use]
+    pub fn conflict(conflict: Conflict) -> Self {
+        Self {
+            kind: FailureKind::Conflict,
+            message: crate::common::conflict_message(&conflict),
+            field: None,
+            conflict: Some(Box::new(conflict)),
         }
     }
 
@@ -80,6 +97,7 @@ impl ClientFailure {
             kind: FailureKind::Field,
             message: error.message.clone(),
             field: Some(error),
+            conflict: None,
         }
     }
 
@@ -110,6 +128,31 @@ impl std::error::Error for ClientFailure {}
 
 pub type Fallible<T> = Result<T, ClientFailure>;
 
+/// What a clone names: a Git URL, or a forge's repository picked from a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CloneSource {
+    /// A Git URL, or a forge's web page for a repository; the daemon works out the clone URL.
+    Url(String),
+    /// `owner/name` on a forge, cloned over SSH through that forge's CLI.
+    Forge {
+        kind: ForgeKind,
+        host: Option<String>,
+        owner: String,
+        name: String,
+    },
+}
+
+/// Where `repository.publish` puts a repository. Every field but `kind` falls back to the
+/// daemon's default (the personal namespace, the repository's name, private).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublishTarget {
+    pub kind: ForgeKind,
+    pub host: Option<String>,
+    pub owner: Option<String>,
+    pub name: Option<String>,
+    pub private: Option<bool>,
+}
+
 /// Task status changes, as they arrive. The channel closing means the stream ended (the
 /// connection broke, or the daemon went away).
 pub type StatusStream = mpsc::UnboundedReceiver<TaskStatusChanged>;
@@ -117,6 +160,10 @@ pub type StatusStream = mpsc::UnboundedReceiver<TaskStatusChanged>;
 /// One chat's live stream: stored events, text deltas and snapshots. The channel closing means
 /// the stream ended.
 pub type ChatStream = mpsc::UnboundedReceiver<ChatStreamEvent>;
+
+/// One clone job's live events (`repository.subscribeClone`): a snapshot first, then progress and
+/// output, then one last finished, failed or cancelled. The channel closing means the stream ended.
+pub type CloneStream = mpsc::UnboundedReceiver<CloneEvent>;
 
 /// The sidebar's live changes. The channel closing means the stream ended.
 pub type ChatListStream = mpsc::UnboundedReceiver<ChatListItem>;
@@ -206,6 +253,67 @@ pub trait AppClient: Send + Sync + 'static {
         id: RepositoryId,
     ) -> impl Future<Output = Fallible<Repository>> + Send;
     fn repository_delete(&self, id: RepositoryId) -> impl Future<Output = Fallible<()>> + Send;
+    /// Register a folder on the daemon's host (`repository.addFolder`). A folder that is not a git
+    /// repository fails with `Conflict::NotARepository` unless `initialise` is set.
+    fn repository_add_folder(
+        &self,
+        path: String,
+        initialise: bool,
+    ) -> impl Future<Output = Fallible<AddedFolder>> + Send;
+    /// Clone a repository as a daemon job (`repository.clone`); `None` for `destination` means
+    /// `<repositories root>/<owner>/<name>`.
+    fn repository_clone(
+        &self,
+        source: CloneSource,
+        destination: Option<String>,
+    ) -> impl Future<Output = Fallible<CloneStart>> + Send;
+    /// A clone job as it stands (`repository.cloneStatus`).
+    fn repository_clone_status(
+        &self,
+        job_id: JobId,
+    ) -> impl Future<Output = Fallible<CloneStatus>> + Send;
+    /// Stop a clone (`repository.cloneCancel`).
+    fn repository_clone_cancel(
+        &self,
+        job_id: JobId,
+    ) -> impl Future<Output = Fallible<CloneStatus>> + Send;
+    /// Follow a clone job (`repository.subscribeClone`).
+    fn subscribe_clone(&self, job_id: JobId) -> impl Future<Output = Fallible<CloneStream>> + Send;
+    /// Start a new project: a folder with a first commit, registered, and with `remote` published
+    /// (`repository.create`).
+    fn repository_create(
+        &self,
+        name: String,
+        destination: Option<String>,
+        remote: Option<NewProjectRemote>,
+    ) -> impl Future<Output = Fallible<CreatedRepository>> + Send;
+    /// Publish a local-only repository to a forge (`repository.publish`). A partial failure is
+    /// `Conflict::PublishIncomplete`; asking again resumes.
+    fn repository_publish(
+        &self,
+        repository_id: RepositoryId,
+        target: PublishTarget,
+    ) -> impl Future<Output = Fallible<PublishedRepository>> + Send;
+    /// What the signed-in account of a forge can see (`sourceControl.listRemoteRepositories`).
+    fn list_remote_repositories(
+        &self,
+        kind: ForgeKind,
+        host: Option<String>,
+        owner: Option<String>,
+        query: Option<String>,
+    ) -> impl Future<Output = Fallible<Vec<RemoteRepository>>> + Send;
+    /// Where the account can create repositories (`sourceControl.listOwners`).
+    fn list_owners(
+        &self,
+        kind: ForgeKind,
+        host: Option<String>,
+    ) -> impl Future<Output = Fallible<Vec<RemoteOwner>>> + Send;
+    /// The child directories of a folder on the daemon's host (`fs.listDirectories`); the host's
+    /// home folder for `None`.
+    fn list_directories(
+        &self,
+        path: Option<String>,
+    ) -> impl Future<Output = Fallible<DirectoryListing>> + Send;
     /// Checkouts with whether each is busy: one repository's, or every registered one (the chat
     /// composer's targets) when `repository_id` is `None`.
     fn checkout_list(
@@ -637,10 +745,7 @@ pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
             }
             let message = call.message().to_owned();
             if let Some(conflict) = Conflict::from_error(call) {
-                return ClientFailure::new(
-                    FailureKind::Conflict,
-                    crate::common::conflict_message(&conflict),
-                );
+                return ClientFailure::conflict(conflict);
             }
             let kind = match call.code() {
                 codes::NOT_FOUND => FailureKind::NotFound,
@@ -785,6 +890,115 @@ impl AppClient for ot_client::Client {
 
     async fn repository_delete(&self, id: RepositoryId) -> Fallible<()> {
         OtApiClient::repository_delete(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_add_folder(&self, path: String, initialise: bool) -> Fallible<AddedFolder> {
+        OtApiClient::repository_add_folder(self, path, initialise.then_some(true))
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_clone(
+        &self,
+        source: CloneSource,
+        destination: Option<String>,
+    ) -> Fallible<CloneStart> {
+        let (url, kind, host, owner, name) = match source {
+            CloneSource::Url(url) => (Some(url), None, None, None, None),
+            CloneSource::Forge {
+                kind,
+                host,
+                owner,
+                name,
+            } => (None, Some(kind), host, Some(owner), Some(name)),
+        };
+        OtApiClient::repository_clone(self, url, kind, host, owner, name, destination)
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_clone_status(&self, job_id: JobId) -> Fallible<CloneStatus> {
+        OtApiClient::repository_clone_status(self, job_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_clone_cancel(&self, job_id: JobId) -> Fallible<CloneStatus> {
+        OtApiClient::repository_clone_cancel(self, job_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn subscribe_clone(&self, job_id: JobId) -> Fallible<CloneStream> {
+        let mut events = OtApiClient::repository_subscribe_clone(self, job_id)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(event)) = events.next().await {
+                if tx.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn repository_create(
+        &self,
+        name: String,
+        destination: Option<String>,
+        remote: Option<NewProjectRemote>,
+    ) -> Fallible<CreatedRepository> {
+        OtApiClient::repository_create(self, name, destination, remote)
+            .await
+            .map_err(failure)
+    }
+
+    async fn repository_publish(
+        &self,
+        repository_id: RepositoryId,
+        target: PublishTarget,
+    ) -> Fallible<PublishedRepository> {
+        OtApiClient::repository_publish(
+            self,
+            repository_id,
+            target.kind,
+            target.host,
+            target.owner,
+            target.name,
+            target.private,
+        )
+        .await
+        .map_err(failure)
+    }
+
+    async fn list_remote_repositories(
+        &self,
+        kind: ForgeKind,
+        host: Option<String>,
+        owner: Option<String>,
+        query: Option<String>,
+    ) -> Fallible<Vec<RemoteRepository>> {
+        OtApiClient::source_control_list_remote_repositories(self, kind, host, owner, query)
+            .await
+            .map_err(failure)
+    }
+
+    async fn list_owners(
+        &self,
+        kind: ForgeKind,
+        host: Option<String>,
+    ) -> Fallible<Vec<RemoteOwner>> {
+        OtApiClient::source_control_list_owners(self, kind, host)
+            .await
+            .map_err(failure)
+    }
+
+    async fn list_directories(&self, path: Option<String>) -> Fallible<DirectoryListing> {
+        OtApiClient::fs_list_directories(self, path)
             .await
             .map_err(failure)
     }

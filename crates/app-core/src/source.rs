@@ -20,6 +20,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::driver::{Demo, Source};
+use crate::memory::DemoOnboarding;
 use crate::pairing::{self, Credentials};
 use ot_client::PairingPayload;
 
@@ -219,6 +220,9 @@ pub fn source_from_env(
             lines_per_second: var("OT_DEMO_LINES_PER_SECOND")
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(200),
+            onboarding: var("OT_DEMO_ONBOARDING")
+                .map(|list| DemoOnboarding::parse(&list))
+                .unwrap_or_default(),
             ..Demo::default()
         })),
     }

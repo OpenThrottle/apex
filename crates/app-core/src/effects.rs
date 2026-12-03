@@ -2,7 +2,9 @@
 
 use std::time::Instant;
 
-use ot_client::domain::{Patch, PlanId, PlanPatch, ProjectPatch, Repository, SettingsScope};
+use ot_client::domain::{
+    Patch, PlanId, PlanPatch, ProjectPatch, Repository, SettingKey, SettingsScope,
+};
 use ot_client::{McpInstanceRef, PathUpdate, ProjectSummary, WakeSettingUpdate};
 
 use crate::mcp_import::McpImportEvent;
@@ -10,6 +12,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use ot_client::domain::TurnEdit;
 
+use crate::add_repository;
 use crate::agents;
 use crate::app::{ConnectionEvent, Event};
 use crate::avatars::{self, AvatarCache, AvatarImage};
@@ -21,10 +24,12 @@ use crate::composer;
 use crate::conversation;
 use crate::detail;
 use crate::effect::Effect;
+use crate::forge_picker::{ForgeEvent, ForgeFlow};
 use crate::mcp_settings as mcp;
 use crate::plans;
 use crate::project_editor::{self, AvatarChange, ProjectSave};
 use crate::projects::{self, ProjectWrite};
+use crate::publish;
 use crate::repositories::{self, RepositoryWrite};
 use crate::run_config;
 use crate::run_screen::{self, TaskSnapshot};
@@ -37,10 +42,23 @@ use crate::session_commands::SessionCommand;
 use crate::settings;
 use crate::source_control;
 use crate::usage;
-use crate::worktree_settings as worktrees;
+use crate::worktree_settings::{self as worktrees, WorktreeField};
 
 /// How many of a chat's newest turns a run's cost is looked for in.
 const COST_TURNS: u32 = 20;
+
+/// An answer about forges, to the flow that asked.
+fn forge_event(flow: ForgeFlow, event: ForgeEvent) -> Event {
+    match flow {
+        ForgeFlow::Publish(repository_id) => Event::Publish {
+            repository_id,
+            event: publish::Event::Forge(event),
+        },
+        ForgeFlow::Clone | ForgeFlow::NewProject => {
+            Event::AddRepository(add_repository::Event::Forge { flow, event })
+        }
+    }
+}
 
 /// Where results go.
 #[derive(Clone, Debug)]
@@ -481,6 +499,34 @@ pub(crate) async fn perform<C: AppClient>(
                         token,
                         scope,
                         field,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Worktrees(event)));
+        }
+        Effect::SaveRepositoriesLocation { value, token } => {
+            let scope = SettingsScope::Global;
+            let key = SettingKey::RepositoriesLocation;
+            let saved = match value {
+                Some(text) => client
+                    .set_setting(scope, key, serde_json::Value::String(text))
+                    .await
+                    .map(drop),
+                None => client.clear_setting(scope, key).await.map(drop),
+            };
+            let state = match saved {
+                Ok(()) => client.worktree_settings(scope).await,
+                Err(failure) => Err(failure),
+            };
+            let event = match state {
+                Ok(state) => worktrees::Event::Saved { token, state },
+                Err(failure) => {
+                    out.failed(&failure);
+                    worktrees::Event::Failed {
+                        token,
+                        scope,
+                        field: Some(WorktreeField::RepositoriesLocation),
                         failure,
                     }
                 }
@@ -1566,7 +1612,130 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::ScheduleEditor(event));
         }
         // The driver's own: streams and files.
+        Effect::LoadForges { flow } => {
+            let result = client.source_control_status(None, false).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(forge_event(flow, ForgeEvent::Status(result)));
+        }
+        Effect::LoadOwners { flow, kind } => {
+            let result = client.list_owners(kind, None).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(forge_event(flow, ForgeEvent::Owners { kind, result }));
+        }
+        Effect::ListRemoteRepositories {
+            token,
+            kind,
+            owner,
+            query,
+        } => {
+            let result = client
+                .list_remote_repositories(kind, None, owner, query)
+                .await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::AddRepository(add_repository::Event::RemotesLoaded {
+                token,
+                result,
+            }));
+        }
+        Effect::ListDirectories { token, path } => {
+            let result = client.list_directories(path).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::AddRepository(
+                add_repository::Event::DirectoryLoaded { token, result },
+            ));
+        }
+        Effect::AddFolder {
+            token,
+            path,
+            initialise,
+        } => {
+            let result = client.repository_add_folder(path, initialise).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::AddRepository(add_repository::Event::FolderAdded {
+                token,
+                result,
+            }));
+        }
+        Effect::StartClone {
+            token,
+            source,
+            destination,
+        } => {
+            let result = client.repository_clone(source, destination).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::AddRepository(add_repository::Event::CloneStarted {
+                token,
+                result,
+            }));
+        }
+        Effect::LoadCloneStatus { job_id } => {
+            let result = client.repository_clone_status(job_id).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::AddRepository(
+                add_repository::Event::CloneStatusLoaded { job_id, result },
+            ));
+        }
+        Effect::CancelClone { job_id } => {
+            let result = client.repository_clone_cancel(job_id).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::AddRepository(
+                add_repository::Event::CloneCancelled { job_id, result },
+            ));
+        }
+        Effect::CreateRepository {
+            token,
+            name,
+            destination,
+            remote,
+        } => {
+            let result = client.repository_create(name, destination, remote).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(Event::AddRepository(
+                add_repository::Event::ProjectCreated { token, result },
+            ));
+        }
+        Effect::PublishRepository {
+            flow,
+            token,
+            repository_id,
+            target,
+        } => {
+            let result = client.repository_publish(repository_id, target).await;
+            if let Err(failure) = &result {
+                out.failed(failure);
+            }
+            out.send(match flow {
+                ForgeFlow::Publish(id) => Event::Publish {
+                    repository_id: id,
+                    event: publish::Event::Finished { token, result },
+                },
+                ForgeFlow::Clone | ForgeFlow::NewProject => {
+                    Event::AddRepository(add_repository::Event::ProjectPublished { token, result })
+                }
+            });
+        }
         Effect::Persist
+        | Effect::RepositoryDebounce { .. }
+        | Effect::SubscribeClone { .. }
+        | Effect::UnsubscribeClone
         | Effect::ReloadPlans
         | Effect::Reconnect
         | Effect::Debounce { .. }

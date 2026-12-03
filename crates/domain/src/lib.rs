@@ -6,6 +6,7 @@
 mod activity;
 mod agent;
 mod chat;
+mod clone;
 mod cron;
 mod device;
 mod forge;
@@ -21,6 +22,8 @@ mod patch;
 mod plan;
 mod pr_url;
 mod project;
+mod remote_repository;
+mod repositories_layout;
 mod repository;
 mod run;
 mod schedule;
@@ -50,6 +53,10 @@ pub use chat::{
     ModelOption, NewChat, NewChatTurn, PermissionAnswer, PermissionChoice, PermissionRequest,
     PermissionResolvedBy, QUESTION_TOOL, Question, QuestionAnswers, QuestionOption, TokenUsage,
     TurnEdit, TurnStatus, derive_title,
+};
+pub use clone::{
+    CloneEvent, CloneStart, CloneState, CloneStatus, clone_owner_and_name, clone_url_host,
+    https_fallback_url, is_ssh_url, normalize_clone_url,
 };
 pub use cron::{CronError, CronFields};
 pub use device::Device;
@@ -91,9 +98,14 @@ pub use project::{
     Abbreviation, AvatarMime, MAX_AVATAR_BYTES, NewProject, Project, ProjectColor, ProjectPatch,
     ProjectValueError, derive_abbreviation, project_color_for, project_palette,
 };
+pub use remote_repository::{
+    CreatedRepository, NewProjectRemote, NewRemoteRepository, OwnerKind, PublishStep,
+    PublishedRepository, RemoteOwner, RemoteRepository,
+};
+pub use repositories_layout::{LayoutError, RepositoriesLayout, expand_home};
 pub use repository::{
-    Checkout, CheckoutKind, NewCheckout, NewRepository, PathError, Repository, RepositoryPatch,
-    ResolvedCheckout, normalize_path, normalize_remote_url,
+    AddedFolder, Checkout, CheckoutKind, NewCheckout, NewRepository, PathError, Repository,
+    RepositoryPatch, ResolvedCheckout, normalize_path, normalize_remote_url,
 };
 pub use run::{PlanRun, RunMcpServer, RunSkill, RunStatus};
 pub use schedule::{
@@ -120,8 +132,9 @@ pub use visual::{
     mcp_tool_parts, ui_resource_uri,
 };
 pub use worktree_settings::{
-    BranchNaming, DEFAULT_BRANCH_PREFIX, DEFAULT_WORKTREE_ROOT, InactiveDays,
-    ResolvedWorktreeSettings, SettingSource, SettingsScope, Submodules, WorktreeOverrides,
-    WorktreeSettingSources, WorktreeSettings, WorktreeSettingsError, WorktreeSettingsPatch,
-    check_branch_prefix, check_location, normalize_branch_prefix, resolve_worktree_settings,
+    BranchNaming, DEFAULT_BRANCH_PREFIX, DEFAULT_REPOSITORIES_ROOT, DEFAULT_WORKTREE_ROOT,
+    InactiveDays, ResolvedWorktreeSettings, SettingSource, SettingsScope, Submodules,
+    WorktreeOverrides, WorktreeSettingSources, WorktreeSettings, WorktreeSettingsError,
+    WorktreeSettingsPatch, check_branch_prefix, check_location, normalize_branch_prefix,
+    resolve_worktree_settings,
 };

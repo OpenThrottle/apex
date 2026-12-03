@@ -14,12 +14,15 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use ot_store::domain::{ForgeKind, normalize_remote_url};
-use serde_json::Value;
+use ot_store::domain::{
+    ForgeKind, NewRemoteRepository, OwnerKind, RemoteOwner, RemoteRepository, normalize_remote_url,
+};
+use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 use super::probe::{ForgejoCli, Probe, default_path, find_on_path};
+use super::remote::{self, FALLBACK_BRANCH};
 use super::{
     BoxFuture, Forge, ForgeError, PullRequest, PullRequestRequest, PullRequestState,
     PullRequestStatus,
@@ -134,6 +137,62 @@ fn parse_json(json: &str, what: &str) -> Result<Value, ForgeError> {
         .map_err(|err| failed(format!("tea {what} printed odd JSON: {err}")))
 }
 
+/// One repository as Forgejo's REST API (through `tea api`) describes it.
+fn repository_from(value: &Value) -> Result<RemoteRepository, ForgeError> {
+    let name =
+        text(value, "name").ok_or_else(|| failed("tea api sent a repository with no name"))?;
+    let owner = value
+        .get("owner")
+        .and_then(|owner| text(owner, "login").or_else(|| text(owner, "username")))
+        .or_else(|| {
+            text(value, "full_name")
+                .and_then(|full| full.rsplit_once('/').map(|(owner, _)| owner.to_owned()))
+        })
+        .ok_or_else(|| failed("tea api sent a repository with no owner"))?;
+    Ok(RemoteRepository {
+        owner,
+        name,
+        clone_url_ssh: text(value, "ssh_url").unwrap_or_default(),
+        clone_url_https: text(value, "clone_url").unwrap_or_default(),
+        web_url: text(value, "html_url").unwrap_or_default(),
+        private: text(value, "private").as_deref() == Some("true"),
+        default_branch: text(value, "default_branch").unwrap_or_else(|| FALLBACK_BRANCH.to_owned()),
+    })
+}
+
+/// A list of repositories: a JSON array, or `{"data": [...]}` as `repos/search` wraps it.
+fn parse_repositories(json: &str) -> Result<Vec<RemoteRepository>, ForgeError> {
+    let value = parse_json(json, "api repos")?;
+    remote::array(&value, "data", "tea api repos")?
+        .iter()
+        .map(repository_from)
+        .collect()
+}
+
+/// The owners from `/user` (an object) and `/user/orgs` (an array): the account first.
+fn parse_owners(user: &str, orgs: &str) -> Result<Vec<RemoteOwner>, ForgeError> {
+    let user = parse_json(user, "api user")?;
+    let login = text(&user, "login")
+        .or_else(|| text(&user, "username"))
+        .ok_or_else(|| failed("tea api sent a user with no login"))?;
+    let orgs = parse_json(orgs, "api user/orgs")?;
+    let mut owners = vec![RemoteOwner {
+        id: login.clone(),
+        display: login,
+        kind: OwnerKind::Personal,
+    }];
+    for org in remote::array(&orgs, "data", "tea api user/orgs")? {
+        if let Some(name) = text(org, "username").or_else(|| text(org, "name")) {
+            owners.push(RemoteOwner {
+                display: name.clone(),
+                id: name,
+                kind: OwnerKind::Org,
+            });
+        }
+    }
+    Ok(owners)
+}
+
 impl Default for ForgejoForge {
     fn default() -> Self {
         Self::for_host("codeberg.org")
@@ -156,6 +215,91 @@ impl ForgejoForge {
     #[must_use]
     pub fn parse_squash_subject(subject: &str) -> Option<i64> {
         super::GhForge::parse_squash_subject(subject)
+    }
+
+    /// `tea api <endpoint>` (with `args` first) on this host's login, in a scratch folder.
+    async fn api(
+        &self,
+        args: &[&str],
+        endpoint: &str,
+        cancel: &CancellationToken,
+    ) -> Result<String, ForgeError> {
+        let tea = self.need_tea("listing and creating repositories")?;
+        let dir = remote::scratch_dir();
+        let login = self.login(&tea, &dir, cancel).await?;
+        let mut argv = vec!["api", "--login", &login];
+        argv.extend_from_slice(args);
+        argv.push(endpoint);
+        run(&tea, &self.path, &dir, &argv, cancel).await
+    }
+
+    /// The repositories of `owner` (an organization, else a user) or the account's own, through
+    /// the REST API. Forgejo cannot filter these, so `query` is applied here.
+    async fn list(
+        &self,
+        owner: Option<&str>,
+        query: &str,
+        limit: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<RemoteRepository>, ForgeError> {
+        // Forgejo pages at 50 at most; the first page is what a picker shows.
+        let page = format!("limit={}", remote::fetch_limit(query, limit).min(50));
+        let json = match owner {
+            None => {
+                self.api(&[], &format!("/user/repos?{page}"), cancel)
+                    .await?
+            }
+            Some(owner) => {
+                remote::check_name("owner", owner)?;
+                let encoded = remote::encode(owner);
+                match self
+                    .api(&[], &format!("/orgs/{encoded}/repos?{page}"), cancel)
+                    .await
+                {
+                    Ok(json) => json,
+                    Err(ForgeError::Failed(_)) => {
+                        self.api(&[], &format!("/users/{encoded}/repos?{page}"), cancel)
+                            .await?
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+        };
+        Ok(remote::narrow(parse_repositories(&json)?, query, limit))
+    }
+
+    async fn owners(&self, cancel: &CancellationToken) -> Result<Vec<RemoteOwner>, ForgeError> {
+        let user = self.api(&[], "/user", cancel).await?;
+        let orgs = self.api(&[], "/user/orgs?limit=50", cancel).await?;
+        parse_owners(&user, &orgs)
+    }
+
+    /// `POST /user/repos` or `POST /orgs/{owner}/repos` through `tea api`.
+    async fn create(
+        &self,
+        request: &NewRemoteRepository,
+        cancel: &CancellationToken,
+    ) -> Result<RemoteRepository, ForgeError> {
+        remote::check_name("repository", &request.name)?;
+        let body = json!({
+            "name": request.name,
+            "private": request.private,
+            "description": request.description.trim(),
+            "auto_init": false,
+        })
+        .to_string();
+        let args = ["--method", "POST", "--data", body.as_str()];
+        let mut endpoint = "/user/repos".to_owned();
+        if let Some(owner) = request.owner.as_deref() {
+            remote::check_name("owner", owner)?;
+            let user = parse_json(&self.api(&[], "/user", cancel).await?, "api user")?;
+            let personal = text(&user, "login").or_else(|| text(&user, "username"));
+            if personal.is_none_or(|login| !login.eq_ignore_ascii_case(owner)) {
+                endpoint = format!("/orgs/{}/repos", remote::encode(owner));
+            }
+        }
+        let created = parse_json(&self.api(&args, &endpoint, cancel).await?, "api create")?;
+        repository_from(&created)
     }
 
     /// `tea`'s executable, when it is installed.
@@ -484,6 +628,31 @@ impl Forge for ForgejoForge {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<Option<PullRequestStatus>, ForgeError>> {
         Box::pin(self.status(dir, branch, cancel))
+    }
+
+    fn list_repositories<'a>(
+        &'a self,
+        owner: Option<&'a str>,
+        query: &'a str,
+        limit: usize,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteRepository>, ForgeError>> {
+        Box::pin(self.list(owner, query, limit, cancel))
+    }
+
+    fn list_owners<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteOwner>, ForgeError>> {
+        Box::pin(self.owners(cancel))
+    }
+
+    fn create_repository<'a>(
+        &'a self,
+        request: &'a NewRemoteRepository,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<RemoteRepository, ForgeError>> {
+        Box::pin(self.create(request, cancel))
     }
 }
 
@@ -834,5 +1003,161 @@ mod tests {
         assert_eq!(parse("feat: thing (!42)"), None);
         assert_eq!(parse("feat: thing (#0)"), None);
         assert_eq!(parse("feat: thing"), None);
+    }
+
+    const API_REPO: &str = r#"{"name":"app","full_name":"acme/app","owner":{"login":"acme"},
+      "ssh_url":"git@git.example.com:acme/app.git","clone_url":"https://git.example.com/acme/app.git",
+      "html_url":"https://git.example.com/acme/app","private":true,"default_branch":"trunk"}"#;
+
+    /// `tea` answering `tea api` from recorded Forgejo output, by the endpoint it was given last.
+    fn tea_api() -> String {
+        format!(
+            r#"{TEA_VERSION}
+{LOGINS}
+for last; do :; done
+case "$last" in
+  /user) echo '{{"login":"octo"}}';;
+  /user/orgs?limit=50) echo '[{{"username":"acme","id":2}},{{"name":"old-style"}}]';;
+  /user/repos?limit=50) echo '[{API_REPO}]';;
+  /orgs/ghosts/repos?limit=50) echo 'not an organization' >&2; exit 1;;
+  /users/ghosts/repos?limit=50) echo '[{API_REPO}]';;
+  /orgs/acme/repos?limit=50) echo '[{API_REPO}]';;
+  /orgs/acme/repos|/user/repos) echo '{API_REPO}';;
+esac"#
+        )
+    }
+
+    #[test]
+    fn repositories_parse_from_the_rest_shape_and_the_search_wrapper() -> Result<(), ForgeError> {
+        let expected = RemoteRepository {
+            owner: "acme".to_owned(),
+            name: "app".to_owned(),
+            clone_url_ssh: "git@git.example.com:acme/app.git".to_owned(),
+            clone_url_https: "https://git.example.com/acme/app.git".to_owned(),
+            web_url: "https://git.example.com/acme/app".to_owned(),
+            private: true,
+            default_branch: "trunk".to_owned(),
+        };
+        assert_eq!(
+            parse_repositories(&format!("[{API_REPO}]"))?,
+            std::slice::from_ref(&expected)
+        );
+        assert_eq!(
+            parse_repositories(&format!(r#"{{"ok":true,"data":[{API_REPO}]}}"#))?,
+            [expected]
+        );
+        // A repository with no branch yet, and an owner only in `full_name`.
+        let bare = parse_repositories(r#"[{"name":"x","full_name":"o/x","private":"false"}]"#)?;
+        assert_eq!(bare[0].owner, "o");
+        assert_eq!(bare[0].default_branch, "main");
+        assert!(!bare[0].private);
+        assert!(parse_repositories("{}").is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_accounts_own_repositories_come_from_user_repos() -> anyhow::Result<()> {
+        let bin = Bin::new()?;
+        bin.stub("tea", &tea_api())?;
+        let found = bin
+            .forge("git.example.com")
+            .list_repositories(None, "app", 10, &CancellationToken::new())
+            .await?;
+        assert_eq!(found.len(), 1);
+        let log = bin.log();
+        assert!(log.contains("tea login list --output json"), "{log}");
+        assert!(
+            log.contains("tea api --login mine /user/repos?limit=50"),
+            "{log}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_owner_that_is_not_an_organization_is_asked_as_a_user() -> anyhow::Result<()> {
+        let bin = Bin::new()?;
+        bin.stub("tea", &tea_api())?;
+        let found = bin
+            .forge("git.example.com")
+            .list_repositories(Some("ghosts"), "", 50, &CancellationToken::new())
+            .await?;
+        assert_eq!(found.len(), 1);
+        assert!(
+            bin.log().contains("/users/ghosts/repos?limit=50"),
+            "{}",
+            bin.log()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn owners_are_the_user_then_their_organizations() -> anyhow::Result<()> {
+        let bin = Bin::new()?;
+        bin.stub("tea", &tea_api())?;
+        let owners = bin
+            .forge("git.example.com")
+            .list_owners(&CancellationToken::new())
+            .await?;
+        let ids: Vec<_> = owners.iter().map(|o| (o.id.as_str(), o.kind)).collect();
+        assert_eq!(
+            ids,
+            [
+                ("octo", OwnerKind::Personal),
+                ("acme", OwnerKind::Org),
+                ("old-style", OwnerKind::Org)
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_repository_is_posted_to_the_user_or_to_an_organization() -> anyhow::Result<()> {
+        let bin = Bin::new()?;
+        bin.stub("tea", &tea_api())?;
+        let forge = bin.forge("git.example.com");
+        let mut request = NewRemoteRepository {
+            owner: None,
+            name: "app".to_owned(),
+            private: true,
+            description: "A thing".to_owned(),
+        };
+        let created = forge
+            .create_repository(&request, &CancellationToken::new())
+            .await?;
+        assert_eq!(created.name, "app");
+        let log = bin.log();
+        assert!(
+            log.contains(
+                r#"--method POST --data {"auto_init":false,"description":"A thing","name":"app","private":true} /user/repos"#
+            ),
+            "{log}"
+        );
+        request.owner = Some("acme".to_owned());
+        forge
+            .create_repository(&request, &CancellationToken::new())
+            .await?;
+        assert!(bin.log().contains("/orgs/acme/repos"), "{}", bin.log());
+        // The account's own name is still `/user/repos`.
+        request.owner = Some("OCTO".to_owned());
+        forge
+            .create_repository(&request, &CancellationToken::new())
+            .await?;
+        assert!(!bin.log().contains("/orgs/OCTO/repos"), "{}", bin.log());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_tea_listing_says_what_to_install() -> anyhow::Result<()> {
+        let bin = Bin::new()?;
+        fj_create(&bin)?;
+        let err = bin
+            .forge("git.example.com")
+            .list_owners(&CancellationToken::new())
+            .await
+            .err()
+            .map(|err| err.to_string())
+            .unwrap_or_default();
+        assert!(err.contains("needs `tea`"), "{err}");
+        Ok(())
     }
 }

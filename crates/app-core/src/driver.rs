@@ -16,6 +16,7 @@ use tokio::task::AbortHandle;
 
 pub use crate::memory::Demo;
 
+use crate::add_repository;
 use crate::app::{App, AppConfig, AppView, ConnectionEvent, Event, Intent};
 use crate::avatars::{self, AvatarCache, AvatarImage};
 use crate::cache;
@@ -185,6 +186,8 @@ pub fn spawn(source: Source, options: Options, sink: Arc<dyn ViewSink>) -> Contr
                 pairing_unavailable: Some(
                     "Pair phones from the desktop app: a phone cannot pair other phones".to_owned(),
                 ),
+                // A phone reaches the daemon over the network: it browses the daemon's folders.
+                same_host: false,
                 ..AppConfig::default()
             };
             let connector = RemoteConnector {
@@ -200,6 +203,7 @@ pub fn spawn(source: Source, options: Options, sink: Arc<dyn ViewSink>) -> Contr
                 socket_label: "Demo data (no daemon)".to_owned(),
                 cache_label,
                 poll_interval: Duration::from_millis(100),
+                same_host: !demo.onboarding.host_browser,
                 ..AppConfig::default()
             };
             let open_run = demo.start_on_run.then(|| daemon.bench_plan_id());
@@ -258,6 +262,8 @@ struct Shared<K: Connector> {
     chat_stream: Mutex<Option<AbortHandle>>,
     /// The schedules list's stream.
     schedule_list_stream: Mutex<Option<AbortHandle>>,
+    /// The clone job being followed.
+    clone_stream: Mutex<Option<AbortHandle>>,
     reconnecting: AtomicBool,
     /// The newest palette recents not yet written, and the lock that keeps writes in order.
     commander_prefs: Mutex<Option<commander_prefs::CommanderPrefs>>,
@@ -281,6 +287,7 @@ impl<K: Connector> Shared<K> {
             &self.chat_list_stream,
             &self.chat_stream,
             &self.schedule_list_stream,
+            &self.clone_stream,
         ] {
             if let Some(handle) = lock(slot).take() {
                 handle.abort();
@@ -380,6 +387,52 @@ impl<K: Connector> Shared<K> {
                         token,
                     }));
                 });
+            }
+            Effect::RepositoryDebounce { token, delay } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    out.send(Event::AddRepository(
+                        add_repository::Event::QueryDebounced { token },
+                    ));
+                });
+            }
+            Effect::SubscribeClone { job_id } => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    match client.subscribe_clone(job_id).await {
+                        Err(failure) => {
+                            if failure.is_unreachable() {
+                                out.send(Event::Connection(ConnectionEvent::Lost {
+                                    reason: failure.message.clone(),
+                                }));
+                            }
+                            out.send(Event::AddRepository(
+                                add_repository::Event::CloneStreamFailed { job_id, failure },
+                            ));
+                        }
+                        Ok(mut events) => {
+                            while let Some(event) = events.recv().await {
+                                out.send(Event::AddRepository(add_repository::Event::CloneEvent {
+                                    job_id,
+                                    event,
+                                }));
+                            }
+                            out.send(Event::AddRepository(
+                                add_repository::Event::CloneStreamEnded { job_id },
+                            ));
+                        }
+                    }
+                });
+                if let Some(old) = lock(&self.clone_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Effect::UnsubscribeClone => {
+                if let Some(handle) = lock(&self.clone_stream).take() {
+                    handle.abort();
+                }
             }
             Effect::ChatFilterDebounce { token, delay } => {
                 let out = self.out.clone();
@@ -697,6 +750,7 @@ async fn run<K: Connector>(
         chat_list_stream: Mutex::new(None),
         chat_stream: Mutex::new(None),
         schedule_list_stream: Mutex::new(None),
+        clone_stream: Mutex::new(None),
         reconnecting: AtomicBool::new(false),
         commander_prefs: Mutex::new(None),
         commander_prefs_write: Mutex::new(()),

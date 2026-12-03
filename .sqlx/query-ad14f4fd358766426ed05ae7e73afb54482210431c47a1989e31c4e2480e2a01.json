@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE repository_checkouts\n             SET path = ?2, branch = coalesce(?3, branch), display_name = ?4, updated_at = ?5\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "ad14f4fd358766426ed05ae7e73afb54482210431c47a1989e31c4e2480e2a01"
+}

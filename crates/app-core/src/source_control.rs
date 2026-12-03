@@ -687,6 +687,8 @@ impl SourceControl {
             SettingKey::SourceControlRemote => status.remote.source,
             SettingKey::SourceControlDraft => status.draft.source,
             SettingKey::SourceControlBaseBranch => status.base_branch.source,
+            // Not a source-control setting: Settings > Worktrees owns it.
+            SettingKey::RepositoriesLocation => return None,
         })
     }
 

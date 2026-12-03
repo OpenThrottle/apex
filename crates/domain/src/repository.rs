@@ -134,6 +134,14 @@ pub struct ResolvedCheckout {
     pub repository: Repository,
 }
 
+/// What `repository.addFolder` registered: the repository and the folder's primary checkout.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedFolder {
+    pub repository: Repository,
+    pub checkout: Checkout,
+}
+
 /// A path that cannot name a checkout.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PathError {
@@ -168,12 +176,20 @@ pub fn normalize_path(path: &str) -> Result<String, PathError> {
 
 /// The canonical https form of a git remote, so every spelling of one remote is the same
 /// repository: ssh and scp forms become https, credentials, `.git` and trailing slashes go, and
-/// the host is lower-cased. `None` when the text is not a remote with a host and a path.
+/// the host is lower-cased; a `file://` remote keeps its path. `None` when the text is not a remote with a host and a path.
 #[must_use]
 pub fn normalize_remote_url(raw: &str) -> Option<String> {
     let mut url = raw.trim().to_owned();
     if url.is_empty() {
         return None;
+    }
+    // A repository on this machine (`file:///srv/git/r.git`) is its own remote: only the
+    // trailing `.git` and slashes are tidied.
+    if let Some(path) = url.strip_prefix("file://") {
+        let path = path.trim_end_matches('/');
+        let path = path.strip_suffix(".git").unwrap_or(path);
+        let path = path.trim_end_matches('/');
+        return (path.starts_with('/') && path.len() > 1).then(|| format!("file://{path}"));
     }
     if let Some(rest) = url.strip_prefix("git@")
         && let Some((host, path)) = rest.split_once(':')
@@ -249,6 +265,11 @@ mod tests {
         assert_eq!(normalize_remote_url(""), None);
         assert_eq!(normalize_remote_url("/local/path"), None);
         assert_eq!(normalize_remote_url("https://github.com"), None);
+        assert_eq!(
+            normalize_remote_url("file:///srv/git/r.git/"),
+            Some("file:///srv/git/r".to_owned())
+        );
+        assert_eq!(normalize_remote_url("file://"), None);
     }
 
     #[test]

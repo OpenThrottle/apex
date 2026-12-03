@@ -5,14 +5,28 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use ot_store::domain::ForgeKind;
+use ot_store::domain::{ForgeKind, NewRemoteRepository, OwnerKind, RemoteOwner, RemoteRepository};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
+use super::remote;
 use super::{
     BoxFuture, Forge, ForgeError, PullRequest, PullRequestRequest, PullRequestState,
     PullRequestStatus,
 };
+
+/// With this set, a created repository's SSH clone URL is `<value>/<owner>/<name>.git`, so a test
+/// can point it at a local bare repository (`file:///...`) that a push lands in.
+const SSH_BASE_ENV: &str = "OT_FAKE_FORGE_SSH_BASE";
+/// As `OT_FAKE_FORGE_SSH_BASE`, for the HTTPS clone URL.
+const HTTPS_BASE_ENV: &str = "OT_FAKE_FORGE_HTTPS_BASE";
+
+fn clone_url(base_env: &str, owner: &str, name: &str) -> Option<String> {
+    let base = std::env::var(base_env)
+        .ok()
+        .filter(|base| !base.is_empty())?;
+    Some(format!("{}/{owner}/{name}.git", base.trim_end_matches('/')))
+}
 
 /// A pull request the fake opened.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -21,6 +35,18 @@ pub struct FakePullRequest {
     pub number: i64,
     #[serde(flatten)]
     pub request: PullRequestRequest,
+}
+
+/// A repository listing, owner listing or repository creation the fake was asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FakeForgeCall {
+    ListRepositories {
+        owner: Option<String>,
+        query: String,
+        limit: usize,
+    },
+    ListOwners,
+    CreateRepository(NewRemoteRepository),
 }
 
 /// Opens nothing anywhere: numbers pull requests from 1, one per branch, and remembers them. With
@@ -34,6 +60,12 @@ pub struct FakeForge {
     statuses: Mutex<BTreeMap<String, PullRequestStatus>>,
     /// Whether the forge cannot be asked at all, as with no `gh` installed.
     unreachable: bool,
+    /// The repositories `list_repositories` answers from, and `create_repository` adds to.
+    repositories: Mutex<Vec<RemoteRepository>>,
+    /// What `list_owners` answers; empty means one personal owner, `fake-user`.
+    owners: Mutex<Vec<RemoteOwner>>,
+    /// Every repository call, in order.
+    calls: Mutex<Vec<FakeForgeCall>>,
 }
 
 impl FakeForge {
@@ -44,6 +76,9 @@ impl FakeForge {
             opened: Mutex::default(),
             statuses: Mutex::default(),
             unreachable: false,
+            repositories: Mutex::default(),
+            owners: Mutex::default(),
+            calls: Mutex::default(),
         }
     }
 
@@ -72,6 +107,40 @@ impl FakeForge {
                 },
             );
         }
+    }
+
+    /// Make `list_repositories` answer from `repositories`.
+    pub fn set_repositories(&self, repositories: Vec<RemoteRepository>) {
+        if let Ok(mut held) = self.repositories.lock() {
+            *held = repositories;
+        }
+    }
+
+    /// Make `list_owners` answer `owners`.
+    pub fn set_owners(&self, owners: Vec<RemoteOwner>) {
+        if let Ok(mut held) = self.owners.lock() {
+            *held = owners;
+        }
+    }
+
+    /// Every repository, owner and creation call made so far, in order.
+    #[must_use]
+    pub fn calls(&self) -> Vec<FakeForgeCall> {
+        self.calls
+            .lock()
+            .map(|calls| calls.clone())
+            .unwrap_or_default()
+    }
+
+    fn record(&self, call: FakeForgeCall) -> Result<(), ForgeError> {
+        if self.unreachable {
+            return Err(ForgeError::Failed("gh is not available".to_owned()));
+        }
+        self.calls
+            .lock()
+            .map_err(|_| ForgeError::Failed("fake forge poisoned".to_owned()))?
+            .push(call);
+        Ok(())
     }
 
     /// Every pull request opened so far, by worktree and branch (two repositories can use one
@@ -159,6 +228,85 @@ impl Forge for FakeForge {
                 .lock()
                 .map(|statuses| statuses.get(branch).cloned())
                 .map_err(|_| ForgeError::Failed("fake forge poisoned".to_owned()))
+        })
+    }
+
+    fn list_repositories<'a>(
+        &'a self,
+        owner: Option<&'a str>,
+        query: &'a str,
+        limit: usize,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteRepository>, ForgeError>> {
+        Box::pin(async move {
+            self.record(FakeForgeCall::ListRepositories {
+                owner: owner.map(str::to_owned),
+                query: query.to_owned(),
+                limit,
+            })?;
+            let held = self
+                .repositories
+                .lock()
+                .map_err(|_| ForgeError::Failed("fake forge poisoned".to_owned()))?
+                .clone();
+            let in_owner = held
+                .into_iter()
+                .filter(|repo| owner.is_none_or(|owner| repo.owner == owner))
+                .collect();
+            Ok(remote::narrow(in_owner, query, limit))
+        })
+    }
+
+    fn list_owners<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteOwner>, ForgeError>> {
+        Box::pin(async move {
+            self.record(FakeForgeCall::ListOwners)?;
+            let held = self
+                .owners
+                .lock()
+                .map_err(|_| ForgeError::Failed("fake forge poisoned".to_owned()))?
+                .clone();
+            if held.is_empty() {
+                return Ok(vec![RemoteOwner {
+                    id: "fake-user".to_owned(),
+                    display: "fake-user".to_owned(),
+                    kind: OwnerKind::Personal,
+                }]);
+            }
+            Ok(held)
+        })
+    }
+
+    fn create_repository<'a>(
+        &'a self,
+        request: &'a NewRemoteRepository,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<RemoteRepository, ForgeError>> {
+        Box::pin(async move {
+            self.record(FakeForgeCall::CreateRepository(request.clone()))?;
+            let owner = request
+                .owner
+                .clone()
+                .unwrap_or_else(|| "fake-user".to_owned());
+            let web_url = format!("https://fake.invalid/{owner}/{}", request.name);
+            let created = RemoteRepository {
+                clone_url_ssh: clone_url(SSH_BASE_ENV, &owner, &request.name)
+                    .unwrap_or_else(|| format!("git@fake.invalid:{owner}/{}.git", request.name)),
+                clone_url_https: clone_url(HTTPS_BASE_ENV, &owner, &request.name)
+                    .unwrap_or_else(|| format!("{web_url}.git")),
+                web_url,
+                owner,
+                name: request.name.clone(),
+                private: request.private,
+                default_branch: "main".to_owned(),
+            };
+            self.repositories
+                .lock()
+                .map_err(|_| ForgeError::Failed("fake forge poisoned".to_owned()))?
+                .push(created.clone());
+            Ok(created)
         })
     }
 }

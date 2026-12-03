@@ -6,19 +6,32 @@ use ot_agents::SecretError;
 use std::collections::BTreeMap;
 
 use ot_api::domain::{
-    ForgeKind, RepositoryId, ResolvedSetting, SettingKey, SettingsScope, host_mappings, mask_secret,
+    ForgeKind, NewRemoteRepository, RemoteOwner, RemoteRepository, RepositoryId, ResolvedSetting,
+    SettingKey, SettingsScope, host_mappings, mask_secret,
 };
 use ot_api::{
     ApiError, ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow, Resolved,
     RpcResult, SourceControlStatus, VcsRow, VcsState,
 };
-use ot_loop::{Auth, ForgeAvailability, ForgeCredential, credential_ref, read_exact_credential};
+use ot_loop::{
+    Auth, Forge, ForgeAvailability, ForgeCredential, ForgeError, credential_ref,
+    read_exact_credential,
+};
+use tokio_util::sync::CancellationToken;
 
 use crate::Service;
 use crate::rpc::store_error;
 
 fn invalid<T>(why: impl Into<String>) -> RpcResult<T> {
     Err(ApiError::Invalid(why.into()).into())
+}
+
+/// How many repositories `sourceControl.listRemoteRepositories` returns.
+const REMOTE_REPOSITORY_LIMIT: usize = 50;
+
+/// A forge call that failed, as the caller's `INVALID` with the CLI's or API's own words.
+fn forge_error(err: ForgeError) -> jsonrpsee::types::ErrorObjectOwned {
+    ApiError::Invalid(err.to_string()).into()
 }
 
 fn secret_error(err: SecretError) -> jsonrpsee::types::ErrorObjectOwned {
@@ -66,6 +79,72 @@ fn forge_row(found: ForgeAvailability, enabled: ResolvedSetting, credential_set:
 }
 
 impl Service {
+    /// The adapter for the forge of `kind` at `host`, or why it is unavailable (turned off, no
+    /// CLI, not signed in) as `INVALID`. Never another forge.
+    async fn remote_forge(
+        &self,
+        kind: ForgeKind,
+        host: Option<&str>,
+    ) -> RpcResult<std::sync::Arc<dyn Forge>> {
+        self.forges
+            .for_host(kind, host)
+            .await
+            .map_err(|unavailable| ApiError::Invalid(unavailable.0).into())
+    }
+
+    /// `sourceControl.listRemoteRepositories`: the account's repositories on a forge, or one
+    /// owner's, matching `query`.
+    pub(crate) async fn list_remote_repositories(
+        &self,
+        kind: ForgeKind,
+        host: Option<&str>,
+        owner: Option<&str>,
+        query: Option<&str>,
+    ) -> RpcResult<Vec<RemoteRepository>> {
+        let forge = self.remote_forge(kind, host).await?;
+        forge
+            .list_repositories(
+                owner.map(str::trim).filter(|owner| !owner.is_empty()),
+                query.unwrap_or_default().trim(),
+                REMOTE_REPOSITORY_LIMIT,
+                &CancellationToken::new(),
+            )
+            .await
+            .map_err(forge_error)
+    }
+
+    /// `sourceControl.listOwners`: where the account can create repositories on a forge.
+    pub(crate) async fn list_remote_owners(
+        &self,
+        kind: ForgeKind,
+        host: Option<&str>,
+    ) -> RpcResult<Vec<RemoteOwner>> {
+        let forge = self.remote_forge(kind, host).await?;
+        forge
+            .list_owners(&CancellationToken::new())
+            .await
+            .map_err(forge_error)
+    }
+
+    /// Create a repository on the forge of `kind` at `host` and return it. There is no RPC for
+    /// this: Publish and New project reach it through the service. Errors as
+    /// [`Self::list_remote_repositories`].
+    ///
+    /// # Errors
+    /// `INVALID` with the forge's reason when it is unavailable or refuses the repository.
+    pub async fn create_remote_repository(
+        &self,
+        kind: ForgeKind,
+        host: Option<&str>,
+        request: NewRemoteRepository,
+    ) -> RpcResult<RemoteRepository> {
+        let forge = self.remote_forge(kind, host).await?;
+        forge
+            .create_repository(&request, &CancellationToken::new())
+            .await
+            .map_err(forge_error)
+    }
+
     /// `sourceControl.status`: the version control rows, each forge's probe and resolved
     /// `enabled`, and the scope's other source control settings.
     pub(crate) async fn source_control_status(
@@ -429,6 +508,204 @@ mod tests {
         )
         .await;
         assert!(missing.is_err());
+        Ok(())
+    }
+
+    async fn open_fake(dir: &std::path::Path) -> anyhow::Result<Service> {
+        let config = Config {
+            model_dir: dir.join("no-model"),
+            secrets: Some(Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>),
+            forge: crate::ForgeChoice::Fake(None),
+            ..Config::default()
+        };
+        Ok(Service::open(&dir.join("otd.db"), config).await?)
+    }
+
+    fn repository(owner: &str, name: &str) -> ot_api::domain::RemoteRepository {
+        ot_api::domain::RemoteRepository {
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+            clone_url_ssh: format!("git@example.com:{owner}/{name}.git"),
+            clone_url_https: format!("https://example.com/{owner}/{name}.git"),
+            web_url: format!("https://example.com/{owner}/{name}"),
+            private: false,
+            default_branch: "main".to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_two_listing_rpcs_ask_the_forge_and_a_phone_may_call_them() -> anyhow::Result<()> {
+        use ot_loop::FakeForgeCall;
+        let dir = tempfile::tempdir()?;
+        let service = open_fake(dir.path()).await?;
+        let fake = service
+            .forges
+            .fake_forge()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no fake forge"))?;
+        fake.set_repositories(vec![
+            repository("octo", "app"),
+            repository("octo", "site"),
+            repository("acme", "app"),
+        ]);
+        let phone = service.as_caller(Caller::Device(DeviceId::new_v7()));
+        let module = phone.into_rpc();
+
+        let all = call(
+            &module,
+            "sourceControl.listRemoteRepositories",
+            json!({ "kind": "gitlab", "host": "git.example.com" }),
+        )
+        .await?;
+        assert_eq!(all.as_array().map(Vec::len), Some(3));
+        assert_eq!(all[0]["cloneUrlSsh"], json!("git@example.com:octo/app.git"));
+        assert_eq!(all[0]["defaultBranch"], json!("main"));
+        let narrowed = call(
+            &module,
+            "sourceControl.listRemoteRepositories",
+            json!({ "kind": "github", "owner": "octo", "query": "app" }),
+        )
+        .await?;
+        assert_eq!(narrowed.as_array().map(Vec::len), Some(1));
+        assert_eq!(narrowed[0]["owner"], json!("octo"));
+
+        let owners = call(
+            &module,
+            "sourceControl.listOwners",
+            json!({ "kind": "bitbucket" }),
+        )
+        .await?;
+        assert_eq!(
+            owners,
+            json!([{ "id": "fake-user", "display": "fake-user", "kind": "personal" }])
+        );
+
+        assert_eq!(
+            fake.calls(),
+            vec![
+                FakeForgeCall::ListRepositories {
+                    owner: None,
+                    query: String::new(),
+                    limit: 50
+                },
+                FakeForgeCall::ListRepositories {
+                    owner: Some("octo".to_owned()),
+                    query: "app".to_owned(),
+                    limit: 50
+                },
+                FakeForgeCall::ListOwners,
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_created_repository_goes_through_the_forge_and_is_then_listed() -> anyhow::Result<()>
+    {
+        use ot_api::domain::{ForgeKind, NewRemoteRepository};
+        use ot_loop::FakeForgeCall;
+        let dir = tempfile::tempdir()?;
+        let service = open_fake(dir.path()).await?;
+        let request = NewRemoteRepository {
+            owner: Some("acme".to_owned()),
+            name: "fresh".to_owned(),
+            private: true,
+            description: "New".to_owned(),
+        };
+        let created = service
+            .create_remote_repository(ForgeKind::Forgejo, Some("git.example.com"), request.clone())
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:?}"))?;
+        assert_eq!(
+            (created.owner.as_str(), created.name.as_str()),
+            ("acme", "fresh")
+        );
+        assert!(created.private);
+        let fake = service
+            .forges
+            .fake_forge()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no fake forge"))?;
+        assert_eq!(fake.calls(), vec![FakeForgeCall::CreateRepository(request)]);
+        let module = service.into_rpc();
+        let listed = call(
+            &module,
+            "sourceControl.listRemoteRepositories",
+            json!({ "kind": "forgejo", "owner": "acme" }),
+        )
+        .await?;
+        assert_eq!(listed[0]["name"], json!("fresh"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_forge_answers_with_the_probes_reason_and_never_github()
+    -> anyhow::Result<()> {
+        use ot_api::domain::{ForgeKind, NewRemoteRepository};
+        let dir = tempfile::tempdir()?;
+        // `open` has a signed-in `gh` and nothing else on its PATH.
+        let service = open(dir.path()).await?;
+        let module = service.clone().into_rpc();
+        for (method, params) in [
+            (
+                "sourceControl.listRemoteRepositories",
+                json!({ "kind": "gitlab" }),
+            ),
+            ("sourceControl.listOwners", json!({ "kind": "gitlab" })),
+        ] {
+            let err = call(&module, method, params)
+                .await
+                .err()
+                .map(|err| err.to_string())
+                .unwrap_or_default();
+            assert!(err.contains("INVALID") || err.contains("invalid"), "{err}");
+            assert!(
+                err.contains("glab"),
+                "the probe's reason names the CLI: {err}"
+            );
+        }
+        // Bitbucket has no saved login.
+        let err = call(
+            &module,
+            "sourceControl.listOwners",
+            json!({ "kind": "bitbucket" }),
+        )
+        .await
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+        assert!(err.contains("not authenticated"), "{err}");
+        // So does creating one.
+        let refused = service
+            .create_remote_repository(
+                ForgeKind::GitLab,
+                None,
+                NewRemoteRepository {
+                    owner: None,
+                    name: "x".to_owned(),
+                    private: true,
+                    description: String::new(),
+                },
+            )
+            .await;
+        assert!(refused.is_err());
+        // A forge that is turned off says that instead.
+        call(
+            &module,
+            "settings.set",
+            json!({ "scope": { "kind": "global" }, "key": "forge.github.enabled", "value": false }),
+        )
+        .await?;
+        let err = call(
+            &module,
+            "sourceControl.listOwners",
+            json!({ "kind": "github" }),
+        )
+        .await
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+        assert!(err.contains("turned off"), "{err}");
         Ok(())
     }
 }

@@ -63,6 +63,7 @@ pub use ot_api::{
 };
 pub use plans::PlanPageRows;
 pub use projects::ProjectAvatar;
+pub use repositories::RemoteSet;
 pub use runs::NewRun;
 pub use schedule_runs::{FiredRun, LimitResolution, ScheduleRunPageKey, ScheduleRunsPage};
 pub use schedules::AGENT_SCHEDULE_CAP;

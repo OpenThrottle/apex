@@ -66,6 +66,7 @@
 //! Everything about the daemon goes through [`client::AppClient`], which the real client and
 //! [`memory::MemoryDaemon`] (the demo source, and the fake for tests) implement.
 
+pub mod add_repository;
 pub mod agents;
 pub mod app;
 pub mod avatars;
@@ -92,6 +93,7 @@ pub mod drawer;
 pub mod driver;
 pub mod effect;
 mod effects;
+pub mod forge_picker;
 pub mod mcp_import;
 pub mod mcp_settings;
 pub mod memory;
@@ -101,6 +103,7 @@ pub mod plans;
 mod probe;
 pub mod project_editor;
 pub mod projects;
+pub mod publish;
 pub mod repositories;
 pub mod run_config;
 pub mod run_screen;
@@ -122,6 +125,11 @@ pub mod usage;
 pub mod window_title;
 pub mod worktree_settings;
 
+pub use add_repository::{
+    AddAction, AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView,
+    AlreadyClonedView, CloneProgressView, CloneView, FolderBrowserView, FolderEntryView,
+    InitialiseView, NewProjectView, RemoteRepositoryRowView,
+};
 pub use agents::{AgentInstallView, AgentPathNoteView, AgentRowView, DriverChoiceView};
 pub use app::{
     App, AppConfig, AppView, ConnectionEvent, ConnectionStatus, ConnectionView, Event, Intent,
@@ -163,6 +171,7 @@ pub use drawer::{
     InFlightView, SessionView, TokenRow,
 };
 pub use effect::Effect;
+pub use forge_picker::{ForgeTabView, OwnerChoiceView};
 pub use mcp_import::{
     McpImportEvent, McpImportInput, McpImportRenameView, McpImportRowView, McpImportView,
 };
@@ -185,6 +194,7 @@ pub use project_editor::{AvatarState, ProjectEditorView, SwatchView};
 pub use projects::{
     ProjectDetailView, ProjectRepositoryRowView, ProjectRowView, ProjectsView, RepositoryChoiceView,
 };
+pub use publish::{PublishIncompleteView, PublishInput, PublishView};
 pub use repositories::{
     CheckoutRowView, RepositoriesView, RepositoryDetailView, RepositoryRowView,
 };

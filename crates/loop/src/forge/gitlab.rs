@@ -4,11 +4,12 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use ot_store::domain::ForgeKind;
+use ot_store::domain::{ForgeKind, NewRemoteRepository, OwnerKind, RemoteOwner, RemoteRepository};
 use serde::Deserialize;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use super::remote::{self, FALLBACK_BRANCH};
 use super::{
     BoxFuture, Forge, ForgeError, PullRequest, PullRequestRequest, PullRequestState,
     PullRequestStatus,
@@ -127,7 +128,184 @@ fn non_empty(sha: Option<String>) -> Option<String> {
     sha.filter(|sha| !sha.is_empty())
 }
 
+/// A project as GitLab's REST API (`glab api projects...`) describes it.
+#[derive(Deserialize)]
+struct Project {
+    path: String,
+    path_with_namespace: String,
+    #[serde(default)]
+    ssh_url_to_repo: String,
+    #[serde(default)]
+    http_url_to_repo: String,
+    #[serde(default)]
+    web_url: String,
+    /// `private`, `internal` or `public`.
+    #[serde(default)]
+    visibility: String,
+    default_branch: Option<String>,
+}
+
+impl From<Project> for RemoteRepository {
+    fn from(project: Project) -> Self {
+        // The namespace is everything before the project's own path: `group/sub/app` is owned by
+        // `group/sub`.
+        let owner = project
+            .path_with_namespace
+            .rsplit_once('/')
+            .map_or(String::new(), |(namespace, _)| namespace.to_owned());
+        Self {
+            owner,
+            name: project.path,
+            clone_url_ssh: project.ssh_url_to_repo,
+            clone_url_https: project.http_url_to_repo,
+            web_url: project.web_url,
+            private: project.visibility != "public",
+            default_branch: project
+                .default_branch
+                .filter(|branch| !branch.is_empty())
+                .unwrap_or_else(|| FALLBACK_BRANCH.to_owned()),
+        }
+    }
+}
+
+fn parse_projects(json: &str) -> Result<Vec<RemoteRepository>, ForgeError> {
+    serde_json::from_str::<Vec<Project>>(json.trim())
+        .map(|projects| projects.into_iter().map(RemoteRepository::from).collect())
+        .map_err(|err| ForgeError::Failed(format!("glab api printed odd JSON: {err}")))
+}
+
+fn parse_project(json: &str) -> Result<RemoteRepository, ForgeError> {
+    serde_json::from_str::<Project>(json.trim())
+        .map(RemoteRepository::from)
+        .map_err(|err| ForgeError::Failed(format!("glab api printed odd JSON: {err}")))
+}
+
+/// `glab api user` (the account) and `glab api groups?min_access_level=30` (the groups it can
+/// create projects in): the account first.
+fn parse_owners(user: &str, groups: &str) -> Result<Vec<RemoteOwner>, ForgeError> {
+    #[derive(Deserialize)]
+    struct User {
+        username: String,
+    }
+    #[derive(Deserialize)]
+    struct Group {
+        full_path: String,
+    }
+    let user: User = serde_json::from_str(user.trim())
+        .map_err(|err| ForgeError::Failed(format!("glab api user printed odd JSON: {err}")))?;
+    let groups: Vec<Group> = serde_json::from_str(groups.trim())
+        .map_err(|err| ForgeError::Failed(format!("glab api groups printed odd JSON: {err}")))?;
+    Ok(std::iter::once(RemoteOwner {
+        display: user.username.clone(),
+        id: user.username,
+        kind: OwnerKind::Personal,
+    })
+    .chain(groups.into_iter().map(|group| RemoteOwner {
+        display: group.full_path.clone(),
+        id: group.full_path,
+        kind: OwnerKind::Org,
+    }))
+    .collect())
+}
+
 impl GlabForge {
+    async fn glab(&self, args: &[&str], cancel: &CancellationToken) -> Result<String, ForgeError> {
+        run(
+            &self.glab,
+            &remote::scratch_dir(),
+            args,
+            self.host.as_deref(),
+            cancel,
+        )
+        .await
+    }
+
+    /// The projects `owner` holds (a group, else a user), or the account's own.
+    async fn list(
+        &self,
+        owner: Option<&str>,
+        query: &str,
+        limit: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<RemoteRepository>, ForgeError> {
+        let tail = format!(
+            "per_page={}&order_by=last_activity_at&search={}",
+            remote::clamp(limit),
+            remote::encode(query.trim())
+        );
+        let Some(owner) = owner else {
+            let endpoint = format!("projects?membership=true&simple=false&{tail}");
+            return parse_projects(&self.glab(&["api", &endpoint], cancel).await?);
+        };
+        remote::check_name("owner", owner)?;
+        let encoded = remote::encode(owner);
+        let group = format!("groups/{encoded}/projects?include_subgroups=true&{tail}");
+        match self.glab(&["api", &group], cancel).await {
+            Ok(json) => parse_projects(&json),
+            // Not a group: a user's own namespace.
+            Err(ForgeError::Failed(_)) => {
+                let user = format!("users/{encoded}/projects?{tail}");
+                parse_projects(&self.glab(&["api", &user], cancel).await?)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn owners(&self, cancel: &CancellationToken) -> Result<Vec<RemoteOwner>, ForgeError> {
+        let user = self.glab(&["api", "user"], cancel).await?;
+        let groups = self
+            .glab(&["api", "groups?min_access_level=30&per_page=100"], cancel)
+            .await?;
+        parse_owners(&user, &groups)
+    }
+
+    /// `glab repo create [--group owner]`, then the project read back through the API.
+    async fn create(
+        &self,
+        request: &NewRemoteRepository,
+        cancel: &CancellationToken,
+    ) -> Result<RemoteRepository, ForgeError> {
+        remote::check_name("repository", &request.name)?;
+        let owner = match request.owner.as_deref() {
+            Some(owner) => {
+                remote::check_name("owner", owner)?;
+                owner.to_owned()
+            }
+            None => {
+                let user = self.glab(&["api", "user"], cancel).await?;
+                parse_owners(&user, "[]")?
+                    .into_iter()
+                    .next()
+                    .map(|owner| owner.id)
+                    .ok_or_else(|| ForgeError::Failed("glab knows no signed-in user".to_owned()))?
+            }
+        };
+        let mut args = vec![
+            "repo",
+            "create",
+            &request.name,
+            if request.private {
+                "--private"
+            } else {
+                "--public"
+            },
+        ];
+        if request.owner.is_some() {
+            args.extend(["--group", &owner]);
+        }
+        let description = request.description.trim();
+        if !description.is_empty() {
+            args.extend(["--description", description]);
+        }
+        self.glab(&args, cancel).await?;
+        let path = remote::encode(&format!("{owner}/{}", request.name));
+        parse_project(
+            &self
+                .glab(&["api", &format!("projects/{path}")], cancel)
+                .await?,
+        )
+    }
+
     /// A forge for the GitLab at `host`; gitlab.com (or none) needs no `GITLAB_HOST`.
     #[must_use]
     pub fn for_host(host: Option<&str>) -> Self {
@@ -308,6 +486,31 @@ impl Forge for GlabForge {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<Option<PullRequestStatus>, ForgeError>> {
         Box::pin(self.status(dir, branch, cancel))
+    }
+
+    fn list_repositories<'a>(
+        &'a self,
+        owner: Option<&'a str>,
+        query: &'a str,
+        limit: usize,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteRepository>, ForgeError>> {
+        Box::pin(self.list(owner, query, limit, cancel))
+    }
+
+    fn list_owners<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteOwner>, ForgeError>> {
+        Box::pin(self.owners(cancel))
+    }
+
+    fn create_repository<'a>(
+        &'a self,
+        request: &'a NewRemoteRepository,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<RemoteRepository, ForgeError>> {
+        Box::pin(self.create(request, cancel))
     }
 }
 
@@ -603,5 +806,130 @@ mod tests {
         assert_eq!(parse("feat: thing"), None);
         // `(!N)` only counts on the first line.
         assert_eq!(parse("feat: thing\n\nrefs (!5)"), None);
+    }
+
+    const PROJECT: &str = r#"{"path":"app","path_with_namespace":"acme/tools/app",
+      "ssh_url_to_repo":"git@gitlab.com:acme/tools/app.git",
+      "http_url_to_repo":"https://gitlab.com/acme/tools/app.git",
+      "web_url":"https://gitlab.com/acme/tools/app","visibility":"private","default_branch":"main"}"#;
+
+    const PROJECTS: &str = r#"[
+      {"path":"app","path_with_namespace":"acme/tools/app","namespace":{"full_path":"acme/tools"},
+       "ssh_url_to_repo":"git@gitlab.com:acme/tools/app.git",
+       "http_url_to_repo":"https://gitlab.com/acme/tools/app.git",
+       "web_url":"https://gitlab.com/acme/tools/app","visibility":"private","default_branch":"trunk"},
+      {"path":"open","path_with_namespace":"octo/open",
+       "ssh_url_to_repo":"git@gitlab.com:octo/open.git",
+       "http_url_to_repo":"https://gitlab.com/octo/open.git",
+       "web_url":"https://gitlab.com/octo/open","visibility":"public","default_branch":null}
+    ]"#;
+
+    #[test]
+    fn projects_parse_with_the_namespace_as_owner() -> Result<(), ForgeError> {
+        let repos = parse_projects(PROJECTS)?;
+        assert_eq!(
+            repos[0],
+            RemoteRepository {
+                owner: "acme/tools".to_owned(),
+                name: "app".to_owned(),
+                clone_url_ssh: "git@gitlab.com:acme/tools/app.git".to_owned(),
+                clone_url_https: "https://gitlab.com/acme/tools/app.git".to_owned(),
+                web_url: "https://gitlab.com/acme/tools/app".to_owned(),
+                private: true,
+                default_branch: "trunk".to_owned(),
+            }
+        );
+        assert!(!repos[1].private);
+        assert_eq!(repos[1].default_branch, "main");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn listing_an_owner_asks_the_group_then_falls_back_to_the_user() -> anyhow::Result<()> {
+        let bin = Bin::new(&format!(
+            "case \"$2\" in groups/*) echo '404 Group Not Found' >&2; exit 1;; users/*) echo '{PROJECTS}';; esac"
+        ))?;
+        let found = bin
+            .forge(None)
+            .list_repositories(Some("octo"), "open", 5, &CancellationToken::new())
+            .await?;
+        // GitLab filtered by `search=`; nothing is filtered again here.
+        assert_eq!(found.len(), 2);
+        let log = bin.log("glab");
+        assert!(
+            log.contains("api groups/octo/projects?include_subgroups=true&per_page=5&order_by=last_activity_at&search=open"),
+            "{log}"
+        );
+        assert!(log.contains("api users/octo/projects?per_page=5"), "{log}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn listing_the_accounts_own_projects_uses_membership_and_the_host() -> anyhow::Result<()>
+    {
+        let bin = Bin::new(&format!("echo '{PROJECTS}'"))?;
+        let found = bin
+            .forge(Some("git.example.com"))
+            .list_repositories(None, "", 50, &CancellationToken::new())
+            .await?;
+        assert_eq!(found.len(), 2);
+        let log = bin.log("glab");
+        assert!(
+            log.contains("glab host=https://git.example.com api projects?membership=true"),
+            "{log}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn owners_are_the_user_then_groups_with_developer_access() -> anyhow::Result<()> {
+        let bin = Bin::new(
+            r#"case "$2" in user) echo '{"username":"octo"}';; groups*) echo '[{"full_path":"acme"},{"full_path":"acme/tools"}]';; esac"#,
+        )?;
+        let owners = bin
+            .forge(None)
+            .list_owners(&CancellationToken::new())
+            .await?;
+        let ids: Vec<_> = owners.iter().map(|o| (o.id.as_str(), o.kind)).collect();
+        assert_eq!(
+            ids,
+            [
+                ("octo", OwnerKind::Personal),
+                ("acme", OwnerKind::Org),
+                ("acme/tools", OwnerKind::Org)
+            ]
+        );
+        assert!(
+            bin.log("glab")
+                .contains("api groups?min_access_level=30&per_page=100"),
+            "{}",
+            bin.log("glab")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_repository_is_created_in_a_group_and_read_back_by_path() -> anyhow::Result<()> {
+        let bin = Bin::new(&format!(
+            "case \"$1\" in repo) echo 'created';; api) echo '{PROJECT}';; esac"
+        ))?;
+        let request = NewRemoteRepository {
+            owner: Some("acme/tools".to_owned()),
+            name: "app".to_owned(),
+            private: true,
+            description: "A thing".to_owned(),
+        };
+        let created = bin
+            .forge(None)
+            .create_repository(&request, &CancellationToken::new())
+            .await?;
+        assert_eq!(created.owner, "acme/tools");
+        let log = bin.log("glab");
+        assert!(
+            log.contains("repo create app --private --group acme/tools --description A thing"),
+            "{log}"
+        );
+        assert!(log.contains("api projects/acme%2Ftools%2Fapp"), "{log}");
+        Ok(())
     }
 }

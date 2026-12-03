@@ -348,7 +348,7 @@ uint64_t uniffi_ot_ffi_fn_constructor_apphandle_daemon(uint64_t listener, RustBu
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DEMO
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DEMO
-uint64_t uniffi_ot_ffi_fn_constructor_apphandle_demo(uint64_t listener, uint32_t lines_per_second, int8_t autostart, int8_t start_on_run, RustBuffer cache_dir, RustBuffer dictation, RustBuffer notifier, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_ot_ffi_fn_constructor_apphandle_demo(uint64_t listener, uint32_t lines_per_second, int8_t autostart, int8_t start_on_run, RustBuffer cache_dir, RustBuffer dictation, RustBuffer notifier, RustBuffer onboarding, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_REMOTE

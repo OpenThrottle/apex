@@ -17,6 +17,7 @@ use ot_client::{
 };
 use ot_commander::{Command, EntityKind, RowTarget};
 
+use crate::add_repository::{self, AddRepository, AddRepositoryInput};
 use crate::agents;
 use crate::avatars::{self, AvatarKey};
 use crate::cache::{self, CacheData};
@@ -42,6 +43,7 @@ use crate::notifications::NotifyPrefs;
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
 use crate::project_editor::{self, ProjectEditorScreen, ProjectEditorView};
 use crate::projects::{self, ProjectDetailScreen, ProjectDetailView, ProjectsView};
+use crate::publish::{self, PublishInput};
 use crate::repositories::{
     self, ListEvent, RepositoriesScreen, RepositoriesView, RepositoryDetailScreen,
     RepositoryDetailView,
@@ -169,6 +171,18 @@ pub enum Intent {
     /// On a project's detail.
     LinkRepository {
         repository_id: String,
+    },
+    /// On the repositories list: the Add menu and its flows, Add folder, Clone and New project
+    /// (open one with `AddRepositoryInput::Open`; see [`crate::add_repository`]). Only opening is
+    /// refused off the list; the rest apply while a flow is open. A flow that ends well closes the
+    /// sheet and opens the repository it made.
+    AddRepository {
+        input: AddRepositoryInput,
+    },
+    /// On a repository's detail: the Publish form for a repository with no remote (see
+    /// [`crate::publish`]).
+    Publish {
+        input: PublishInput,
     },
     UnlinkRepository {
         repository_id: String,
@@ -741,6 +755,13 @@ pub enum Event {
     },
     /// A repository's checkouts loaded.
     Repository(repositories::Event),
+    /// Something came back for an add flow (folder, clone, new project).
+    AddRepository(add_repository::Event),
+    /// Something came back for a repository's Publish form.
+    Publish {
+        repository_id: RepositoryId,
+        event: publish::Event,
+    },
     RepositoryWritten {
         repository_id: RepositoryId,
         /// The repository after the write; `None` once it is deleted.
@@ -820,6 +841,10 @@ pub struct AppConfig {
     pub dictation_available: bool,
     /// The dictation sessions logged so far, read by the driver at startup.
     pub dictation_usage: DictationUsage,
+    /// This client runs on the machine the daemon runs on (its Unix socket), so it can pick a
+    /// folder with a native panel; otherwise Add folder browses the daemon's folders. The
+    /// driver sets it from the connection.
+    pub same_host: bool,
 }
 
 impl Default for AppConfig {
@@ -841,6 +866,7 @@ impl Default for AppConfig {
             timezone: schedule_editor::device_timezone(),
             dictation_available: false,
             dictation_usage: DictationUsage::default(),
+            same_host: true,
         }
     }
 }
@@ -1051,6 +1077,8 @@ pub struct App {
     catalog: Catalog,
     repositories: RepositoriesScreen,
     repository: Option<RepositoryDetailScreen>,
+    /// The Add menu's flows, drawn as a sheet over the repositories list.
+    add: AddRepository,
     project: Option<ProjectDetailScreen>,
     editor: Option<ProjectEditorScreen>,
     /// The avatars in the avatar cache, and the ones already asked for (a failed ask is not
@@ -1164,6 +1192,7 @@ impl App {
             config.dictation_available,
             &config.dictation_usage,
         ));
+        let (config_same_host, config_debounce) = (config.same_host, config.debounce);
         Self {
             search: SearchScreen::new(config.debounce),
             usage: UsageScreen::new(),
@@ -1207,6 +1236,7 @@ impl App {
             catalog,
             repositories: RepositoriesScreen::new(),
             repository: None,
+            add: AddRepository::new(config_same_host, config_debounce),
             project: None,
             editor: None,
             avatars: HashSet::new(),
@@ -1286,6 +1316,7 @@ impl App {
         if let Some(repository) = &mut self.repository {
             repository.set_online(online);
         }
+        self.add.set_online(online);
         if let Some(project) = &mut self.project {
             project.set_online(online);
         }
@@ -1426,6 +1457,16 @@ impl App {
                 repository_id,
                 outcome,
             } => self.repository_written(repository_id, outcome),
+            Event::AddRepository(event) => self.add.update(event),
+            Event::Publish {
+                repository_id,
+                event,
+            } => match self.repository.as_mut() {
+                Some(screen) if screen.repository_id() == repository_id => {
+                    screen.publish_event(event)
+                }
+                _ => Vec::new(),
+            },
             Event::ProjectDetail(event) => match self.project.as_mut() {
                 Some(screen) => {
                     let exists = self.catalog.project(screen.project_id()).is_some();
@@ -1517,7 +1558,51 @@ impl App {
         };
         self.resolve_reload_plans(&mut effects);
         effects.extend(self.chat_list.set_open_chat(self.open_chat_id()));
+        self.add.set_root(self.settings.repositories_root());
+        effects.extend(self.repository_arrived());
+        effects.extend(self.repository_published());
         effects.dedup();
+        effects
+    }
+
+    /// A finished add flow made a repository: put it in the catalog, refresh the list, and open
+    /// it when the list is what the user is looking at.
+    fn repository_arrived(&mut self) -> Vec<Effect> {
+        let Some(arrival) = self.add.take_arrival() else {
+            return Vec::new();
+        };
+        let mut effects = Vec::new();
+        if let Some(repository) = arrival.repository {
+            self.catalog.put_repository(repository);
+            effects.extend(self.catalog_changed());
+        }
+        if self.stack.last() == Some(&Route::Repositories) {
+            self.stack.push(Route::Repository(arrival.id));
+            effects.extend(self.enter());
+        } else {
+            effects.push(Effect::LoadCatalog);
+        }
+        effects
+    }
+
+    /// A repository was published: its row now has a remote. When the forge's repository was
+    /// registered already, that one is kept and the screen moves to it.
+    fn repository_published(&mut self) -> Vec<Effect> {
+        let Some(published) = self.repository.as_mut().and_then(|r| r.take_published()) else {
+            return Vec::new();
+        };
+        let kept = published.repository.id;
+        let moved = published.merged_from.is_some();
+        self.catalog.put_repository(published.repository);
+        let mut effects = self.catalog_changed();
+        effects.push(Effect::LoadCatalog);
+        if moved
+            && let Some(top) = self.stack.last_mut()
+            && matches!(top, Route::Repository(_))
+        {
+            *top = Route::Repository(kept);
+            effects.extend(self.enter());
+        }
         effects
     }
 
@@ -1623,6 +1708,7 @@ impl App {
             let exists = self.catalog.project(project.project_id()).is_some();
             effects.extend(project.update(projects::Event::Refresh, exists));
         }
+        effects.extend(self.add.reconnected());
         // Followed while it is on screen, and for notifications whether or not it is.
         effects.extend(self.scheduled.reconnect());
         if let Some(schedule) = self.schedule.as_mut().filter(|s| {
@@ -2329,6 +2415,22 @@ impl App {
                 self.repository_intent(repositories::Event::UnarchiveTapped)
             }
             Intent::DeleteRepository => self.repository_intent(repositories::Event::DeleteTapped),
+            Intent::AddRepository { input } => {
+                // A flow opens over the repositories list only.
+                if matches!(input, AddRepositoryInput::Open { .. })
+                    && self.stack.last() != Some(&Route::Repositories)
+                {
+                    return Vec::new();
+                }
+                self.add.input(input)
+            }
+            Intent::Publish { input } => match (self.stack.last(), self.repository.as_mut()) {
+                (Some(Route::Repository(id)), Some(screen)) if screen.repository_id() == *id => {
+                    let known = self.catalog.repository(*id);
+                    screen.publish_input(input, known)
+                }
+                _ => Vec::new(),
+            },
             Intent::LinkRepository { repository_id } => match repository_id.parse() {
                 Ok(repository_id) => {
                     self.project_intent(projects::Event::LinkTapped { repository_id })
@@ -3411,12 +3513,11 @@ impl App {
                 };
                 (ScreenView::ProjectEditor { view }, title)
             }
-            Route::Repositories => (
-                ScreenView::Repositories {
-                    view: self.repositories.view(&self.catalog),
-                },
-                "Repositories".to_owned(),
-            ),
+            Route::Repositories => {
+                let mut view = self.repositories.view(&self.catalog, self.online());
+                view.add = self.add.view();
+                (ScreenView::Repositories { view }, "Repositories".to_owned())
+            }
             Route::Repository(id) => {
                 let mut view = match self
                     .repository

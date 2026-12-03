@@ -43,6 +43,33 @@ fn check_scope(state: &State, scope: SettingsScope) -> Fallible<()> {
 }
 
 impl SourceControlState {
+    /// The value the global scope stores for `key`.
+    pub(super) fn global_value(&self, key: SettingKey) -> Option<&Value> {
+        self.global.get(&key)
+    }
+
+    /// Why a forge cannot list or create repositories (turned off, not signed in), as the RPCs
+    /// say it; `None` when it works.
+    pub(super) fn forge_problem(&self, kind: ForgeKind) -> Option<String> {
+        let (enabled, _) = self.resolve(enabled_key(kind), None);
+        if enabled.as_bool() == Some(false) {
+            return Some(format!("{} is turned off", kind.display_name()));
+        }
+        match kind {
+            ForgeKind::GitHub => None,
+            ForgeKind::GitLab => Some("Not authenticated: run `glab auth login`".to_owned()),
+            ForgeKind::Bitbucket => self
+                .credentials
+                .iter()
+                .all(|(repository, _)| repository.is_some())
+                .then(|| {
+                    "Not authenticated: add an API token in Source control settings".to_owned()
+                }),
+            ForgeKind::Forgejo => Some("Not available: install `fj` 0.6+ or `tea` 0.9+".to_owned()),
+            ForgeKind::AzureDevOps => Some("Not available: install `az`".to_owned()),
+        }
+    }
+
     fn row(&mut self, id: RepositoryId) -> &mut BTreeMap<SettingKey, Value> {
         let index = match self.repositories.iter().position(|(r, _)| *r == id) {
             Some(index) => index,

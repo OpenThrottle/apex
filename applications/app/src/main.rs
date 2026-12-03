@@ -30,6 +30,8 @@
 //! - `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen, and `OT_APP_MCP_IMPORT=1` also
 //!   opens its "Import from .mcp.json" list (screenshots; the demo's apex repository is
 //!   `00000000-0000-7000-8000-000000001389`).
+//! - `OT_APP_REPOSITORY_FLOW`, `OT_APP_STEP_DELAY_MS` and `OT_DEMO_ONBOARDING` stage the Repositories
+//!   screen's Add and Publish sheets (screenshots; see `repository_flow`).
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
 
 #[cfg(all(
@@ -44,7 +46,24 @@ use std::path::PathBuf;
 
 use dioxus::prelude::*;
 use ot_ui::driver::Source;
-use ot_ui::{App, Dictation, Intent, Launch, OptionsSpec, Tab};
+use ot_ui::{App, Dictation, FolderPanel, Intent, Launch, OptionsSpec, Tab};
+
+/// The native folder panel behind Add folder, where the platform has one.
+fn folder_panel() -> Option<FolderPanel> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        Some(FolderPanel(std::sync::Arc::new(|| {
+            Box::pin(async {
+                let picked = rfd::AsyncFileDialog::new().pick_folder().await?;
+                Some(picked.path().to_string_lossy().into_owned())
+            })
+        })))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
 
 fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
@@ -152,11 +171,57 @@ fn start_intents() -> Vec<Intent> {
             });
         }
     }
+    if let Some(script) = var("OT_APP_REPOSITORY_FLOW") {
+        intents.extend(repository_flow(&script));
+    }
     if let Some(query) = var("OT_APP_QUERY") {
         intents.push(Intent::SetQuery { query });
         intents.push(Intent::SubmitQuery);
     }
     intents
+}
+
+/// `OT_APP_REPOSITORY_FLOW=<step>;<step>…` drives the Repositories screen's Add flows and the
+/// Publish sheet for screenshots (with `OT_APP_STEP_DELAY_MS` to let each step load, and
+/// `OT_DEMO_ONBOARDING` to stage the demo). Steps: `folder`, `browse:<path>`, `choose:<path>`,
+/// `clone`, `new`, `forge:<id>`, `owner:<id>`, `url:<text>`, `name:<text>`, `start-clone`,
+/// `create`, `publish`.
+fn repository_flow(script: &str) -> Vec<Intent> {
+    use ot_ui::{AddAction, AddRepositoryInput as Add, PublishInput};
+    let add = |input| Intent::AddRepository { input };
+    script
+        .split(';')
+        .filter_map(|step| {
+            let (verb, arg) = step.split_once(':').unwrap_or((step, ""));
+            let arg = arg.to_owned();
+            Some(match verb.trim() {
+                "folder" => add(Add::Open {
+                    action: AddAction::AddFolder,
+                }),
+                "browse" => add(Add::BrowseTo { path: Some(arg) }),
+                "choose" => add(Add::FolderChosen { path: arg }),
+                "clone" => add(Add::Open {
+                    action: AddAction::Clone,
+                }),
+                "new" => add(Add::Open {
+                    action: AddAction::NewProject,
+                }),
+                "forge" => add(Add::SelectForge { forge: Some(arg) }),
+                "owner" => add(Add::SelectOwner { owner: Some(arg) }),
+                "url" => add(Add::SetUrl { text: arg }),
+                "name" => add(Add::SetName { text: arg }),
+                "start-clone" => add(Add::StartClone),
+                "create" => add(Add::CreateProject),
+                "publish" => Intent::Publish {
+                    input: PublishInput::Open,
+                },
+                other => {
+                    eprintln!("ot-app: unknown OT_APP_REPOSITORY_FLOW step {other:?}");
+                    return None;
+                }
+            })
+        })
+        .collect()
 }
 
 /// 980x700, or `OT_APP_WINDOW_SIZE=<width>x<height>` (screenshots of what is below the fold).
@@ -178,8 +243,14 @@ fn main() {
         options: OptionsSpec {
             cache_dir: Some(cache_dir()),
             dictation: dictation::engine().map(Dictation),
+            folder_panel: folder_panel(),
         },
         start_intents: start_intents(),
+        start_intent_delay: std::env::var("OT_APP_STEP_DELAY_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .map(std::time::Duration::from_millis)
+            .unwrap_or_default(),
     };
     let builder = dioxus::LaunchBuilder::new().with_context(launch);
     #[cfg(feature = "desktop")]

@@ -16,13 +16,14 @@ mod github;
 mod gitlab;
 mod probe;
 mod registry;
+mod remote;
 
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
-use ot_store::domain::ForgeKind;
+use ot_store::domain::{ForgeKind, NewRemoteRepository, RemoteOwner, RemoteRepository};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -31,12 +32,13 @@ pub use bitbucket::{BitbucketForge, DEFAULT_BASE_URL as BITBUCKET_API_URL};
 pub use credentials::{
     ForgeCredential, credential_ref, read as read_credential, read_exact as read_exact_credential,
 };
-pub use fake::{FakeForge, FakePullRequest};
+pub use fake::{FakeForge, FakeForgeCall, FakePullRequest};
 pub use forgejo::ForgejoForge;
 pub use github::GhForge;
 pub use gitlab::GlabForge;
 pub use probe::{Auth, CACHE_TTL, CliInfo, ForgeAvailability, Probe, probe};
 pub use registry::{ForgeProbe, ForgeRegistry, ForgeUnavailable, ResolvedForge, SystemProbe};
+pub use remote::MAX_LIMIT as REMOTE_REPOSITORY_LIMIT_MAX;
 
 /// A boxed, sendable future, so [`Forge`] can be used as a trait object.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -134,4 +136,30 @@ pub trait Forge: Send + Sync + fmt::Debug {
         branch: &'a str,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<Option<PullRequestStatus>, ForgeError>>;
+
+    /// The signed-in account's repositories, or `owner`'s when given, whose `owner/name` holds
+    /// every word of `query` (an empty query lists them all), at most `limit` of them (capped at
+    /// [`REMOTE_REPOSITORY_LIMIT_MAX`]). Asks no checkout: the CLI runs in a scratch folder.
+    fn list_repositories<'a>(
+        &'a self,
+        owner: Option<&'a str>,
+        query: &'a str,
+        limit: usize,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteRepository>, ForgeError>>;
+
+    /// Where the signed-in account can create repositories, its own namespace first. Azure DevOps
+    /// has no personal namespace: it answers `organization/project` pairs, all of kind `org`.
+    fn list_owners<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteOwner>, ForgeError>>;
+
+    /// Create an empty repository under `request.owner` (the signed-in account when `None`) and
+    /// return it as [`Self::list_repositories`] would.
+    fn create_repository<'a>(
+        &'a self,
+        request: &'a NewRemoteRepository,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<RemoteRepository, ForgeError>>;
 }

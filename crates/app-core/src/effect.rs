@@ -4,10 +4,10 @@
 use std::time::Duration;
 
 use ot_client::domain::{
-    ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, McpField, McpInstanceId,
-    McpScope, PermissionChoice, PlanId, ProjectId, QuestionAnswers, RepositoryId, RunId,
-    ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope, UsageRange,
-    WorktreeSettingsPatch,
+    ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, JobId, McpField,
+    McpInstanceId, McpScope, NewProjectRemote, PermissionChoice, PlanId, ProjectId,
+    QuestionAnswers, RepositoryId, RunId, ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey,
+    SettingsScope, UsageRange, WorktreeSettingsPatch,
 };
 use ot_client::{
     Cursor, ForgeCredentialUpdate, McpImportPick, McpInstancePatch, NewMcpInstance,
@@ -16,8 +16,10 @@ use ot_client::{
 use uuid::Uuid;
 
 use crate::chat_prefs::ChatPrefs;
+use crate::client::{CloneSource, PublishTarget};
 use crate::commander_prefs::CommanderPrefs;
 use crate::dictation_usage::DictationRecord;
+use crate::forge_picker::ForgeFlow;
 use crate::mcp_settings::SecretText;
 use crate::notifications::NotifyPrefs;
 use crate::plans::PlanFilter;
@@ -53,6 +55,79 @@ pub enum Effect {
     WriteRepository {
         repository_id: RepositoryId,
         write: RepositoryWrite,
+    },
+    // ----- adding a repository: add folder, clone, new project, publish -----
+    /// Which forges work on this machine (`sourceControl.status`). Reports the flow's
+    /// `ForgeEvent::Status`.
+    LoadForges {
+        flow: ForgeFlow,
+    },
+    /// Where a forge's account can create repositories (`sourceControl.listOwners`). Reports
+    /// the flow's `ForgeEvent::Owners`.
+    LoadOwners {
+        flow: ForgeFlow,
+        kind: ForgeKind,
+    },
+    /// The repositories a forge's account can see (`sourceControl.listRemoteRepositories`).
+    /// `token` is echoed back, so an answer to an older query is dropped.
+    ListRemoteRepositories {
+        token: u64,
+        kind: ForgeKind,
+        owner: Option<String>,
+        query: Option<String>,
+    },
+    /// After `delay`, report the clone list's `QueryDebounced { token }`.
+    RepositoryDebounce {
+        token: u64,
+        delay: Duration,
+    },
+    /// A folder's child directories on the daemon's host (`fs.listDirectories`); the home folder
+    /// for `None`. `token` is echoed back.
+    ListDirectories {
+        token: u64,
+        path: Option<String>,
+    },
+    /// Register a folder as a repository (`repository.addFolder`).
+    AddFolder {
+        token: u64,
+        path: String,
+        initialise: bool,
+    },
+    /// Start a clone job (`repository.clone`).
+    StartClone {
+        token: u64,
+        source: CloneSource,
+        destination: Option<String>,
+    },
+    /// Follow a clone job's events (`repository.subscribeClone`), replacing any earlier follow.
+    /// The driver's own: it reports `CloneEvent`s and then `CloneStreamEnded`.
+    SubscribeClone {
+        job_id: JobId,
+    },
+    /// Stop following the clone job. The driver's own.
+    UnsubscribeClone,
+    /// A clone job as it stands (`repository.cloneStatus`), when its stream ended early.
+    LoadCloneStatus {
+        job_id: JobId,
+    },
+    /// Stop a clone job (`repository.cloneCancel`).
+    CancelClone {
+        job_id: JobId,
+    },
+    /// Make a new project (`repository.create`).
+    CreateRepository {
+        token: u64,
+        name: String,
+        destination: Option<String>,
+        remote: Option<NewProjectRemote>,
+    },
+    /// Publish a local-only repository (`repository.publish`). `token` is echoed back; `flow`
+    /// says who asked (a New project retrying, or the repository's own Publish).
+    PublishRepository {
+        flow: ForgeFlow,
+        token: u64,
+        repository_id: RepositoryId,
+        target: PublishTarget,
     },
     /// The first page of one project's plans.
     LoadProjectPlans {
@@ -178,6 +253,12 @@ pub enum Effect {
         scope: SettingsScope,
         patch: WorktreeSettingsPatch,
         field: Option<WorktreeField>,
+        token: u64,
+    },
+    /// Save the global repositories location (`None` clears it to the default), then answer with
+    /// the global state as `SaveWorktreeSettings` does.
+    SaveRepositoriesLocation {
+        value: Option<String>,
         token: u64,
     },
     /// Clear every override of a scope.

@@ -8,7 +8,7 @@ private struct DemoPreview: View {
 
     init(tab: Tab, script: [String] = []) {
         _model = StateObject(wrappedValue: AppModel(
-            source: .demo(linesPerSecond: 60, autostart: true), startTab: tab, script: script
+            source: .demo(linesPerSecond: 60, autostart: true, onboarding: nil), startTab: tab, script: script
         ))
     }
 

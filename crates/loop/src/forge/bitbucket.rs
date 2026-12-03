@@ -14,7 +14,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ot_agents::secrets::SecretStore;
-use ot_store::domain::{ForgeKind, RepositoryId, normalize_remote_url};
+use ot_store::domain::{
+    ForgeKind, NewRemoteRepository, OwnerKind, RemoteOwner, RemoteRepository, RepositoryId,
+    normalize_remote_url,
+};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -22,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::credentials::{self, ForgeCredential};
+use super::remote::{self, FALLBACK_BRANCH};
 use super::{
     BoxFuture, Forge, ForgeError, PullRequest, PullRequestRequest, PullRequestState,
     PullRequestStatus,
@@ -164,6 +168,21 @@ impl BitbucketForge {
         body: Option<&Value>,
         cancel: &CancellationToken,
     ) -> Result<Value, ForgeError> {
+        let (workspace, slug) = self.workspace_and_slug()?;
+        let subject = format!("{workspace}/{slug}");
+        self.call_about(&subject, method, url, body, cancel).await
+    }
+
+    /// [`Self::call`] for a request that is not about the remote's own repository: `subject` is
+    /// what a refusal says the token cannot see.
+    async fn call_about(
+        &self,
+        subject: &str,
+        method: reqwest::Method,
+        url: Url,
+        body: Option<&Value>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, ForgeError> {
         let credential = self.credential()?;
         let mut request = Self::client()?
             .request(method, url)
@@ -186,10 +205,9 @@ impl BitbucketForge {
             status,
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
         ) {
-            let (workspace, slug) = self.workspace_and_slug()?;
             return Err(failed(format!(
-                "Bitbucket token cannot see {workspace}/{slug}: check the credential in Source \
-                 control settings"
+                "Bitbucket token cannot see {subject}: check the credential in Source control \
+                 settings"
             )));
         }
         let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -201,6 +219,135 @@ impl BitbucketForge {
             return Err(failed(format!("Bitbucket answered {status}: {why}")));
         }
         Ok(json)
+    }
+
+    /// `{base}/{segments...}?{query}`, each segment escaped.
+    fn api_url(&self, segments: &[&str], query: &[(&str, &str)]) -> Result<Url, ForgeError> {
+        let mut url = Url::parse(&self.base_url)
+            .map_err(|err| failed(format!("the Bitbucket API address is not a URL: {err}")))?;
+        {
+            let mut path = url
+                .path_segments_mut()
+                .map_err(|()| failed("the Bitbucket API address cannot take a path"))?;
+            path.pop_if_empty();
+            path.extend(segments);
+        }
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        Ok(url)
+    }
+
+    /// The workspaces the login can use, the personal one (named like the account) first.
+    async fn owners(&self, cancel: &CancellationToken) -> Result<Vec<RemoteOwner>, ForgeError> {
+        let user = self
+            .call_about(
+                "the account",
+                reqwest::Method::GET,
+                self.api_url(&["user"], &[])?,
+                None,
+                cancel,
+            )
+            .await?;
+        let workspaces = self
+            .call_about(
+                "its workspaces",
+                reqwest::Method::GET,
+                self.api_url(&["workspaces"], &[("pagelen", "100")])?,
+                None,
+                cancel,
+            )
+            .await?;
+        Ok(parse_owners(&user, &workspaces))
+    }
+
+    async fn list(
+        &self,
+        owner: Option<&str>,
+        query: &str,
+        limit: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<RemoteRepository>, ForgeError> {
+        let query = query.trim();
+        // Bitbucket filters one name fragment; anything else is narrowed here.
+        let server_side =
+            !query.is_empty() && !query.contains(char::is_whitespace) && !query.contains('/');
+        let filter = format!(
+            "name ~ \"{}\"",
+            query.replace('\\', "\\\\").replace('"', "\\\"")
+        );
+        let pagelen = if server_side {
+            remote::clamp(limit)
+        } else {
+            remote::fetch_limit(query, limit)
+        }
+        .to_string();
+        let mut pairs = vec![("pagelen", pagelen.as_str()), ("sort", "-updated_on")];
+        if server_side {
+            pairs.push(("q", filter.as_str()));
+        }
+        let (url, subject) = if let Some(owner) = owner {
+            remote::check_name("workspace", owner)?;
+            (
+                self.api_url(&["repositories", owner], &pairs)?,
+                owner.to_owned(),
+            )
+        } else {
+            pairs.push(("role", "member"));
+            (
+                self.api_url(&["repositories"], &pairs)?,
+                "its repositories".to_owned(),
+            )
+        };
+        let page = self
+            .call_about(&subject, reqwest::Method::GET, url, None, cancel)
+            .await?;
+        Ok(remote::narrow(parse_repositories(&page)?, query, limit))
+    }
+
+    /// `POST /repositories/{workspace}/{slug}`, in the personal workspace when no owner is given.
+    async fn create(
+        &self,
+        request: &NewRemoteRepository,
+        cancel: &CancellationToken,
+    ) -> Result<RemoteRepository, ForgeError> {
+        remote::check_name("repository", &request.name)?;
+        let workspace = match request.owner.as_deref() {
+            Some(owner) => {
+                remote::check_name("workspace", owner)?;
+                owner.to_owned()
+            }
+            None => self
+                .owners(cancel)
+                .await?
+                .into_iter()
+                .find(|owner| owner.kind == OwnerKind::Personal)
+                .map(|owner| owner.id)
+                .ok_or_else(|| {
+                    failed("Bitbucket has no personal workspace for this login: pick a workspace")
+                })?,
+        };
+        let slug = request
+            .name
+            .trim()
+            .to_lowercase()
+            .replace(char::is_whitespace, "-");
+        let body = json!({
+            "scm": "git",
+            "name": request.name,
+            "is_private": request.private,
+            "description": request.description.trim(),
+        });
+        let created = self
+            .call_about(
+                &workspace,
+                reqwest::Method::POST,
+                self.api_url(&["repositories", &workspace, &slug], &[])?,
+                Some(&body),
+                cancel,
+            )
+            .await?;
+        repository_from(&created)
     }
 
     /// The first pull request in `states` whose source branch is `branch`, newest first.
@@ -336,6 +483,84 @@ fn state_of(pr: &Value) -> Result<PullRequestState, ForgeError> {
     }
 }
 
+/// One repository as Bitbucket's REST API describes it.
+fn repository_from(value: &Value) -> Result<RemoteRepository, ForgeError> {
+    let name = remote::str_at(value, "/slug")
+        .or_else(|| remote::str_at(value, "/name"))
+        .ok_or_else(|| failed("Bitbucket sent a repository with no name"))?;
+    let owner = remote::str_at(value, "/workspace/slug")
+        .or_else(|| {
+            remote::str_at(value, "/full_name")
+                .and_then(|full| full.split_once('/').map(|(owner, _)| owner.to_owned()))
+        })
+        .ok_or_else(|| failed("Bitbucket sent a repository with no workspace"))?;
+    let clone = |kind: &str| {
+        value
+            .pointer("/links/clone")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|link| link.get("name").and_then(Value::as_str) == Some(kind))
+            .and_then(|link| remote::str_at(link, "/href"))
+    };
+    Ok(RemoteRepository {
+        owner,
+        name,
+        clone_url_ssh: clone("ssh").unwrap_or_default(),
+        // Bitbucket writes the account into the https URL: it is not kept.
+        clone_url_https: clone("https")
+            .map(|url| remote::strip_userinfo(&url))
+            .unwrap_or_default(),
+        web_url: remote::str_at(value, "/links/html/href").unwrap_or_default(),
+        private: value
+            .get("is_private")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        default_branch: remote::str_at(value, "/mainbranch/name")
+            .unwrap_or_else(|| FALLBACK_BRANCH.to_owned()),
+    })
+}
+
+/// A page of repositories (`{"values": [...]}`).
+fn parse_repositories(page: &Value) -> Result<Vec<RemoteRepository>, ForgeError> {
+    remote::array(page, "values", "Bitbucket's repository list")?
+        .iter()
+        .map(repository_from)
+        .collect()
+}
+
+/// The workspaces of `/workspaces` as owners. The one whose slug is the account's nickname or
+/// username (`/user`) is the personal workspace and goes first; the others are organizations.
+fn parse_owners(user: &Value, workspaces: &Value) -> Vec<RemoteOwner> {
+    let me: Vec<String> = ["/nickname", "/username"]
+        .iter()
+        .filter_map(|pointer| remote::str_at(user, pointer))
+        .map(|name| name.to_lowercase())
+        .collect();
+    let mut owners: Vec<RemoteOwner> = workspaces
+        .get("values")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|workspace| {
+            let slug = remote::str_at(workspace, "/slug")?;
+            let personal = me.contains(&slug.to_lowercase());
+            Some(RemoteOwner {
+                display: remote::str_at(workspace, "/name").unwrap_or_else(|| slug.clone()),
+                id: slug,
+                kind: if personal {
+                    OwnerKind::Personal
+                } else {
+                    OwnerKind::Org
+                },
+            })
+        })
+        .collect();
+    // Stable: the personal workspace first, the rest as Bitbucket listed them.
+    owners.sort_by_key(|owner| owner.kind != OwnerKind::Personal);
+    owners
+}
+
 fn text(pr: &Value, pointer: &str) -> Option<String> {
     pr.pointer(pointer)
         .and_then(Value::as_str)
@@ -410,6 +635,31 @@ impl Forge for BitbucketForge {
                 })
                 .transpose()
         })
+    }
+
+    fn list_repositories<'a>(
+        &'a self,
+        owner: Option<&'a str>,
+        query: &'a str,
+        limit: usize,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteRepository>, ForgeError>> {
+        Box::pin(self.list(owner, query, limit, cancel))
+    }
+
+    fn list_owners<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteOwner>, ForgeError>> {
+        Box::pin(self.owners(cancel))
+    }
+
+    fn create_repository<'a>(
+        &'a self,
+        request: &'a NewRemoteRepository,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<RemoteRepository, ForgeError>> {
+        Box::pin(self.create(request, cancel))
     }
 }
 
@@ -831,5 +1081,175 @@ mod tests {
     fn a_credential_never_prints() {
         let text = format!("{:?}", login("me@example.com"));
         assert!(!text.contains(TOKEN) && !text.contains("me@example.com"));
+    }
+
+    const REPO: &str = r#"{"slug":"app","name":"App","full_name":"acme/app","is_private":true,
+      "workspace":{"slug":"acme"},"mainbranch":{"name":"trunk"},
+      "links":{"html":{"href":"https://bitbucket.org/acme/app"},
+        "clone":[{"name":"https","href":"https://me@bitbucket.org/acme/app.git"},
+                 {"name":"ssh","href":"git@bitbucket.org:acme/app.git"}]}}"#;
+
+    #[test]
+    fn a_repository_parses_without_the_account_in_its_https_url() -> anyhow::Result<()> {
+        let repo = repository_from(&serde_json::from_str(REPO)?)?;
+        assert_eq!(
+            repo,
+            RemoteRepository {
+                owner: "acme".to_owned(),
+                name: "app".to_owned(),
+                clone_url_ssh: "git@bitbucket.org:acme/app.git".to_owned(),
+                clone_url_https: "https://bitbucket.org/acme/app.git".to_owned(),
+                web_url: "https://bitbucket.org/acme/app".to_owned(),
+                private: true,
+                default_branch: "trunk".to_owned(),
+            }
+        );
+        // An empty repository has no main branch yet; the owner can come from `full_name`.
+        let bare = repository_from(&json!({"slug": "x", "full_name": "o/x", "is_private": false}))?;
+        assert_eq!(bare.owner, "o");
+        assert_eq!(bare.default_branch, "main");
+        assert!(!bare.private);
+        Ok(())
+    }
+
+    #[test]
+    fn the_workspace_named_like_the_account_is_personal_and_first() {
+        let owners = parse_owners(
+            &json!({"nickname": "Octo"}),
+            &json!({"values": [
+                {"slug": "acme", "name": "Acme Inc"},
+                {"slug": "octo", "name": "Octo"}
+            ]}),
+        );
+        let ids: Vec<_> = owners.iter().map(|o| (o.id.as_str(), o.kind)).collect();
+        assert_eq!(
+            ids,
+            [("octo", OwnerKind::Personal), ("acme", OwnerKind::Org)]
+        );
+        assert_eq!(owners[1].display, "Acme Inc");
+    }
+
+    #[tokio::test]
+    async fn repositories_of_a_workspace_are_listed_with_a_name_filter() -> anyhow::Result<()> {
+        let mock = Mock::start(|_| (200, format!(r#"{{"values":[{REPO}]}}"#))).await?;
+        let found = forge(secrets_with_host_login()?, &mock)
+            .list_repositories(Some("acme"), "app", 20, &CancellationToken::new())
+            .await?;
+        assert_eq!(found.len(), 1);
+        let seen = mock.seen();
+        assert_eq!(seen[0].method, "GET");
+        assert!(
+            seen[0].target.starts_with("/2.0/repositories/acme?"),
+            "{}",
+            seen[0].target
+        );
+        assert!(seen[0].target.contains("pagelen=20"), "{}", seen[0].target);
+        assert!(
+            seen[0].target.contains("q=name+%7E+%22app%22"),
+            "{}",
+            seen[0].target
+        );
+        assert_eq!(seen[0].authorization, Some(basic("me@example.com")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_an_owner_the_members_repositories_are_listed() -> anyhow::Result<()> {
+        let mock = Mock::start(|_| (200, format!(r#"{{"values":[{REPO}]}}"#))).await?;
+        let found = forge(secrets_with_host_login()?, &mock)
+            .list_repositories(None, "", 5, &CancellationToken::new())
+            .await?;
+        assert_eq!(found.len(), 1);
+        let target = &mock.seen()[0].target;
+        assert!(target.starts_with("/2.0/repositories?"), "{target}");
+        assert!(
+            target.contains("role=member") && !target.contains("q="),
+            "{target}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn owners_come_from_the_user_and_the_workspaces() -> anyhow::Result<()> {
+        let mock = Mock::start(|seen| {
+            if seen.target.starts_with("/2.0/user") {
+                (200, r#"{"nickname":"octo"}"#.to_owned())
+            } else {
+                (
+                    200,
+                    r#"{"values":[{"slug":"acme","name":"Acme"},{"slug":"octo","name":"octo"}]}"#
+                        .to_owned(),
+                )
+            }
+        })
+        .await?;
+        let owners = forge(secrets_with_host_login()?, &mock)
+            .list_owners(&CancellationToken::new())
+            .await?;
+        assert_eq!(owners[0].id, "octo");
+        assert_eq!(owners[0].kind, OwnerKind::Personal);
+        assert_eq!(owners[1].id, "acme");
+        let targets: Vec<_> = mock.seen().into_iter().map(|s| s.target).collect();
+        assert_eq!(targets, ["/2.0/user", "/2.0/workspaces?pagelen=100"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_repository_is_created_in_the_personal_workspace_by_default() -> anyhow::Result<()> {
+        let mock = Mock::start(|seen| match (seen.method.as_str(), seen.target.as_str()) {
+            ("POST", _) => (200, REPO.to_owned()),
+            (_, "/2.0/user") => (200, r#"{"nickname":"octo"}"#.to_owned()),
+            _ => (
+                200,
+                r#"{"values":[{"slug":"octo","name":"octo"}]}"#.to_owned(),
+            ),
+        })
+        .await?;
+        let created = forge(secrets_with_host_login()?, &mock)
+            .create_repository(
+                &NewRemoteRepository {
+                    owner: None,
+                    name: "My App".to_owned(),
+                    private: true,
+                    description: "A thing".to_owned(),
+                },
+                &CancellationToken::new(),
+            )
+            .await?;
+        assert_eq!(created.name, "app");
+        let seen = mock.seen();
+        let post = seen
+            .iter()
+            .find(|seen| seen.method == "POST")
+            .ok_or_else(|| anyhow::anyhow!("no POST"))?;
+        assert_eq!(post.target, "/2.0/repositories/octo/my-app");
+        assert_eq!(
+            serde_json::from_str::<Value>(&post.body)?,
+            json!({"scm": "git", "name": "My App", "is_private": true, "description": "A thing"})
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_a_saved_login_listing_says_so_and_a_refusal_names_what_it_could_not_see()
+    -> anyhow::Result<()> {
+        let mock = Mock::start(|_| (403, "{}".to_owned())).await?;
+        let none = Arc::new(MemorySecretStore::new());
+        let err = forge(none, &mock)
+            .list_owners(&CancellationToken::new())
+            .await
+            .err()
+            .map(|err| err.to_string())
+            .unwrap_or_default();
+        assert!(err.contains("not authenticated"), "{err}");
+        assert!(mock.seen().is_empty(), "no request without a login");
+        let err = forge(secrets_with_host_login()?, &mock)
+            .list_repositories(Some("acme"), "", 5, &CancellationToken::new())
+            .await
+            .err()
+            .map(|err| err.to_string())
+            .unwrap_or_default();
+        assert!(err.contains("cannot see acme"), "{err}");
+        Ok(())
     }
 }

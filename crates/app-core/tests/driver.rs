@@ -17,6 +17,7 @@ async fn a_demo_run_streams_to_completion_at_frame_rate() -> anyhow::Result<()> 
         task_duration: Duration::from_millis(200),
         autostart: true,
         start_on_run: true,
+        onboarding: Default::default(),
     };
     let _controller = driver::spawn(Source::Demo(demo), Options::default(), frames.clone());
 

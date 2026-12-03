@@ -22,6 +22,15 @@ struct RepositoriesScreen: View {
                 }
                 if let message = view.emptyMessage {
                     EmptyState(icon: "externaldrive", text: message)
+                    OTHStack(alignment: .top, spacing: .md) {
+                        ForEach(Array(view.emptyActions.enumerated()), id: \.offset) { _, item in
+                            ReasonButton(
+                                title: item.label, enabled: item.enabled, reason: item.disabledReason,
+                                prominent: item.action == .addFolder
+                            ) { send(.addRepository(input: .open(action: item.action))) }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
                 } else {
                     Card {
                         VStack(spacing: 0) {
@@ -50,6 +59,24 @@ struct RepositoriesScreen: View {
             .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu("Add") {
+                    ForEach(Array(view.addActions.enumerated()), id: \.offset) { _, item in
+                        Button(item.label) { send(.addRepository(input: .open(action: item.action))) }
+                            .disabled(!item.enabled)
+                            .help(item.disabledReason ?? "")
+                    }
+                }
+                .disabled(view.addActions.isEmpty)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { view.add != nil },
+            set: { if !$0 && view.add != nil { send(.addRepository(input: .close)) } }
+        )) {
+            if let add = view.add { AddRepositorySheet(view: add, send: send) }
+        }
     }
 }
 
@@ -71,6 +98,7 @@ struct RepositoryDetailScreen: View {
             OTVStack(alignment: .leading, spacing: .lg) {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 header
+                if let publish = view.publish { PublishButton(view: publish, send: send) }
                 McpRepositoryBlock(view: view.mcp, send: send)
                 projects
                 checkouts

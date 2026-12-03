@@ -769,3 +769,21 @@ details > summary::-webkit-details-marker { display: none; }
 .sc-credential .ws-input { width: calc(320px * var(--ot-text-scale)); }
 .sc-line { align-items: flex-start; }
 .sc-line .ws-row-desc { text-align: right; }
+
+/* Repositories: the Add menu, its sheets and the Publish sheet. */
+.toolbar { display: flex; justify-content: flex-end; }
+.add-menu { position: relative; }
+.add-menu .menu { left: auto; right: 0; top: calc(100% + var(--ot-space-xs)); }
+.actions.centered { justify-content: center; }
+.form { display: flex; flex-direction: column; gap: var(--ot-space-md); }
+.browser-path { display: flex; align-items: center; gap: var(--ot-space-sm); }
+.browser-path .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list.browser, .list.results { max-height: calc(260px * var(--ot-text-scale)); overflow-y: auto; }
+.row:disabled { opacity: 0.4; cursor: not-allowed; }
+.row[role="radio"][aria-checked="true"] .row-title { color: var(--ot-color-tone-active); }
+.clone-progress { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
+.log { margin: 0; padding: var(--ot-space-sm) var(--ot-space-md); max-height: calc(160px * var(--ot-text-scale)); overflow: auto; border-radius: var(--ot-radius-sm); background: var(--ot-color-log-background); white-space: pre-wrap; overflow-wrap: anywhere; }
+.incomplete { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--ot-space-xs); color: var(--ot-color-text-muted); }
+.segmented { flex-wrap: wrap; }
+.seg:disabled { opacity: 0.4; cursor: not-allowed; }

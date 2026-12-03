@@ -81,7 +81,7 @@ In scope, all implemented: `create_plan`, `create_plans`, `get_plan`, `list_plan
 `claim_plan_messages`, `create_note`, `get_note`, `list_notes`, `update_note`, `delete_note`,
 `semantic_search`, `list_chats`, `get_chat`, `health`, `auth_status`, and the projects tools (ADR-25): `list_projects`, `get_project`,
 `create_project`, `update_project`, `add_plan_to_project`, `remove_plan_from_project`, `get_project_plans`,
-`list_repositories`. `create_plan`, `create_plans`, `update_plan` and `list_plans_by_status` take `projectId`.
+`list_repositories`, `list_host_directories`, `add_repository_folder` (`path`, optional `initialise` to `git init` a folder that is not a repository), `clone_repository` (`url`, or `kind` + `owner` + `name` with optional `host`; optional `destination` and `timeoutSeconds`: clones, waits and registers it, or answers `already` for a repository whose folder exists), `create_repository` (`name`, optional `destination`: makes the folder, `git init`, a README and the first commit, and registers it; never publishes, that is the user's). `create_plan`, `create_plans`, `update_plan` and `list_plans_by_status` take `projectId`.
 Avatars are a UI job and stay out of MCP.
 
 Out of scope (ADR-06): the admin toolset (tags, skill availability, tag-action rules), agents and blog
