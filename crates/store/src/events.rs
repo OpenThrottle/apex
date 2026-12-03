@@ -1,8 +1,10 @@
 //! The durable `events` table: replay for subscribers that were away, and pruning.
 
-use ot_api::TaskStatusChanged;
-use ot_api::domain::{PlanId, ProjectId, RepositoryId, ScheduleId, SettingsScope, UnixMillis};
+use ot_api::domain::{
+    ChatId, PlanId, ProjectId, RepositoryId, ScheduleId, SettingsScope, UnixMillis,
+};
 pub(crate) use ot_api::{Change, EntityChanged};
+use ot_api::{FeedEvent, FeedItem, FeedKind, TaskStatusChanged};
 use sqlx::SqliteConnection;
 
 use crate::tasks::STATUS_CHANGED;
@@ -99,6 +101,65 @@ pub(crate) async fn record_change(
         change,
         at,
     })
+}
+
+/// Record `item` on `conn`, inside the caller's transaction (plan 01a23a7f). A chat's event names
+/// the chat in `entity_id` and its plan, when it has one, in `plan_id`; a run's names its plan and
+/// the run. The whole item is the payload.
+pub(crate) async fn record_feed(
+    conn: &mut SqliteConnection,
+    item: &FeedItem,
+    at: UnixMillis,
+) -> Result<i64, StoreError> {
+    let kind = item.kind().stored();
+    let payload = serde_json::to_string(item).map_err(StoreError::corrupt)?;
+    let at_millis = at.0;
+    let (entity_id, plan_id) = match item {
+        FeedItem::RunSettled {
+            plan_id, run_id, ..
+        } => (run_id.to_string(), Some(plan_id.to_string())),
+        _ => {
+            let chat = item
+                .chat_id()
+                .map(|id| id.to_string())
+                .ok_or_else(|| StoreError::corrupt("a chat event names no chat"))?;
+            let plan = sqlx::query_scalar!("SELECT plan_id FROM chats WHERE id = ?1", chat)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+            (chat, plan)
+        }
+    };
+    Ok(sqlx::query_scalar!(
+        r#"INSERT INTO events (kind, plan_id, entity_id, payload, at)
+           VALUES (?1, ?2, ?3, ?4, ?5)
+           RETURNING id AS "id!""#,
+        kind,
+        plan_id,
+        entity_id,
+        payload,
+        at_millis,
+    )
+    .fetch_one(conn)
+    .await?)
+}
+
+/// What `feed_after` returns: which kinds (empty is every kind), and one chat's or one plan's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FeedFilter {
+    pub kinds: Vec<FeedKind>,
+    pub chat_id: Option<ChatId>,
+    pub plan_id: Option<PlanId>,
+}
+
+/// One read of the feed: the matching events, and how far the read got.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedRead {
+    pub events: Vec<FeedEvent>,
+    /// Past every row the read covered, matching or not: the next `after`.
+    pub next: i64,
+    /// The read stopped at `limit`; more may match past `next`.
+    pub more: bool,
 }
 
 /// An `events` row as SQLite returns it.
@@ -199,6 +260,66 @@ impl Store {
             })
         })
         .collect()
+    }
+
+    /// Up to `limit` feed events (plan 01a23a7f) with an id above `after` that match `filter`,
+    /// oldest first. The read is bounded by the newest event when it starts, so `next` can move
+    /// past rows that did not match without skipping one committed during the read.
+    pub async fn feed_after(
+        &self,
+        after: i64,
+        filter: &FeedFilter,
+        limit: i64,
+    ) -> Result<FeedRead, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        let ceiling = sqlx::query_scalar!(r#"SELECT max(id) AS "id: i64" FROM events"#)
+            .fetch_one(&mut *conn)
+            .await?
+            .unwrap_or(0);
+        let kinds = if filter.kinds.is_empty() {
+            FeedKind::ALL.to_vec()
+        } else {
+            filter.kinds.clone()
+        };
+        let kinds =
+            serde_json::to_string(&kinds.iter().map(|kind| kind.stored()).collect::<Vec<_>>())
+                .map_err(StoreError::corrupt)?;
+        let chat = filter.chat_id.map(|id| id.to_string());
+        let plan = filter.plan_id.map(|id| id.to_string());
+        let rows = sqlx::query!(
+            r#"SELECT id AS "id!", payload AS "payload!", at AS "at!"
+               FROM events
+               WHERE id > ?1 AND id <= ?2
+                 AND kind IN (SELECT value FROM json_each(?3))
+                 AND (?4 IS NULL OR entity_id = ?4)
+                 AND (?5 IS NULL OR plan_id = ?5)
+               ORDER BY id
+               LIMIT ?6"#,
+            after,
+            ceiling,
+            kinds,
+            chat,
+            plan,
+            limit,
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        let more = i64::try_from(rows.len()).unwrap_or(i64::MAX) >= limit;
+        let events = rows
+            .into_iter()
+            .map(|row| {
+                Ok(FeedEvent {
+                    event_id: row.id,
+                    at: UnixMillis(row.at),
+                    item: serde_json::from_str(&row.payload).map_err(StoreError::corrupt)?,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        let next = match events.last() {
+            Some(last) if more => last.event_id,
+            _ => ceiling.max(after),
+        };
+        Ok(FeedRead { events, next, more })
     }
 
     /// The id of the newest event, or 0 when there are none: the cursor of "from now on".

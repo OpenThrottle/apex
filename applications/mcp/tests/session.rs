@@ -11,13 +11,21 @@ use std::time::Duration;
 use anyhow::{Context, bail, ensure};
 use ot_client::OtApiClient;
 use ot_client::domain::{CheckoutKind, NewCheckout, NewRepository, Repository};
+use rmcp::ClientHandler;
 use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, ContentBlock, ReadResourceRequestParams,
+    ResourceContents, ResourceUpdatedNotificationParam, SubscribeRequestParams,
+};
+use rmcp::service::NotificationContext;
 use rmcp::service::{Peer, RoleClient, RunningService};
 use rmcp::transport::TokioChildProcess;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
+
+/// The event feed resource (`ot-mcp`'s `feed::FEED_URI`).
+const FEED_URI: &str = "openthrottle://events";
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const SHA_B: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -47,6 +55,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "end_session",
     "get_activity_by_date",
     "get_chat",
+    "get_events",
     "get_last_activity",
     "get_note",
     "get_plan",
@@ -73,12 +82,14 @@ const EXPECTED_TOOLS: &[&str] = &[
     "remove_plan_from_project",
     "reorder_plan_tasks",
     "semantic_search",
+    "send_chat_message",
     "settle_plan_run",
     "show_visual",
     "update_note",
     "update_plan",
     "update_project",
     "update_task",
+    "wait_for_chat",
 ];
 
 /// A running `otd`, killed when dropped.
@@ -134,6 +145,14 @@ impl Daemon {
 
 /// Spawn `ot-mcp` on `socket`, with `cwd` as the folder the agent works in.
 async fn connect(socket: &Path, cwd: &Path) -> anyhow::Result<RunningService<RoleClient, ()>> {
+    connect_with(socket, cwd, ()).await
+}
+
+async fn connect_with<H: ClientHandler>(
+    socket: &Path,
+    cwd: &Path,
+    handler: H,
+) -> anyhow::Result<RunningService<RoleClient, H>> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ot-mcp"));
     command
         .env("OTD_SOCKET", socket)
@@ -142,7 +161,23 @@ async fn connect(socket: &Path, cwd: &Path) -> anyhow::Result<RunningService<Rol
         .env_remove("CLAUDE_CODE_ENTRYPOINT")
         .env("RUST_LOG", "warn")
         .current_dir(cwd);
-    Ok(().serve(TokioChildProcess::new(command)?).await?)
+    Ok(handler.serve(TokioChildProcess::new(command)?).await?)
+}
+
+/// The feed resource's contents, parsed.
+async fn feed_read(peer: &Peer<RoleClient>) -> anyhow::Result<Value> {
+    let read = peer
+        .read_resource(ReadResourceRequestParams::new(FEED_URI))
+        .await?;
+    let text = read
+        .contents
+        .iter()
+        .find_map(|contents| match contents {
+            ResourceContents::TextResourceContents { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .context("the feed has no text")?;
+    Ok(serde_json::from_str(&text)?)
 }
 
 fn text_of(result: &CallToolResult) -> String {
@@ -888,6 +923,91 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
     .await?;
     s.err("delegate_task", json!({ "prompt": "go" })).await?;
 
+    // --- send_chat_message, wait_for_chat, get_events and the feed (plan 01a23a7f) -------------
+    let cursor = s.ok("get_events", json!({})).await?;
+    let cursor = cursor["next"]
+        .as_i64()
+        .context("get_events gave no cursor")?;
+    let resources = s.peer.list_all_resources().await?;
+    assert_eq!(resources.len(), 1);
+    assert_eq!(resources[0].uri, FEED_URI);
+    // The first read fixes where this server's view of the feed starts: nothing yet.
+    let before = feed_read(&s.peer).await?;
+    assert!(array_at(&before, "/events")?.is_empty(), "{before}");
+    let sent = s
+        .ok(
+            "send_chat_message",
+            json!({
+                "chat": format!("openthrottle://chat/{}", chat.id),
+                "prompt": "Try again",
+                "wait": true,
+                "timeoutSeconds": 60,
+            }),
+        )
+        .await?;
+    let sent_turn = str_at(&sent, "/turnId")?.to_owned();
+    assert_eq!(sent["queued"], false);
+    // The CLI here is /usr/bin/false, so the turn settles as a failure.
+    assert_eq!(str_at(&sent, "/state")?, "settled");
+    assert_eq!(str_at(&sent, "/status")?, "FAILED");
+    let waited = s
+        .ok(
+            "wait_for_chat",
+            json!({ "chat": chat.id.to_string(), "timeoutSeconds": 0 }),
+        )
+        .await?;
+    assert_eq!(str_at(&waited, "/state")?, "settled");
+    assert_eq!(str_at(&waited, "/turnId")?, sent_turn, "the newest turn");
+    let by_turn = s
+        .ok(
+            "wait_for_chat",
+            json!({ "chat": chat.id.to_string(), "turnId": sent_turn, "timeoutSeconds": 0 }),
+        )
+        .await?;
+    assert_eq!(str_at(&by_turn, "/status")?, "FAILED");
+    let events = s
+        .ok(
+            "get_events",
+            json!({ "since": cursor, "chat": chat.id.to_string() }),
+        )
+        .await?;
+    let settled = array_at(&events, "/events")?
+        .iter()
+        .find(|event| event["kind"] == "turnSettled" && event["turnId"] == sent_turn.as_str())
+        .context("get_events lacks the settled turn")?;
+    assert_eq!(settled["status"], "FAILED");
+    assert!(events["next"].as_i64() > Some(cursor));
+    let none = s
+        .ok(
+            "get_events",
+            json!({ "since": cursor, "kinds": ["prOpened"] }),
+        )
+        .await?;
+    assert!(array_at(&none, "/events")?.is_empty());
+    s.err("get_events", json!({ "since": 0, "kinds": ["nope"] }))
+        .await?;
+    let after = feed_read(&s.peer).await?;
+    assert!(
+        array_at(&after, "/events")?
+            .iter()
+            .any(|event| event["turnId"] == sent_turn.as_str()),
+        "{after}"
+    );
+    let no_turns = s
+        .err("wait_for_chat", json!({ "chat": second.id.to_string() }))
+        .await?;
+    assert!(no_turns.contains("no turns"), "{no_turns}");
+    s.err(
+        "send_chat_message",
+        json!({ "chat": "00000000-0000-4000-8000-000000000000", "prompt": "hi" }),
+    )
+    .await?;
+    s.err(
+        "send_chat_message",
+        json!({ "chat": chat.id.to_string(), "prompt": "  " }),
+    )
+    .await?;
+
     // --- search (full text; changes are indexed a moment after they are written) -------------
     let mut hits = Value::Null;
     for _ in 0..100 {
@@ -1444,6 +1564,68 @@ async fn without_a_daemon_the_server_lists_tools_and_tools_fail_readably() -> an
     let message = s.err("health", json!({})).await?;
     assert!(message.contains("could not reach otd"), "{message}");
     assert!(message.contains("nobody.sock"), "{message}");
+    running.cancel().await?;
+    Ok(())
+}
+
+/// Counts `notifications/resources/updated` for the feed.
+#[derive(Clone, Default)]
+struct FeedUpdates(std::sync::Arc<tokio::sync::Notify>);
+
+impl ClientHandler for FeedUpdates {
+    async fn on_resource_updated(
+        &self,
+        params: ResourceUpdatedNotificationParam,
+        _context: NotificationContext<RoleClient>,
+    ) {
+        if params.uri == FEED_URI {
+            self.0.notify_one();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_feed_subscriber_hears_of_a_settled_run() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let daemon = Daemon::start(&root).await?;
+    let updates = FeedUpdates::default();
+    let running = connect_with(&daemon.socket, &root, updates.clone()).await?;
+    let peer = running.peer().clone();
+    // Read first, so the server's view of the feed starts before the run settles.
+    assert!(array_at(&feed_read(&peer).await?, "/events")?.is_empty());
+    #[allow(deprecated)]
+    peer.subscribe(SubscribeRequestParams::new(FEED_URI))
+        .await?;
+
+    let direct = ot_client::connect_unix(&daemon.socket).await?;
+    let plan = direct
+        .plan_create(ot_client::domain::NewPlan {
+            title: "Feed".to_owned(),
+            author: "tester".to_owned(),
+            category: "feature".to_owned(),
+            ..ot_client::domain::NewPlan::default()
+        })
+        .await?;
+    let run = direct.run_register(plan.id, None, None, None).await?;
+    direct
+        .run_settle(
+            run.id,
+            ot_client::domain::RunStatus::Completed,
+            None,
+            Some(4),
+            None,
+        )
+        .await?;
+
+    tokio::time::timeout(Duration::from_secs(20), updates.0.notified())
+        .await
+        .context("no resources/updated for the feed")?;
+    let feed = feed_read(&peer).await?;
+    let events = array_at(&feed, "/events")?;
+    assert_eq!(events.len(), 1, "{feed}");
+    assert_eq!(events[0]["kind"], "runSettled");
+    assert_eq!(events[0]["prNumber"], 4);
     running.cancel().await?;
     Ok(())
 }

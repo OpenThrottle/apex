@@ -1,15 +1,19 @@
 //! The MCP `ServerHandler`: lists the tools and dispatches `tools/call` to them.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, ListToolsResult, PaginatedRequestParams,
-    ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, ListResourcesResult, ListToolsResult,
+    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
+    ResourceContents, ResourceUpdatedNotificationParam, ServerCapabilities, ServerConfig,
+    SubscribeRequestParams, SubscriptionFilter, UnsubscribeRequestParams,
 };
-use rmcp::service::RequestContext;
+use rmcp::service::{RequestContext, SubscriptionContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
+use tokio::task::JoinHandle;
 
+use crate::feed::{self, FEED_URI, FeedStart};
 use crate::state::Shared;
 use crate::support::ToolDef;
 use crate::tools;
@@ -21,6 +25,10 @@ pub(crate) struct Server {
     shared: Arc<Shared>,
     tools: Arc<BTreeMap<&'static str, ToolDef>>,
     instructions: Arc<str>,
+    /// Where this server's view of the event feed starts.
+    feed_start: Arc<FeedStart>,
+    /// The poller behind a legacy `resources/subscribe` to the feed, if one is on.
+    legacy_watch: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 impl Server {
@@ -38,14 +46,22 @@ impl Server {
             shared,
             tools: Arc::new(tools),
             instructions: instructions.into(),
+            feed_start: Arc::default(),
+            legacy_watch: Arc::default(),
         }
     }
 }
 
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions(self.instructions.to_string())
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_resources_subscribe()
+                .build(),
+        )
+        .with_instructions(self.instructions.to_string())
     }
 
     async fn list_tools(
@@ -56,6 +72,105 @@ impl ServerHandler for Server {
         Ok(ListToolsResult::with_all_items(
             self.tools.values().map(ToolDef::to_tool).collect(),
         ))
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(vec![feed::resource()]))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        known(&request.uri)?;
+        let text = feed::read(&self.shared, &self.feed_start)
+            .await
+            .map_err(|err| ErrorData::internal_error(err.to_string(), None))?;
+        Ok(ReadResourceResult::new(vec![
+            ResourceContents::text(text, FEED_URI).with_mime_type("application/json"),
+        ])
+        .into())
+    }
+
+    fn accepted_subscription_filter(
+        &self,
+        _requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        Some(
+            SubscriptionFilter::builder()
+                .resource_subscription(FEED_URI)
+                .build(),
+        )
+    }
+
+    async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
+        let wants_feed = context
+            .accepted()
+            .resource_subscriptions
+            .as_ref()
+            .is_some_and(|uris| uris.iter().any(|uri| uri == FEED_URI));
+        if wants_feed {
+            let sink = context.sink().clone();
+            let watch = feed::watch(
+                Arc::clone(&self.shared),
+                Arc::clone(&self.feed_start),
+                move || {
+                    let sink = sink.clone();
+                    async move { sink.notify_resource_updated(FEED_URI).await.is_ok() }
+                },
+            );
+            tokio::select! {
+                () = watch => {}
+                () = context.cancelled() => {}
+            }
+        } else {
+            context.cancelled().await;
+        }
+        Ok(())
+    }
+
+    #[allow(deprecated)]
+    async fn subscribe(
+        &self,
+        request: SubscribeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        known(&request.uri)?;
+        let peer = context.peer.clone();
+        let handle = tokio::spawn(feed::watch(
+            Arc::clone(&self.shared),
+            Arc::clone(&self.feed_start),
+            move || {
+                let peer = peer.clone();
+                async move {
+                    peer.notify_resource_updated(ResourceUpdatedNotificationParam::new(FEED_URI))
+                        .await
+                        .is_ok()
+                }
+            },
+        ));
+        if let Some(old) = self.replace_legacy_watch(Some(handle)) {
+            old.abort();
+        }
+        Ok(())
+    }
+
+    #[allow(deprecated)]
+    async fn unsubscribe(
+        &self,
+        request: UnsubscribeRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        known(&request.uri)?;
+        if let Some(old) = self.replace_legacy_watch(None) {
+            old.abort();
+        }
+        Ok(())
     }
 
     async fn call_tool(
@@ -76,6 +191,28 @@ impl ServerHandler for Server {
             )
             .await;
         Ok(result.into())
+    }
+}
+
+impl Server {
+    fn replace_legacy_watch(&self, next: Option<JoinHandle<()>>) -> Option<JoinHandle<()>> {
+        let mut slot = match self.legacy_watch.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        std::mem::replace(&mut *slot, next)
+    }
+}
+
+/// Refuse a resource this server does not offer.
+fn known(uri: &str) -> Result<(), ErrorData> {
+    if uri == FEED_URI {
+        Ok(())
+    } else {
+        Err(ErrorData::resource_not_found(
+            format!("no such resource: {uri}"),
+            None,
+        ))
     }
 }
 

@@ -5,6 +5,7 @@
 //! the `ot-plans` and `ot-loop` skills keep working. Every tool is a thin wrapper over `otd`'s
 //! JSON-RPC API: this binary never opens the database.
 
+mod feed;
 mod server;
 mod state;
 mod support;

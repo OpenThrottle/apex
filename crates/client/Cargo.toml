@@ -15,6 +15,7 @@ http.workspace = true
 jsonrpsee = { workspace = true, features = ["async-client", "client-ws-transport-no-tls"] }
 ot-api.workspace = true
 rustls.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true

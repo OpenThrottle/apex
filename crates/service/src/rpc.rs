@@ -24,9 +24,9 @@ use ot_api::domain::{
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
     ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, Conflict,
-    Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FileSearchParams, FileSearchResult,
-    ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpImportPick,
-    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage, FileSearchParams,
+    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, McpCatalogEntry,
+    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
     McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, NewMcpInstance, NewWorktree,
     OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
     PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
@@ -35,14 +35,15 @@ use ot_api::{
     SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
     SourceControlStatus, TerminalId, TerminalSummary, TurnSettings, UsageSummary, Uuid,
     WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState,
-    chat_page_limit, chat_turns_limit, id_resolve_limit, item_resolve_ids, plan_page_limit,
-    schedule_runs_limit,
+    chat_page_limit, chat_turns_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
+    plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
 use ot_store::{
-    ChatStreamItem, ProjectActionRefusal, Refusal as StoreRefusal, ScheduleGuard, StoreError,
+    ChatStreamItem, FeedFilter, ProjectActionRefusal, Refusal as StoreRefusal, ScheduleGuard,
+    StoreError,
 };
 use tokio::sync::broadcast::error::RecvError;
 
@@ -2085,6 +2086,9 @@ impl OtApiServer for Service {
         if title.is_empty() {
             return invalid("a prompt needs words");
         }
+        if self.caller.is_agent() {
+            agent_send_allowed(chat_id, driver.as_deref(), settings.as_ref())?;
+        }
         let given = settings.unwrap_or_default();
         let subject = given.subject;
         let new_chat_plan = given.plan_id.filter(|_| chat_id.is_none());
@@ -2667,6 +2671,39 @@ impl OtApiServer for Service {
                 () = sink.closed() => return Ok(()),
             }
         }
+    }
+
+    async fn events_list(
+        &self,
+        since: Option<i64>,
+        kinds: Option<Vec<FeedKind>>,
+        chat_id: Option<ChatId>,
+        plan_id: Option<PlanId>,
+        limit: Option<u32>,
+    ) -> RpcResult<FeedPage> {
+        let Some(since) = since else {
+            let next = self.store.latest_event_id().await.map_err(store_error)?;
+            return Ok(FeedPage {
+                events: Vec::new(),
+                next,
+                more: false,
+            });
+        };
+        let filter = FeedFilter {
+            kinds: kinds.unwrap_or_default(),
+            chat_id,
+            plan_id,
+        };
+        let read = self
+            .store
+            .feed_after(since, &filter, i64::from(feed_page_limit(limit)))
+            .await
+            .map_err(store_error)?;
+        Ok(FeedPage {
+            events: read.events,
+            next: read.next,
+            more: read.more,
+        })
     }
 
     async fn task_subscribe_status(
@@ -3416,4 +3453,63 @@ async fn require_schedule(
         .map_err(store_error)?
         .filter(|schedule| schedule.deleted_at.is_none())
         .ok_or_else(|| ApiError::NotFound("schedule".to_owned()).into())
+}
+
+/// What an agent may do with `chat.send` (plan 01a23a7f): message a chat that exists, choosing at
+/// most its model and effort. Access, targets, a worktree, a plan or a subject stay the user's:
+/// an agent could otherwise raise a chat above the access the user gave it, or point it at
+/// another checkout. A new chat is `chat.delegate`'s job, which caps the child's access.
+fn agent_send_allowed(
+    chat_id: Option<ChatId>,
+    driver: Option<&str>,
+    settings: Option<&TurnSettings>,
+) -> RpcResult<()> {
+    if chat_id.is_none() {
+        return invalid("an agent sends to an existing chat; delegate to start a new one");
+    }
+    if driver.is_some() {
+        return invalid("an agent cannot change a chat's driver");
+    }
+    if let Some(given) = settings
+        && (given.access.is_some()
+            || given.targets.is_some()
+            || given.worktree.is_some()
+            || given.plan_id.is_some()
+            || given.subject.is_some())
+    {
+        return invalid(
+            "an agent may set only the model and effort of a message; access, targets, \
+             worktree, plan and subject stay as the user set them",
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_sends_only_to_a_chat_and_only_model_and_effort() {
+        let chat = Some(ChatId::new_v7());
+        let model_only = TurnSettings {
+            model: Some("opus".to_owned()),
+            effort: Some("high".to_owned()),
+            ..TurnSettings::default()
+        };
+        assert!(agent_send_allowed(chat, None, None).is_ok());
+        assert!(agent_send_allowed(chat, None, Some(&model_only)).is_ok());
+        assert!(agent_send_allowed(None, None, None).is_err());
+        assert!(agent_send_allowed(chat, Some("codex"), None).is_err());
+        let raised = TurnSettings {
+            access: Some(ChatAccess::FullAccess),
+            ..TurnSettings::default()
+        };
+        assert!(agent_send_allowed(chat, None, Some(&raised)).is_err());
+        let retargeted = TurnSettings {
+            targets: Some(Vec::new()),
+            ..TurnSettings::default()
+        };
+        assert!(agent_send_allowed(chat, None, Some(&retargeted)).is_err());
+    }
 }

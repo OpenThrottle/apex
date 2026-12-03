@@ -79,7 +79,7 @@ In scope, all implemented: `create_plan`, `create_plans`, `get_plan`, `list_plan
 `get_plan_runs`, `get_activity_by_date`, `get_last_activity`, `begin_task_session`,
 `attach_session_subject`, `end_session`, `get_work_sessions`, `record_artifact`, `append_plan_output`, `get_plan_output`, `delete_plan_output`, `post_plan_message`,
 `claim_plan_messages`, `create_note`, `get_note`, `list_notes`, `update_note`, `delete_note`,
-`semantic_search`, `list_chats`, `get_chat`, `health`, `auth_status`, and the projects tools (ADR-25): `list_projects`, `get_project`,
+`semantic_search`, `list_chats`, `get_chat`, `delegate_task`, `send_chat_message`, `wait_for_chat`, `get_events`, `health`, `auth_status`, and the projects tools (ADR-25): `list_projects`, `get_project`,
 `create_project`, `update_project`, `add_plan_to_project`, `remove_plan_from_project`, `get_project_plans`,
 `list_repositories`, `list_host_directories`, `add_repository_folder` (`path`, optional `initialise` to `git init` a folder that is not a repository), `clone_repository` (`url`, or `kind` + `owner` + `name` with optional `host`; optional `destination` and `timeoutSeconds`: clones, waits and registers it, or answers `already` for a repository whose folder exists), `create_repository` (`name`, optional `destination`: makes the folder, `git init`, a README and the first commit, and registers it; never publishes, that is the user's). `create_plan`, `create_plans`, `update_plan` and `list_plans_by_status` take `projectId`.
 Avatars are a UI job and stay out of MCP.
@@ -88,6 +88,31 @@ Out of scope (ADR-06): the admin toolset (tags, skill availability, tag-action r
 toolsets, `reorder_project_plans` and project favorites (ADR-25 leaves them out; the task tools
 still accept and ignore `project` / `projectId`), `get_document` and `list_sources` (apex indexes
 whole entities, not addressable chunks), `code_search`, `draft_git_text` and `promote_task`.
+
+## Driving chats from outside (plan 01a23a7f)
+
+An outside agent (Claude Code, Codex, a script through `ot thread`) can do with a chat what a person in
+the app does, short of answering its prompts:
+
+- **`list_chats` / `get_chat`** find and read chats; **`delegate_task`** starts a new one.
+- **`send_chat_message`** (`chat`: id or `openthrottle://chat/<uuid>` link, `prompt`, optional `model`,
+  `effort`, `wait`, `timeoutSeconds`) messages an existing chat. It runs now when the chat is idle and
+  queues behind the running turn otherwise (`queued`). `otd` refuses an agent's send that names no chat or
+  sets the driver, access, targets, worktree, plan or subject: an agent cannot lift a chat above the access
+  the user gave it, or point it at another checkout.
+- **`wait_for_chat`** (`chat`, optional `turnId`, `timeoutSeconds`: default 600, at most 7200, 0 looks
+  once) returns `state`: `settled` (with `status`, `outcome` and `reply`), `awaitingInput` (a running turn
+  waits on a tool approval or a question: `input`, `requestId` and the `request` itself; the user answers it
+  in the app) or `timedOut`. Without `turnId` it waits on the chat's newest turn.
+- **`get_events`** (optional `since`, `kinds`, `chat`, `planId`, `limit`) reads `otd`'s durable feed,
+  oldest first: `turnSettled`, `inputRequested` (`approval` or `question`), `prOpened` and `runSettled`.
+  Call it once without `since` for a cursor, then pass each answer's `next` back: nothing is repeated or
+  skipped, for as long as the log keeps events (30 days). A plan's chats count as the plan's.
+
+The feed is also the resource **`openthrottle://events`**. A client that subscribes to it
+(`subscriptions/listen`, or the legacy `resources/subscribe`) gets `notifications/resources/updated` when
+new events land, then reads the resource (the newest 50 since this server first looked, with `next`) or
+calls `get_events`. `otd` has no push for the feed, so a subscription polls it every two seconds.
 
 ## Opt-in toolsets
 
