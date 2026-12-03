@@ -189,6 +189,7 @@ private struct SettingsPageForm: View {
         DictationSettingsSection(view: view.dictation, send: send)
         #if os(macOS)
         CommandLineToolsSettingsSection()
+        UninstallSettingsSection()
         #endif
     }
 

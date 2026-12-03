@@ -13,6 +13,9 @@
   `CommandLineTools.swift` (macOS only) runs the bundled `ot` for the Settings rows (`ot cli`, `ot mcp`),
   retries `ot cli install` through an administrator prompt on exit 77, runs `ot mcp repair` at every
   launch and shows the one-time "Connect Claude Code" sheet.
+  `UninstallFlow.swift` (macOS only) is Settings → General → Uninstall OpenThrottle…: it unregisters the
+  login item, runs `ot uninstall --app`, and shows the result; its pure logic is in `UninstallLogic.swift`,
+  which the smoke program also compiles.
 - `apple/Assets.xcassets/`: the asset catalog. Every build compiles it with `xcrun actool` into
   `Assets.car` and merges the icon keys into the bundle's Info.plist. `AppIcon.png` (1024x1024, opaque)
   is the single source: iOS uses it as is, macOS gets its 16-512pt sizes cut from it with `sips` at build

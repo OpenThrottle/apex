@@ -314,21 +314,24 @@ pub(crate) fn install(
     })
 }
 
+/// The [`LINKED`] names in `dirs` that are links into an OpenThrottle app: what `uninstall` removes.
+pub(crate) fn removable_links(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    dirs.iter()
+        .flat_map(|dir| LINKED.map(|name| dir.join(name)))
+        .filter(|link| {
+            std::fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink())
+                && link_target(link).is_some_and(|t| in_bundle(&t))
+        })
+        .collect()
+}
+
 /// Remove, from each of `dirs`, the [`LINKED`] names that are links into an OpenThrottle app.
 /// Returns what was removed.
 pub(crate) fn uninstall(dirs: &[PathBuf]) -> Result<Vec<PathBuf>, Failure> {
     let mut removed = Vec::new();
-    for dir in dirs {
-        for name in LINKED {
-            let link = dir.join(name);
-            let is_link = std::fs::symlink_metadata(&link)
-                .map(|m| m.file_type().is_symlink())
-                .unwrap_or(false);
-            if is_link && link_target(&link).is_some_and(|t| in_bundle(&t)) {
-                std::fs::remove_file(&link).map_err(|e| io_failure(&link, "removing", e))?;
-                removed.push(link);
-            }
-        }
+    for link in removable_links(dirs) {
+        std::fs::remove_file(&link).map_err(|e| io_failure(&link, "removing", e))?;
+        removed.push(link);
     }
     Ok(removed)
 }

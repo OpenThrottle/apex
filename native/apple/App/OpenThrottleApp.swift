@@ -25,6 +25,7 @@ struct OpenThrottleApp: App {
                 .environment(\.otTextScale, CGFloat(textScaleFactor(scale: textScale)))
                 .background { TextSizeEqualsShortcut { step(textScaleIncreased) } }
                 .frame(minWidth: 720, minHeight: 520)
+                .environment(\.daemonService, daemon)
                 .task { daemon.registerIfNeeded() }
                 // Repair a stale MCP registration, then offer to connect Claude Code (once ever).
                 .task { await mcpLaunch.start() }

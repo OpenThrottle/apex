@@ -74,6 +74,8 @@ final class DaemonService: ObservableObject {
     static let plistName = "ai.openthrottle.otd.plist"
 
     @Published private(set) var registration: DaemonRegistration
+    /// Set when the user starts Uninstall: from then on nothing registers the login item again.
+    private(set) var uninstalling = false
     private let service = SMAppService.agent(plistName: DaemonService.plistName)
 
     init() {
@@ -83,7 +85,7 @@ final class DaemonService: ObservableObject {
     /// First launch: register the agent once. Later launches find it enabled and leave it running,
     /// unless the bundled `otd` changed since it was started: see `replacesStaleDaemon`.
     func registerIfNeeded() {
-        guard Self.isPackaged else { return }
+        guard Self.isPackaged, !uninstalling else { return }
         if service.status == .enabled {
             if replacesStaleDaemon() { return }
             return refresh()
@@ -135,10 +137,27 @@ final class DaemonService: ObservableObject {
     }
 
     func restart() {
-        guard Self.isPackaged else { return }
+        guard Self.isPackaged, !uninstalling else { return }
         Task {
             try? await service.unregister()
             registerIfNeeded()
+        }
+    }
+
+    /// Uninstall's first step: stop anything re-registering the agent, then unregister it. Returns
+    /// nil when it worked (or was not registered), else why not.
+    func unregisterForUninstall() async -> String? {
+        uninstalling = true
+        defer { refresh() }
+        switch service.status {
+        case .notRegistered, .notFound: return nil
+        default: break
+        }
+        do {
+            try await service.unregister()
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 

@@ -41,8 +41,9 @@ impl Where {
                 .filter(|dir| !dir.as_os_str().is_empty())
                 .unwrap_or(Path::new("."))
                 .to_owned(),
-            None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?)
-                .join(".openthrottle/apex"),
+            None => ot_client::domain::data_dir(Path::new(
+                &std::env::var_os("HOME").context("HOME is not set")?,
+            )),
         };
         let socket = dir.join("otd.sock");
         Ok(std::path::absolute(&socket).unwrap_or(socket))
@@ -190,18 +191,27 @@ async fn start(at: &Where, otd: Option<PathBuf>, otd_args: &[String]) -> anyhow:
 
 async fn stop(at: &Where) -> anyhow::Result<()> {
     let socket = at.socket()?;
-    let Some(info) = probe(&socket).await else {
-        println!("not running ({})", socket.display());
-        return Ok(());
+    match stop_quietly(&socket).await? {
+        Some(pid) => println!("stopped: otd pid={pid}"),
+        None => println!("not running ({})", socket.display()),
+    }
+    Ok(())
+}
+
+/// Ask the daemon on `socket` to shut down and wait until it has; the stopped daemon's pid, or
+/// `None` when none was running. Prints nothing (`ot uninstall --json` calls it).
+pub(crate) async fn stop_quietly(socket: &Path) -> anyhow::Result<Option<u32>> {
+    let Some(info) = probe(socket).await else {
+        return Ok(None);
     };
-    let client = connect(&socket).await?;
+    let client = connect(socket).await?;
     client
         .system_shutdown()
         .await
         .context("asking the daemon to shut down")?;
     drop(client);
     let started = Instant::now();
-    while probe(&socket).await.is_some() || socket.exists() {
+    while probe(socket).await.is_some() || socket.exists() {
         if started.elapsed() > WAIT {
             bail!(
                 "otd pid={} was asked to stop but is still answering after {}s",
@@ -211,8 +221,7 @@ async fn stop(at: &Where) -> anyhow::Result<()> {
         }
         tokio::time::sleep(POLL).await;
     }
-    println!("stopped: otd pid={}", info.pid);
-    Ok(())
+    Ok(Some(info.pid))
 }
 
 async fn status(at: &Where) -> anyhow::Result<()> {
