@@ -243,7 +243,7 @@ struct CommandLineToolsSettingsSection: View {
     // MARK: Command-line tools
 
     @ViewBuilder private var cliSection: some View {
-        Section("Command-line tools") {
+        SettingsFormSection("Command-line tools") {
             if let cli = tools.cli {
                 Text("Link ot and ot-mcp into a folder on your PATH so Terminal and your agents can run them.")
                     .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
@@ -302,7 +302,7 @@ struct CommandLineToolsSettingsSection: View {
     // MARK: Claude Code and Codex
 
     @ViewBuilder private var mcpSection: some View {
-        Section("Claude Code and Codex") {
+        SettingsFormSection("Claude Code and Codex") {
             if let mcp = tools.mcp {
                 let clients = mcp.clients.filter { $0.state != "client_missing" }
                 if clients.isEmpty {

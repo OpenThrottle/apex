@@ -321,8 +321,6 @@ pub struct WorktreePreviewView {
 /// The Worktrees section, ready to draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeSettingsView {
-    /// "Worktrees".
-    pub title: String,
     /// "Applying settings for", before the picker.
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
@@ -1139,7 +1137,6 @@ impl WorktreesSettings {
         let (scope_groups, scope_selected_label) = self.scope_picker();
         let stores_something = stored != &WorktreeOverrides::default();
         WorktreeSettingsView {
-            title: "Worktrees".to_owned(),
             scope_label: "Applying settings for".to_owned(),
             scope_groups,
             scope_selected_label,

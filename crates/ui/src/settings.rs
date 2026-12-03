@@ -100,8 +100,7 @@ fn PagePicker(view: SettingsView) -> Element {
 #[component]
 fn GeneralPage(view: SettingsView) -> Element {
     rsx! {
-        h3 { class: "section", "Connection" }
-        section { class: "card pad",
+        SettingsSection { title: "Connection".to_owned(), padded: true,
             div { class: "title-row",
                 Pill { label: view.connection_label.clone(), tone: view.connection_tone }
                 if let Some(ms) = view.latency_ms {
@@ -115,8 +114,7 @@ fn GeneralPage(view: SettingsView) -> Element {
                 Field { label: "Daemon", value: view.socket_path.clone() }
             }
         }
-        h3 { class: "section", "Search" }
-        section { class: "card pad",
+        SettingsSection { title: "Search".to_owned(), padded: true,
             div { class: "fields",
                 Field { label: "Mode", value: view.search_mode.clone().unwrap_or_else(|| "Unknown".to_owned()) }
             }
@@ -124,8 +122,7 @@ fn GeneralPage(view: SettingsView) -> Element {
                 div { class: "subtitle", "{note}" }
             }
         }
-        h3 { class: "section", "Offline cache" }
-        section { class: "card pad",
+        SettingsSection { title: "Offline cache".to_owned(), padded: true,
             div { class: "fields",
                 Field { label: "Location", value: view.cache_path.clone().unwrap_or_else(|| "Not cached".to_owned()) }
                 if let Some(ms) = view.cache_saved_at_ms {
@@ -155,8 +152,7 @@ fn GeneralPage(view: SettingsView) -> Element {
 fn WakeSection(view: WakeView) -> Element {
     let enabled = view.enabled;
     rsx! {
-        h3 { class: "section", "Scheduled runs" }
-        section { class: "card pad",
+        SettingsSection { title: "Scheduled runs".to_owned(), padded: true,
             div { class: "title-row",
                 Pill {
                     label: if enabled { "On".to_owned() } else { "Off".to_owned() },
@@ -194,8 +190,7 @@ fn NotificationsSection(view: NotificationsView) -> Element {
     let enabled = view.enabled;
     let every_run = view.every_run;
     rsx! {
-        h3 { class: "section", "Notifications" }
-        section { class: "card pad",
+        SettingsSection { title: "Notifications".to_owned(), padded: true,
             div { class: "title-row",
                 Pill {
                     label: if enabled { "On".to_owned() } else { "Off".to_owned() },
@@ -241,8 +236,7 @@ fn NotificationsSection(view: NotificationsView) -> Element {
 #[component]
 fn AgentsPage(view: SettingsView) -> Element {
     rsx! {
-        h3 { class: "section", "Agents" }
-        section { class: "card pad",
+        SettingsSection { title: "Agents".to_owned(), padded: true,
             if !view.agents_loaded {
                 div { class: "subtitle", "{view.agents_error.clone().unwrap_or_else(|| \"Checking the agent CLIs…\".to_owned())}" }
             }
@@ -264,9 +258,6 @@ fn AgentsPage(view: SettingsView) -> Element {
                     }
                 }
             }
-            if let Some(extra) = &view.extra_path {
-                ExtraPathBlock { view: extra.clone() }
-            }
             div { class: "actions",
                 ActionButton {
                     label: if view.agents_refreshing { "Refreshing…" } else { "Refresh" },
@@ -276,17 +267,22 @@ fn AgentsPage(view: SettingsView) -> Element {
                 }
             }
         }
+        if let Some(extra) = &view.extra_path {
+            SettingsSection { title: extra.title.clone(), padded: true,
+                ExtraPathBlock { view: extra.clone() }
+            }
+        }
     }
 }
 
-/// Settings › Agents › Extra PATH folders: the saved folders (add by typing a path, remove one) and
-/// the PATH agents run with. app-core's view decides every word and whether editing is allowed.
+/// Settings › Agents › the body of the Extra PATH folders section, whose heading the page draws:
+/// the saved folders (add by typing a path, remove one) and the PATH agents run with. app-core's
+/// view decides every word and whether editing is allowed.
 #[component]
 fn ExtraPathBlock(view: ExtraPathView) -> Element {
     let mut draft = use_signal(String::new);
     rsx! {
         div { class: "agent-row",
-            div { class: "field-label", "{view.title}" }
             div { class: "caption", "{view.explanation}" }
             if view.folders.is_empty() {
                 div { class: "caption", "{view.empty_label}" }
@@ -398,7 +394,6 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
     let reset = |field: WorktreeField| worktrees(WorktreeInput::ResetField { field });
     let advanced = |group: WorktreeGroup| worktrees(WorktreeInput::ToggleAdvanced { group });
     rsx! {
-        h3 { class: "section", "{view.title}" }
         div { class: "ws-page",
             ScopeBar {
                 label: view.scope_label.clone(),
@@ -499,7 +494,7 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
 #[component]
 fn ScheduledWorktreesSection(view: ScheduledWorktreesView) -> Element {
     rsx! {
-        h3 { class: "section", "{view.title}" }
+        h3 { class: "ws-heading", "{view.title}" }
         div { class: "ws-page",
             div { class: "ws-note", "{view.note}" }
             if let Some(error) = &view.error {
@@ -542,7 +537,7 @@ fn ScheduledWorktreesSection(view: ScheduledWorktreesView) -> Element {
             }
             for group in view.groups.iter() {
                 section { key: "{group.schedule_id}", class: "ws-section",
-                    h4 { class: "section", "{group.title}" }
+                    h4 { class: "ws-subheading", "{group.title}" }
                     div { class: "subtitle", "{group.subtitle}" }
                     div { class: "ws-card",
                         for row in group.rows.iter() {
@@ -721,8 +716,7 @@ fn AgentRow(agent: AgentRowView) -> Element {
 #[component]
 fn ComposerSection(on: bool, label: String, description: String) -> Element {
     rsx! {
-        h3 { class: "section", "Composer" }
-        section { class: "card pad",
+        SettingsSection { title: "Composer".to_owned(), padded: true,
             div { class: "ws-row",
                 div { class: "ws-row-text",
                     div { id: "composer-live-markdown-title", class: "ws-row-title", "{label}" }
@@ -764,7 +758,6 @@ fn AppearancePage() -> Element {
     };
     let accent_value = page.accent.clone().unwrap_or(accent_default);
     rsx! {
-        h3 { class: "section", "Appearance" }
         div { class: "ws-page",
             AppearancePreview {}
             div { class: "ws-card",

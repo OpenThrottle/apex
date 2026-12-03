@@ -9421,7 +9421,6 @@ public func FfiConverterTypeMcpServerRowView_lift(_ buf: RustBuffer) throws -> M
 
 
 public struct McpSettingsView: Equatable, Hashable {
-    public var title: String
     public var anchor: String
     public var intro: String
     public var loaded: Bool
@@ -9442,8 +9441,7 @@ public struct McpSettingsView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(title: String, anchor: String, intro: String, loaded: Bool, stale: Bool, canChange: Bool, disabledReason: String?, emptyMessage: String?, busy: Bool, error: String?, notice: String?, serversHeading: String, servers: [McpServerRowView], addHeading: String, presets: [McpPresetView], connect: McpConnectView?, manage: McpManageView?, openUrl: McpOpenUrlView?) {
-        self.title = title
+    public init(anchor: String, intro: String, loaded: Bool, stale: Bool, canChange: Bool, disabledReason: String?, emptyMessage: String?, busy: Bool, error: String?, notice: String?, serversHeading: String, servers: [McpServerRowView], addHeading: String, presets: [McpPresetView], connect: McpConnectView?, manage: McpManageView?, openUrl: McpOpenUrlView?) {
         self.anchor = anchor
         self.intro = intro
         self.loaded = loaded
@@ -9479,7 +9477,6 @@ public struct FfiConverterTypeMcpSettingsView: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> McpSettingsView {
         return
             try McpSettingsView(
-                title: FfiConverterString.read(from: &buf), 
                 anchor: FfiConverterString.read(from: &buf), 
                 intro: FfiConverterString.read(from: &buf), 
                 loaded: FfiConverterBool.read(from: &buf), 
@@ -9501,7 +9498,6 @@ public struct FfiConverterTypeMcpSettingsView: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: McpSettingsView, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.title, into: &buf)
         FfiConverterString.write(value.anchor, into: &buf)
         FfiConverterString.write(value.intro, into: &buf)
         FfiConverterBool.write(value.loaded, into: &buf)
@@ -15540,7 +15536,6 @@ public func FfiConverterTypeSourceControlToggleView_lift(_ buf: RustBuffer) thro
 
 
 public struct SourceControlView: Equatable, Hashable {
-    public var title: String
     public var scopeLabel: String
     public var scopeGroups: [WorktreeScopeGroupView]
     public var scopeSelectedLabel: String
@@ -15570,8 +15565,7 @@ public struct SourceControlView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(title: String, scopeLabel: String, scopeGroups: [WorktreeScopeGroupView], scopeSelectedLabel: String, scopeRepositoryId: String?, scopeEnabled: Bool, loaded: Bool, stale: Bool, canChange: Bool, disabledReason: String?, readOnly: Bool, emptyMessage: String?, busy: Bool, refreshLabel: String, canRefresh: Bool, refreshing: Bool, error: String?, versionControlHeading: String, versionControl: [VcsRowView], forgesHeading: String, forges: [ForgeRowView], hostMappings: HostMappingsView, forgeKind: ForgeKindView?, pullRequestsHeading: String, remote: SourceControlTextView, draft: SourceControlToggleView, baseBranch: SourceControlTextView) {
-        self.title = title
+    public init(scopeLabel: String, scopeGroups: [WorktreeScopeGroupView], scopeSelectedLabel: String, scopeRepositoryId: String?, scopeEnabled: Bool, loaded: Bool, stale: Bool, canChange: Bool, disabledReason: String?, readOnly: Bool, emptyMessage: String?, busy: Bool, refreshLabel: String, canRefresh: Bool, refreshing: Bool, error: String?, versionControlHeading: String, versionControl: [VcsRowView], forgesHeading: String, forges: [ForgeRowView], hostMappings: HostMappingsView, forgeKind: ForgeKindView?, pullRequestsHeading: String, remote: SourceControlTextView, draft: SourceControlToggleView, baseBranch: SourceControlTextView) {
         self.scopeLabel = scopeLabel
         self.scopeGroups = scopeGroups
         self.scopeSelectedLabel = scopeSelectedLabel
@@ -15616,7 +15610,6 @@ public struct FfiConverterTypeSourceControlView: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SourceControlView {
         return
             try SourceControlView(
-                title: FfiConverterString.read(from: &buf), 
                 scopeLabel: FfiConverterString.read(from: &buf), 
                 scopeGroups: FfiConverterSequenceTypeWorktreeScopeGroupView.read(from: &buf), 
                 scopeSelectedLabel: FfiConverterString.read(from: &buf), 
@@ -15647,7 +15640,6 @@ public struct FfiConverterTypeSourceControlView: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: SourceControlView, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.title, into: &buf)
         FfiConverterString.write(value.scopeLabel, into: &buf)
         FfiConverterSequenceTypeWorktreeScopeGroupView.write(value.scopeGroups, into: &buf)
         FfiConverterString.write(value.scopeSelectedLabel, into: &buf)
@@ -18604,7 +18596,6 @@ public func FfiConverterTypeWorktreeScopeOptionView_lift(_ buf: RustBuffer) thro
 
 
 public struct WorktreeSettingsView: Equatable, Hashable {
-    public var title: String
     public var scopeLabel: String
     public var scopeGroups: [WorktreeScopeGroupView]
     public var scopeSelectedLabel: String
@@ -18641,8 +18632,7 @@ public struct WorktreeSettingsView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(title: String, scopeLabel: String, scopeGroups: [WorktreeScopeGroupView], scopeSelectedLabel: String, scopeRepositoryId: String?, scopeEnabled: Bool, loaded: Bool, stale: Bool, canChange: Bool, disabledReason: String?, emptyMessage: String?, busy: Bool, error: String?, creationHeading: String, location: WorktreeTextView, repositoriesLocation: WorktreeTextView?, startFromRemote: WorktreeToggleView, creationAdvanced: WorktreeAdvancedView, submodules: WorktreeChoiceView, branchesHeading: String, branchNaming: WorktreeChoiceView, branchPrefix: WorktreeTextView, cleanupHeading: String, cleanupNote: String, deleteWithDeleted: WorktreeToggleView, deleteMerged: WorktreeToggleView, inactive: WorktreeInactiveView, cleanupAdvanced: WorktreeAdvancedView, deleteMergedBranches: WorktreeToggleView, dryRun: WorktreeToggleView, preview: WorktreePreviewView, resetScopeLabel: String, resetScopeDescription: String, canResetScope: Bool) {
-        self.title = title
+    public init(scopeLabel: String, scopeGroups: [WorktreeScopeGroupView], scopeSelectedLabel: String, scopeRepositoryId: String?, scopeEnabled: Bool, loaded: Bool, stale: Bool, canChange: Bool, disabledReason: String?, emptyMessage: String?, busy: Bool, error: String?, creationHeading: String, location: WorktreeTextView, repositoriesLocation: WorktreeTextView?, startFromRemote: WorktreeToggleView, creationAdvanced: WorktreeAdvancedView, submodules: WorktreeChoiceView, branchesHeading: String, branchNaming: WorktreeChoiceView, branchPrefix: WorktreeTextView, cleanupHeading: String, cleanupNote: String, deleteWithDeleted: WorktreeToggleView, deleteMerged: WorktreeToggleView, inactive: WorktreeInactiveView, cleanupAdvanced: WorktreeAdvancedView, deleteMergedBranches: WorktreeToggleView, dryRun: WorktreeToggleView, preview: WorktreePreviewView, resetScopeLabel: String, resetScopeDescription: String, canResetScope: Bool) {
         self.scopeLabel = scopeLabel
         self.scopeGroups = scopeGroups
         self.scopeSelectedLabel = scopeSelectedLabel
@@ -18694,7 +18684,6 @@ public struct FfiConverterTypeWorktreeSettingsView: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeSettingsView {
         return
             try WorktreeSettingsView(
-                title: FfiConverterString.read(from: &buf), 
                 scopeLabel: FfiConverterString.read(from: &buf), 
                 scopeGroups: FfiConverterSequenceTypeWorktreeScopeGroupView.read(from: &buf), 
                 scopeSelectedLabel: FfiConverterString.read(from: &buf), 
@@ -18732,7 +18721,6 @@ public struct FfiConverterTypeWorktreeSettingsView: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: WorktreeSettingsView, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.title, into: &buf)
         FfiConverterString.write(value.scopeLabel, into: &buf)
         FfiConverterSequenceTypeWorktreeScopeGroupView.write(value.scopeGroups, into: &buf)
         FfiConverterString.write(value.scopeSelectedLabel, into: &buf)

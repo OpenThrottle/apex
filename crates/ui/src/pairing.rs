@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 use ot_app_core::{Intent, PairingView, SettingsView, Tone};
 
 use crate::common::{ActionButton, Banner, Empty, date_time, send};
+use crate::settings_rows::SettingsSection;
 
 /// `text` as an SVG QR code on a white tile, or `None` if it is too long to encode.
 pub(crate) fn qr_svg(text: &str) -> Option<String> {
@@ -25,8 +26,7 @@ pub(crate) fn qr_svg(text: &str) -> Option<String> {
 #[component]
 pub fn DevicesSection(view: SettingsView) -> Element {
     rsx! {
-        h3 { class: "section", "Paired devices" }
-        section { class: "card pad",
+        SettingsSection { title: "Paired devices".to_owned(), padded: true,
             if let Some(pairing) = &view.pairing {
                 PairingCode { pairing: pairing.clone() }
             } else {

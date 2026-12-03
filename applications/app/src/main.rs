@@ -29,8 +29,8 @@
 //! - `OT_DICTATION_FAKE_MODEL=missing|fail|stuck` pretends the speech model is missing, to show its
 //!   download in Settings › Dictation (screenshots; see `SpeechDictationEngine.swift`).
 //! - `OT_APP_SETTINGS_SECTION=mcp` opens Settings on its MCP Servers page (screenshots;
-//!   the demo has the built-in server, GitHub, Postgres and Linear); `appearance` opens its
-//!   Appearance page.
+//!   the demo has the built-in server, GitHub, Postgres and Linear); `general`, `appearance`,
+//!   `agents`, `worktrees`, `source-control` and `devices` open the other pages.
 //! - `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen, and `OT_APP_MCP_IMPORT=1` also
 //!   opens its "Import from .mcp.json" list (screenshots; the demo's apex repository is
 //!   `00000000-0000-7000-8000-000000001389`).
@@ -185,16 +185,23 @@ fn start_intents() -> Vec<Intent> {
         }
     }
     if let Some(section) = var("OT_APP_SETTINGS_SECTION") {
-        match section.as_str() {
-            "mcp" => intents.push(Intent::OpenMcpSettings),
-            "appearance" => {
+        let page = match section.as_str() {
+            "general" => Some(ot_ui::SettingsPage::General),
+            "appearance" => Some(ot_ui::SettingsPage::Appearance),
+            "agents" => Some(ot_ui::SettingsPage::Agents),
+            "worktrees" => Some(ot_ui::SettingsPage::Worktrees),
+            "source-control" => Some(ot_ui::SettingsPage::SourceControl),
+            "devices" => Some(ot_ui::SettingsPage::Devices),
+            _ => None,
+        };
+        match (section.as_str(), page) {
+            ("mcp", _) => intents.push(Intent::OpenMcpSettings),
+            (_, Some(page)) => {
                 intents.push(Intent::OpenTab { tab: Tab::Settings });
-                intents.push(Intent::OpenSettingsPage {
-                    page: ot_ui::SettingsPage::Appearance,
-                });
+                intents.push(Intent::OpenSettingsPage { page });
             }
-            other => eprintln!(
-                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try mcp or appearance"
+            (other, None) => eprintln!(
+                "ot-app: unknown OT_APP_SETTINGS_SECTION {other:?}; try general, appearance, agents, worktrees, source-control, mcp or devices"
             ),
         }
     }

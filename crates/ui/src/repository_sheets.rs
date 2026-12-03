@@ -279,28 +279,27 @@ fn ForgeTabs(
                     }
                 }
                 for forge in forges.iter().cloned() {
-                    button {
+                    // The wrapper carries the reason: a disabled button takes no hover of its own.
+                    span {
                         key: "{forge.id}",
-                        class: if forge.selected { "seg selected" } else { "seg" },
-                        role: "radio",
-                        aria_checked: "{forge.selected}",
-                        disabled: !forge.enabled,
+                        class: "seg-tip",
                         title: forge.reason.clone().unwrap_or_default(),
-                        onclick: {
-                            let id = forge.id.clone();
-                            move |_| onpick.call(Some(id.clone()))
-                        },
-                        "{forge.name}"
+                        button {
+                            class: if forge.selected { "seg selected" } else { "seg" },
+                            role: "radio",
+                            aria_checked: "{forge.selected}",
+                            disabled: !forge.enabled,
+                            onclick: {
+                                let id = forge.id.clone();
+                                move |_| onpick.call(Some(id.clone()))
+                            },
+                            "{forge.name}"
+                        }
                     }
                 }
             }
             if loading {
                 span { class: "spinner", "Working…" }
-            }
-            for forge in forges.iter().filter(|f| !f.enabled) {
-                if let Some(reason) = &forge.reason {
-                    span { key: "{forge.id}", class: "caption", "{forge.name}: {reason}" }
-                }
             }
         }
     }

@@ -3085,7 +3085,6 @@ pub struct ForgeKindView {
 
 #[uniffi::remote(Record)]
 pub struct SourceControlView {
-    pub title: String,
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,
@@ -3320,7 +3319,6 @@ pub struct WorktreePreviewView {
 
 #[uniffi::remote(Record)]
 pub struct WorktreeSettingsView {
-    pub title: String,
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
     pub scope_selected_label: String,
@@ -4550,7 +4548,6 @@ pub struct McpManageView {
 
 #[uniffi::remote(Record)]
 pub struct McpSettingsView {
-    pub title: String,
     pub anchor: String,
     pub intro: String,
     pub loaded: bool,

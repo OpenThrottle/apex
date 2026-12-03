@@ -28,10 +28,7 @@ struct McpServersSettingsSection: View {
     private func mcp(_ input: McpInput) { send(.mcp(input: input)) }
 
     var body: some View {
-        // Outside the Form's rows: the cards draw their own surface, so they sit in a plain section
-        // with no row chrome (as the Worktrees section does).
         OTVStack(alignment: .leading, spacing: .md) {
-            SettingsSectionHeading(view.title)
             muted(view.intro)
             if let error = view.error { Banner(text: error, tone: .danger) }
             if let notice = view.notice { muted(notice) }
@@ -63,10 +60,7 @@ struct McpServersSettingsSection: View {
                 }
             }
         }
-        .otPadding(.vertical, .xs)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets())
         .id(view.anchor)
         .onChange(of: view.openUrl?.id) { _, _ in
             guard !mcpReadOnly, let open = view.openUrl, let url = URL(string: open.url) else {

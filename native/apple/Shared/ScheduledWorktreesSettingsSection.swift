@@ -38,7 +38,7 @@ struct ScheduledWorktreesSettingsSection: View {
             }
             ForEach(view.groups, id: \.scheduleId) { group in
                 OTVStack(alignment: .leading, spacing: .xs) {
-                    Text(group.title).otFont(.body, weight: .semibold).foregroundStyle(Tokens.Colors.text)
+                    SettingsSubheading(group.title)
                     Text(group.subtitle).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                     SettingsCard {
                         ForEach(group.rows, id: \.checkoutId) { row in
@@ -48,10 +48,7 @@ struct ScheduledWorktreesSettingsSection: View {
                 }
             }
         }
-        .otPadding(.vertical, .xs)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets())
     }
 }
 

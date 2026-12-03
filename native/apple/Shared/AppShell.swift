@@ -259,6 +259,9 @@ private struct MacShell: View {
             } content: {
                 ScheduledScreen(view: list, send: model.send, selectedId: model.scheduleDetail?.scheduleId, wide: true)
                     .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 480)
+                    // The palette's surface, like Settings, not the column's system grey.
+                    .scrollContentBackground(.hidden)
+                    .background(Tokens.Colors.surface)
                     .navigationTitle("Scheduled")
             } detail: {
                 Group {
@@ -293,6 +296,9 @@ private struct MacShell: View {
             } content: {
                 ChatListScreen(view: chats.list, send: model.send, wide: true)
                     .navigationSplitViewColumnWidth(min: 240, ideal: 290, max: 400)
+                    // The palette's surface, like Settings, not the column's system grey.
+                    .scrollContentBackground(.hidden)
+                    .background(Tokens.Colors.surface)
             } detail: {
                 ChatDetail(model: model, list: chats.list, chat: chats.selected)
                     .terminalPanel(model)

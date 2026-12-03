@@ -1,6 +1,6 @@
 // Settings, one page at a time (app-core's `SettingsPage`): General (connection, search, offline
-// cache, dictation), Agents, Worktrees, Source control, MCP Servers and Devices (phone access and paired devices),
-// each a grouped Form. The Mac lists the pages under Settings in its sidebar; iOS, which has no
+// cache, dictation), Appearance, Agents, Worktrees, Source control, MCP Servers and Devices (phone
+// access and paired devices), each a grouped Form or a column of cards. The Mac lists the pages under Settings in its sidebar; iOS, which has no
 // sidebar, shows them as an index list that pushes each page, the iOS Settings convention.
 
 import SwiftUI
@@ -87,7 +87,10 @@ private struct SettingsIndex: View {
 }
 #endif
 
-/// One page of Settings as a grouped Form.
+/// One page of Settings: a grouped Form for the pages of system rows (General, Agents, Devices),
+/// and a plain scrolling column for the pages that draw their own cards (Appearance, Worktrees,
+/// Source control, MCP Servers), whose headings then sit on the page background as on Usage. A
+/// Form would wrap such a page in one more box of its own.
 private struct SettingsPageForm: View {
     let page: SettingsPage
     let view: SettingsView
@@ -98,7 +101,7 @@ private struct SettingsPageForm: View {
     var body: some View {
         // Another screen can send the user to one section (the composer's mic to Dictation).
         ScrollViewReader { proxy in
-            form.onChange(of: view.reveal?.token, initial: true) { _, _ in
+            content.onChange(of: view.reveal?.token, initial: true) { _, _ in
                 guard let reveal = view.reveal else { return }
                 // Just below the top edge, so the section's heading clears the window's title bar.
                 withAnimation { proxy.scrollTo(reveal.anchor, anchor: UnitPoint(x: 0.5, y: 0.08)) }
@@ -106,20 +109,34 @@ private struct SettingsPageForm: View {
         }
     }
 
-    private var form: some View {
-        Form {
-            switch page {
-            case .general: general
-            case .appearance: AppearanceSettingsPage()
-            case .agents: agents
-            case .worktrees:
+    @ViewBuilder private var content: some View {
+        switch page {
+        case .general: form { general }
+        case .agents: form { agents }
+        case .devices: form { devices }
+        case .appearance: cardPage { AppearanceSettingsPage() }
+        case .worktrees:
+            cardPage {
                 WorktreesSettingsSection(view: view.worktrees, send: send)
                 ScheduledWorktreesSettingsSection(view: view.scheduledWorktrees, send: send)
-            case .sourceControl: SourceControlSettingsSection(view: view.sourceControl, send: send)
-            case .mcp: McpServersSettingsSection(view: view.mcp, send: send)
-            case .devices: devices
             }
+        case .sourceControl: cardPage { SourceControlSettingsSection(view: view.sourceControl, send: send) }
+        case .mcp: cardPage { McpServersSettingsSection(view: view.mcp, send: send) }
         }
+    }
+
+    private func cardPage<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            OTVStack(alignment: .leading, spacing: .lg) { content() }
+                .otPadding(.lg)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .otFont(.body)
+        .background(Tokens.Colors.surface)
+    }
+
+    private func form<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        Form { content() }
         .otFont(.body)
         .formStyle(.grouped)
         // The palette's surface, not the system's neutral grey, behind the grouped rows.
@@ -139,7 +156,7 @@ private struct SettingsPageForm: View {
 
     /// Connection, search, the offline cache and dictation.
     @ViewBuilder private var general: some View {
-        Section("Connection") {
+        SettingsFormSection("Connection") {
             LabeledContent("Status") {
                 OTHStack(spacing: .sm) {
                     Circle().fill(view.connectionTone.color).frame(width: 8, height: 8)
@@ -156,13 +173,13 @@ private struct SettingsPageForm: View {
                 Button("Forget this daemon", role: .destructive, action: forgetPairing)
             }
         }
-        Section("Search") {
+        SettingsFormSection("Search") {
             LabeledContent("Mode", value: view.searchMode ?? "n/a")
             if let note = view.searchNote {
                 Text(note).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
         }
-        Section("Offline cache") {
+        SettingsFormSection("Offline cache") {
             LabeledContent("Path") {
                 Text(view.cachePath ?? "Not configured")
                     .textSelection(.enabled).multilineTextAlignment(.trailing)
@@ -177,7 +194,7 @@ private struct SettingsPageForm: View {
         if let notifications = view.notifications {
             NotificationsSection(notifications: notifications, send: send)
         }
-        Section("Composer") {
+        SettingsFormSection("Composer") {
             Toggle(isOn: Binding(
                 get: { view.liveMarkdown },
                 set: { send(.setLiveMarkdown(enabled: $0)) }
@@ -195,7 +212,7 @@ private struct SettingsPageForm: View {
 
     /// Each agent CLI: version, login and the billed account.
     @ViewBuilder private var agents: some View {
-        Section("Agents") {
+        SettingsFormSection("Agents") {
             if !view.agentsLoaded {
                 Text(view.agentsError ?? "Checking the agent CLIs…")
                     .foregroundStyle(Tokens.Colors.textMuted)
@@ -205,13 +222,15 @@ private struct SettingsPageForm: View {
                 Text(error).otFont(.caption).foregroundStyle(Tokens.Colors.toneDanger)
             }
             if let note = view.agentsPathNote { AgentPathNote(note: note) }
-            if let extra = view.extraPath { ExtraPathSection(extra: extra, send: send) }
             OTHStack(spacing: .sm) {
                 Button("Refresh") { send(.refreshAgents) }
                     .disabled(!view.canRefreshAgents)
                     .help(view.refreshAgentsDisabledReason ?? "Read the agent CLIs again")
                 if view.agentsRefreshing { ProgressView().controlSize(.small) }
             }
+        }
+        if let extra = view.extraPath {
+            SettingsFormSection(extra.title) { ExtraPathSection(extra: extra, send: send) }
         }
     }
 
@@ -220,7 +239,7 @@ private struct SettingsPageForm: View {
         if let phone = view.phoneAccess {
             PhoneAccessSection(phone: phone, send: send)
         }
-        Section("Paired devices") {
+        SettingsFormSection("Paired devices") {
             if let pairing = view.pairing {
                 PairingCode(pairing: pairing) { send(.dismissPairing) }
             } else if forgetPairing == nil {
@@ -275,7 +294,7 @@ private struct WakeSection: View {
     let send: (Intent) -> Void
 
     var body: some View {
-        Section("Scheduled runs") {
+        SettingsFormSection("Scheduled runs") {
             Toggle(
                 "Wake this Mac for scheduled runs",
                 isOn: Binding(
@@ -307,7 +326,7 @@ private struct NotificationsSection: View {
     let send: (Intent) -> Void
 
     var body: some View {
-        Section("Notifications") {
+        SettingsFormSection("Notifications") {
             Toggle(
                 "Notify about scheduled runs",
                 isOn: Binding(
@@ -344,7 +363,7 @@ private struct PhoneAccessSection: View {
     @State private var advertise = ""
 
     var body: some View {
-        Section("Phone access") {
+        SettingsFormSection("Phone access") {
             Toggle(
                 "Let phones reach this Mac",
                 isOn: Binding(
@@ -474,7 +493,6 @@ private struct ExtraPathSection: View {
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .xs) {
-            Text(extra.title).otFont(.body, weight: .medium)
             Text(extra.explanation).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             if extra.folders.isEmpty {
                 Text(extra.emptyLabel).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
@@ -589,7 +607,7 @@ private struct DictationSettingsSection: View {
     let send: (Intent) -> Void
 
     var body: some View {
-        Section(view.title) {
+        SettingsFormSection(view.title) {
             if let note = view.unavailableNote {
                 Text(note).foregroundStyle(Tokens.Colors.textMuted)
             } else {
