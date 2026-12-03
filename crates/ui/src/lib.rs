@@ -23,6 +23,7 @@ mod pairing;
 mod phone;
 mod plans;
 mod projects;
+mod repository_sheets;
 mod run;
 mod sandbox;
 mod schedule_editor;
@@ -47,9 +48,10 @@ use ot_app_core::AppView;
 pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 pub use ot_app_core::{
-    DictationEngine, DictationSink, Intent, McpImportInput, McpInput, ModelAvailability, ModelSink,
-    SourceError, Tab, source_from_env,
+    AddAction, AddRepositoryInput, DictationEngine, DictationSink, Intent, McpImportInput,
+    McpInput, ModelAvailability, ModelSink, PublishInput, SourceError, Tab, source_from_env,
 };
+pub use repository_sheets::{FolderPanel, PanelFuture};
 pub use shortcuts::{toggle_session_details, toggle_sidebar};
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};
 use tokio::sync::mpsc;
@@ -110,6 +112,9 @@ pub struct Launch {
     pub options: OptionsSpec,
     /// Sent once at startup: open a tab, a plan or a query (screenshots and demos).
     pub start_intents: Vec<Intent>,
+    /// A pause before each start intent, so one can wait for what the one before it loads
+    /// (screenshots of the multi-step flows); zero sends them all at once.
+    pub start_intent_delay: std::time::Duration,
 }
 
 /// The cloneable, comparable part of the driver's [`Options`] a launcher sets.
@@ -118,6 +123,8 @@ pub struct OptionsSpec {
     pub cache_dir: Option<std::path::PathBuf>,
     /// The platform's dictation engine; none hides the composer's mic.
     pub dictation: Option<Dictation>,
+    /// The platform's native folder panel (Add folder); none leaves the sheet to report it dismissed.
+    pub folder_panel: Option<FolderPanel>,
 }
 
 /// A dictation engine, compared by identity so [`OptionsSpec`] stays comparable.
@@ -157,8 +164,18 @@ pub fn App(launch: Launch) -> Element {
             Arc::new(ChannelSink(tx)),
         );
         let starter = controller.clone();
-        for intent in launch.start_intents.iter().cloned() {
-            starter.intent(intent);
+        if launch.start_intent_delay.is_zero() {
+            for intent in launch.start_intents.iter().cloned() {
+                starter.intent(intent);
+            }
+        } else {
+            let (intents, delay) = (launch.start_intents.clone(), launch.start_intent_delay);
+            runtime().spawn(async move {
+                for intent in intents {
+                    tokio::time::sleep(delay).await;
+                    starter.intent(intent);
+                }
+            });
         }
         // "Today" starts at local midnight: tell the sidebar the local offset, seconds east of UTC.
         let for_offset = controller.clone();
@@ -181,6 +198,9 @@ pub fn App(launch: Launch) -> Element {
         });
         controller
     });
+    if let Some(panel) = launch.options.folder_panel.clone() {
+        use_hook(|| provide_context(panel));
+    }
     commander::register(&controller);
     use_context_provider(|| controller);
     use_effect(move || {

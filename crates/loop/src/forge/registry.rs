@@ -17,7 +17,7 @@ use serde_json::Value;
 use super::credentials;
 use super::{
     Auth, AzureForge, BitbucketForge, BoxFuture, FakeForge, Forge, ForgeAvailability, ForgejoForge,
-    GhForge, GlabForge, probe,
+    GhForge, GlabForge, Probe, probe,
 };
 
 /// Asks whether a forge's CLI is usable on this machine.
@@ -32,6 +32,12 @@ pub struct SystemProbe;
 impl ForgeProbe for SystemProbe {
     fn probe(&self, kind: ForgeKind) -> BoxFuture<'_, ForgeAvailability> {
         Box::pin(probe(kind))
+    }
+}
+
+impl ForgeProbe for Probe {
+    fn probe(&self, kind: ForgeKind) -> BoxFuture<'_, ForgeAvailability> {
+        Box::pin(Probe::probe(self, kind))
     }
 }
 
@@ -237,32 +243,12 @@ impl ForgeRegistry {
                     Arc::new(AzureForge::for_remote(repository.remote_url.as_deref()))
                 }
             };
-            if kind == ForgeKind::Bitbucket {
-                // No CLI to probe: signed in means a credential is saved, with no network call.
-                let host = remote_host(repository).unwrap_or_default();
-                match credentials::read(self.secrets.as_ref(), kind, &host, Some(repository.id)) {
-                    Ok(Some(_)) => {}
-                    Ok(None) => {
-                        return Err(ForgeUnavailable(
-                            "Bitbucket is not authenticated: add an API token in Source control \
-                             settings"
-                                .to_owned(),
-                        ));
-                    }
-                    Err(err) => {
-                        return Err(ForgeUnavailable(format!(
-                            "could not read the Bitbucket credential: {err}"
-                        )));
-                    }
-                }
-            } else {
-                let found = self.probe.probe(kind).await;
-                if found.cli.is_none() || found.authenticated == Auth::No {
-                    return Err(ForgeUnavailable(found.reason.unwrap_or_else(|| {
-                        format!("{name} is not available: install its CLI and sign in")
-                    })));
-                }
-            }
+            self.check_ready(
+                kind,
+                &remote_host(repository).unwrap_or_default(),
+                Some(repository.id),
+            )
+            .await?;
             forge
         };
         let remote = match plan_remote.map(str::trim).filter(|r| !r.is_empty()) {
@@ -301,6 +287,88 @@ impl ForgeRegistry {
             base,
             forge,
         })
+    }
+
+    /// Whether `kind`'s CLI is installed and signed in, or Bitbucket's login is saved for `host`
+    /// (and `repository`), as a [`ForgeUnavailable`] with the probe's reason when not.
+    async fn check_ready(
+        &self,
+        kind: ForgeKind,
+        host: &str,
+        repository: Option<ot_store::domain::RepositoryId>,
+    ) -> Result<(), ForgeUnavailable> {
+        if kind == ForgeKind::Bitbucket {
+            // No CLI to probe: signed in means a credential is saved, with no network call.
+            return match credentials::read(self.secrets.as_ref(), kind, host, repository) {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => Err(ForgeUnavailable(
+                    "Bitbucket is not authenticated: add an API token in Source control settings"
+                        .to_owned(),
+                )),
+                Err(err) => Err(ForgeUnavailable(format!(
+                    "could not read the Bitbucket credential: {err}"
+                ))),
+            };
+        }
+        let found = self.probe.probe(kind).await;
+        if found.cli.is_none() || found.authenticated == Auth::No {
+            return Err(ForgeUnavailable(found.reason.unwrap_or_else(|| {
+                format!(
+                    "{} is not available: install its CLI and sign in",
+                    kind.display_name()
+                )
+            })));
+        }
+        Ok(())
+    }
+
+    /// The adapter for the forge of `kind` at `host` (`None` is the forge's public host), for
+    /// work that belongs to no repository: listing the account's repositories and owners, and
+    /// creating a repository. Checked like [`Self::resolve`]: the forge must be turned on
+    /// globally, its CLI installed and signed in (Bitbucket: a saved login). An unavailable forge
+    /// is a [`ForgeUnavailable`] with the probe's reason; it never falls back to GitHub.
+    pub async fn for_host(
+        &self,
+        kind: ForgeKind,
+        host: Option<&str>,
+    ) -> Result<Arc<dyn Forge>, ForgeUnavailable> {
+        let enabled = self
+            .store
+            .resolve_setting(enabled_key(kind), None)
+            .await?
+            .value
+            .as_bool()
+            .unwrap_or(true);
+        if !enabled {
+            return Err(ForgeUnavailable(format!(
+                "{} is turned off in Source control settings: turn it on to use it",
+                kind.display_name()
+            )));
+        }
+        if let Some(fake) = &self.fake {
+            return Ok(fake.clone());
+        }
+        let host = host.map(str::trim).filter(|host| !host.is_empty());
+        let forge: Arc<dyn Forge> = match kind {
+            ForgeKind::GitHub => match host {
+                Some(host) if !host.eq_ignore_ascii_case("github.com") => {
+                    Arc::new(GhForge::for_host(Some(host)))
+                }
+                _ => self.github.clone(),
+            },
+            ForgeKind::GitLab => Arc::new(GlabForge::for_host(host)),
+            ForgeKind::Forgejo => Arc::new(ForgejoForge::for_host(host.unwrap_or("codeberg.org"))),
+            ForgeKind::Bitbucket => Arc::new(BitbucketForge::new(
+                Arc::clone(&self.secrets),
+                host.unwrap_or("bitbucket.org"),
+                None,
+                None,
+            )),
+            ForgeKind::AzureDevOps => Arc::new(AzureForge::for_organization(host)),
+        };
+        let credential_host = host.unwrap_or("bitbucket.org");
+        self.check_ready(kind, credential_host, None).await?;
+        Ok(forge)
     }
 
     /// The kind of forge whose squash-commit form to read for `repository`: [`Self::kind_of`] plus

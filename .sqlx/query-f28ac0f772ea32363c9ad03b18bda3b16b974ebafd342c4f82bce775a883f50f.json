@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE repositories SET\n                     remote_url = ?2,\n                     default_branch = coalesce(default_branch, ?3),\n                     updated_at = ?4\n                 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "f28ac0f772ea32363c9ad03b18bda3b16b974ebafd342c4f82bce775a883f50f"
+}

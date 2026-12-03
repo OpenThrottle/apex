@@ -25,36 +25,40 @@ use ot_app_core::markdown::{
 };
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
-    AccessChoiceView, ActivityView, AgentInstallView, AgentPathNoteView, AgentRowView, AppAskView,
-    AppDecidedView, AppSurfaceView, AppView, AvatarImage, AvatarRef, AvatarState, ChatListView,
-    ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView, CheckoutRowView,
-    ChildAgentRowView, ChoiceView, CommanderGroupView, CommanderRowKind, CommanderRowView,
-    CommanderView, ComposerView, ConnectionStatus, ConnectionView, ContextView, CostView,
-    Credentials, DeviceRowView, DictationModelStatus, DictationModelView, DictationPhase,
-    DictationSettingsView, DictationView, DrawerView, DriverChoiceView, EnvironmentRow,
-    ExtraPathView, FilterChipView, GroupTargetKind, GroupTargetView, HighlightRange, InFlightView,
-    Intent, IntervalUnitChoiceView, LastRunView, MisfireChoiceView, NewGroupView, OpenLinkView,
-    PairView, PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter,
-    PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge, ProjectChoiceView,
-    ProjectDetailView, ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
-    ProjectsView, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView,
-    ReferenceKind, ReferenceView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
-    RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView, RunView,
-    ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
-    ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView,
-    ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView, ScheduledWorktreeInput,
-    ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenView, SearchGroupView, SearchHitView,
-    SearchView, SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView,
-    SessionView, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SlashCommandView,
-    SourceKind, SwatchView, Tab, TargetChoiceView, TargetGroupView, TaskDetailRowView,
-    TaskDetailView, TaskRowView, TextScale, TokenRow, Tone, ToolCallView, ToolCategory,
-    TurnItemView, TurnView, UndoView, UsageBreakdown, UsageBreakdownChoiceView,
-    UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
-    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView, WakeView, WeekdayChipView,
-    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
-    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
-    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
-    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    AccessChoiceView, ActivityView, AddAction, AddActionView, AddFolderView, AddRepositoryInput,
+    AddRepositoryView, AgentInstallView, AgentPathNoteView, AgentRowView, AlreadyClonedView,
+    AppAskView, AppDecidedView, AppSurfaceView, AppView, AvatarImage, AvatarRef, AvatarState,
+    ChatListView, ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView,
+    CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView, CloneView,
+    CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, ComposerView,
+    ConnectionStatus, ConnectionView, ContextView, CostView, Credentials, DeviceRowView,
+    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
+    DrawerView, DriverChoiceView, EnvironmentRow, ExtraPathView, FilterChipView, FolderBrowserView,
+    FolderEntryView, ForgeTabView, GroupTargetKind, GroupTargetView, HighlightRange, InFlightView,
+    InitialiseView, Intent, IntervalUnitChoiceView, LastRunView, MisfireChoiceView, NewGroupView,
+    NewProjectView, OpenLinkView, OwnerChoiceView, PairView, PairingView, PermissionOutcome,
+    PhoneAccessView, PlanDetailView, PlanFilter, PlanProjectEditView, PlanRowView, PlansView,
+    PreviewFireView, ProjectBadge, ProjectChoiceView, ProjectDetailView, ProjectEditorView,
+    ProjectRefView, ProjectRepositoryRowView, ProjectRowView, ProjectsView, PublishIncompleteView,
+    PublishInput, PublishView, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView,
+    QueuedTurnView, ReferenceKind, ReferenceView, RemoteRepositoryRowView, RepositoriesView,
+    RepositoryChoiceView, RepositoryDetailView, RepositoryRowView, RowAction, RowActionView,
+    RunConfigView, RunRowView, RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView,
+    ScheduleDetailView, ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView,
+    ScheduleRunRowView, ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView,
+    ScheduledWorktreeInput, ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenView,
+    SearchGroupView, SearchHitView, SearchView, SessionActionView, SessionCommand,
+    SessionDividerKind, SessionDividerView, SessionView, SettingsPage, SettingsPageEntry,
+    SettingsReveal, SettingsView, SlashCommandView, SourceKind, SwatchView, Tab, TargetChoiceView,
+    TargetGroupView, TaskDetailRowView, TaskDetailView, TaskRowView, TextScale, TokenRow, Tone,
+    ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView, UsageBreakdown,
+    UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView,
+    UsageProviderRowView, UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView,
+    WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView,
+    WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView,
+    WorktreeInput, WorktreePreviewRowView, WorktreePreviewView, WorktreeScopeGroupView,
+    WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind, WorktreeTextView,
+    WorktreeToggleView,
 };
 use ot_app_core::{
     ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
@@ -436,6 +440,12 @@ pub enum Intent {
     },
     UnlinkRepository {
         repository_id: String,
+    },
+    AddRepository {
+        input: AddRepositoryInput,
+    },
+    Publish {
+        input: PublishInput,
     },
     DeleteProject,
     SetProjectName {
@@ -2002,9 +2012,243 @@ pub struct RepositoriesView {
     pub show_archived: bool,
     pub archived_count: u32,
     pub empty_message: Option<String>,
+    pub add_actions: Vec<AddActionView>,
+    pub empty_actions: Vec<AddActionView>,
+    pub add: Option<AddRepositoryView>,
     pub stale: bool,
     pub banner: Option<String>,
     pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AddAction {
+    AddFolder,
+    Clone,
+    NewProject,
+}
+
+#[uniffi::remote(Record)]
+pub struct AddActionView {
+    pub action: AddAction,
+    pub label: String,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AddRepositoryInput {
+    Open { action: AddAction },
+    Close,
+    FolderChosen { path: String },
+    FolderPanelCancelled,
+    BrowseTo { path: Option<String> },
+    ConfirmInitialise,
+    CancelInitialise,
+    SelectForge { forge: Option<String> },
+    SelectOwner { owner: Option<String> },
+    SetDestination { text: String },
+    SetQuery { text: String },
+    PickRepository { owner: String, name: String },
+    SetUrl { text: String },
+    StartClone,
+    CancelClone,
+    OpenExisting,
+    SetName { text: String },
+    SetPrivate { private: bool },
+    CreateProject,
+    RetryPublish,
+}
+
+#[uniffi::remote(Enum)]
+pub enum AddRepositoryView {
+    AddFolder { view: AddFolderView },
+    Clone { view: CloneView },
+    NewProject { view: NewProjectView },
+}
+
+#[uniffi::remote(Record)]
+pub struct AddFolderView {
+    pub title: String,
+    pub uses_panel: bool,
+    pub panel_request: u64,
+    pub browser: Option<FolderBrowserView>,
+    pub initialise: Option<InitialiseView>,
+    pub adding: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct FolderBrowserView {
+    pub path: String,
+    pub parent: Option<String>,
+    pub entries: Vec<FolderEntryView>,
+    pub empty_label: Option<String>,
+    pub truncated: bool,
+    pub truncated_label: Option<String>,
+    pub loading: bool,
+    pub choose_label: String,
+    pub can_choose: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct FolderEntryView {
+    pub name: String,
+    pub path: String,
+    pub hidden: bool,
+    pub is_git_repository: bool,
+    pub is_symlink: bool,
+    pub registered_repository_id: Option<String>,
+    pub note: Option<String>,
+    pub error: Option<String>,
+    pub can_open: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct InitialiseView {
+    pub path: String,
+    pub file_count: u32,
+    pub message: String,
+    pub confirm_label: String,
+    pub cancel_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ForgeTabView {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub reason: Option<String>,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct OwnerChoiceView {
+    pub id: String,
+    pub label: String,
+    pub personal: bool,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct CloneView {
+    pub title: String,
+    pub forges: Vec<ForgeTabView>,
+    pub forges_loading: bool,
+    pub forge: Option<String>,
+    pub all_owners_label: String,
+    pub owners: Vec<OwnerChoiceView>,
+    pub owner: Option<String>,
+    pub query: String,
+    pub results: Vec<RemoteRepositoryRowView>,
+    pub results_loading: bool,
+    pub results_message: Option<String>,
+    pub url: String,
+    pub destination: String,
+    pub destination_is_default: bool,
+    pub clone_label: String,
+    pub can_clone: bool,
+    pub clone_disabled_reason: Option<String>,
+    pub progress: Option<CloneProgressView>,
+    pub already: Option<AlreadyClonedView>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteRepositoryRowView {
+    pub owner: String,
+    pub name: String,
+    pub full_name: String,
+    pub private: bool,
+    pub visibility_label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct CloneProgressView {
+    pub phase: String,
+    pub percent: Option<u8>,
+    pub output: Vec<String>,
+    pub can_cancel: bool,
+    pub cancelling: bool,
+    pub failed: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct AlreadyClonedView {
+    pub repository_id: String,
+    pub path: String,
+    pub message: String,
+    pub open_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct NewProjectView {
+    pub title: String,
+    pub name: String,
+    pub destination: String,
+    pub destination_is_default: bool,
+    pub forges: Vec<ForgeTabView>,
+    pub forges_loading: bool,
+    pub forge: Option<String>,
+    pub no_remote_label: String,
+    pub owners: Vec<OwnerChoiceView>,
+    pub owners_loading: bool,
+    pub owner: Option<String>,
+    pub private: bool,
+    pub private_label: String,
+    pub create_label: String,
+    pub can_create: bool,
+    pub create_disabled_reason: Option<String>,
+    pub creating: bool,
+    pub incomplete: Option<PublishIncompleteView>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PublishIncompleteView {
+    pub repository_id: String,
+    pub message: String,
+    pub finished: Vec<String>,
+    pub failed: String,
+    pub web_url: Option<String>,
+    pub retry_label: String,
+    pub can_retry: bool,
+    pub retrying: bool,
+    pub open_label: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PublishInput {
+    Open,
+    Close,
+    SelectForge { forge: String },
+    SelectOwner { owner: Option<String> },
+    SetName { text: String },
+    SetPrivate { private: bool },
+    Submit,
+}
+
+#[uniffi::remote(Record)]
+pub struct PublishView {
+    pub button_label: String,
+    pub open: bool,
+    pub title: String,
+    pub forges: Vec<ForgeTabView>,
+    pub forges_loading: bool,
+    pub forge: Option<String>,
+    pub owners: Vec<OwnerChoiceView>,
+    pub owners_loading: bool,
+    pub owner: Option<String>,
+    pub name: String,
+    pub private: bool,
+    pub private_label: String,
+    pub submit_label: String,
+    pub can_submit: bool,
+    pub submit_disabled_reason: Option<String>,
+    pub publishing: bool,
+    pub incomplete: Option<PublishIncompleteView>,
+    pub error: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -2042,6 +2286,7 @@ pub struct RepositoryDetailView {
     pub banner: Option<String>,
     pub banner_tone: Tone,
     pub mcp: McpRepositoryView,
+    pub publish: Option<PublishView>,
 }
 
 #[uniffi::remote(Record)]
@@ -2619,6 +2864,7 @@ pub enum WorktreeField {
     InactiveDays,
     DeleteMergedBranches,
     DryRun,
+    RepositoriesLocation,
 }
 
 #[uniffi::remote(Enum)]
@@ -2638,6 +2884,7 @@ pub enum WorktreeSourceKind {
 pub enum WorktreeInput {
     ScopeChanged { repository_id: Option<String> },
     LocationCommitted { text: String },
+    RepositoriesLocationCommitted { text: String },
     StartFromRemoteToggled { on: bool },
     SubmodulesChosen { value: String },
     BranchNamingChosen { value: String },
@@ -2826,6 +3073,7 @@ pub struct WorktreeSettingsView {
     pub error: Option<String>,
     pub creation_heading: String,
     pub location: WorktreeTextView,
+    pub repositories_location: Option<WorktreeTextView>,
     pub start_from_remote: WorktreeToggleView,
     pub creation_advanced: WorktreeAdvancedView,
     pub submodules: WorktreeChoiceView,
@@ -3334,8 +3582,14 @@ impl AppHandle {
     /// The whole app over realistic fake data and a simulated run: no daemon needed. With
     /// `start_on_run` it opens the simulated plan's live run screen at startup, and with
     /// `autostart` that run is already underway. `lines_per_second` is the simulated output rate.
-    /// `dictation` as for `daemon`.
-    #[uniffi::constructor(default(dictation = None, notifier = None))]
+    /// `dictation` as for `daemon`. `onboarding` stages the onboarding screens for screenshots: a
+    /// comma-separated list of `host-browser`, `no-repositories`, `local-repository`,
+    /// `publish-fails`, `clone-stalls` (`OT_DEMO_ONBOARDING`).
+    #[uniffi::constructor(default(dictation = None, notifier = None, onboarding = None))]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a uniffi constructor takes each Swift argument separately"
+    )]
     pub fn demo(
         listener: Arc<dyn AppViewListener>,
         lines_per_second: u32,
@@ -3344,6 +3598,7 @@ impl AppHandle {
         cache_dir: Option<String>,
         dictation: Option<Arc<dyn DictationEngine>>,
         notifier: Option<Arc<dyn Notifier>>,
+        onboarding: Option<String>,
     ) -> Arc<Self> {
         Self::spawn(
             Source::Demo(Demo {
@@ -3351,6 +3606,9 @@ impl AppHandle {
                 autostart,
                 start_on_run,
                 task_duration: Duration::from_secs(3),
+                onboarding: onboarding
+                    .map(|list| ot_app_core::memory::DemoOnboarding::parse(&list))
+                    .unwrap_or_default(),
                 ..Demo::default()
             }),
             cache_dir,

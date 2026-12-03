@@ -421,6 +421,13 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                         oncommit: |text| worktrees(WorktreeInput::LocationCommitted { text }),
                         onreset: reset,
                     }
+                    if let Some(repositories) = &view.repositories_location {
+                        TextRow {
+                            view: repositories.clone(),
+                            oncommit: |text| worktrees(WorktreeInput::RepositoriesLocationCommitted { text }),
+                            onreset: reset,
+                        }
+                    }
                     ToggleRow {
                         view: view.start_from_remote.clone(),
                         onchange: |on| worktrees(WorktreeInput::StartFromRemoteToggled { on }),

@@ -6,12 +6,14 @@
 
 use ot_client::domain::{Checkout, CheckoutKind, Repository, RepositoryId, RepositoryPatch};
 
+use crate::add_repository::{AddActionView, AddRepositoryView, add_actions};
 use crate::badge::{ProjectBadge, ProjectRefView, badge_of};
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone, count_of};
 use crate::effect::Effect;
 use crate::mcp_settings::McpRepositoryView;
+use crate::publish::{self, Publish, PublishInput, PublishView};
 
 /// One write to a repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +62,16 @@ pub struct RepositoriesView {
     pub show_archived: bool,
     /// How many archived repositories the toggle would show.
     pub archived_count: u32,
+    /// Why the list is empty: "Loading repositories…", "Every repository is archived" or "No
+    /// repositories yet" (then `empty_actions` says what to do).
     pub empty_message: Option<String>,
+    /// The Add menu: Add folder, Clone repository and New project, in order.
+    pub add_actions: Vec<AddActionView>,
+    /// The same three actions, drawn in place of the empty list; empty while the list is loading,
+    /// has rows, or only archived ones.
+    pub empty_actions: Vec<AddActionView>,
+    /// The flow that is open over the list (`Intent::AddRepository`), if one is.
+    pub add: Option<AddRepositoryView>,
     pub stale: bool,
     pub banner: Option<String>,
     pub banner_tone: Tone,
@@ -85,7 +96,9 @@ impl RepositoriesScreen {
         Vec::new()
     }
 
-    pub(crate) fn view(&self, catalog: &Catalog) -> RepositoriesView {
+    /// `online`: the Add menu works only with the daemon. The open flow (`add`) is the app's to
+    /// fill in.
+    pub(crate) fn view(&self, catalog: &Catalog, online: bool) -> RepositoriesView {
         let archived_count = catalog
             .repositories()
             .iter()
@@ -116,13 +129,15 @@ impl RepositoriesScreen {
                 }
             })
             .collect();
+        let mut empty_actions = Vec::new();
         let empty_message = rows.is_empty().then(|| {
             if catalog.is_stale() && catalog.repositories().is_empty() {
                 "Loading repositories…".to_owned()
             } else if archived_count > 0 && !self.show_archived {
                 "Every repository is archived".to_owned()
             } else {
-                "No repositories yet. Register one with `ot` or an agent.".to_owned()
+                empty_actions = add_actions(online);
+                "No repositories yet".to_owned()
             }
         });
         RepositoriesView {
@@ -130,6 +145,9 @@ impl RepositoriesScreen {
             show_archived: self.show_archived,
             archived_count: archived_count as u32,
             empty_message,
+            add_actions: add_actions(online),
+            empty_actions,
+            add: None,
             stale: catalog.is_stale(),
             banner_tone: if catalog.error().is_some() {
                 Tone::Danger
@@ -215,11 +233,14 @@ pub struct RepositoryDetailView {
     /// c95247a4). The app fills it in from Settings' MCP model; send `Intent::Mcp` with
     /// `McpInput::SetRepository` to change one. Not drawn until `loaded`.
     pub mcp: McpRepositoryView,
+    /// Publishing to a forge: only for a repository with no remote (and not archived).
+    pub publish: Option<PublishView>,
 }
 
 #[derive(Debug)]
 pub struct RepositoryDetailScreen {
     repository_id: RepositoryId,
+    publish: Publish,
     checkouts: Option<Vec<Checkout>>,
     loading: bool,
     working: bool,
@@ -229,9 +250,10 @@ pub struct RepositoryDetailScreen {
 
 impl RepositoryDetailScreen {
     #[must_use]
-    pub const fn new(repository_id: RepositoryId) -> Self {
+    pub fn new(repository_id: RepositoryId) -> Self {
         Self {
             repository_id,
+            publish: Publish::new(repository_id),
             checkouts: None,
             loading: false,
             working: false,
@@ -247,10 +269,30 @@ impl RepositoryDetailScreen {
 
     pub(crate) fn set_online(&mut self, online: bool) {
         self.online = online;
+        self.publish.set_online(online);
         if !online {
             self.loading = false;
             self.working = false;
         }
+    }
+
+    /// The user did something in the Publish form. `repository` is this screen's catalog entry.
+    pub(crate) fn publish_input(
+        &mut self,
+        input: PublishInput,
+        repository: Option<&Repository>,
+    ) -> Vec<Effect> {
+        self.publish.input(input, repository)
+    }
+
+    /// Something came back for the Publish form.
+    pub(crate) fn publish_event(&mut self, event: publish::Event) -> Vec<Effect> {
+        self.publish.update(event)
+    }
+
+    /// The repository a finished publish made, once.
+    pub(crate) fn take_published(&mut self) -> Option<ot_client::domain::PublishedRepository> {
+        self.publish.take_published()
     }
 
     fn load(&mut self) -> Vec<Effect> {
@@ -456,6 +498,7 @@ impl RepositoryDetailScreen {
                 self.error.clone()
             },
             mcp: McpRepositoryView::default(),
+            publish: self.publish.view(repository),
         }
     }
 }
@@ -509,7 +552,7 @@ mod tests {
         archived.archived_at = Some(UnixMillis(5));
         let catalog = catalog(vec![repo("apex"), archived]);
         let mut screen = RepositoriesScreen::new();
-        let view = screen.view(&catalog);
+        let view = screen.view(&catalog, true);
         assert_eq!(
             view.rows
                 .iter()
@@ -519,7 +562,7 @@ mod tests {
         );
         assert_eq!((view.show_archived, view.archived_count), (false, 1));
         screen.update(ListEvent::SetShowArchived(true));
-        let view = screen.view(&catalog);
+        let view = screen.view(&catalog, true);
         assert_eq!(view.rows.len(), 2);
         assert!(view.rows.iter().any(|r| r.name == "old" && r.archived));
     }

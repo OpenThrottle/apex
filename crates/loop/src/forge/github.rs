@@ -4,21 +4,28 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use ot_store::domain::ForgeKind;
+use ot_store::domain::{ForgeKind, NewRemoteRepository, OwnerKind, RemoteOwner, RemoteRepository};
 use serde::Deserialize;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use super::remote::{self, FALLBACK_BRANCH};
 use super::{
     BoxFuture, Forge, ForgeError, PullRequest, PullRequestRequest, PullRequestState,
     PullRequestStatus,
 };
+
+/// The host `gh` talks to when `GH_HOST` is not set.
+const DEFAULT_HOST: &str = "github.com";
 
 /// GitHub through the `gh` CLI, pushing with `git`.
 #[derive(Clone, Debug)]
 pub struct GhForge {
     pub git: OsString,
     pub gh: OsString,
+    /// The GitHub Enterprise host (`git.example.com`), `None` for github.com. Passed to `gh` as
+    /// `GH_HOST`, for the calls that are not about a checkout (listing and creating).
+    pub host: Option<String>,
 }
 
 impl Default for GhForge {
@@ -26,6 +33,7 @@ impl Default for GhForge {
         Self {
             git: "git".into(),
             gh: "gh".into(),
+            host: None,
         }
     }
 }
@@ -37,6 +45,17 @@ async fn run(
     args: &[&str],
     cancel: &CancellationToken,
 ) -> Result<String, ForgeError> {
+    run_on(program, dir, args, None, cancel).await
+}
+
+/// [`run`] with `GH_HOST` set to `host` when given.
+async fn run_on(
+    program: &OsString,
+    dir: &PathBuf,
+    args: &[&str],
+    host: Option<&str>,
+    cancel: &CancellationToken,
+) -> Result<String, ForgeError> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -45,6 +64,9 @@ async fn run(
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(Stdio::null())
         .kill_on_drop(true);
+    if let Some(host) = host {
+        command.env("GH_HOST", host);
+    }
     let output = tokio::select! {
         output = command.output() => output.map_err(|err| ForgeError::Failed(format!(
             "could not run {}: {err}", program.to_string_lossy()
@@ -83,6 +105,185 @@ struct View {
 #[derive(Deserialize)]
 struct MergeCommit {
     oid: String,
+}
+
+/// The fields `gh repo list|view --json` is asked for.
+const REPO_FIELDS: &str = "name,owner,url,sshUrl,isPrivate,defaultBranchRef";
+
+/// What `gh repo list|view --json name,owner,url,sshUrl,isPrivate,defaultBranchRef` prints for one
+/// repository.
+#[derive(Deserialize)]
+struct Repo {
+    name: String,
+    owner: Login,
+    url: String,
+    #[serde(rename = "sshUrl", default)]
+    ssh_url: String,
+    #[serde(rename = "isPrivate", default)]
+    is_private: bool,
+    /// `null` for an empty repository.
+    #[serde(rename = "defaultBranchRef")]
+    default_branch: Option<Branch>,
+}
+
+#[derive(Deserialize)]
+struct Login {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct Branch {
+    name: String,
+}
+
+impl From<Repo> for RemoteRepository {
+    fn from(repo: Repo) -> Self {
+        Self {
+            owner: repo.owner.login,
+            name: repo.name,
+            clone_url_ssh: repo.ssh_url,
+            clone_url_https: format!("{}.git", repo.url.trim_end_matches('/')),
+            web_url: repo.url,
+            private: repo.is_private,
+            default_branch: repo
+                .default_branch
+                .map_or_else(|| FALLBACK_BRANCH.to_owned(), |branch| branch.name),
+        }
+    }
+}
+
+/// `gh repo list --json ...` output: a JSON array of repositories.
+fn parse_repositories(json: &str) -> Result<Vec<RemoteRepository>, ForgeError> {
+    serde_json::from_str::<Vec<Repo>>(json.trim())
+        .map(|repos| repos.into_iter().map(RemoteRepository::from).collect())
+        .map_err(|err| ForgeError::Failed(format!("gh repo list printed odd JSON: {err}")))
+}
+
+/// `gh repo view --json ...` output: one repository.
+fn parse_repository(json: &str) -> Result<RemoteRepository, ForgeError> {
+    serde_json::from_str::<Repo>(json.trim())
+        .map(RemoteRepository::from)
+        .map_err(|err| ForgeError::Failed(format!("gh repo view printed odd JSON: {err}")))
+}
+
+/// The owners from `gh api user` (a JSON object) and `gh api user/orgs` (an array): the account
+/// first, then its organizations.
+fn parse_owners(user: &str, orgs: &str) -> Result<Vec<RemoteOwner>, ForgeError> {
+    #[derive(Deserialize)]
+    struct Account {
+        login: String,
+    }
+    let user: Account = serde_json::from_str(user.trim())
+        .map_err(|err| ForgeError::Failed(format!("gh api user printed odd JSON: {err}")))?;
+    let orgs: Vec<Account> = serde_json::from_str(orgs.trim())
+        .map_err(|err| ForgeError::Failed(format!("gh api user/orgs printed odd JSON: {err}")))?;
+    let owner = |account: Account, kind| RemoteOwner {
+        display: account.login.clone(),
+        id: account.login,
+        kind,
+    };
+    Ok(std::iter::once(owner(user, OwnerKind::Personal))
+        .chain(orgs.into_iter().map(|org| owner(org, OwnerKind::Org)))
+        .collect())
+}
+
+/// `owner/name` from the URL `gh repo create` prints (`https://github.com/o/r`).
+fn slug_from_url(output: &str) -> Option<String> {
+    output.lines().rev().find_map(|line| {
+        let rest = line.trim().split_once("://")?.1;
+        let mut parts = rest.split('/').skip(1);
+        let (owner, name) = (parts.next()?, parts.next()?);
+        let name = name.strip_suffix(".git").unwrap_or(name);
+        (!owner.is_empty() && !name.is_empty()).then(|| format!("{owner}/{name}"))
+    })
+}
+
+impl GhForge {
+    /// A forge for the GitHub at `host`; github.com (or none) needs no `GH_HOST`.
+    #[must_use]
+    pub fn for_host(host: Option<&str>) -> Self {
+        Self {
+            host: host
+                .map(str::trim)
+                .filter(|host| !host.is_empty() && !host.eq_ignore_ascii_case(DEFAULT_HOST))
+                .map(str::to_owned),
+            ..Self::default()
+        }
+    }
+
+    async fn gh(&self, args: &[&str], cancel: &CancellationToken) -> Result<String, ForgeError> {
+        run_on(
+            &self.gh,
+            &remote::scratch_dir(),
+            args,
+            self.host.as_deref(),
+            cancel,
+        )
+        .await
+    }
+
+    /// `gh repo list [owner] --json ...`, filtered by `query` here (`gh` has no search flag).
+    async fn list(
+        &self,
+        owner: Option<&str>,
+        query: &str,
+        limit: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<RemoteRepository>, ForgeError> {
+        let fetch = remote::fetch_limit(query, limit).to_string();
+        let mut args = vec!["repo", "list"];
+        if let Some(owner) = owner {
+            remote::check_name("owner", owner)?;
+            args.push(owner);
+        }
+        args.extend(["--limit", &fetch, "--no-archived", "--json", REPO_FIELDS]);
+        let repositories = parse_repositories(&self.gh(&args, cancel).await?)?;
+        Ok(remote::narrow(repositories, query, limit))
+    }
+
+    /// `gh api user` and `gh api user/orgs`.
+    async fn owners(&self, cancel: &CancellationToken) -> Result<Vec<RemoteOwner>, ForgeError> {
+        let user = self.gh(&["api", "user"], cancel).await?;
+        let orgs = self.gh(&["api", "user/orgs?per_page=100"], cancel).await?;
+        parse_owners(&user, &orgs)
+    }
+
+    /// `gh repo create [owner/]name`, then `gh repo view` for what it made.
+    async fn create(
+        &self,
+        request: &NewRemoteRepository,
+        cancel: &CancellationToken,
+    ) -> Result<RemoteRepository, ForgeError> {
+        remote::check_name("repository", &request.name)?;
+        let slug = match request.owner.as_deref() {
+            Some(owner) => {
+                remote::check_name("owner", owner)?;
+                format!("{owner}/{}", request.name)
+            }
+            None => request.name.clone(),
+        };
+        let mut args = vec![
+            "repo",
+            "create",
+            &slug,
+            if request.private {
+                "--private"
+            } else {
+                "--public"
+            },
+        ];
+        let description = request.description.trim();
+        if !description.is_empty() {
+            args.extend(["--description", description]);
+        }
+        let out = self.gh(&args, cancel).await?;
+        let slug = slug_from_url(&out).unwrap_or(slug);
+        parse_repository(
+            &self
+                .gh(&["repo", "view", &slug, "--json", REPO_FIELDS], cancel)
+                .await?,
+        )
+    }
 }
 
 impl GhForge {
@@ -236,11 +437,96 @@ impl Forge for GhForge {
     ) -> BoxFuture<'a, Result<Option<PullRequestStatus>, ForgeError>> {
         Box::pin(self.status(dir, branch, cancel))
     }
+
+    fn list_repositories<'a>(
+        &'a self,
+        owner: Option<&'a str>,
+        query: &'a str,
+        limit: usize,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteRepository>, ForgeError>> {
+        Box::pin(self.list(owner, query, limit, cancel))
+    }
+
+    fn list_owners<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteOwner>, ForgeError>> {
+        Box::pin(self.owners(cancel))
+    }
+
+    fn create_repository<'a>(
+        &'a self,
+        request: &'a NewRemoteRepository,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<RemoteRepository, ForgeError>> {
+        Box::pin(self.create(request, cancel))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LIST: &str = r#"[
+      {"name":"app","owner":{"id":"MDQ6","login":"octo"},"url":"https://github.com/octo/app",
+       "sshUrl":"git@github.com:octo/app.git","isPrivate":true,
+       "defaultBranchRef":{"name":"trunk"}},
+      {"name":"empty","owner":{"id":"MDQ6","login":"octo"},"url":"https://github.com/octo/empty",
+       "sshUrl":"git@github.com:octo/empty.git","isPrivate":false,"defaultBranchRef":null}
+    ]"#;
+
+    #[test]
+    fn a_repo_list_maps_every_field_and_defaults_an_empty_branch() -> Result<(), ForgeError> {
+        let repos = parse_repositories(LIST)?;
+        assert_eq!(
+            repos[0],
+            RemoteRepository {
+                owner: "octo".to_owned(),
+                name: "app".to_owned(),
+                clone_url_ssh: "git@github.com:octo/app.git".to_owned(),
+                clone_url_https: "https://github.com/octo/app.git".to_owned(),
+                web_url: "https://github.com/octo/app".to_owned(),
+                private: true,
+                default_branch: "trunk".to_owned(),
+            }
+        );
+        assert_eq!(repos[1].default_branch, "main");
+        assert!(!repos[1].private);
+        assert!(parse_repositories("not json").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn owners_put_the_account_first_then_its_organizations() -> Result<(), ForgeError> {
+        let owners = parse_owners(
+            r#"{"login":"octo","id":1}"#,
+            r#"[{"login":"acme"},{"login":"widgets"}]"#,
+        )?;
+        let ids: Vec<_> = owners.iter().map(|o| (o.id.as_str(), o.kind)).collect();
+        assert_eq!(
+            ids,
+            [
+                ("octo", OwnerKind::Personal),
+                ("acme", OwnerKind::Org),
+                ("widgets", OwnerKind::Org)
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_created_repository_is_found_in_the_url_gh_prints() {
+        assert_eq!(
+            slug_from_url("https://github.com/octo/new\n").as_deref(),
+            Some("octo/new")
+        );
+        assert_eq!(
+            slug_from_url("Created\nhttps://ghe.example.com/acme/x.git").as_deref(),
+            Some("acme/x")
+        );
+        assert_eq!(slug_from_url("nope"), None);
+    }
 
     #[test]
     fn gh_pr_view_json_parses() -> Result<(), serde_json::Error> {
@@ -288,5 +574,148 @@ mod tests {
         assert_eq!(parse("feat: thing (#0)"), None);
         assert_eq!(parse("feat: thing (#x)"), None);
         assert_eq!(parse("feat: thing"), None);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod remote_tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    const REPO: &str = r#"{"name":"new","owner":{"login":"acme"},"url":"https://github.com/acme/new","sshUrl":"git@github.com:acme/new.git","isPrivate":true,"defaultBranchRef":null}"#;
+
+    /// A `gh` stub that logs `GH_HOST` and its argv, and answers from recorded output.
+    struct Gh {
+        dir: tempfile::TempDir,
+    }
+
+    impl Gh {
+        fn new() -> anyhow::Result<Self> {
+            let dir = tempfile::tempdir()?;
+            let script = format!(
+                r#"#!/bin/sh
+echo "host=${{GH_HOST:-}} $*" >> "$0.log"
+case "$1 $2" in
+  "repo list") echo '[{{"name":"app","owner":{{"login":"acme"}},"url":"https://github.com/acme/app","sshUrl":"git@github.com:acme/app.git","isPrivate":false,"defaultBranchRef":{{"name":"main"}}}},{{"name":"site","owner":{{"login":"acme"}},"url":"https://github.com/acme/site","sshUrl":"git@github.com:acme/site.git","isPrivate":false,"defaultBranchRef":{{"name":"main"}}}}]';;
+  "api user") echo '{{"login":"octo"}}';;
+  "api user/orgs?per_page=100") echo '[{{"login":"acme"}}]';;
+  "repo create") echo 'https://github.com/acme/new';;
+  "repo view") echo '{REPO}';;
+  *) echo "unexpected: $*" >&2; exit 1;;
+esac
+"#
+            );
+            let path = dir.path().join("gh");
+            fs::write(&path, script)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+            Ok(Self { dir })
+        }
+
+        fn forge(&self, host: Option<&str>) -> GhForge {
+            GhForge {
+                gh: self.dir.path().join("gh").into(),
+                ..GhForge::for_host(host)
+            }
+        }
+
+        fn log(&self) -> String {
+            fs::read_to_string(self.dir.path().join("gh.log")).unwrap_or_default()
+        }
+    }
+
+    #[tokio::test]
+    async fn listing_asks_gh_for_the_owner_and_filters_by_query() -> anyhow::Result<()> {
+        let gh = Gh::new()?;
+        let found = gh
+            .forge(None)
+            .list_repositories(Some("acme"), "site", 20, &CancellationToken::new())
+            .await?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "site");
+        let log = gh.log();
+        assert!(
+            log.contains(&format!(
+                "host= repo list acme --limit 100 --no-archived --json {REPO_FIELDS}"
+            )),
+            "{log}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_empty_query_asks_for_exactly_the_limit() -> anyhow::Result<()> {
+        let gh = Gh::new()?;
+        let found = gh
+            .forge(None)
+            .list_repositories(None, "", 1, &CancellationToken::new())
+            .await?;
+        assert_eq!(found.len(), 1);
+        assert!(gh.log().contains("repo list --limit 1 "), "{}", gh.log());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn owners_ask_the_user_and_their_organizations() -> anyhow::Result<()> {
+        let gh = Gh::new()?;
+        let owners = gh
+            .forge(None)
+            .list_owners(&CancellationToken::new())
+            .await?;
+        assert_eq!(owners.len(), 2);
+        assert_eq!(owners[0].kind, OwnerKind::Personal);
+        assert_eq!(owners[1].id, "acme");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_repository_is_created_then_read_back() -> anyhow::Result<()> {
+        let gh = Gh::new()?;
+        let request = NewRemoteRepository {
+            owner: Some("acme".to_owned()),
+            name: "new".to_owned(),
+            private: true,
+            description: "A thing".to_owned(),
+        };
+        let created = gh
+            .forge(None)
+            .create_repository(&request, &CancellationToken::new())
+            .await?;
+        assert_eq!(created.owner, "acme");
+        assert_eq!(created.default_branch, "main");
+        let log = gh.log();
+        assert!(
+            log.contains("repo create acme/new --private --description A thing"),
+            "{log}"
+        );
+        assert!(log.contains("repo view acme/new --json"), "{log}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_enterprise_host_is_passed_and_a_hostile_name_is_refused() -> anyhow::Result<()> {
+        let gh = Gh::new()?;
+        gh.forge(Some("git.example.com"))
+            .list_owners(&CancellationToken::new())
+            .await?;
+        assert!(
+            gh.log().contains("host=git.example.com api user"),
+            "{}",
+            gh.log()
+        );
+        let hostile = NewRemoteRepository {
+            owner: None,
+            name: "--web".to_owned(),
+            private: false,
+            description: String::new(),
+        };
+        assert!(
+            gh.forge(None)
+                .create_repository(&hostile, &CancellationToken::new())
+                .await
+                .is_err()
+        );
+        Ok(())
     }
 }

@@ -627,6 +627,11 @@ impl SettingsScreen {
         effects
     }
 
+    /// Where new clones and projects go, once read (`Effect::LoadWorktreeSettings`).
+    pub(crate) fn repositories_root(&self) -> Option<String> {
+        self.worktrees.repositories_root()
+    }
+
     /// A repository's screen opened: it shows its MCP servers, so read them.
     pub(crate) fn mcp_opened_for_repository(&mut self, repository: RepositoryId) -> Vec<Effect> {
         self.mcp.opened_for_repository(repository)

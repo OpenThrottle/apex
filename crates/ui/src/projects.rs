@@ -11,6 +11,7 @@ use crate::avatar;
 use crate::badge::{Badge, BadgeSize};
 use crate::common::{ActionButton, ConfirmButton, Empty, Pill, seed, send};
 use crate::plans::PlanRow;
+use crate::repository_sheets::{AddMenu, AddSheet, EmptyActions, PublishButton};
 use crate::shell::ScreenBanner;
 
 #[component]
@@ -394,6 +395,12 @@ pub fn RepositoriesScreen(view: RepositoriesView) -> Element {
     rsx! {
         div { class: "screen",
             ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
+            div { class: "toolbar",
+                AddMenu { actions: view.add_actions.clone() }
+            }
+            if let Some(add) = &view.add {
+                AddSheet { view: add.clone() }
+            }
             if view.archived_count > 0 || view.show_archived {
                 div { class: "chips",
                     button {
@@ -407,6 +414,9 @@ pub fn RepositoriesScreen(view: RepositoriesView) -> Element {
             }
             if let Some(message) = &view.empty_message {
                 Empty { text: message.clone() }
+                if !view.empty_actions.is_empty() {
+                    EmptyActions { actions: view.empty_actions.clone() }
+                }
             } else {
                 ul { class: "card list",
                     for row in view.rows.iter() {
@@ -495,6 +505,9 @@ pub fn RepositoryDetailScreen(view: RepositoryDetailView) -> Element {
                     div { class: "caption", "{reason}" }
                 }
                 div { class: "actions",
+                    if let Some(publish) = &view.publish {
+                        PublishButton { view: publish.clone() }
+                    }
                     if view.archived {
                         ActionButton {
                             label: "Unarchive",

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE repository_checkouts SET repository_id = ?1, updated_at = ?3\n                 WHERE repository_id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "87ac94d244868221282f69dc2141f08c16349ed7beb05525a01f15ca745154e7"
+}

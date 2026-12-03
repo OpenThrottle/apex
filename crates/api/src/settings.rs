@@ -1,8 +1,8 @@
 //! Wire types for the settings methods (OT plan 4ae66d2c).
 
 use ot_domain::{
-    ForgeKind, RepositoryId, ResolvedWorktreeSettings, SettingKey, SettingsScope,
-    WorktreeOverrides, WorktreeSettingSources, WorktreeSettings,
+    DEFAULT_REPOSITORIES_ROOT, ForgeKind, RepositoryId, ResolvedWorktreeSettings, SettingKey,
+    SettingsScope, WorktreeOverrides, WorktreeSettingSources, WorktreeSettings,
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,9 +21,51 @@ pub struct WorktreeSettingsState {
     /// The built-in defaults. The location default is `otd --worktrees` / `OTD_WORKTREES` when
     /// the daemon was started with one, else `~/.openthrottle/worktrees`.
     pub defaults: WorktreeSettings,
+    /// The global repositories-location setting (`repositories.location`). It has no
+    /// per-repository override, so every scope's state carries the same global value.
+    #[serde(default)]
+    pub repositories_location: RepositoriesLocationState,
+}
+
+/// The global repositories location: where clones and new projects go.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoriesLocationState {
+    /// What is stored; `None` uses the default.
+    pub stored: Option<String>,
+    /// What applies: the stored value, else the default. `~` is unexpanded.
+    pub effective: String,
+    /// `~/.openthrottle/repositories`.
+    pub default: String,
+}
+
+impl RepositoriesLocationState {
+    /// The state for a stored value (`None` when unset).
+    #[must_use]
+    pub fn new(stored: Option<String>) -> Self {
+        let default = DEFAULT_REPOSITORIES_ROOT.to_owned();
+        Self {
+            effective: stored.clone().unwrap_or_else(|| default.clone()),
+            stored,
+            default,
+        }
+    }
+}
+
+impl Default for RepositoriesLocationState {
+    fn default() -> Self {
+        Self::new(None)
+    }
 }
 
 impl WorktreeSettingsState {
+    /// The same state with the global repositories location set.
+    #[must_use]
+    pub fn with_repositories_location(mut self, stored: Option<String>) -> Self {
+        self.repositories_location = RepositoriesLocationState::new(stored);
+        self
+    }
+
     #[must_use]
     pub fn new(
         scope: SettingsScope,
@@ -37,6 +79,7 @@ impl WorktreeSettingsState {
             effective: resolved.settings,
             sources: resolved.sources,
             defaults,
+            repositories_location: RepositoriesLocationState::default(),
         }
     }
 }

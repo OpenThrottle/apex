@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE repositories SET archived_at = coalesce(archived_at, ?2), updated_at = ?2\n                 WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "7fa9540ac9824bfab71cbfa3bcf521e45e876aeb614585d60120635bec4ffa49"
+}

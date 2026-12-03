@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, name, remote_url, default_branch, created_at, updated_at, archived_at\n             FROM repositories WHERE id = ?1 OR (?2 IS NOT NULL AND remote_url = ?2)",
+  "query": "SELECT id, name, remote_url, default_branch, created_at, updated_at, archived_at\n         FROM repositories WHERE id = ?1 OR (?2 IS NOT NULL AND remote_url = ?2)",
   "describe": {
     "columns": [
       {
@@ -94,5 +94,5 @@
       true
     ]
   },
-  "hash": "249322f68af3c2514f6c22a57938e6888025a5089664f1b8aa1a8426dd185ecc"
+  "hash": "dca396f430dbd1db425c446fc7bd48b5190bb89929a6f1d0921454eb0f7c3b1d"
 }

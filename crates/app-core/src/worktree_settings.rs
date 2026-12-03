@@ -52,6 +52,8 @@ pub enum WorktreeField {
     InactiveDays,
     DeleteMergedBranches,
     DryRun,
+    /// The global repositories location: not a worktree setting, shown beside the worktree one.
+    RepositoriesLocation,
 }
 
 impl WorktreeField {
@@ -83,6 +85,10 @@ pub enum WorktreeInput {
     },
     /// The location box was committed (return or blur). Empty means the default.
     LocationCommitted {
+        text: String,
+    },
+    /// The repositories-location box was committed. Empty means the default. Global only.
+    RepositoriesLocationCommitted {
         text: String,
     },
     StartFromRemoteToggled {
@@ -344,6 +350,8 @@ pub struct WorktreeSettingsView {
     /// "Creation".
     pub creation_heading: String,
     pub location: WorktreeTextView,
+    /// Where new clones and projects go. Global only, so none while a repository is shown.
+    pub repositories_location: Option<WorktreeTextView>,
     pub start_from_remote: WorktreeToggleView,
     /// The Advanced group of the Creation section: Submodules.
     pub creation_advanced: WorktreeAdvancedView,
@@ -542,6 +550,15 @@ impl WorktreesSettings {
 
     // ----- state -----
 
+    /// Where new clones and projects go (`~` unexpanded): the global state's effective
+    /// repositories location, once it has been read.
+    pub(crate) fn repositories_root(&self) -> Option<String> {
+        self.states
+            .iter()
+            .find(|state| state.scope == SettingsScope::Global)
+            .map(|state| state.repositories_location.effective.clone())
+    }
+
     fn current(&self) -> Option<&WorktreeSettingsState> {
         self.states.iter().find(|state| state.scope == self.scope)
     }
@@ -676,6 +693,9 @@ impl WorktreesSettings {
         }
         match input {
             WorktreeInput::LocationCommitted { text } => self.location_committed(&text),
+            WorktreeInput::RepositoriesLocationCommitted { text } => {
+                self.repositories_location_committed(&text)
+            }
             WorktreeInput::StartFromRemoteToggled { on } => self.toggle(
                 WorktreeField::StartFromRemote,
                 on,
@@ -837,6 +857,41 @@ impl WorktreesSettings {
         )
     }
 
+    fn repositories_location_committed(&mut self, text: &str) -> Vec<Effect> {
+        let field = WorktreeField::RepositoriesLocation;
+        if self.scope != SettingsScope::Global {
+            return Vec::new();
+        }
+        let text = text.trim();
+        let stored = self
+            .current()
+            .and_then(|state| state.repositories_location.stored.clone())
+            .unwrap_or_default();
+        if text == stored {
+            self.field_errors.remove(&field);
+            self.rejected.remove(&field);
+            return Vec::new();
+        }
+        self.save_repositories_location((!text.is_empty()).then(|| text.to_owned()))
+    }
+
+    /// Store the global repositories location, or clear it back to the default.
+    fn save_repositories_location(&mut self, value: Option<String>) -> Vec<Effect> {
+        let field = WorktreeField::RepositoriesLocation;
+        self.next_token += 1;
+        self.in_flight += 1;
+        self.error = None;
+        self.field_errors.remove(&field);
+        self.rejected.remove(&field);
+        if let Some(text) = &value {
+            self.attempted.insert(field, text.clone());
+        }
+        vec![Effect::SaveRepositoriesLocation {
+            value,
+            token: self.next_token,
+        }]
+    }
+
     fn prefix_committed(&mut self, text: &str) -> Vec<Effect> {
         let text = text.trim();
         let wanted = normalize_branch_prefix(text);
@@ -913,6 +968,12 @@ impl WorktreesSettings {
         let Some(state) = self.current() else {
             return Vec::new();
         };
+        if field == WorktreeField::RepositoriesLocation {
+            if self.scope == SettingsScope::Global && state.repositories_location.stored.is_some() {
+                return self.save_repositories_location(None);
+            }
+            return Vec::new();
+        }
         if !is_stored(&state.stored, field) {
             return Vec::new();
         }
@@ -990,6 +1051,36 @@ impl WorktreesSettings {
                 .unwrap_or_default(),
             rejected_value: self.rejected.get(&WorktreeField::Location).cloned(),
         };
+        let repositories_location = (self.scope == SettingsScope::Global).then(|| {
+            let repositories = &state.repositories_location;
+            let own = repositories.stored.is_some();
+            WorktreeTextView {
+                info: WorktreeFieldInfo {
+                    field: WorktreeField::RepositoriesLocation,
+                    label: "Repositories location".to_owned(),
+                    description: "Folder where new clones and projects are created. Existing repositories stay where they are. Leave empty to use the default.".to_owned(),
+                    source: if own {
+                        WorktreeSourceKind::Own
+                    } else {
+                        WorktreeSourceKind::Default
+                    },
+                    source_label: if own { "Changed from the default" } else { "" }.to_owned(),
+                    can_reset: can_change && own,
+                    reset_label: "Reset".to_owned(),
+                    enabled: can_change,
+                    error: self
+                        .field_errors
+                        .get(&WorktreeField::RepositoriesLocation)
+                        .cloned(),
+                },
+                value: repositories.stored.clone().unwrap_or_default(),
+                placeholder: repositories.default.clone(),
+                rejected_value: self
+                    .rejected
+                    .get(&WorktreeField::RepositoriesLocation)
+                    .cloned(),
+            }
+        });
         let submodules = WorktreeChoiceView {
             info: info(
                 WorktreeField::Submodules,
@@ -1076,6 +1167,7 @@ impl WorktreesSettings {
 
             creation_heading: "Creation".to_owned(),
             location,
+            repositories_location,
             start_from_remote: toggle(
                 WorktreeField::StartFromRemote,
                 "Start from remote",
@@ -1270,6 +1362,8 @@ const fn source_of(sources: &WorktreeSettingSources, field: WorktreeField) -> Se
         WorktreeField::InactiveDays => sources.inactive_days,
         WorktreeField::DeleteMergedBranches => sources.delete_merged_branches,
         WorktreeField::DryRun => sources.dry_run,
+        // Not a worktree setting: its view is built by hand, never through `info`.
+        WorktreeField::RepositoriesLocation => SettingSource::Default,
     }
 }
 
@@ -1285,6 +1379,7 @@ const fn is_stored(stored: &WorktreeOverrides, field: WorktreeField) -> bool {
         WorktreeField::InactiveDays => stored.inactive_days.is_some(),
         WorktreeField::DeleteMergedBranches => stored.delete_merged_branches.is_some(),
         WorktreeField::DryRun => stored.dry_run.is_some(),
+        WorktreeField::RepositoriesLocation => false,
     }
 }
 
@@ -1302,6 +1397,7 @@ fn clearing(field: WorktreeField) -> WorktreeSettingsPatch {
         WorktreeField::InactiveDays => patch.inactive_days = Patch::Clear,
         WorktreeField::DeleteMergedBranches => patch.delete_merged_branches = Patch::Clear,
         WorktreeField::DryRun => patch.dry_run = Patch::Clear,
+        WorktreeField::RepositoriesLocation => {}
     }
     patch
 }
@@ -1501,6 +1597,25 @@ mod tests {
                             failure,
                         },
                     },
+                    Effect::SaveRepositoriesLocation { value, token } => {
+                        let key = ot_client::domain::SettingKey::RepositoriesLocation;
+                        let saved = match value {
+                            Some(text) => {
+                                self.daemon
+                                    .set_setting_now(GLOBAL, key, &serde_json::json!(text))
+                            }
+                            None => self.daemon.clear_setting_now(GLOBAL, key),
+                        };
+                        match saved.and_then(|_| self.daemon.worktree_settings_now(GLOBAL)) {
+                            Ok(state) => Event::Saved { token, state },
+                            Err(failure) => Event::Failed {
+                                token,
+                                scope: GLOBAL,
+                                field: Some(WorktreeField::RepositoriesLocation),
+                                failure,
+                            },
+                        }
+                    }
                     Effect::ResetWorktreeSettings { scope, token } => {
                         match self.daemon.clear_worktree_settings(scope) {
                             Ok(state) => Event::Saved { token, state },
@@ -1579,6 +1694,71 @@ mod tests {
         assert_eq!(view.location.info.source_label, "");
         assert!(!view.location.info.can_reset && !view.can_reset_scope);
         assert!(!view.creation_advanced.expanded && !view.cleanup_advanced.expanded);
+    }
+
+    #[test]
+    fn the_repositories_location_is_global_only_with_the_same_reset_behaviour() {
+        let mut rig = Rig::new();
+        let shown = rig.view().repositories_location;
+        let Some(shown) = shown else {
+            panic!("shown at all repositories");
+        };
+        assert_eq!(shown.info.label, "Repositories location");
+        assert!(shown.info.description.contains("new clones and projects"));
+        assert_eq!(shown.value, "");
+        assert_eq!(shown.placeholder, "~/.openthrottle/repositories");
+        assert!(!shown.info.can_reset);
+
+        rig.input(WorktreeInput::RepositoriesLocationCommitted {
+            text: " ~/code ".to_owned(),
+        });
+        let Some(shown) = rig.view().repositories_location else {
+            panic!("still shown");
+        };
+        assert_eq!(shown.value, "~/code");
+        assert!(shown.info.can_reset);
+        assert_eq!(shown.info.source, WorktreeSourceKind::Own);
+
+        // Said again, it saves nothing.
+        rig.take_asked();
+        rig.input(WorktreeInput::RepositoriesLocationCommitted {
+            text: "~/code".to_owned(),
+        });
+        assert!(rig.take_asked().is_empty());
+
+        // A bad value is refused with the daemon's reason; the good value stays.
+        rig.input(WorktreeInput::RepositoriesLocationCommitted {
+            text: "relative".to_owned(),
+        });
+        let Some(shown) = rig.view().repositories_location else {
+            panic!("still shown");
+        };
+        assert_eq!(shown.value, "~/code");
+        assert_eq!(shown.rejected_value.as_deref(), Some("relative"));
+        assert!(shown.info.error.is_some());
+
+        rig.input(WorktreeInput::ResetField {
+            field: WorktreeField::RepositoriesLocation,
+        });
+        let Some(shown) = rig.view().repositories_location else {
+            panic!("still shown");
+        };
+        assert_eq!(shown.value, "");
+        assert!(!shown.info.can_reset);
+
+        // Typing nothing clears too, and a repository scope has no such row.
+        rig.input(WorktreeInput::RepositoriesLocationCommitted {
+            text: "/srv/r".to_owned(),
+        });
+        rig.input(WorktreeInput::RepositoriesLocationCommitted {
+            text: String::new(),
+        });
+        assert_eq!(
+            rig.view().repositories_location.map(|v| v.value),
+            Some(String::new())
+        );
+        rig.show(rig.apex);
+        assert!(rig.view().repositories_location.is_none());
     }
 
     #[test]

@@ -4,11 +4,15 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use ot_store::domain::{ForgeKind, normalize_remote_url};
+use ot_store::domain::{
+    ForgeKind, NewRemoteRepository, OwnerKind, RemoteOwner, RemoteRepository, normalize_remote_url,
+};
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use super::remote::{self, FALLBACK_BRANCH};
 use super::{
     BoxFuture, Forge, ForgeError, PullRequest, PullRequestRequest, PullRequestState,
     PullRequestStatus,
@@ -108,6 +112,10 @@ pub struct AzureForge {
     pub az: OsString,
     /// The repository's remote; `az` is told its organization, project and repository.
     pub remote_url: Option<String>,
+    /// The organization to list and create in when there is no remote: its URL
+    /// (`https://dev.azure.com/acme`) or just its name. `None` is the one `az devops configure`
+    /// names as the default.
+    pub organization: Option<String>,
 }
 
 impl Default for AzureForge {
@@ -116,6 +124,7 @@ impl Default for AzureForge {
             git: "git".into(),
             az: "az".into(),
             remote_url: None,
+            organization: None,
         }
     }
 }
@@ -210,7 +219,273 @@ fn check_name(what: &str, name: &str) -> Result<(), ForgeError> {
     Ok(())
 }
 
+/// The organization URL for an organization written as a URL or as a bare name.
+fn organization_url(organization: &str) -> Option<String> {
+    let text = organization.trim().trim_end_matches('/');
+    if text.is_empty() {
+        return None;
+    }
+    if text.contains("://") {
+        // Only the organization part of a longer URL: `https://dev.azure.com/acme/proj` is `acme`.
+        let rest = text.split_once("://")?.1;
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+        return if host == "dev.azure.com" {
+            let org = path.split('/').next().filter(|org| !org.is_empty())?;
+            Some(format!("https://dev.azure.com/{org}"))
+        } else {
+            Some(format!("https://{host}"))
+        };
+    }
+    valid_name(text).then(|| format!("https://dev.azure.com/{text}"))
+}
+
+/// The organization's name in its URL: `https://dev.azure.com/acme` and
+/// `https://acme.visualstudio.com` are both `acme`.
+fn organization_name(org_url: &str) -> String {
+    let rest = org_url.split_once("://").map_or(org_url, |(_, rest)| rest);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    match host.strip_suffix(".visualstudio.com") {
+        Some(org) => org.to_owned(),
+        None => path.split('/').next().unwrap_or_default().to_owned(),
+    }
+}
+
+/// The default organization from `az devops configure --list`.
+fn default_organization(listing: &str) -> Option<String> {
+    listing.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "organization")
+            .then(|| organization_url(value))
+            .flatten()
+    })
+}
+
+/// The projects `az devops project list` prints (`{"value": [...]}`, or a bare array).
+fn parse_projects(json: &str) -> Result<Vec<String>, ForgeError> {
+    let value = remote::parse(json, "az devops project list")?;
+    Ok(remote::array(&value, "value", "az devops project list")?
+        .iter()
+        .filter_map(|project| remote::str_at(project, "/name"))
+        .collect())
+}
+
+/// An `organization/project` owner.
+fn owner_of(org: &str, project: &str) -> RemoteOwner {
+    let id = format!("{org}/{project}");
+    RemoteOwner {
+        display: id.clone(),
+        id,
+        kind: OwnerKind::Org,
+    }
+}
+
+/// One repository as `az repos list|create` prints it, owned by `owner` (`organization/project`).
+fn repository_from(value: &Value, owner: &str) -> Result<RemoteRepository, ForgeError> {
+    let name = remote::str_at(value, "/name").ok_or_else(|| {
+        ForgeError::Failed("az repos printed a repository with no name".to_owned())
+    })?;
+    Ok(RemoteRepository {
+        owner: owner.to_owned(),
+        name,
+        clone_url_ssh: remote::str_at(value, "/sshUrl").unwrap_or_default(),
+        clone_url_https: remote::str_at(value, "/remoteUrl")
+            .map(|url| remote::strip_userinfo(&url))
+            .unwrap_or_default(),
+        web_url: remote::str_at(value, "/webUrl").unwrap_or_default(),
+        // A repository is as visible as its project, and a project is private unless it says so.
+        private: remote::str_at(value, "/project/visibility").is_none_or(|v| v != "public"),
+        default_branch: remote::str_at(value, "/defaultBranch")
+            .map(|branch| {
+                branch
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(&branch)
+                    .to_owned()
+            })
+            .unwrap_or_else(|| FALLBACK_BRANCH.to_owned()),
+    })
+}
+
+/// `az repos list` output for `owner`, without the disabled repositories.
+fn parse_repositories(json: &str, owner: &str) -> Result<Vec<RemoteRepository>, ForgeError> {
+    let value = remote::parse(json, "az repos list")?;
+    remote::array(&value, "value", "az repos list")?
+        .iter()
+        .filter(|repo| repo.get("isDisabled").and_then(Value::as_bool) != Some(true))
+        .map(|repo| repository_from(repo, owner))
+        .collect()
+}
+
 impl AzureForge {
+    /// A forge for the organization `organization` (its URL or name), for listing and creating
+    /// when there is no repository to read it from; `None` is `az`'s default organization.
+    #[must_use]
+    pub fn for_organization(organization: Option<&str>) -> Self {
+        Self {
+            organization: organization
+                .map(str::trim)
+                .filter(|org| !org.is_empty())
+                .map(str::to_owned),
+            ..Self::default()
+        }
+    }
+
+    async fn az(&self, args: &[&str], cancel: &CancellationToken) -> Result<String, ForgeError> {
+        run(&self.az, &remote::scratch_dir(), args, cancel).await
+    }
+
+    /// The organization URL: the remote's, else the configured one, else `az`'s default.
+    async fn org_url(&self, cancel: &CancellationToken) -> Result<String, ForgeError> {
+        if let Some(repo) = self.remote_url.as_deref().and_then(AzureRepo::parse) {
+            return Ok(repo.org_url);
+        }
+        if let Some(url) = self.organization.as_deref().and_then(organization_url) {
+            return Ok(url);
+        }
+        let listing = self.az(&["devops", "configure", "--list"], cancel).await?;
+        default_organization(&listing).ok_or_else(|| {
+            ForgeError::Failed(
+                "Azure DevOps has no default organization: run `az devops configure --defaults \
+                 organization=https://dev.azure.com/<organization>`"
+                    .to_owned(),
+            )
+        })
+    }
+
+    /// Split an owner (`organization/project`, or a bare project in the default organization).
+    async fn split_owner(
+        &self,
+        owner: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(String, String, String), ForgeError> {
+        remote::check_name("owner", owner)?;
+        match owner.split_once('/') {
+            Some((org, project)) => {
+                remote::check_name("owner", project)?;
+                let org_url = organization_url(org).ok_or_else(|| {
+                    ForgeError::Failed(format!("{owner:?} is not an organization/project"))
+                })?;
+                Ok((org_url, org.to_owned(), project.to_owned()))
+            }
+            None => {
+                let org_url = self.org_url(cancel).await?;
+                let name = organization_name(&org_url);
+                Ok((org_url, name, owner.to_owned()))
+            }
+        }
+    }
+
+    async fn projects(
+        &self,
+        org_url: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, ForgeError> {
+        let args = [
+            "devops",
+            "project",
+            "list",
+            "--organization",
+            org_url,
+            "--output",
+            "json",
+        ];
+        parse_projects(&self.az(&args, cancel).await?)
+    }
+
+    async fn owners(&self, cancel: &CancellationToken) -> Result<Vec<RemoteOwner>, ForgeError> {
+        let org_url = self.org_url(cancel).await?;
+        let org = organization_name(&org_url);
+        Ok(self
+            .projects(&org_url, cancel)
+            .await?
+            .iter()
+            .map(|project| owner_of(&org, project))
+            .collect())
+    }
+
+    async fn list_in(
+        &self,
+        org_url: &str,
+        owner: &str,
+        project: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<RemoteRepository>, ForgeError> {
+        let args = [
+            "repos",
+            "list",
+            "--organization",
+            org_url,
+            "--project",
+            project,
+            "--output",
+            "json",
+        ];
+        parse_repositories(&self.az(&args, cancel).await?, owner)
+    }
+
+    /// `az repos list` for one project, or for every project of the default organization.
+    async fn list(
+        &self,
+        owner: Option<&str>,
+        query: &str,
+        limit: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<RemoteRepository>, ForgeError> {
+        let mut found = Vec::new();
+        if let Some(owner) = owner {
+            let (org_url, org, project) = self.split_owner(owner, cancel).await?;
+            found = self
+                .list_in(&org_url, &format!("{org}/{project}"), &project, cancel)
+                .await?;
+        } else {
+            let org_url = self.org_url(cancel).await?;
+            let org = organization_name(&org_url);
+            for project in self.projects(&org_url, cancel).await? {
+                found.extend(
+                    self.list_in(&org_url, &format!("{org}/{project}"), &project, cancel)
+                        .await?,
+                );
+                if remote::narrow(found.clone(), query, limit).len() >= remote::clamp(limit) {
+                    break;
+                }
+            }
+        }
+        Ok(remote::narrow(found, query, limit))
+    }
+
+    /// `az repos create` in the project `request.owner` names. Azure DevOps has no personal
+    /// namespace, so the owner is required; its visibility is its project's, and it takes no
+    /// description.
+    async fn create(
+        &self,
+        request: &NewRemoteRepository,
+        cancel: &CancellationToken,
+    ) -> Result<RemoteRepository, ForgeError> {
+        remote::check_name("repository", &request.name)?;
+        let owner = request.owner.as_deref().ok_or_else(|| {
+            ForgeError::Failed(
+                "Azure DevOps needs a project to create a repository in: pick an \
+                 organization/project"
+                    .to_owned(),
+            )
+        })?;
+        let (org_url, org, project) = self.split_owner(owner, cancel).await?;
+        let args = [
+            "repos",
+            "create",
+            "--name",
+            &request.name,
+            "--organization",
+            &org_url,
+            "--project",
+            &project,
+            "--output",
+            "json",
+        ];
+        let created = remote::parse(&self.az(&args, cancel).await?, "az repos create")?;
+        repository_from(&created, &format!("{org}/{project}"))
+    }
+
     /// A forge for the repository at `remote_url`.
     #[must_use]
     pub fn for_remote(remote_url: Option<&str>) -> Self {
@@ -410,6 +685,31 @@ impl Forge for AzureForge {
                 }))
         })
     }
+
+    fn list_repositories<'a>(
+        &'a self,
+        owner: Option<&'a str>,
+        query: &'a str,
+        limit: usize,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteRepository>, ForgeError>> {
+        Box::pin(self.list(owner, query, limit, cancel))
+    }
+
+    fn list_owners<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<RemoteOwner>, ForgeError>> {
+        Box::pin(self.owners(cancel))
+    }
+
+    fn create_repository<'a>(
+        &'a self,
+        request: &'a NewRemoteRepository,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<RemoteRepository, ForgeError>> {
+        Box::pin(self.create(request, cancel))
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -452,6 +752,7 @@ mod tests {
                 git: self.dir.path().join("git").into(),
                 az: self.dir.path().join("az").into(),
                 remote_url: Some(remote.to_owned()),
+                organization: None,
             }
         }
 
@@ -756,5 +1057,155 @@ mod tests {
         assert_eq!(parse("Merged PR x: x"), None);
         assert_eq!(parse("Merged PR 5 no colon"), None);
         assert_eq!(parse("feat: x\n\nMerged PR 5: y"), None);
+    }
+
+    const PROJECTS: &str = r#"{"value":[{"name":"My Proj","visibility":"private"},{"name":"Open","visibility":"public"}],"continuationToken":null}"#;
+    const REPOS: &str = r#"[
+      {"name":"app","defaultBranch":"refs/heads/trunk","isDisabled":false,
+       "remoteUrl":"https://acme@dev.azure.com/acme/My%20Proj/_git/app",
+       "sshUrl":"git@ssh.dev.azure.com:v3/acme/My%20Proj/app",
+       "webUrl":"https://dev.azure.com/acme/My%20Proj/_git/app",
+       "project":{"name":"My Proj","visibility":"private"}},
+      {"name":"old","isDisabled":true,"remoteUrl":"https://dev.azure.com/acme/p/_git/old"},
+      {"name":"empty","remoteUrl":"https://dev.azure.com/acme/p/_git/empty",
+       "project":{"name":"Open","visibility":"public"}}
+    ]"#;
+
+    #[test]
+    fn repositories_parse_with_the_branch_and_visibility_of_their_project() -> Result<(), ForgeError>
+    {
+        let repos = parse_repositories(REPOS, "acme/My Proj")?;
+        assert_eq!(repos.len(), 2, "a disabled repository is left out");
+        assert_eq!(
+            repos[0],
+            RemoteRepository {
+                owner: "acme/My Proj".to_owned(),
+                name: "app".to_owned(),
+                clone_url_ssh: "git@ssh.dev.azure.com:v3/acme/My%20Proj/app".to_owned(),
+                clone_url_https: "https://dev.azure.com/acme/My%20Proj/_git/app".to_owned(),
+                web_url: "https://dev.azure.com/acme/My%20Proj/_git/app".to_owned(),
+                private: true,
+                default_branch: "trunk".to_owned(),
+            }
+        );
+        assert_eq!(repos[1].default_branch, "main");
+        assert!(!repos[1].private);
+        Ok(())
+    }
+
+    #[test]
+    fn organizations_are_read_from_urls_names_and_the_configured_default() {
+        assert_eq!(
+            organization_url("acme").as_deref(),
+            Some("https://dev.azure.com/acme")
+        );
+        assert_eq!(
+            organization_url("https://dev.azure.com/acme/proj/").as_deref(),
+            Some("https://dev.azure.com/acme")
+        );
+        assert_eq!(
+            organization_url("https://acme.visualstudio.com").as_deref(),
+            Some("https://acme.visualstudio.com")
+        );
+        assert_eq!(organization_name("https://dev.azure.com/acme"), "acme");
+        assert_eq!(organization_name("https://acme.visualstudio.com"), "acme");
+        assert_eq!(
+            default_organization(
+                "Defaults\n--------\norganization = https://dev.azure.com/acme\nproject = \n"
+            )
+            .as_deref(),
+            Some("https://dev.azure.com/acme")
+        );
+        assert_eq!(default_organization("organization = \n"), None);
+    }
+
+    #[tokio::test]
+    async fn owners_are_organization_project_pairs_from_the_default_organization()
+    -> anyhow::Result<()> {
+        let bin = Bin::new(&format!(
+            "case \"$1 $2\" in \"devops configure\") echo 'organization = https://dev.azure.com/acme';; \"devops project\") echo '{PROJECTS}';; esac"
+        ))?;
+        let forge = AzureForge {
+            remote_url: None,
+            ..bin.forge(REMOTE)
+        };
+        let owners = forge.list_owners(&CancellationToken::new()).await?;
+        let ids: Vec<_> = owners.iter().map(|o| (o.id.as_str(), o.kind)).collect();
+        assert_eq!(
+            ids,
+            [
+                ("acme/My Proj", OwnerKind::Org),
+                ("acme/Open", OwnerKind::Org)
+            ]
+        );
+        let log = bin.log("az");
+        assert!(
+            log.contains(
+                "devops project list --organization https://dev.azure.com/acme --output json"
+            ),
+            "{log}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn repositories_of_an_owner_are_listed_in_its_project() -> anyhow::Result<()> {
+        let bin = Bin::new(&format!("echo '{REPOS}'"))?;
+        let found = bin
+            .forge(REMOTE)
+            .list_repositories(Some("acme/My Proj"), "app", 10, &CancellationToken::new())
+            .await?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].owner, "acme/My Proj");
+        let log = bin.log("az");
+        assert!(
+            log.contains(
+                "repos list --organization https://dev.azure.com/acme --project My Proj --output json"
+            ),
+            "{log}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_repository_is_created_in_its_project_and_needs_one() -> anyhow::Result<()> {
+        let bin = Bin::new(
+            r#"echo '{"name":"fresh","remoteUrl":"https://acme@dev.azure.com/acme/My%20Proj/_git/fresh","project":{"name":"My Proj","visibility":"private"}}'"#,
+        )?;
+        let forge = bin.forge(REMOTE);
+        let request = NewRemoteRepository {
+            owner: Some("acme/My Proj".to_owned()),
+            name: "fresh".to_owned(),
+            private: true,
+            description: String::new(),
+        };
+        let created = forge
+            .create_repository(&request, &CancellationToken::new())
+            .await?;
+        assert_eq!(created.name, "fresh");
+        assert_eq!(created.owner, "acme/My Proj");
+        assert_eq!(
+            created.clone_url_https,
+            "https://dev.azure.com/acme/My%20Proj/_git/fresh"
+        );
+        let log = bin.log("az");
+        assert!(
+            log.contains(
+                "repos create --name fresh --organization https://dev.azure.com/acme --project My Proj --output json"
+            ),
+            "{log}"
+        );
+        let ownerless = NewRemoteRepository {
+            owner: None,
+            ..request
+        };
+        let err = forge
+            .create_repository(&ownerless, &CancellationToken::new())
+            .await
+            .err()
+            .map(|err| err.to_string())
+            .unwrap_or_default();
+        assert!(err.contains("needs a project"), "{err}");
+        Ok(())
     }
 }

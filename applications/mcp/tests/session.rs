@@ -25,11 +25,14 @@ const SHA_B: &str = "89abcdef0123456789abcdef0123456789abcdef";
 /// The tools the surface must offer: v1's core-loop tools (ADR-06), under v1's names.
 const EXPECTED_TOOLS: &[&str] = &[
     "add_plan_to_project",
+    "add_repository_folder",
     "append_plan_output",
     "attach_session_subject",
     "auth_status",
     "begin_task_session",
     "claim_plan_messages",
+    "clone_repository",
+    "create_repository",
     "create_note",
     "create_plan",
     "create_plans",
@@ -57,6 +60,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "get_work_sessions",
     "health",
     "list_chats",
+    "list_host_directories",
     "list_notes",
     "list_plans_by_status",
     "list_projects",
@@ -102,6 +106,11 @@ impl Daemon {
             .args(["--forge", "fake"])
             // A delegated chat's turn must never reach a real agent CLI: this one fails at once.
             .env("OT_CLAUDE_BIN", "/usr/bin/false")
+            // A git identity, so the first commit of a new project never depends on the machine.
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
             .env("RUST_LOG", "warn")
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -1251,6 +1260,140 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         .context("gadgets listed")?;
     assert!(archived["archivedAt"].is_number());
     assert!(array_at(archived, "/checkouts")?.is_empty());
+
+    // Host folders: one level, directories only, git folders flagged.
+    let tree = std::fs::canonicalize(dir.path())?.join("browse");
+    std::fs::create_dir_all(tree.join("proj/.git"))?;
+    std::fs::create_dir_all(tree.join("plain"))?;
+    std::fs::write(tree.join("file.txt"), "x")?;
+    let listed = s
+        .ok(
+            "list_host_directories",
+            json!({ "path": tree.to_string_lossy() }),
+        )
+        .await?;
+    assert_eq!(str_at(&listed, "/path")?, tree.to_string_lossy());
+    let entries = array_at(&listed, "/entries")?;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(str_at(&entries[0], "/name")?, "plain");
+    assert_eq!(entries[1]["isGitRepository"], json!(true));
+    assert_eq!(listed["truncated"], json!(false));
+    let missing = s
+        .err(
+            "list_host_directories",
+            json!({ "path": tree.join("nope").to_string_lossy() }),
+        )
+        .await?;
+    assert!(missing.contains("cannot be used"), "{missing}");
+
+    // Add a folder: a git repository registers, a plain folder needs consent to be initialised.
+    let project = tree.join("project");
+    std::fs::create_dir_all(&project)?;
+    let git = |dir: &Path, args: &[&str]| -> anyhow::Result<()> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()?;
+        ensure!(out.status.success(), "git {args:?}: {out:?}");
+        Ok(())
+    };
+    git(&project, &["init", "-q", "-b", "main"])?;
+    std::fs::write(project.join("a"), "a")?;
+    git(&project, &["add", "a"])?;
+    git(&project, &["commit", "-q", "-m", "a"])?;
+    let added = s
+        .ok(
+            "add_repository_folder",
+            json!({ "path": project.to_string_lossy() }),
+        )
+        .await?;
+    assert_eq!(str_at(&added, "/repository/name")?, "project");
+    assert_eq!(str_at(&added, "/checkout/path")?, project.to_string_lossy());
+    assert!(added["repository"]["remoteUrl"].is_null());
+    let plain = tree.join("plain");
+    let refused = s
+        .err(
+            "add_repository_folder",
+            json!({ "path": plain.to_string_lossy() }),
+        )
+        .await?;
+    assert!(refused.contains("not a git repository"), "{refused}");
+    assert!(refused.contains("initialise: true"), "{refused}");
+
+    // --- clone a repository, then ask for it again ---------------------------------------------
+    let bare = tree.join("remote.git");
+    git(
+        &tree,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            &project.to_string_lossy(),
+            &bare.to_string_lossy(),
+        ],
+    )?;
+    let remote = format!("file://{}", std::fs::canonicalize(&bare)?.display());
+    let target = tree.join("cloned");
+    let cloned = s
+        .ok(
+            "clone_repository",
+            json!({ "url": remote, "destination": target.to_string_lossy() }),
+        )
+        .await?;
+    assert_eq!(str_at(&cloned, "/outcome")?, "cloned");
+    assert!(target.join("a").is_file());
+    assert!(str_at(&cloned, "/checkout/path")?.ends_with("/cloned"));
+    let again = s
+        .ok(
+            "clone_repository",
+            json!({ "url": remote, "destination": tree.join("again").to_string_lossy() }),
+        )
+        .await?;
+    assert_eq!(str_at(&again, "/outcome")?, "already");
+    assert!(!tree.join("again").exists());
+    let bad = s
+        .err(
+            "clone_repository",
+            json!({ "kind": "svn", "owner": "o", "name": "n" }),
+        )
+        .await?;
+    assert!(bad.contains("unknown kind"), "{bad}");
+
+    // --- create a new project: folder, README, first commit, registered; no remote ------------
+    let fresh = tree.join("fresh");
+    let created = s
+        .ok(
+            "create_repository",
+            json!({ "name": "fresh", "destination": fresh.to_string_lossy() }),
+        )
+        .await?;
+    assert_eq!(str_at(&created, "/repository/name")?, "fresh");
+    assert_eq!(
+        str_at(&created, "/path")?,
+        std::fs::canonicalize(&fresh)?.to_string_lossy()
+    );
+    assert!(created["repository"]["remoteUrl"].is_null());
+    assert_eq!(
+        std::fs::read_to_string(fresh.join("README.md"))?,
+        "# fresh\n"
+    );
+    let taken = s
+        .err(
+            "create_repository",
+            json!({ "name": "fresh", "destination": fresh.to_string_lossy() }),
+        )
+        .await?;
+    assert!(taken.contains("not empty"), "{taken}");
+    // The tool has no remote parameter.
+    let remote_arg = s
+        .err(
+            "create_repository",
+            json!({ "name": "x", "remote": { "kind": "github" } }),
+        )
+        .await?;
+    assert!(remote_arg.contains("remote"), "{remote_arg}");
 
     // --- finish the plan, then delete --------------------------------------------------------
     for task in [&t1, &t2, &t4] {

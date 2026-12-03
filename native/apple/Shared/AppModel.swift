@@ -37,10 +37,11 @@ final class AppModel: ObservableObject {
         let dictation = makeDictationEngine()
         notifier.onOpenChat = { [weak self] chatId in self?.openChatFromNotification(chatId) }
         switch source {
-        case let .demo(linesPerSecond, autostart):
+        case let .demo(linesPerSecond, autostart, onboarding):
             handle = AppHandle.demo(
                 listener: listener, linesPerSecond: linesPerSecond, autostart: autostart,
-                startOnRun: false, cacheDir: cacheDir, dictation: dictation, notifier: notifier
+                startOnRun: false, cacheDir: cacheDir, dictation: dictation, notifier: notifier,
+                onboarding: onboarding
             )
         case let .daemon(socket):
             handle = AppHandle.daemon(
@@ -78,6 +79,37 @@ final class AppModel: ObservableObject {
             send(.openRepository(repositoryId: repositoryId))
             if env["OT_APP_MCP_IMPORT"] != nil {
                 send(.mcp(input: .import(.open(repositoryId: repositoryId))))
+            }
+        }
+        if let script = env["OT_APP_REPOSITORY_FLOW"] {
+            let delay = UInt64(env["OT_APP_STEP_DELAY_MS"] ?? "") ?? 0
+            Task { @MainActor [weak self] in await self?.runRepositoryFlow(script, delayMs: delay) }
+        }
+    }
+
+    /// `OT_APP_REPOSITORY_FLOW=<step>;<step>…`, as the Dioxus app reads it (screenshots): `folder`,
+    /// `browse:<path>`, `choose:<path>`, `clone`, `new`, `forge:<id>`, `owner:<id>`, `url:<text>`,
+    /// `name:<text>`, `start-clone`, `create`, `publish`. `OT_APP_STEP_DELAY_MS` pauses before each.
+    private func runRepositoryFlow(_ script: String, delayMs: UInt64) async {
+        for step in script.split(separator: ";") {
+            if delayMs > 0 { try? await Task.sleep(nanoseconds: delayMs * 1_000_000) }
+            let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
+            let verb = parts[0].trimmingCharacters(in: .whitespaces)
+            let arg = parts.count > 1 ? parts[1] : ""
+            switch verb {
+            case "folder": send(.addRepository(input: .open(action: .addFolder)))
+            case "browse": send(.addRepository(input: .browseTo(path: arg)))
+            case "choose": send(.addRepository(input: .folderChosen(path: arg)))
+            case "clone": send(.addRepository(input: .open(action: .clone)))
+            case "new": send(.addRepository(input: .open(action: .newProject)))
+            case "forge": send(.addRepository(input: .selectForge(forge: arg)))
+            case "owner": send(.addRepository(input: .selectOwner(owner: arg)))
+            case "url": send(.addRepository(input: .setUrl(text: arg)))
+            case "name": send(.addRepository(input: .setName(text: arg)))
+            case "start-clone": send(.addRepository(input: .startClone))
+            case "create": send(.addRepository(input: .createProject))
+            case "publish": send(.publish(input: .open))
+            default: NSLog("OT_APP_REPOSITORY_FLOW: unknown step \(verb)")
             }
         }
     }
@@ -226,7 +258,7 @@ final class AppModel: ObservableObject {
     }
 
     enum Source {
-        case demo(linesPerSecond: UInt32, autostart: Bool)
+        case demo(linesPerSecond: UInt32, autostart: Bool, onboarding: String?)
         case daemon(socket: String)
         /// A paired phone: TCP+TLS pinned to the daemon's certificate, authenticated by the token.
         case remote(addresses: [String], fingerprint: String, token: String)
@@ -240,7 +272,8 @@ final class AppModel: ObservableObject {
             }
             return .demo(
                 linesPerSecond: UInt32(env["OT_DEMO_LINES_PER_SECOND"] ?? "") ?? 200,
-                autostart: env["OT_DEMO_AUTOSTART"] != nil
+                autostart: env["OT_DEMO_AUTOSTART"] != nil,
+                onboarding: env["OT_DEMO_ONBOARDING"]
             )
         }
 

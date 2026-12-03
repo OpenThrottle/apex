@@ -155,54 +155,187 @@ pub(crate) async fn resolve_checkout_in(
     .transpose()
 }
 
+/// The upsert behind [`Store::register_repository`], inside the caller's transaction.
+async fn upsert_repository_in(
+    tx: &mut SqliteConnection,
+    new: NewRepository,
+    now_at: UnixMillis,
+) -> Result<Repository, StoreError> {
+    if blank(&new.name) {
+        return Err(StoreError::Invalid("a repository needs a name".to_owned()));
+    }
+    let remote = match new.remote_url.as_deref().filter(|url| !blank(url)) {
+        Some(raw) => Some(
+            normalize_remote_url(raw)
+                .ok_or_else(|| StoreError::Invalid(format!("{raw:?} is not a git remote URL")))?,
+        ),
+        None => None,
+    };
+    let id = new.id.unwrap_or_else(RepositoryId::new_v7).to_string();
+    let now = now_at.0;
+    sqlx::query!(
+        "INSERT INTO repositories (id, name, remote_url, default_branch, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+         ON CONFLICT (remote_url) WHERE remote_url IS NOT NULL DO UPDATE SET
+             default_branch = coalesce(excluded.default_branch, default_branch),
+             updated_at = excluded.updated_at",
+        id,
+        new.name,
+        remote,
+        new.default_branch,
+        now,
+    )
+    .execute(&mut *tx)
+    .await?;
+    let row = sqlx::query_as!(
+        RepositoryRow,
+        "SELECT id, name, remote_url, default_branch, created_at, updated_at, archived_at
+         FROM repositories WHERE id = ?1 OR (?2 IS NOT NULL AND remote_url = ?2)",
+        id,
+        remote,
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    Repository::try_from(row)
+}
+
+/// The upsert behind [`Store::register_checkout`], inside the caller's transaction.
+async fn upsert_checkout_in(
+    tx: &mut SqliteConnection,
+    new: NewCheckout,
+    now_at: UnixMillis,
+) -> Result<Checkout, StoreError> {
+    let path = normalize_path(&new.path).map_err(invalid_path)?;
+    let display_name = new.display_name.filter(|name| !blank(name));
+    let default_name = last_folder(&path).to_owned();
+    let id = CheckoutId::new_v7().to_string();
+    let repository_id = new.repository_id.to_string();
+    let kind = new.kind.as_str();
+    let now = now_at.0;
+    let done = sqlx::query!(
+        "INSERT INTO repository_checkouts
+             (id, repository_id, kind, path, branch, display_name,
+              foreign_skill_injection_enabled, managed, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, ?7), ?8, ?9, ?10, ?10)
+         ON CONFLICT (path) DO UPDATE SET
+             kind = excluded.kind,
+             branch = coalesce(excluded.branch, branch),
+             display_name = coalesce(?6, display_name),
+             foreign_skill_injection_enabled = excluded.foreign_skill_injection_enabled,
+             managed = max(managed, excluded.managed),
+             updated_at = excluded.updated_at
+         WHERE repository_id = excluded.repository_id",
+        id,
+        repository_id,
+        kind,
+        path,
+        new.branch,
+        display_name,
+        default_name,
+        new.foreign_skill_injection_enabled,
+        new.managed,
+        now,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| StoreError::or_missing(err, "repository"))?;
+    if done.rows_affected() == 0 {
+        return Err(StoreError::Invalid(format!(
+            "{path} is already registered to another repository"
+        )));
+    }
+    list_checkouts_in(tx, None, Some(&path))
+        .await?
+        .into_iter()
+        .next()
+        .ok_or(StoreError::NotFound("checkout"))
+}
+
+/// What [`Store::set_repository_remote`] left behind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteSet {
+    /// The repository that has the remote.
+    pub repository: Repository,
+    /// The repository that was folded into it and archived, when another already had the remote.
+    pub merged_from: Option<Repository>,
+}
+
 impl Store {
     /// Register a repository. One with the same normalized remote is the same repository: it is
     /// returned (its default branch filled in if given) rather than duplicated. Without a remote
     /// every call makes a new local-only repository.
     pub async fn register_repository(&self, new: NewRepository) -> Result<Repository, StoreError> {
-        if blank(&new.name) {
-            return Err(StoreError::Invalid("a repository needs a name".to_owned()));
-        }
-        let remote =
-            match new.remote_url.as_deref().filter(|url| !blank(url)) {
-                Some(raw) => Some(normalize_remote_url(raw).ok_or_else(|| {
-                    StoreError::Invalid(format!("{raw:?} is not a git remote URL"))
-                })?),
-                None => None,
-            };
-        let id = new.id.unwrap_or_else(RepositoryId::new_v7).to_string();
         let now_at = UnixMillis::now();
-        let now = now_at.0;
         let mut tx = self.begin().await?;
-        sqlx::query!(
-            "INSERT INTO repositories (id, name, remote_url, default_branch, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-             ON CONFLICT (remote_url) WHERE remote_url IS NOT NULL DO UPDATE SET
-                 default_branch = coalesce(excluded.default_branch, default_branch),
-                 updated_at = excluded.updated_at",
-            id,
-            new.name,
-            remote,
-            new.default_branch,
-            now,
-        )
-        .execute(&mut *tx)
-        .await?;
-        let row = sqlx::query_as!(
-            RepositoryRow,
-            "SELECT id, name, remote_url, default_branch, created_at, updated_at, archived_at
-             FROM repositories WHERE id = ?1 OR (?2 IS NOT NULL AND remote_url = ?2)",
-            id,
-            remote,
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        let repository: Repository = row.try_into()?;
+        let repository = upsert_repository_in(&mut tx, new, now_at).await?;
         let event =
             record_change(&mut tx, Change::RepositoryChanged(repository.id), now_at).await?;
         tx.commit().await?;
         self.publish_changes([event]);
         Ok(repository)
+    }
+
+    /// Register a folder as a repository's primary checkout in one transaction. A folder that is
+    /// already a checkout returns its rows unchanged, unless both sides know a remote and the
+    /// remotes differ (the path then belongs to another repository: refused). Otherwise the
+    /// repository is upserted on its normalized remote and the folder registered as its
+    /// [`CheckoutKind::Primary`] checkout; a folder with no remote is its own local-only
+    /// repository, deduplicated by the checkout path.
+    pub async fn register_folder(
+        &self,
+        repository: NewRepository,
+        path: &str,
+        branch: Option<String>,
+    ) -> Result<(Repository, Checkout), StoreError> {
+        let path = normalize_path(path).map_err(invalid_path)?;
+        let wanted = repository
+            .remote_url
+            .as_deref()
+            .filter(|url| !blank(url))
+            .map(|raw| {
+                normalize_remote_url(raw)
+                    .ok_or_else(|| StoreError::Invalid(format!("{raw:?} is not a git remote URL")))
+            })
+            .transpose()?;
+        let now_at = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        if let Some(checkout) = list_checkouts_in(&mut tx, None, Some(&path))
+            .await?
+            .into_iter()
+            .next()
+        {
+            let owner = get_repository_in(&mut tx, &checkout.repository_id.to_string())
+                .await?
+                .ok_or(StoreError::NotFound("repository"))?;
+            if let (Some(wanted), Some(have)) = (&wanted, &owner.remote_url)
+                && wanted != have
+            {
+                return Err(StoreError::Invalid(format!(
+                    "{path} is already registered to another repository"
+                )));
+            }
+            return Ok((owner, checkout));
+        }
+        let repository = upsert_repository_in(&mut tx, repository, now_at).await?;
+        let checkout = upsert_checkout_in(
+            &mut tx,
+            NewCheckout {
+                repository_id: repository.id,
+                kind: CheckoutKind::Primary,
+                path,
+                branch,
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: false,
+            },
+            now_at,
+        )
+        .await?;
+        let event =
+            record_change(&mut tx, Change::RepositoryChanged(repository.id), now_at).await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok((repository, checkout))
     }
 
     pub async fn get_repository(&self, id: RepositoryId) -> Result<Option<Repository>, StoreError> {
@@ -369,55 +502,13 @@ impl Store {
     /// (branch, kind, skill injection, and the display name when one is given); a path that
     /// belongs to another repository is refused.
     pub async fn register_checkout(&self, new: NewCheckout) -> Result<Checkout, StoreError> {
-        let path = normalize_path(&new.path).map_err(invalid_path)?;
-        let display_name = new.display_name.filter(|name| !blank(name));
-        let default_name = last_folder(&path).to_owned();
-        let id = CheckoutId::new_v7().to_string();
-        let repository_id = new.repository_id.to_string();
-        let kind = new.kind.as_str();
-        let now = UnixMillis::now().0;
+        let now = UnixMillis::now();
         let mut tx = self.begin().await?;
-        let done = sqlx::query!(
-            "INSERT INTO repository_checkouts
-                 (id, repository_id, kind, path, branch, display_name,
-                  foreign_skill_injection_enabled, managed, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, coalesce(?6, ?7), ?8, ?9, ?10, ?10)
-             ON CONFLICT (path) DO UPDATE SET
-                 kind = excluded.kind,
-                 branch = coalesce(excluded.branch, branch),
-                 display_name = coalesce(?6, display_name),
-                 foreign_skill_injection_enabled = excluded.foreign_skill_injection_enabled,
-                 managed = max(managed, excluded.managed),
-                 updated_at = excluded.updated_at
-             WHERE repository_id = excluded.repository_id",
-            id,
-            repository_id,
-            kind,
-            path,
-            new.branch,
-            display_name,
-            default_name,
-            new.foreign_skill_injection_enabled,
-            new.managed,
-            now,
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(|err| StoreError::or_missing(err, "repository"))?;
-        if done.rows_affected() == 0 {
-            return Err(StoreError::Invalid(format!(
-                "{path} is already registered to another repository"
-            )));
-        }
-        let checkout = list_checkouts_in(&mut tx, None, Some(&path))
-            .await?
-            .into_iter()
-            .next()
-            .ok_or(StoreError::NotFound("checkout"))?;
+        let checkout = upsert_checkout_in(&mut tx, new, now).await?;
         let event = record_change(
             &mut tx,
             Change::RepositoryChanged(checkout.repository_id),
-            UnixMillis(now),
+            now,
         )
         .await?;
         tx.commit().await?;
@@ -475,6 +566,184 @@ impl Store {
             checkout,
             repository,
         }))
+    }
+
+    /// Point a checkout at another folder, keeping its id (so its repository, runs and settings
+    /// stay with it): for a primary checkout whose folder is gone and was cloned again
+    /// somewhere else. The display name follows the folder when it was the old folder's name.
+    /// A path another checkout holds is refused.
+    pub async fn repoint_checkout(
+        &self,
+        id: CheckoutId,
+        path: &str,
+        branch: Option<String>,
+    ) -> Result<Checkout, StoreError> {
+        let path = normalize_path(path).map_err(invalid_path)?;
+        let now_at = UnixMillis::now();
+        let mut tx = self.begin().await?;
+        let key = id.to_string();
+        let old = list_checkouts_in(&mut tx, None, None)
+            .await?
+            .into_iter()
+            .find(|checkout| checkout.id == id)
+            .ok_or(StoreError::NotFound("checkout"))?;
+        let display_name = if old.display_name == last_folder(&old.path) {
+            last_folder(&path).to_owned()
+        } else {
+            old.display_name.clone()
+        };
+        let now = now_at.0;
+        sqlx::query!(
+            "UPDATE repository_checkouts
+             SET path = ?2, branch = coalesce(?3, branch), display_name = ?4, updated_at = ?5
+             WHERE id = ?1",
+            key,
+            path,
+            branch,
+            display_name,
+            now,
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| match &err {
+            sqlx::Error::Database(db) if db.is_unique_violation() => {
+                StoreError::Invalid(format!("{path} is already registered as a checkout"))
+            }
+            _ => StoreError::Database(err),
+        })?;
+        let checkout = list_checkouts_in(&mut tx, None, Some(&path))
+            .await?
+            .into_iter()
+            .next()
+            .ok_or(StoreError::NotFound("checkout"))?;
+        let event = record_change(
+            &mut tx,
+            Change::RepositoryChanged(checkout.repository_id),
+            now_at,
+        )
+        .await?;
+        tx.commit().await?;
+        self.publish_changes([event]);
+        Ok(checkout)
+    }
+
+    /// Record that the local-only repository `id` now has `remote` (published to a forge).
+    ///
+    /// When no other repository has that normalized remote, `id` gets it. When one does (the same
+    /// remote was registered another way, say a clone of it), that repository is the one remote
+    /// the unique index and the register upsert allow: it survives, `id`'s checkouts move to it
+    /// (keeping their kinds and ids, so runs and settings stay attached), and `id` is archived,
+    /// keeping its plans, ledger and links. The survivor is unarchived and keeps its own default
+    /// branch, taking `default_branch` only when it has none. A repository that already has
+    /// exactly `remote` is returned unchanged apart from a missing default branch (a retry); one
+    /// with a different remote is refused.
+    pub async fn set_repository_remote(
+        &self,
+        id: RepositoryId,
+        remote: &str,
+        default_branch: Option<String>,
+    ) -> Result<RemoteSet, StoreError> {
+        let remote = normalize_remote_url(remote)
+            .ok_or_else(|| StoreError::Invalid(format!("{remote:?} is not a git remote URL")))?;
+        let id_text = id.to_string();
+        let now_at = UnixMillis::now();
+        let now = now_at.0;
+        let mut tx = self.begin().await?;
+        let current = get_repository_in(&mut tx, &id_text)
+            .await?
+            .ok_or(StoreError::NotFound("repository"))?;
+        if let Some(have) = &current.remote_url
+            && *have != remote
+        {
+            return Err(StoreError::Invalid(format!(
+                "repository {id} already has the remote {have}"
+            )));
+        }
+        let other = sqlx::query_scalar!(
+            "SELECT id FROM repositories WHERE remote_url = ?1 AND id <> ?2",
+            remote,
+            id_text,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let mut events = Vec::new();
+        let (survivor, merged_from) = if let Some(other) = other {
+            sqlx::query!(
+                "UPDATE repository_checkouts SET repository_id = ?1, updated_at = ?3
+                 WHERE repository_id = ?2",
+                other,
+                id_text,
+                now,
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query!(
+                "UPDATE repositories SET archived_at = coalesce(archived_at, ?2), updated_at = ?2
+                 WHERE id = ?1",
+                id_text,
+                now,
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query!(
+                "UPDATE repositories SET
+                     archived_at = NULL,
+                     default_branch = coalesce(default_branch, ?2),
+                     updated_at = ?3
+                 WHERE id = ?1",
+                other,
+                default_branch,
+                now,
+            )
+            .execute(&mut *tx)
+            .await?;
+            let survivor = get_repository_in(&mut tx, &other)
+                .await?
+                .ok_or(StoreError::NotFound("repository"))?;
+            let merged = get_repository_in(&mut tx, &id_text)
+                .await?
+                .ok_or(StoreError::NotFound("repository"))?;
+            events
+                .push(record_change(&mut tx, Change::RepositoryChanged(merged.id), now_at).await?);
+            (survivor, Some(merged))
+        } else {
+            sqlx::query!(
+                "UPDATE repositories SET
+                     remote_url = ?2,
+                     default_branch = coalesce(default_branch, ?3),
+                     updated_at = ?4
+                 WHERE id = ?1",
+                id_text,
+                remote,
+                default_branch,
+                now,
+            )
+            .execute(&mut *tx)
+            .await?;
+            let survivor = get_repository_in(&mut tx, &id_text)
+                .await?
+                .ok_or(StoreError::NotFound("repository"))?;
+            (survivor, None)
+        };
+        events.push(record_change(&mut tx, Change::RepositoryChanged(survivor.id), now_at).await?);
+        tx.commit().await?;
+        self.publish_changes(events);
+        Ok(RemoteSet {
+            repository: survivor,
+            merged_from,
+        })
+    }
+
+    /// The repository whose normalized remote is `remote` (archived ones included).
+    pub async fn repository_by_remote(
+        &self,
+        remote: &str,
+    ) -> Result<Option<Repository>, StoreError> {
+        Ok(self
+            .list_repositories(true)
+            .await?
+            .into_iter()
+            .find(|repository| repository.remote_url.as_deref() == Some(remote)))
     }
 
     /// Remove a checkout from the registry (its folder is untouched). A primary checkout is never

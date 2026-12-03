@@ -49,6 +49,12 @@ struct WorktreesSettingsSection: View {
             SettingsTextRow(
                 view: view.location,
                 onCommit: { input(.locationCommitted(text: $0)) }, onReset: { reset(view.location.info.field) })
+            if let repositories = view.repositoriesLocation {
+                SettingsTextRow(
+                    view: repositories,
+                    onCommit: { input(.repositoriesLocationCommitted(text: $0)) },
+                    onReset: { reset(repositories.info.field) })
+            }
             SettingsToggleRow(
                 view: view.startFromRemote,
                 onToggle: { input(.startFromRemoteToggled(on: $0)) },

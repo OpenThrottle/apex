@@ -49,6 +49,12 @@ impl Git {
         }
     }
 
+    /// The git program this runs.
+    #[must_use]
+    pub fn program(&self) -> &std::ffi::OsStr {
+        &self.program
+    }
+
     /// Run `git -C dir <args>` and return its stdout; a non-zero exit is [`GitError::Failed`].
     pub async fn run(
         &self,

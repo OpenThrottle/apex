@@ -3,7 +3,7 @@
 //! judge "is anything lost if this goes" the same way. Every command is a typed argv through
 //! [`Git`], with `--` before any path.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tokio_util::sync::CancellationToken;
 
@@ -76,6 +76,102 @@ pub async fn has_unpushed(
         )
         .await?;
     Ok(!log.trim().is_empty())
+}
+
+/// The toplevel of the working tree `dir` is in (`git rev-parse --show-toplevel`, symlinks
+/// resolved by git), or `None` when `dir` is not inside one.
+pub async fn toplevel(
+    git: &Git,
+    dir: &Path,
+    cancel: &CancellationToken,
+) -> Result<Option<PathBuf>, GitError> {
+    let out = git
+        .output(dir, &["rev-parse", "--show-toplevel"], cancel)
+        .await?;
+    let top = out.stdout.trim();
+    Ok((out.success && !top.is_empty()).then(|| PathBuf::from(top)))
+}
+
+/// When `dir` is a linked worktree (`git worktree add`), the toplevel of the main checkout it
+/// belongs to; `None` for a main checkout, a submodule, or a worktree of a bare repository.
+pub async fn main_checkout(
+    git: &Git,
+    dir: &Path,
+    cancel: &CancellationToken,
+) -> Result<Option<PathBuf>, GitError> {
+    let out = git
+        .output(
+            dir,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-dir",
+                "--git-common-dir",
+            ],
+            cancel,
+        )
+        .await?;
+    if !out.success {
+        return Ok(None);
+    }
+    let mut lines = out.stdout.lines().map(str::trim);
+    let (Some(git_dir), Some(common)) = (lines.next(), lines.next()) else {
+        return Ok(None);
+    };
+    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    let (git_dir, common) = (real(git_dir), real(common));
+    if git_dir == common || common.file_name().is_none_or(|name| name != ".git") {
+        return Ok(None);
+    }
+    Ok(common.parent().map(Path::to_path_buf))
+}
+
+/// The URL of the `origin` remote, or `None` when there is none.
+pub async fn origin_url(
+    git: &Git,
+    dir: &Path,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, GitError> {
+    let out = git
+        .output(dir, &["config", "--get", "remote.origin.url"], cancel)
+        .await?;
+    let url = out.stdout.trim();
+    Ok((out.success && !url.is_empty()).then(|| url.to_owned()))
+}
+
+/// The branch `HEAD` is on, also before the first commit; `None` when `HEAD` is detached.
+pub async fn current_branch(
+    git: &Git,
+    dir: &Path,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, GitError> {
+    let out = git
+        .output(dir, &["symbolic-ref", "--short", "-q", "HEAD"], cancel)
+        .await?;
+    let branch = out.stdout.trim();
+    Ok((out.success && !branch.is_empty()).then(|| branch.to_owned()))
+}
+
+/// The repository's default branch: what `origin/HEAD` points at, else the current branch.
+pub async fn default_branch(
+    git: &Git,
+    dir: &Path,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, GitError> {
+    let out = git
+        .output(
+            dir,
+            &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"],
+            cancel,
+        )
+        .await?;
+    if out.success
+        && let Some(branch) = out.stdout.trim().strip_prefix("origin/")
+        && !branch.is_empty()
+    {
+        return Ok(Some(branch.to_owned()));
+    }
+    current_branch(git, dir, cancel).await
 }
 
 #[cfg(test)]
@@ -187,6 +283,81 @@ mod tests {
                 .await
                 .expect("ran"),
             vec!["refs/remotes/origin/main".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn toplevel_origin_and_default_branch_are_read_from_a_subfolder() {
+        let dir = repo();
+        let (git, cancel) = (Git::new("git"), CancellationToken::new());
+        let sub = dir.path().join("a-dir");
+        std::fs::create_dir(&sub).expect("mkdir");
+        let top = toplevel(&git, &sub, &cancel).await.expect("ran");
+        let want = std::fs::canonicalize(dir.path()).expect("canonical");
+        assert_eq!(top, Some(want));
+        assert_eq!(origin_url(&git, &sub, &cancel).await.expect("ran"), None);
+        assert_eq!(
+            default_branch(&git, &sub, &cancel).await.expect("ran"),
+            Some("main".to_owned())
+        );
+        sh(
+            dir.path(),
+            &["remote", "add", "origin", "git@example.invalid:o/r.git"],
+        );
+        sh(
+            dir.path(),
+            &["update-ref", "refs/remotes/origin/trunk", "HEAD"],
+        );
+        sh(
+            dir.path(),
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        );
+        assert_eq!(
+            origin_url(&git, dir.path(), &cancel).await.expect("ran"),
+            Some("git@example.invalid:o/r.git".to_owned())
+        );
+        assert_eq!(
+            default_branch(&git, dir.path(), &cancel)
+                .await
+                .expect("ran"),
+            Some("trunk".to_owned())
+        );
+        let plain = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            toplevel(&git, plain.path(), &cancel).await.expect("ran"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_linked_worktree_names_its_main_checkout() {
+        let dir = repo();
+        let (git, cancel) = (Git::new("git"), CancellationToken::new());
+        let parent = tempfile::tempdir().expect("tempdir");
+        let wt = parent.path().join("wt");
+        sh(
+            dir.path(),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat",
+                wt.to_str().expect("utf8"),
+            ],
+        );
+        let main = std::fs::canonicalize(dir.path()).expect("canonical");
+        assert_eq!(
+            main_checkout(&git, &wt, &cancel).await.expect("ran"),
+            Some(main)
+        );
+        assert_eq!(
+            main_checkout(&git, dir.path(), &cancel).await.expect("ran"),
+            None
         );
     }
 }

@@ -1,7 +1,7 @@
 //! Application errors and their JSON-RPC codes.
 
 use jsonrpsee::types::{ErrorObject, ErrorObjectOwned};
-use ot_domain::{ChatId, ChatTurnId, PlanId, ProjectId, Repository, RepositoryId};
+use ot_domain::{ChatId, ChatTurnId, PlanId, ProjectId, PublishStep, Repository, RepositoryId};
 use serde::{Deserialize, Serialize};
 
 /// Application error codes, in the JSON-RPC server-defined range.
@@ -31,6 +31,12 @@ pub mod codes {
     /// Chats this chat delegated are still running: cancel them first, or ask for that (plan
     /// 01a2344c).
     pub const CHILDREN_RUNNING: i32 = -32021;
+    /// The folder is not a git repository: `data` is a [`Conflict::NotARepository`], and asking
+    /// again with `initialise` runs `git init` there.
+    pub const NOT_A_REPOSITORY: i32 = -32022;
+    /// Publishing a repository stopped part way: `data` is a [`Conflict::PublishIncomplete`]
+    /// naming the steps that finished, and asking again resumes after them.
+    pub const PUBLISH_INCOMPLETE: i32 = -32023;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -103,6 +109,53 @@ pub enum Conflict {
     #[error("chat {chat_id} has {running} delegated chats still running: cancel them first")]
     #[serde(rename_all = "camelCase")]
     ChildrenRunning { chat_id: ChatId, running: u32 },
+    /// The folder is not a git repository. `file_count` is how many files it holds (counting
+    /// stops at a large cap), so a client can warn before it offers `initialise`.
+    #[error("{path} is not a git repository ({file_count} files)")]
+    #[serde(rename_all = "camelCase")]
+    NotARepository { path: String, file_count: u32 },
+    /// `repository.publish` did some of its steps and then failed. Creating the remote cannot be
+    /// undone, so what finished stays: `finished` lists it, `failed` is the step that stopped
+    /// and `message` why. Asking again resumes (an existing `origin` skips creating a remote).
+    #[error("{}", publish_message(finished, *failed, message, web_url.as_deref()))]
+    #[serde(rename_all = "camelCase")]
+    PublishIncomplete {
+        repository_id: RepositoryId,
+        /// The steps that finished, in order.
+        finished: Vec<PublishStep>,
+        /// The step that failed.
+        failed: PublishStep,
+        /// Why it failed, in the tool's own words.
+        message: String,
+        /// The created remote's page, once it exists.
+        web_url: Option<String>,
+        /// The URL `origin` points at, once it is added.
+        remote_url: Option<String>,
+    },
+}
+
+/// "remote created at <url>, origin added, push failed: <reason>".
+fn publish_message(
+    finished: &[PublishStep],
+    failed: PublishStep,
+    reason: &str,
+    web_url: Option<&str>,
+) -> String {
+    let mut parts: Vec<String> = finished
+        .iter()
+        .map(|step| match (step, web_url) {
+            (PublishStep::CreateRemote, Some(url)) => format!("{} at {url}", step.done()),
+            _ => step.done().to_owned(),
+        })
+        .collect();
+    let failed = match failed {
+        PublishStep::CreateRemote => "creating the remote",
+        PublishStep::AddOrigin => "adding origin",
+        PublishStep::Push => "push",
+        PublishStep::Register => "registering the repository",
+    };
+    parts.push(format!("{failed} failed: {reason}"));
+    parts.join(", ")
 }
 
 impl Conflict {
@@ -121,6 +174,8 @@ impl Conflict {
             Self::PermissionTurnSettled { .. } => codes::PERMISSION_TURN_SETTLED,
             Self::AppUnavailable { .. } => codes::APP_UNAVAILABLE,
             Self::ChildrenRunning { .. } => codes::CHILDREN_RUNNING,
+            Self::NotARepository { .. } => codes::NOT_A_REPOSITORY,
+            Self::PublishIncomplete { .. } => codes::PUBLISH_INCOMPLETE,
         }
     }
 
@@ -263,6 +318,25 @@ mod tests {
         assert_eq!(Conflict::from_error(&object), Some(conflict));
         let plain: ErrorObjectOwned = ApiError::Invalid("x".to_owned()).into();
         assert_eq!(Conflict::from_error(&plain), None);
+    }
+
+    #[test]
+    fn an_incomplete_publish_names_what_finished() {
+        let conflict = Conflict::PublishIncomplete {
+            repository_id: RepositoryId::new_v7(),
+            finished: vec![PublishStep::CreateRemote, PublishStep::AddOrigin],
+            failed: PublishStep::Push,
+            message: "denied".to_owned(),
+            web_url: Some("https://h/o/r".to_owned()),
+            remote_url: None,
+        };
+        assert_eq!(
+            conflict.to_string(),
+            "remote created at https://h/o/r, origin added, push failed: denied"
+        );
+        let object: ErrorObjectOwned = ApiError::Conflict(conflict.clone()).into();
+        assert_eq!(object.code(), codes::PUBLISH_INCOMPLETE);
+        assert_eq!(Conflict::from_error(&object), Some(conflict));
     }
 
     #[test]

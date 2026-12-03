@@ -5,8 +5,12 @@
 //! tokens (ADR-10, ADR-15), both speaking JSON-RPC over WebSocket so subscriptions work on each.
 
 mod agent;
+mod clone;
+mod create;
 mod dispatch;
+mod folders;
 mod forge;
+mod host_fs;
 mod mcp;
 mod mcp_import;
 mod oauth;
@@ -14,6 +18,7 @@ mod pairing;
 pub mod path_env;
 mod phone;
 mod power;
+mod publish;
 mod rpc;
 mod scheduler;
 mod scheduling;
@@ -48,16 +53,23 @@ use crate::phone::PhoneState;
 use crate::power::PowerState;
 use crate::scheduler::SchedulerState;
 
+pub use clone::REPOSITORY_CLONE;
+pub use folders::{add_folder, register_folder};
 pub use ot_agents::mcp::BuiltinMcp;
 use ot_agents::mcp::McpContext;
 pub use ot_agents::secrets::{MemorySecretStore, SecretStore};
 pub use ot_loop::{Drivers, HookConfig};
+pub use publish::PublishRequest;
 pub use scheduler::{Clock, ManualClock, SystemClock, TickReport};
 pub use serve::{Listeners, ServeError, Serving, TcpListen, serve};
 pub use tls::{TlsError, TlsIdentity, load_or_create as load_tls_identity};
 
 /// How many chat turns may run at once.
 const CHAT_LANES: usize = 4;
+
+/// Clones run beside each other (they wait on the network), in lanes of their own so none waits
+/// behind a plan run.
+const CLONE_LANES: usize = 2;
 
 /// Run every worker until shutdown.
 async fn run_lanes<H: ot_jobs::Handler>(workers: Vec<Worker<H>>, shutdown: watch::Receiver<bool>) {
@@ -308,6 +320,8 @@ pub struct Service {
     mcp: McpContext,
     /// MCP servers' OAuth sign-ins and refreshes; also `mcp.oauth`, as the refresher.
     oauth: Arc<oauth::McpOAuthFlows>,
+    /// The `repository_clone` jobs' progress and results, by job id.
+    clones: clone::Clones,
 }
 
 impl Service {
@@ -341,10 +355,6 @@ impl Service {
             builtin: config.builtin_mcp.clone(),
             oauth: Some(Arc::clone(&oauth) as Arc<dyn ot_agents::mcp::McpAuthRefresher>),
         };
-        let forges = Arc::new(match &config.forge {
-            ForgeChoice::Detect => ForgeRegistry::new(store.clone(), Arc::clone(&secrets)),
-            ForgeChoice::Fake(log) => ForgeRegistry::fake(store.clone(), log.clone()),
-        });
         let forge_probe = Arc::new(
             config
                 .forge_probe_path
@@ -352,6 +362,12 @@ impl Service {
                 .map_or_else(ot_loop::Probe::system, ot_loop::Probe::new)
                 .with_secrets(Arc::clone(&secrets)),
         );
+        // The registry asks the same probe as Settings, so one answer (and one cache) serves both.
+        let forges = Arc::new(match &config.forge {
+            ForgeChoice::Detect => ForgeRegistry::new(store.clone(), Arc::clone(&secrets))
+                .with_probe(Arc::clone(&forge_probe) as Arc<dyn ot_loop::ForgeProbe>),
+            ForgeChoice::Fake(log) => ForgeRegistry::fake(store.clone(), log.clone()),
+        });
         let worktree_defaults = config
             .worktrees_override
             .as_ref()
@@ -396,6 +412,7 @@ impl Service {
             scheduler: Arc::new(Mutex::new(SchedulerState::default())),
             mcp,
             oauth,
+            clones: clone::Clones::default(),
         })
     }
 
@@ -612,6 +629,11 @@ impl Service {
             reaper: self.reaper.clone(),
             search: self.search.clone(),
             usage: self.usage.clone().stop_on(usage_stop.clone()),
+            clones: clone::CloneRunner {
+                store: self.store.clone(),
+                clones: self.clones.clone(),
+                git: ot_git::Git::new("git"),
+            },
         });
         // Two lanes over the one queue: a plan run can take hours, and indexing must not wait
         // behind it, so search jobs have a worker of their own.
@@ -621,6 +643,7 @@ impl Service {
                 CHAT_TURN_JOB.to_owned(),
                 WORKTREE_REAP.to_owned(),
                 USAGE_SCAN.to_owned(),
+                REPOSITORY_CLONE.to_owned(),
             ]));
         // Chat turns get lanes of their own too, so a chat never waits behind a plan run. A turn
         // that waits behind another of its chat (send-now) holds a lane, hence more than one.
@@ -628,6 +651,12 @@ impl Service {
             .map(|_| {
                 Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
                     .with_kinds(KindFilter::Only(vec![CHAT_TURN_JOB.to_owned()]))
+            })
+            .collect();
+        let clone_workers: Vec<_> = (0..CLONE_LANES)
+            .map(|_| {
+                Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
+                    .with_kinds(KindFilter::Only(vec![REPOSITORY_CLONE.to_owned()]))
             })
             .collect();
         // Usage scans get a lane of their own too, so `usage.refresh` never waits behind a run.
@@ -683,6 +712,7 @@ impl Service {
         let exhausted_service = self.clone();
         let scheduler_shutdown = shutdown.clone();
         let scheduler_service = self.clone();
+        let clone_shutdown = shutdown.clone();
         let usage_shutdown = shutdown.clone();
         let usage_tick_shutdown = shutdown.clone();
         let usage_service = self.clone();
@@ -690,6 +720,7 @@ impl Service {
         Ok(tokio::spawn(async move {
             tokio::join!(
                 run_lanes(chat_workers, chat_shutdown),
+                run_lanes(clone_workers, clone_shutdown),
                 usage_worker.run(usage_shutdown),
                 usage_service.usage_scan_loop(usage_tick_shutdown),
                 async move {

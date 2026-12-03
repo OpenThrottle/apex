@@ -7,6 +7,7 @@ mod chat;
 mod cleanup;
 mod error;
 mod event;
+mod fs;
 mod id;
 mod mcp;
 mod page;
@@ -27,17 +28,18 @@ use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
-    Activity, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatChild, ChatGroup, ChatGroupId,
-    ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device, DeviceId,
-    DriverCapabilities, ForgeKind, JobId, LastActivity, McpField, McpScope, MessageKind,
-    MessageStatus, NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewSchedule, NewTask,
-    Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage,
-    PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch, QuestionAnswers, Repository,
-    RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer,
-    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task, TaskDraft, TaskId,
-    TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
-    WorktreeSettingsPatch,
+    Activity, AddedFolder, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatChild, ChatGroup,
+    ChatGroupId, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent,
+    CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DriverCapabilities, ForgeKind,
+    JobId, LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewCheckout, NewNote,
+    NewPlan, NewProject, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
+    NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch,
+    PlanRun, PlanTag, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
+    RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
+    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
+    WorkSession, WorkStatus, WorktreeSettingsPatch,
 };
 
 pub use chat::{
@@ -50,6 +52,7 @@ pub use chat::{
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
 pub use error::{ApiError, Conflict, FieldError, ScheduleField, codes};
 pub use event::{Change, EntityChanged, TaskStatusChanged};
+pub use fs::{DirectoryEntry, DirectoryListing, LIST_DIRECTORIES_MAX};
 pub use id::{
     ID_RESOLVE_DEFAULT, ID_RESOLVE_MAX, ITEM_RESOLVE_MAX, IdMatch, ResolvedItem, ResolvedKind,
     id_resolve_limit, item_resolve_ids,
@@ -80,7 +83,8 @@ pub use scheduling::{
     SchedulePreview, ScheduleRunStarted, schedule_runs_limit,
 };
 pub use settings::{
-    ForgeCredentialStatus, ForgeCredentialUpdate, SettingEntry, WorktreeSettingsState,
+    ForgeCredentialStatus, ForgeCredentialUpdate, RepositoriesLocationState, SettingEntry,
+    WorktreeSettingsState,
 };
 pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, VcsRow, VcsState};
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
@@ -428,6 +432,118 @@ pub trait OtApi {
     /// existing repository.
     #[method(name = "repository.register", param_kind = map)]
     async fn repository_register(&self, repository: NewRepository) -> RpcResult<Repository>;
+
+    /// Register a folder as a repository with its primary checkout, in one step. The path may be
+    /// any folder inside a git repository (it resolves to the toplevel) or a linked worktree (it
+    /// resolves to the main checkout); the repository is upserted on the normalized `origin`
+    /// URL, or is local-only without one. A registered folder returns its existing rows; one
+    /// registered to another repository is refused. A folder that is not a git repository is
+    /// `NOT_A_REPOSITORY` (`Conflict::NotARepository`, with its file count); asking again with
+    /// `initialise: true` runs `git init` (on `init.defaultBranch`, else `main`) and makes an
+    /// initial commit that respects `.gitignore`, or fails clearly when no git identity is
+    /// configured. The folder is never moved.
+    #[method(name = "repository.addFolder", param_kind = map)]
+    async fn repository_add_folder(
+        &self,
+        path: String,
+        initialise: Option<bool>,
+    ) -> RpcResult<AddedFolder>;
+
+    /// Clone a repository into a folder and register it, as a daemon job. Name the source by
+    /// `url` (a Git URL, cloned exactly as given, or a forge's web page for a repository: GitHub
+    /// `/tree/..` and `/blob/..`, GitLab `/-/..`, Azure DevOps `_git`, Bitbucket `/src/..`, which
+    /// becomes its clone URL) or by a picker choice, `kind` + `owner` + `name` (and `host` for a
+    /// self-hosted forge), which is cloned over SSH, looked up through that forge's CLI. The
+    /// destination defaults to `<repositories root>/<owner lowercased>/<name>` (the
+    /// `repositories.location` setting) and may be any absolute folder (`~` allowed); one that
+    /// exists and is not empty is `INVALID`.
+    ///
+    /// A remote that is registered already, with a primary checkout still on disk, clones nothing:
+    /// the answer is `already` with that repository and the folder. When that folder is gone the
+    /// clone goes ahead and the same repository's primary checkout is pointed at the new folder.
+    /// Otherwise the answer is `started` with the job id: follow it with `repository.subscribeClone`
+    /// or poll `repository.cloneStatus`. An SSH clone that fails for want of access (no key, host
+    /// key) is retried once over HTTPS with the forge CLI's credentials, and the job output says
+    /// so. A failed or cancelled clone leaves no folder behind.
+    #[method(name = "repository.clone", param_kind = map)]
+    async fn repository_clone(
+        &self,
+        url: Option<String>,
+        kind: Option<ForgeKind>,
+        host: Option<String>,
+        owner: Option<String>,
+        name: Option<String>,
+        destination: Option<String>,
+    ) -> RpcResult<CloneStart>;
+
+    /// Publish a local-only repository: create its remote on a forge, add `origin` to its primary
+    /// checkout, push the default branch with its upstream, and record the remote. Refused
+    /// (`INVALID`) for a repository that has a remote already, or no primary checkout on disk.
+    /// `kind` picks the forge (and `host` a self-hosted one). Defaults: `private` true, `owner`
+    /// the account's personal namespace (the first of `sourceControl.listOwners`), `name` the
+    /// repository's name. An SSH push refused for want of access is retried once over HTTPS with
+    /// the forge CLI's credentials, and `origin` then points at the HTTPS URL.
+    ///
+    /// It is partly irreversible, so a failure after a step finished answers `PUBLISH_INCOMPLETE`
+    /// (`Conflict::PublishIncomplete`: the finished steps, the failed one, its message, the
+    /// remote's page) and leaves that work in place. Asking again resumes: with `origin` set the
+    /// remote is not created again, and the push and the registration are redone. When another
+    /// repository already has the remote, that one is kept: the published repository's
+    /// checkouts move to it and it is archived (`merged_from` on the answer).
+    #[method(name = "repository.publish", param_kind = map)]
+    async fn repository_publish(
+        &self,
+        repository_id: RepositoryId,
+        kind: ForgeKind,
+        host: Option<String>,
+        owner: Option<String>,
+        name: Option<String>,
+        private: Option<bool>,
+    ) -> RpcResult<PublishedRepository>;
+
+    /// Start a new project: make a folder, `git init` it (on `init.defaultBranch`, else `main`),
+    /// write a `README.md` holding `# <name>` and make the first commit ("Initial commit"), then
+    /// register it. The folder is `destination` (absolute, `~` allowed) or
+    /// `<repositories root>/<name>` (the `repositories.location` setting); one that exists and is
+    /// not empty is `INVALID`, an empty existing one is used. Without a git identity it fails
+    /// `INVALID` before touching the disk. A failure while making the folder, initialising or
+    /// committing removes what this call created.
+    ///
+    /// With `remote` the new repository is then published as `repository.publish` does (private
+    /// unless `remote.private` is false). When publishing fails the local project stays, created
+    /// and registered, and the error is `PUBLISH_INCOMPLETE` (`Conflict::PublishIncomplete`, its
+    /// `repositoryId` the new repository) whose message says the local project was created at the
+    /// path and why publishing failed; `repository.publish` on that repository retries it.
+    /// An agent (`ot-mcp`) may not pass `remote`: that is `INVALID`, publishing is human-only.
+    #[method(name = "repository.create", param_kind = map)]
+    async fn repository_create(
+        &self,
+        name: String,
+        destination: Option<String>,
+        remote: Option<NewProjectRemote>,
+    ) -> RpcResult<CreatedRepository>;
+
+    /// A clone job as it stands: state, latest phase and percent, output lines, and the
+    /// registered repository once it completed. Unknown (or forgotten, after a daemon restart)
+    /// jobs are `NOT_FOUND`.
+    #[method(name = "repository.cloneStatus", param_kind = map)]
+    async fn repository_clone_status(&self, job_id: JobId) -> RpcResult<CloneStatus>;
+
+    /// Stop a running or queued clone and remove its partial folder. Answers the job's status
+    /// (already `cancelled` when it was queued); a finished job is unchanged.
+    #[method(name = "repository.cloneCancel", param_kind = map)]
+    async fn repository_clone_cancel(&self, job_id: JobId) -> RpcResult<CloneStatus>;
+
+    /// Follow a clone job. The first item is always a `snapshot` of the job; then `progress`
+    /// (phase and percent), `output` lines and one last `finished`, `failed` or `cancelled`, after
+    /// which the stream ends. Joining a finished job gets the snapshot only.
+    #[subscription(
+        name = "repository.subscribeClone" => "repository.cloneEvent",
+        unsubscribe = "repository.unsubscribeClone",
+        item = CloneEvent,
+        param_kind = map
+    )]
+    async fn repository_subscribe_clone(&self, job_id: JobId) -> SubscriptionResult;
 
     #[method(name = "repository.get", param_kind = map)]
     async fn repository_get(&self, id: RepositoryId) -> RpcResult<Option<Repository>>;
@@ -1055,6 +1171,17 @@ pub trait OtApi {
         repository_id: Option<RepositoryId>,
     ) -> RpcResult<ForgeCredentialStatus>;
 
+    /// The child directories of a folder on the machine `otd` runs on, for choosing a folder from a
+    /// phone or other remote client. Omit `path` for the host's home folder. Answers the resolved
+    /// `path`, its `parent`, and the child directories only (never files), sorted by name ignoring
+    /// case, each with `hidden`, `isGitRepository` (a `.git` file or folder), `isSymlink`, and
+    /// `registeredRepositoryId` when a checkout is registered there. A child the daemon cannot
+    /// look into carries `error` instead; it never fails the call. At most 1000 entries, then
+    /// `truncated`. Read-only. A `path` that is relative, missing, not a directory or unreadable
+    /// is `INVALID`.
+    #[method(name = "fs.listDirectories", param_kind = map)]
+    async fn fs_list_directories(&self, path: Option<String>) -> RpcResult<DirectoryListing>;
+
     /// What Settings > Source control shows for a scope: the version control systems (Git with its
     /// version, Jujutsu as `comingSoon`) and each forge's CLI, sign-in and resolved `enabled`
     /// flag, plus the resolved host mappings, forge kind, remote, draft and base branch, each
@@ -1067,6 +1194,34 @@ pub trait OtApi {
         repository_id: Option<RepositoryId>,
         refresh: Option<bool>,
     ) -> RpcResult<SourceControlStatus>;
+
+    /// The repositories the signed-in account of the forge `kind` can see, newest activity first
+    /// where the forge sorts them, whose `owner/name` holds every word of `query` (omit it to list
+    /// them all), at most 50. `owner` narrows to one owner as `sourceControl.listOwners` spells it
+    /// (an Azure DevOps `organization/project`). `host` is the self-hosted forge's host (omit it
+    /// for GitHub, GitLab, Bitbucket and Codeberg's own). Asks the forge's CLI or API as the
+    /// signed-in user. A forge that is turned off, whose CLI is missing or not signed in, or that
+    /// cannot be reached is `INVALID` with the reason, never answered from another forge. A read,
+    /// so a phone may call it.
+    #[method(name = "sourceControl.listRemoteRepositories", param_kind = map)]
+    async fn source_control_list_remote_repositories(
+        &self,
+        kind: ForgeKind,
+        host: Option<String>,
+        owner: Option<String>,
+        query: Option<String>,
+    ) -> RpcResult<Vec<RemoteRepository>>;
+
+    /// Where the signed-in account of the forge `kind` can create repositories: its own namespace
+    /// first (`personal`), then organizations, groups or workspaces (`org`). Azure DevOps has no
+    /// personal namespace: it answers `organization/project` pairs. Errors as
+    /// `sourceControl.listRemoteRepositories`. A read, so a phone may call it.
+    #[method(name = "sourceControl.listOwners", param_kind = map)]
+    async fn source_control_list_owners(
+        &self,
+        kind: ForgeKind,
+        host: Option<String>,
+    ) -> RpcResult<Vec<RemoteOwner>>;
 
     /// The effective value of a key and where it came from: the repository's override, else the
     /// global one, else the default. Omit `repositoryId` for the global view.

@@ -225,3 +225,52 @@ async fn scoped_settings_round_trip_over_the_api() -> anyhow::Result<()> {
     assert!(is_code(&missing, codes::NOT_FOUND), "{missing:?}");
     Ok(())
 }
+
+#[tokio::test]
+async fn the_repositories_location_is_global_only_and_rides_the_worktree_state()
+-> anyhow::Result<()> {
+    use ot_client::domain::SettingKey;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let repo = repository(&client, "api").await?;
+    let key = SettingKey::RepositoriesLocation;
+
+    let state = client.settings_worktrees_get(SettingsScope::Global).await?;
+    assert_eq!(state.repositories_location.stored, None);
+    assert_eq!(
+        state.repositories_location.effective,
+        "~/.openthrottle/repositories"
+    );
+
+    client
+        .settings_set(SettingsScope::Global, key, json!(" /srv/repos "))
+        .await?;
+    for scope in [SettingsScope::Global, SettingsScope::Repository(repo)] {
+        let state = client.settings_worktrees_get(scope).await?;
+        assert_eq!(
+            state.repositories_location.stored.as_deref(),
+            Some("/srv/repos")
+        );
+        assert_eq!(state.repositories_location.effective, "/srv/repos");
+    }
+
+    let relative = client
+        .settings_set(SettingsScope::Global, key, json!("relative"))
+        .await;
+    assert!(is_code(&relative, codes::INVALID), "{relative:?}");
+    let per_repository = client
+        .settings_set(SettingsScope::Repository(repo), key, json!("/x"))
+        .await;
+    assert!(
+        is_code(&per_repository, codes::INVALID),
+        "{per_repository:?}"
+    );
+
+    client.settings_clear(SettingsScope::Global, key).await?;
+    let state = client.settings_worktrees_get(SettingsScope::Global).await?;
+    assert_eq!(state.repositories_location.stored, None);
+    Ok(())
+}

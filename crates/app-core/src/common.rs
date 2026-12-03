@@ -198,12 +198,17 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
             }
             text
         }
+        Conflict::NotARepository { path, file_count } => {
+            format!("{path} is not a git repository yet ({file_count} files).")
+        }
         Conflict::ChildrenRunning { running: 1, .. } => {
             "An agent this chat delegated is still running. Stop it first.".to_owned()
         }
         Conflict::ChildrenRunning { running, .. } => {
             format!("{running} agents this chat delegated are still running. Stop them first.")
         }
+        // The sentence names every step that finished and the one that failed.
+        Conflict::PublishIncomplete { .. } => conflict.to_string(),
     }
 }
 

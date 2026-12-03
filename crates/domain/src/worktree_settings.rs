@@ -16,6 +16,11 @@ use crate::{Patch, RepositoryId};
 /// `~` unexpanded; the user of the value expands it.
 pub const DEFAULT_WORKTREE_ROOT: &str = "~/.openthrottle/worktrees";
 
+/// The root cloned repositories and new projects go under when nothing else is set. Global only:
+/// no repository overrides it. Stored and reported with its `~` unexpanded; the user of the value
+/// expands it (see [`crate::RepositoriesLayout`]).
+pub const DEFAULT_REPOSITORIES_ROOT: &str = "~/.openthrottle/repositories";
+
 /// The branch prefix a run's branch gets when nothing else is set.
 pub const DEFAULT_BRANCH_PREFIX: &str = "ot/";
 

@@ -20,6 +20,7 @@ fn demo() -> Demo {
         task_duration: Duration::from_millis(150),
         autostart: false,
         start_on_run: false,
+        onboarding: Default::default(),
     }
 }
 

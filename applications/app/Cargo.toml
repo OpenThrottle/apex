@@ -22,3 +22,8 @@ mobile = ["dioxus/mobile"]
 [dependencies]
 dioxus.workspace = true
 ot-ui.workspace = true
+
+# The native folder panel for Add folder. Linux has no panel here (rfd needs a GTK or portal
+# backend there): the sheet then reports it dismissed.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+rfd.workspace = true

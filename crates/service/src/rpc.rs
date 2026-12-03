@@ -5,34 +5,37 @@ use std::path::Path;
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
-    Activity, AgentSessionEnd, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatAgentEvent,
-    ChatAttention, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatListItem, ChatTurn, ChatTurnId,
-    Checkout, CheckoutId, CheckoutKind, Device, DeviceId, DriverCapabilities, ForgeKind, IdQuery,
-    JobId, LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewArtifact, NewChat,
-    NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject, NewRepository, NewSchedule, NewTask,
-    Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy,
-    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectId, ProjectPatch,
-    QuestionAnswers, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
-    RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId,
-    SettingKey, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus,
-    UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorktreeRequest,
-    WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
+    Activity, AddedFolder, AgentSessionEnd, AgentStatus, ArtifactKind, Chat, ChatAccess,
+    ChatAgentEvent, ChatAttention, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatListItem,
+    ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus,
+    CreatedRepository, Device, DeviceId, DriverCapabilities, ForgeKind, IdQuery, JobId,
+    LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewArtifact, NewChat,
+    NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject, NewProjectRemote, NewRepository,
+    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice,
+    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag,
+    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
+    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId,
+    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
+    ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
+    SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
+    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorktreeRequest, WorktreeSettingsPatch,
+    activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
     ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, Conflict,
-    Cursor, DaemonInfo, DelegateTarget, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch,
-    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
-    McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, NewMcpInstance,
-    NewWorktree, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo,
-    PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    PrunedBranch, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem,
-    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity,
-    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
-    SourceControlStatus, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
-    chat_turns_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    Cursor, DaemonInfo, DelegateTarget, DirectoryListing, ForgeCredentialStatus,
+    ForgeCredentialUpdate, IdMatch, McpCatalogEntry, McpImportPick, McpImportScan, McpImported,
+    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved,
+    McpSecretSaved, ModelCacheInfo, NewMcpInstance, NewWorktree, OtApiServer, Page, PairedDevice,
+    PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage,
+    ProjectAvatar, ProjectSummary, PrunedBranch, ResolvedItem, RpcResult, RunTarget,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
+    SessionTarget, SessionToolCall, SettingEntry, SourceControlStatus, TurnSettings, UsageSummary,
+    Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, id_resolve_limit, item_resolve_ids,
+    plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -266,9 +269,16 @@ impl Service {
             .resolve_worktree_settings(repository_id, &defaults)
             .await
             .map_err(store_error)?;
-        Ok(WorktreeSettingsState::new(
-            scope, stored, resolved, defaults,
-        ))
+        let repositories_location = self
+            .store
+            .get_setting(SettingsScope::Global, SettingKey::RepositoriesLocation)
+            .await
+            .map_err(store_error)?
+            .and_then(|value| value.as_str().map(str::to_owned));
+        Ok(
+            WorktreeSettingsState::new(scope, stored, resolved, defaults)
+                .with_repositories_location(repositories_location),
+        )
     }
 }
 
@@ -1335,6 +1345,123 @@ impl OtApiServer for Service {
             .register_repository(repository)
             .await
             .map_err(store_error)
+    }
+
+    async fn repository_add_folder(
+        &self,
+        path: String,
+        initialise: Option<bool>,
+    ) -> RpcResult<AddedFolder> {
+        crate::folders::add_folder(
+            &self.store,
+            &Git::new("git"),
+            &path,
+            initialise.unwrap_or(false),
+        )
+        .await
+    }
+
+    async fn repository_clone(
+        &self,
+        url: Option<String>,
+        kind: Option<ForgeKind>,
+        host: Option<String>,
+        owner: Option<String>,
+        name: Option<String>,
+        destination: Option<String>,
+    ) -> RpcResult<CloneStart> {
+        self.clone_repository(crate::clone::CloneRequest {
+            url,
+            kind,
+            host,
+            owner,
+            name,
+            destination,
+        })
+        .await
+    }
+
+    async fn repository_create(
+        &self,
+        name: String,
+        destination: Option<String>,
+        remote: Option<NewProjectRemote>,
+    ) -> RpcResult<CreatedRepository> {
+        self.create_repository(name, destination, remote).await
+    }
+
+    async fn repository_publish(
+        &self,
+        repository_id: RepositoryId,
+        kind: ForgeKind,
+        host: Option<String>,
+        owner: Option<String>,
+        name: Option<String>,
+        private: Option<bool>,
+    ) -> RpcResult<PublishedRepository> {
+        self.publish_repository(crate::PublishRequest {
+            repository_id,
+            kind,
+            host,
+            owner,
+            name,
+            private,
+            description: None,
+        })
+        .await
+    }
+
+    async fn repository_clone_status(&self, job_id: JobId) -> RpcResult<CloneStatus> {
+        self.clones
+            .status(job_id)
+            .ok_or_else(|| ApiError::NotFound(format!("clone {job_id}")).into())
+    }
+
+    async fn repository_clone_cancel(&self, job_id: JobId) -> RpcResult<CloneStatus> {
+        self.clones
+            .cancel(job_id)
+            .ok_or_else(|| ApiError::NotFound(format!("clone {job_id}")).into())
+    }
+
+    async fn repository_subscribe_clone(
+        &self,
+        pending: PendingSubscriptionSink,
+        job_id: JobId,
+    ) -> SubscriptionResult {
+        let Some((status, receiver)) = self.clones.subscribe(job_id) else {
+            pending
+                .reject(ApiError::NotFound(format!("clone {job_id}")))
+                .await;
+            return Ok(());
+        };
+        let sink = pending.accept().await?;
+        sink.send(serde_json::value::to_raw_value(&CloneEvent::Snapshot {
+            status,
+        })?)
+        .await?;
+        let Some(mut receiver) = receiver else {
+            return Ok(());
+        };
+        loop {
+            tokio::select! {
+                event = receiver.recv() => match event {
+                    Ok(event) => {
+                        let last = matches!(
+                            event,
+                            CloneEvent::Finished { .. } | CloneEvent::Failed { .. } | CloneEvent::Cancelled
+                        );
+                        sink.send(serde_json::value::to_raw_value(&event)?).await?;
+                        if last {
+                            return Ok(());
+                        }
+                    }
+                    // A missed event cannot be replayed: end the stream; the client reads the
+                    // status and joins again.
+                    Err(RecvError::Lagged(_) | RecvError::Closed) => return Ok(()),
+                },
+                () = sink.closed() => return Ok(()),
+            }
+        }
     }
 
     async fn repository_get(&self, id: RepositoryId) -> RpcResult<Option<Repository>> {
@@ -2585,12 +2712,41 @@ impl OtApiServer for Service {
         Self::forge_clear_credential(self, kind, host, repository_id).await
     }
 
+    async fn fs_list_directories(&self, path: Option<String>) -> RpcResult<DirectoryListing> {
+        crate::host_fs::list_directories(&self.store, path.as_deref()).await
+    }
+
     async fn source_control_status(
         &self,
         repository_id: Option<RepositoryId>,
         refresh: Option<bool>,
     ) -> RpcResult<SourceControlStatus> {
         Self::source_control_status(self, repository_id, refresh.unwrap_or(false)).await
+    }
+
+    async fn source_control_list_remote_repositories(
+        &self,
+        kind: ForgeKind,
+        host: Option<String>,
+        owner: Option<String>,
+        query: Option<String>,
+    ) -> RpcResult<Vec<RemoteRepository>> {
+        Self::list_remote_repositories(
+            self,
+            kind,
+            host.as_deref(),
+            owner.as_deref(),
+            query.as_deref(),
+        )
+        .await
+    }
+
+    async fn source_control_list_owners(
+        &self,
+        kind: ForgeKind,
+        host: Option<String>,
+    ) -> RpcResult<Vec<RemoteOwner>> {
+        Self::list_remote_owners(self, kind, host.as_deref()).await
     }
 
     async fn settings_resolve(

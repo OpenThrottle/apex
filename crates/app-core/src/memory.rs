@@ -7,36 +7,40 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ot_client::domain::{
-    AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, AvatarMime, Chat, ChatChild,
-    ChatGroup, ChatGroupId, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    CheckoutKind, Device, DeviceId, DriverCapabilities, IdQuery, MAX_AVATAR_BYTES, McpField,
-    McpScope, NewProject, NewSchedule, Note, NoteId, OutputChunk, Patch, PermissionChoice, Plan,
-    PlanId, PlanListItem, PlanPatch, PlanRun, Project, ProjectId, ProjectPatch, QuestionAnswers,
-    Repository, RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId,
-    ScheduleRun, ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope,
-    Task, TaskId, TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus, WorktreeOverrides,
-    WorktreeSettings, WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
+    AddedFolder, AgentAccountId, AgentAccountRecord, AgentSessionEnd, AgentStatus, AvatarMime,
+    Chat, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout,
+    CheckoutId, CheckoutKind, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId,
+    DriverCapabilities, ForgeKind, IdQuery, JobId, MAX_AVATAR_BYTES, McpField, McpScope,
+    NewProject, NewProjectRemote, NewSchedule, Note, NoteId, OutputChunk, Patch, PermissionChoice,
+    Plan, PlanId, PlanListItem, PlanPatch, PlanRun, Project, ProjectId, ProjectPatch,
+    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec,
+    SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit,
+    UnixMillis, UsageEntry, UsageRange, WorkStatus, WorktreeOverrides, WorktreeSettings,
+    WorktreeSettingsPatch, project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, Change, ChatSent, ChatSession, ChatTurnsPage, Conflict,
-    Cursor, EntityChanged, IdMatch, McpCatalogEntry, McpImportPick, McpImportScan, McpImported,
-    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpSecretSaved,
-    NewMcpInstance, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    ResolvedItem, ResolvedKind, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit, plan_page_limit,
+    Cursor, DirectoryListing, EntityChanged, IdMatch, McpCatalogEntry, McpImportPick,
+    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpSecretSaved, NewMcpInstance, Page, PhoneAccess, PhoneAccessUpdate,
+    PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem, ResolvedKind, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, TaskStatusChanged, TurnSettings, UsageSummary,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit,
+    plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::client::{
-    AppClient, ChatListStream, ChatStream, ClientFailure, Connector, EntityStream, FailureKind,
-    Fallible, ScheduleListStream, StatusStream,
+    AppClient, ChatListStream, ChatStream, ClientFailure, CloneSource, CloneStream, Connector,
+    EntityStream, FailureKind, Fallible, PublishTarget, ScheduleListStream, StatusStream,
 };
-use crate::common::conflict_message;
 
 mod chat;
 mod mcp;
+mod onboarding;
+pub use onboarding::DemoOnboarding;
 mod scheduling;
 mod source_control;
 mod usage;
@@ -53,6 +57,8 @@ pub struct Demo {
     pub autostart: bool,
     /// Open the benchmark plan's live run screen at startup, instead of the plans list.
     pub start_on_run: bool,
+    /// Staged states of the repository onboarding screens, for screenshots.
+    pub onboarding: onboarding::DemoOnboarding,
 }
 
 impl Default for Demo {
@@ -63,6 +69,7 @@ impl Default for Demo {
             task_duration: Duration::from_secs(3),
             autostart: false,
             start_on_run: false,
+            onboarding: onboarding::DemoOnboarding::default(),
         }
     }
 }
@@ -123,6 +130,8 @@ struct State {
     mcp: mcp::McpState,
     /// Source control settings and forge logins.
     source_control: source_control::SourceControlState,
+    /// The host folder browser, forge pickers, clone jobs and publishing.
+    onboarding: onboarding::OnboardingState,
     /// Agent usage, one entry per model call (plan ed3dae8b).
     usage: Vec<UsageEntry>,
     usage_scanned_at: Option<UnixMillis>,
@@ -378,6 +387,7 @@ impl MemoryDaemon {
                     schedule: scheduling::ScheduleState::default(),
                     mcp: mcp::McpState::default(),
                     source_control: source_control::SourceControlState::default(),
+                    onboarding: onboarding::OnboardingState::default(),
                     usage: Vec::new(),
                     usage_scanned_at: None,
                     usage_refreshes: 0,
@@ -404,6 +414,8 @@ impl MemoryDaemon {
         daemon.seed_chats();
         daemon.seed_schedules();
         daemon.seed_mcp();
+        onboarding::seed(&mut daemon.state());
+        onboarding::stage(&mut daemon.state(), &demo.onboarding);
         {
             let now = UnixMillis::now();
             let mut state = daemon.state();
@@ -2029,6 +2041,79 @@ impl AppClient for MemoryDaemon {
         Ok(())
     }
 
+    async fn repository_add_folder(&self, path: String, initialise: bool) -> Fallible<AddedFolder> {
+        self.reach()?;
+        self.add_folder_now(&path, initialise)
+    }
+
+    async fn repository_clone(
+        &self,
+        source: CloneSource,
+        destination: Option<String>,
+    ) -> Fallible<CloneStart> {
+        self.reach()?;
+        self.clone_now(source, destination)
+    }
+
+    async fn repository_clone_status(&self, job_id: JobId) -> Fallible<CloneStatus> {
+        self.reach()?;
+        self.clone_status_now(job_id)
+    }
+
+    async fn repository_clone_cancel(&self, job_id: JobId) -> Fallible<CloneStatus> {
+        self.reach()?;
+        self.clone_cancel_now(job_id)
+    }
+
+    async fn subscribe_clone(&self, job_id: JobId) -> Fallible<CloneStream> {
+        self.reach()?;
+        self.subscribe_clone_now(job_id)
+    }
+
+    async fn repository_create(
+        &self,
+        name: String,
+        destination: Option<String>,
+        remote: Option<NewProjectRemote>,
+    ) -> Fallible<CreatedRepository> {
+        self.reach()?;
+        self.create_now(&name, destination, remote)
+    }
+
+    async fn repository_publish(
+        &self,
+        repository_id: RepositoryId,
+        target: PublishTarget,
+    ) -> Fallible<PublishedRepository> {
+        self.reach()?;
+        self.publish_now(repository_id, target)
+    }
+
+    async fn list_remote_repositories(
+        &self,
+        kind: ForgeKind,
+        _host: Option<String>,
+        owner: Option<String>,
+        query: Option<String>,
+    ) -> Fallible<Vec<RemoteRepository>> {
+        self.reach()?;
+        self.list_remote_repositories_now(kind, owner, query)
+    }
+
+    async fn list_owners(
+        &self,
+        kind: ForgeKind,
+        _host: Option<String>,
+    ) -> Fallible<Vec<RemoteOwner>> {
+        self.reach()?;
+        self.list_owners_now(kind)
+    }
+
+    async fn list_directories(&self, path: Option<String>) -> Fallible<DirectoryListing> {
+        self.reach()?;
+        self.list_directories_now(path)
+    }
+
     async fn checkout_list(&self, repository_id: Option<RepositoryId>) -> Fallible<Vec<Checkout>> {
         self.reach()?;
         let Some(repository_id) = repository_id else {
@@ -2541,7 +2626,7 @@ fn not_found(what: &str) -> ClientFailure {
 }
 
 fn conflict(conflict: &Conflict) -> ClientFailure {
-    ClientFailure::new(FailureKind::Conflict, conflict_message(conflict))
+    ClientFailure::conflict(conflict.clone())
 }
 
 /// The project `project.create` makes: a palette color seeded by its id unless one is given.
@@ -2655,9 +2740,14 @@ fn worktree_state(state: &State, scope: SettingsScope) -> Fallible<WorktreeSetti
             resolve_worktree_settings(&state.worktree_global, Some(&stored), &defaults)
         }
     };
-    Ok(WorktreeSettingsState::new(
-        scope, stored, resolved, defaults,
-    ))
+    let repositories_location = state
+        .source_control
+        .global_value(ot_client::domain::SettingKey::RepositoriesLocation)
+        .and_then(|value| value.as_str().map(str::to_owned));
+    Ok(
+        WorktreeSettingsState::new(scope, stored, resolved, defaults)
+            .with_repositories_location(repositories_location),
+    )
 }
 
 /// A repository's override row, made when missing.

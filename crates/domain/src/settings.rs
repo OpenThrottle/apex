@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{ForgeKind, SettingSource};
+use crate::{DEFAULT_REPOSITORIES_ROOT, ForgeKind, SettingSource, check_location};
 
 /// The string forms of the forge kinds a host mapping or `forge.kind` may name: the strings of
 /// [`ForgeKind::ALL`].
@@ -36,6 +36,8 @@ pub enum SettingType {
     OptionalForgeKind,
     /// An object of host to one of [`FORGE_KINDS`].
     HostMappings,
+    /// A folder: an absolute path or `~/...`, as [`check_location`] accepts.
+    Location,
 }
 
 /// A key a setting can be stored under. Unknown keys are errors.
@@ -51,6 +53,8 @@ pub enum SettingKey {
     SourceControlRemote,
     SourceControlDraft,
     SourceControlBaseBranch,
+    /// Where cloned repositories and new projects go (global only).
+    RepositoriesLocation,
 }
 
 /// Why a key or a value was refused.
@@ -62,11 +66,13 @@ pub enum SettingError {
     BadValue { key: &'static str, why: String },
     #[error("{0} can only be set for a repository, not globally")]
     RepositoryOnly(&'static str),
+    #[error("{0} applies to all repositories and cannot be set for one")]
+    GlobalOnly(&'static str),
 }
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -77,6 +83,7 @@ impl SettingKey {
         Self::SourceControlRemote,
         Self::SourceControlDraft,
         Self::SourceControlBaseBranch,
+        Self::RepositoriesLocation,
     ];
 
     /// The stored and wire name.
@@ -93,6 +100,7 @@ impl SettingKey {
             Self::SourceControlRemote => "sourceControl.remote",
             Self::SourceControlDraft => "sourceControl.draft",
             Self::SourceControlBaseBranch => "sourceControl.baseBranch",
+            Self::RepositoriesLocation => "repositories.location",
         }
     }
 
@@ -118,6 +126,7 @@ impl SettingKey {
             Self::ForgeKind => SettingType::OptionalForgeKind,
             Self::SourceControlRemote => SettingType::String,
             Self::SourceControlBaseBranch => SettingType::OptionalString,
+            Self::RepositoriesLocation => SettingType::Location,
         }
     }
 
@@ -125,6 +134,12 @@ impl SettingKey {
     #[must_use]
     pub const fn repository_only(self) -> bool {
         matches!(self, Self::ForgeKind)
+    }
+
+    /// Whether the key may only be set globally: no repository overrides it.
+    #[must_use]
+    pub const fn global_only(self) -> bool {
+        matches!(self, Self::RepositoriesLocation)
     }
 
     /// The built-in default, used when no scope sets the key.
@@ -135,6 +150,7 @@ impl SettingKey {
             SettingType::String => Value::String("origin".to_owned()),
             SettingType::OptionalString | SettingType::OptionalForgeKind => Value::Null,
             SettingType::HostMappings => Value::Object(serde_json::Map::new()),
+            SettingType::Location => Value::String(DEFAULT_REPOSITORIES_ROOT.to_owned()),
         }
     }
 
@@ -174,6 +190,12 @@ impl SettingKey {
                     Ok(Value::String(kind.as_str().to_owned()))
                 }
             },
+            SettingType::Location => {
+                let text = text(value)?;
+                check_location(&text)
+                    .map(Value::String)
+                    .map_err(|_| bad("must be an absolute path or start with ~"))
+            }
             SettingType::HostMappings => {
                 let map = value
                     .as_object()
@@ -199,6 +221,9 @@ impl SettingKey {
     pub fn validate_for(self, value: &Value, global: bool) -> Result<Value, SettingError> {
         if global && self.repository_only() {
             return Err(SettingError::RepositoryOnly(self.as_str()));
+        }
+        if !global && self.global_only() {
+            return Err(SettingError::GlobalOnly(self.as_str()));
         }
         self.validate(value)
     }
@@ -343,6 +368,21 @@ mod tests {
                 .validate_for(&json!("github"), false)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn the_repositories_location_is_global_only_and_a_location() -> Result<(), SettingError> {
+        let key = SettingKey::RepositoriesLocation;
+        assert_eq!(key.default_value(), json!("~/.openthrottle/repositories"));
+        assert_eq!(key.validate(&json!(" ~/code "))?, json!("~/code"));
+        assert!(key.validate(&json!("relative/dir")).is_err());
+        assert!(key.validate(&json!("")).is_err());
+        assert!(key.validate_for(&json!("/srv/r"), true).is_ok());
+        assert_eq!(
+            key.validate_for(&json!("/srv/r"), false),
+            Err(SettingError::GlobalOnly("repositories.location"))
+        );
+        Ok(())
     }
 
     #[test]

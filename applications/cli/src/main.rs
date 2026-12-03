@@ -11,6 +11,7 @@ mod mcp_register;
 mod pair;
 mod path;
 mod phone_access;
+mod repo;
 mod worktree_settings;
 
 use std::io::Read;
@@ -74,6 +75,12 @@ enum Command {
     Cli {
         #[command(subcommand)]
         action: cli_tools::Action,
+    },
+    /// Register a folder as a repository (`ot repo add [path]`), or list the registered ones
+    /// (`ot repo list`).
+    Repo {
+        #[command(subcommand)]
+        action: repo::Action,
     },
     /// Show the worktree settings that apply to a folder: where new worktrees go and their branch
     /// prefix (OT plan 4ae66d2c). The `ot-worktree` skill reads them with `--field`.
@@ -154,6 +161,7 @@ fn main() -> anyhow::Result<()> {
         Command::PhoneAccess { action } => phone_access::run(action),
         Command::Path { action } => path::run(action),
         Command::Cli { action } => cli_tools::run(action),
+        Command::Repo { action } => repo::run(action),
         Command::WorktreeSettings(args) => worktree_settings::run(&args),
         Command::Mcp(args) => mcp::run(args),
         Command::Import {
