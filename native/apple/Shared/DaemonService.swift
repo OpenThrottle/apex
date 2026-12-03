@@ -1,7 +1,7 @@
 // The macOS side of ADR-12: `otd` is a launchd agent the app registers with SMAppService, so it starts
 // at login and launchd restarts it after a crash (KeepAlive in the bundled plist). This file only
-// registers, replaces a daemon left over from before an update, and reports; whether the daemon is
-// reachable still comes from app-core's connection state.
+// registers, replaces a daemon left over from before an update, re-registers one launchd failed to
+// start, and reports; whether the daemon is reachable still comes from app-core's connection state.
 
 #if os(macOS)
 import Foundation
@@ -76,6 +76,8 @@ final class DaemonService: ObservableObject {
     @Published private(set) var registration: DaemonRegistration
     /// Set when the user starts Uninstall: from then on nothing registers the login item again.
     private(set) var uninstalling = false
+    /// Re-registrations left to try while the daemon stays unreachable; see `watch(online:)`.
+    private var healsLeft = 0
     private let service = SMAppService.agent(plistName: DaemonService.plistName)
 
     init() {
@@ -90,6 +92,11 @@ final class DaemonService: ObservableObject {
             if replacesStaleDaemon() { return }
             return refresh()
         }
+        healsLeft = Self.healDelays.count
+        register()
+    }
+
+    private func register() {
         do {
             try service.register()
         } catch {
@@ -138,9 +145,43 @@ final class DaemonService: ObservableObject {
 
     func restart() {
         guard Self.isPackaged, !uninstalling else { return }
-        Task {
-            try? await service.unregister()
-            registerIfNeeded()
+        healsLeft = Self.healDelays.count
+        Task { await reregister() }
+    }
+
+    /// Registers again straight after unregistering: `status` can still read `.enabled` just after
+    /// `unregister`, so going through `registerIfNeeded` could skip the register.
+    private func reregister() async {
+        try? await service.unregister()
+        guard !uninstalling else { return }
+        register()
+    }
+
+    /// The waits before each re-registration while the daemon stays unreachable.
+    static let healDelays: [Duration] = [.seconds(20), .seconds(40), .seconds(80)]
+
+    /// Run on every change of whether the daemon is reachable (the caller cancels it on the next).
+    /// After a register or restart this launch made, an agent that reads `.enabled` but never answers
+    /// is registered again, backing off, a few times at most. The case it exists for: the first launch
+    /// after an update registers while BackgroundTaskManagement still holds the old build's record
+    /// (ad hoc signing gives every build a new code signature). launchd pins the job to that record,
+    /// which BTM replaces some seconds later, so every respawn fails ("copy_bundle_path … 0x6f") and
+    /// only a second register, once BTM has caught up, starts `otd`. Reaching the daemon once disarms
+    /// it, so a daemon stopped on purpose later (`ot daemon stop`) stays stopped.
+    func watch(online: Bool) async {
+        if online {
+            healsLeft = 0
+            return
+        }
+        while healsLeft > 0 {
+            do {
+                try await Task.sleep(for: Self.healDelays[Self.healDelays.count - healsLeft])
+            } catch {
+                return
+            }
+            guard !uninstalling, service.status == .enabled else { return }
+            healsLeft -= 1
+            await reregister()
         }
     }
 

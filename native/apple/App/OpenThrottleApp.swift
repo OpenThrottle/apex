@@ -27,6 +27,10 @@ struct OpenThrottleApp: App {
                 .frame(minWidth: 720, minHeight: 520)
                 .environment(\.daemonService, daemon)
                 .task { daemon.registerIfNeeded() }
+                // Register the agent again if launchd never starts it (the first launch after an update).
+                .task(id: model.view?.connection.status == .online) {
+                    await daemon.watch(online: model.view?.connection.status == .online)
+                }
                 // Repair a stale MCP registration, then offer to connect Claude Code (once ever).
                 .task { await mcpLaunch.start() }
                 .sheet(isPresented: $mcpLaunch.presenting) { ConnectClaudeCodeSheet(model: mcpLaunch) }
