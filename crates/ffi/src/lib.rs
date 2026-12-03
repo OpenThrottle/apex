@@ -26,10 +26,11 @@ use ot_app_core::markdown::{
 };
 use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
-    AccessChoiceView, ActivityView, AddAction, AddActionView, AddFolderView, AddRepositoryInput,
-    AddRepositoryView, AgentInstallView, AgentPathNoteView, AgentRowView, AlreadyClonedView,
-    AppAskView, AppDecidedView, AppSurfaceView, AppView, AvatarImage, AvatarRef, AvatarState,
-    ChatListView, ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView,
+    AccessChoiceView, ActionFormView, ActionRunRowView, ActionRunState, ActionSettingsRowView,
+    ActionsInput, ActionsSettingsView, ActivityView, AddAction, AddActionView, AddFolderView,
+    AddRepositoryInput, AddRepositoryView, AgentInstallView, AgentPathNoteView, AgentRowView,
+    AlreadyClonedView, AppAskView, AppDecidedView, AppSurfaceView, AppView, AvatarImage, AvatarRef,
+    AvatarState, ChatListView, ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView,
     CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView, CloneView,
     CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, ComposerView,
     ConnectionStatus, ConnectionView, ContextView, CostView, Credentials, DeviceRowView,
@@ -52,14 +53,15 @@ use ot_app_core::{
     SearchView, SessionActionView, SessionCommand, SessionDividerKind, SessionDividerView,
     SessionView, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SlashCommandView,
     SourceKind, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
-    TaskDetailView, TaskRowView, TextScale, TokenRow, Tone, ToolCallView, ToolCategory,
-    TurnItemView, TurnView, UndoView, UsageBreakdown, UsageBreakdownChoiceView,
-    UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
-    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView, WakeView, WeekdayChipView,
-    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
-    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
-    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
-    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
+    TaskDetailView, TaskRowView, TerminalBytes, TerminalPanelView, TerminalTabView, TerminalView,
+    TextScale, TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView,
+    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
+    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
+    UsageTileView, UsageView, WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
+    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup,
+    WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView, WorktreePreviewView,
+    WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind,
+    WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, DockView, FontChoice,
@@ -548,6 +550,38 @@ pub enum Intent {
     },
     Mcp {
         input: McpInput,
+    },
+    Actions {
+        repository_id: String,
+        input: ActionsInput,
+    },
+    RunAction {
+        action_id: String,
+    },
+    RunActionShortcut {
+        chord: String,
+    },
+    ToggleTerminalPanel,
+    FocusTerminal {
+        terminal_id: String,
+    },
+    TerminalInput {
+        terminal_id: String,
+        data: Vec<u8>,
+    },
+    ResizeTerminal {
+        terminal_id: String,
+        rows: u16,
+        cols: u16,
+    },
+    StopTerminal {
+        terminal_id: String,
+    },
+    RestartTerminal {
+        terminal_id: String,
+    },
+    DismissTerminal {
+        terminal_id: String,
     },
     OpenChat {
         chat_id: Option<String>,
@@ -1728,6 +1762,148 @@ pub struct DrawerView {
     pub cost: Option<CostView>,
     pub activity: Option<ActivityView>,
     pub agents: Option<Vec<ChildAgentRowView>>,
+    pub actions: Option<Vec<ActionRunRowView>>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ActionRunState {
+    NotRun,
+    Running,
+    Succeeded,
+    Failed,
+    Stopped,
+}
+
+#[uniffi::remote(Record)]
+pub struct ActionRunRowView {
+    pub action_id: String,
+    pub name: String,
+    pub command: String,
+    pub shortcut_hint: Option<String>,
+    pub state: ActionRunState,
+    pub state_label: Option<String>,
+    pub tone: Tone,
+    pub terminal_id: Option<String>,
+    pub can_run: bool,
+    pub run_disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ActionsInput {
+    New,
+    Edit { action_id: String },
+    SetName { text: String },
+    SetCommand { text: String },
+    SetShortcut { text: String },
+    Save,
+    Cancel,
+    Delete { action_id: String },
+    MoveUp { action_id: String },
+    MoveDown { action_id: String },
+    Reorder { action_ids: Vec<String> },
+}
+
+#[uniffi::remote(Record)]
+pub struct ActionSettingsRowView {
+    pub action_id: String,
+    pub name: String,
+    pub command: String,
+    pub shortcut: Option<String>,
+    pub shortcut_hint: Option<String>,
+    pub can_edit: bool,
+    pub can_delete: bool,
+    pub can_move_up: bool,
+    pub can_move_down: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct ActionFormView {
+    pub action_id: Option<String>,
+    pub title: String,
+    pub name: String,
+    pub command: String,
+    pub shortcut: String,
+    pub shortcut_preview: Option<String>,
+    pub name_error: Option<String>,
+    pub command_error: Option<String>,
+    pub shortcut_error: Option<String>,
+    pub error: Option<String>,
+    pub can_save: bool,
+    pub save_disabled_reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ActionsSettingsView {
+    pub repository_id: String,
+    pub rows: Vec<ActionSettingsRowView>,
+    pub count_label: String,
+    pub at_cap: bool,
+    pub can_add: bool,
+    pub add_disabled_reason: Option<String>,
+    pub form: Option<ActionFormView>,
+    pub working: bool,
+    pub loading: bool,
+    pub stale: bool,
+    pub banner: Option<String>,
+    pub banner_tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct TerminalTabView {
+    pub terminal_id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub running: bool,
+    pub status_label: String,
+    pub tone: Tone,
+    pub focused: bool,
+    pub can_dismiss: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct TerminalView {
+    pub terminal_id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub command: String,
+    pub cwd: String,
+    pub running: bool,
+    pub status_label: String,
+    pub tone: Tone,
+    pub exit_label: Option<String>,
+    pub exit_code: Option<i32>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub epoch: u64,
+    pub start_offset: u64,
+    pub end_offset: u64,
+    pub can_input: bool,
+    pub input_disabled_reason: Option<String>,
+    pub can_stop: bool,
+    pub stop_disabled_reason: Option<String>,
+    pub can_restart: bool,
+    pub restart_disabled_reason: Option<String>,
+    pub stale: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct TerminalPanelView {
+    pub open: bool,
+    pub tabs: Vec<TerminalTabView>,
+    pub focused: Option<String>,
+    pub terminal: Option<TerminalView>,
+    pub running_count: u32,
+    pub banner: Option<String>,
+    pub stale: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct TerminalBytes {
+    pub epoch: u64,
+    pub from: u64,
+    pub end: u64,
+    pub reset: bool,
+    pub bytes: Vec<u8>,
 }
 
 #[uniffi::remote(Record)]
@@ -2358,6 +2534,7 @@ pub struct RepositoryDetailView {
     pub banner: Option<String>,
     pub banner_tone: Tone,
     pub mcp: McpRepositoryView,
+    pub actions: ActionsSettingsView,
     pub publish: Option<PublishView>,
 }
 
@@ -3333,6 +3510,8 @@ pub struct AppView {
     pub settings_pages: Vec<SettingsPageEntry>,
     pub sidebar_hidden: bool,
     pub window_title: String,
+    pub terminal_panel: TerminalPanelView,
+    pub action_chords: Vec<String>,
 }
 
 /// Where a dictation is: see `ot_app_core::DictationPhase`.
@@ -3714,6 +3893,19 @@ impl AppHandle {
     /// is drawn. The cache lives beside the offline cache, so an iPhone shows it offline.
     pub fn avatar(&self, project_id: String, version: u32) -> Option<AvatarImage> {
         self.controller.avatar(&project_id, version)
+    }
+
+    /// A terminal's bytes after offset `from`, for a view that last drew `epoch`
+    /// (`TerminalView.epoch`, `.endOffset`): feed them to the terminal widget and ask again from
+    /// `end`. When `reset` is set, clear the widget first. Nil for a terminal the app does not
+    /// know. Cheap: call it when a view changes.
+    pub fn terminal_bytes(
+        &self,
+        terminal_id: String,
+        epoch: u64,
+        from: u64,
+    ) -> Option<TerminalBytes> {
+        self.controller.terminal_bytes(&terminal_id, epoch, from)
     }
 }
 

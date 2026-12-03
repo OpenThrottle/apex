@@ -37,6 +37,8 @@ pub mod codes {
     /// Publishing a repository stopped part way: `data` is a [`Conflict::PublishIncomplete`]
     /// naming the steps that finished, and asking again resumes after them.
     pub const PUBLISH_INCOMPLETE: i32 = -32023;
+    /// A rule of project actions refused the request: `data` is a [`Conflict`] naming it.
+    pub const ACTION_REFUSED: i32 = -32024;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -132,6 +134,15 @@ pub enum Conflict {
         /// The URL `origin` points at, once it is added.
         remote_url: Option<String>,
     },
+    /// The repository holds as many actions as it may.
+    #[error("a repository may have at most {max} actions; delete one first")]
+    ActionCapReached { max: u32 },
+    /// Another action of the repository has this name, ignoring case.
+    #[error("the repository already has an action named {name:?}")]
+    ActionNameTaken { name: String },
+    /// Another action of the repository already uses this shortcut.
+    #[error("the shortcut {shortcut} is already used by the action {action:?}")]
+    ActionShortcutTaken { shortcut: String, action: String },
 }
 
 /// "remote created at <url>, origin added, push failed: <reason>".
@@ -176,6 +187,9 @@ impl Conflict {
             Self::ChildrenRunning { .. } => codes::CHILDREN_RUNNING,
             Self::NotARepository { .. } => codes::NOT_A_REPOSITORY,
             Self::PublishIncomplete { .. } => codes::PUBLISH_INCOMPLETE,
+            Self::ActionCapReached { .. }
+            | Self::ActionNameTaken { .. }
+            | Self::ActionShortcutTaken { .. } => codes::ACTION_REFUSED,
         }
     }
 

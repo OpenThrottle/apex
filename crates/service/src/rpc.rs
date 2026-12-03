@@ -10,16 +10,16 @@ use ot_api::domain::{
     ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus,
     CreatedRepository, Device, DeviceId, DriverCapabilities, ForgeKind, IdQuery, JobId,
     LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewArtifact, NewChat,
-    NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject, NewProjectRemote, NewRepository,
-    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice,
-    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag,
-    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
-    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId,
-    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
-    ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
-    SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
-    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorktreeRequest, WorktreeSettingsPatch,
-    activity_window, derive_title, describe_in_zone,
+    NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
+    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer,
+    PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch,
+    PlanRun, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectId, ProjectPatch,
+    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task, TaskDraft, TaskId,
+    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
@@ -33,14 +33,17 @@ use ot_api::{
     ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
     ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext,
     SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
-    SourceControlStatus, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
-    chat_turns_limit, id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    SourceControlStatus, TerminalId, TerminalSummary, TurnSettings, UsageSummary, Uuid,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState,
+    chat_page_limit, chat_turns_limit, id_resolve_limit, item_resolve_ids, plan_page_limit,
+    schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
-use ot_store::{ChatStreamItem, Refusal as StoreRefusal, ScheduleGuard, StoreError};
+use ot_store::{
+    ChatStreamItem, ProjectActionRefusal, Refusal as StoreRefusal, ScheduleGuard, StoreError,
+};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::pairing::{Refusal, new_token};
@@ -146,6 +149,15 @@ fn refusal_error(refusal: StoreRefusal) -> ApiError {
         StoreRefusal::PermissionTurnSettled { turn_id } => {
             ApiError::Conflict(Conflict::PermissionTurnSettled { turn_id })
         }
+        StoreRefusal::ProjectAction(refusal) => ApiError::Conflict(match refusal {
+            ProjectActionRefusal::CapReached { max } => Conflict::ActionCapReached {
+                max: u32::try_from(max).unwrap_or(u32::MAX),
+            },
+            ProjectActionRefusal::NameTaken { name } => Conflict::ActionNameTaken { name },
+            ProjectActionRefusal::ShortcutTaken { shortcut, action } => {
+                Conflict::ActionShortcutTaken { shortcut, action }
+            }
+        }),
         StoreRefusal::Schedule(err) => crate::scheduling::schedule_error(err),
         StoreRefusal::ScheduleGuard(guard) => match guard {
             ScheduleGuard::KeyRequired => ApiError::Invalid(guard.to_string()),
@@ -3241,6 +3253,88 @@ impl OtApiServer for Service {
             next_fires,
             description: describe_in_zone(&spec, &timezone),
         })
+    }
+
+    async fn actions_list(&self, repository_id: RepositoryId) -> RpcResult<Vec<ProjectAction>> {
+        self.actions_list_impl(repository_id).await
+    }
+
+    async fn actions_get(&self, id: ProjectActionId) -> RpcResult<ProjectAction> {
+        self.actions_get_impl(id).await
+    }
+
+    async fn actions_create(&self, action: NewProjectAction) -> RpcResult<ProjectAction> {
+        self.actions_create_impl(action).await
+    }
+
+    async fn actions_update(
+        &self,
+        id: ProjectActionId,
+        patch: ProjectActionPatch,
+    ) -> RpcResult<ProjectAction> {
+        self.actions_update_impl(id, patch).await
+    }
+
+    async fn actions_delete(&self, id: ProjectActionId) -> RpcResult<()> {
+        self.actions_delete_impl(id).await
+    }
+
+    async fn actions_reorder(
+        &self,
+        repository_id: RepositoryId,
+        ids: Vec<ProjectActionId>,
+    ) -> RpcResult<Vec<ProjectAction>> {
+        self.actions_reorder_impl(repository_id, ids).await
+    }
+
+    async fn actions_run(
+        &self,
+        action_id: ProjectActionId,
+        checkout_id: CheckoutId,
+    ) -> RpcResult<TerminalSummary> {
+        self.actions_run_impl(action_id, checkout_id).await
+    }
+
+    async fn terminals_list(&self) -> RpcResult<Vec<TerminalSummary>> {
+        Ok(self.terminals_list_impl())
+    }
+
+    async fn terminals_restart(&self, terminal_id: TerminalId) -> RpcResult<TerminalSummary> {
+        self.terminals_restart_impl(terminal_id).await
+    }
+
+    async fn terminals_subscribe_output(
+        &self,
+        pending: PendingSubscriptionSink,
+        terminal_id: TerminalId,
+    ) -> SubscriptionResult {
+        self.terminals_subscribe_output_impl(pending, terminal_id)
+            .await
+    }
+
+    async fn terminals_input(&self, terminal_id: TerminalId, data: Base64Bytes) -> RpcResult<()> {
+        self.terminals_input_impl(terminal_id, data).await
+    }
+
+    async fn terminals_resize(
+        &self,
+        terminal_id: TerminalId,
+        rows: u16,
+        cols: u16,
+    ) -> RpcResult<()> {
+        self.terminals_resize_impl(terminal_id, rows, cols)
+    }
+
+    async fn terminals_stop(&self, terminal_id: TerminalId) -> RpcResult<TerminalSummary> {
+        self.terminals_stop_impl(terminal_id).await
+    }
+
+    async fn terminals_dismiss(&self, terminal_id: TerminalId) -> RpcResult<()> {
+        self.terminals_dismiss_impl(terminal_id).await
+    }
+
+    async fn terminals_subscribe(&self, pending: PendingSubscriptionSink) -> SubscriptionResult {
+        self.terminals_subscribe_impl(pending).await
     }
 
     async fn scheduling_subscribe_list(

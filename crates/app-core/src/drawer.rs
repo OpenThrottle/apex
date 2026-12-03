@@ -5,6 +5,7 @@
 use ot_client::domain::{ChatAccess, ChatChild, CheckoutKind, ChildState, TokenUsage};
 use ot_client::{ChatSession, SessionActivity, SessionContext, SessionCost, SessionTarget};
 
+use crate::actions::ActionRunRowView;
 use crate::common::Tone;
 use crate::composer::{FULL_ACCESS_WARNING, access_text};
 
@@ -93,6 +94,10 @@ pub struct DrawerView {
     /// The chats this chat's agent delegated (plan 01a2344c), oldest first; none when it has
     /// delegated nothing.
     pub agents: Option<Vec<ChildAgentRowView>>,
+    /// The thread's repository's actions with where each stands in the thread's checkout (plan
+    /// 69db36ec), each with a run button; the app fills it in. None when the thread's repository
+    /// has no actions, or the thread has no repository the app knows.
+    pub actions: Option<Vec<ActionRunRowView>>,
 }
 
 /// One chat this chat's agent delegated, as the drawer's Agents section lists it. Selecting it
@@ -167,6 +172,7 @@ pub fn build(session: &ChatSession, now_ms: i64, home: Option<&str>) -> DrawerVi
         cost: cost_view(&session.cost),
         activity: activity_view(&session.activity, now_ms),
         agents: None,
+        actions: None,
     }
 }
 

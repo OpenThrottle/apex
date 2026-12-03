@@ -92,7 +92,10 @@ fn conflict_message(conflict: Conflict) -> String {
         | Conflict::PermissionTurnSettled { .. }
         | Conflict::AppUnavailable { .. }
         | Conflict::ChildrenRunning { .. }
-        | Conflict::PublishIncomplete { .. } => {
+        | Conflict::PublishIncomplete { .. }
+        | Conflict::ActionCapReached { .. }
+        | Conflict::ActionNameTaken { .. }
+        | Conflict::ActionShortcutTaken { .. } => {
             return conflict.to_string();
         }
     };

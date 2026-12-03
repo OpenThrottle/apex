@@ -26,6 +26,7 @@ ot-oauth.workspace = true
 ot-power.workspace = true
 ot-schedule.workspace = true
 ot-store.workspace = true
+ot-terminal.workspace = true
 ot-usage.workspace = true
 rcgen.workspace = true
 rustls.workspace = true

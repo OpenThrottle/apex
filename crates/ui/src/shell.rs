@@ -36,6 +36,8 @@ const editing = (target) => target && (target.isContentEditable ||
 const typing = (target) => target && target.closest
   && target.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])');
 document.addEventListener('keydown', (event) => {
+  // Keys typed into a terminal are the terminal's (Esc, the arrows, Cmd/Alt chords included).
+  if (event.target.closest && event.target.closest('.xterm')) return;
   const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
   // The inspector's sheet is over the plan or task: Esc closes it before anything else.
   if (plain && event.key === 'Escape' && document.querySelector('.drawer.inspector.sheet')
@@ -308,6 +310,7 @@ pub fn Shell(view: AppView) -> Element {
     };
     let online = view.connection.online;
     let commander = view.commander.clone();
+    let terminal_panel = view.terminal_panel.clone();
     let app_class = if view.sidebar_hidden {
         "app sidebar-hidden"
     } else {
@@ -316,7 +319,7 @@ pub fn Shell(view: AppView) -> Element {
     rsx! {
         div { class: "{app_class}",
             commander::CommanderHotkey {}
-            crate::shortcuts::ShortcutKeys {}
+            crate::shortcuts::ShortcutKeys { chords: view.action_chords.clone() }
             Hotkeys {
                 can_history_back: view.can_go_history_back,
                 can_history_forward: view.can_go_forward,
@@ -337,6 +340,8 @@ pub fn Shell(view: AppView) -> Element {
                     drawer: can_drawer.then_some(drawer_open),
                     inspector,
                     session_actions,
+                    terminal_open: view.terminal_panel.open,
+                    terminal_running: view.terminal_panel.running_count,
                 }
                 if stale {
                     div { class: "stale",
@@ -388,6 +393,7 @@ pub fn Shell(view: AppView) -> Element {
                         },
                     }
                 }
+                crate::terminal::TerminalPanel { panel: terminal_panel }
             }
             if let Some(view) = commander {
                 commander::Commander { view }
@@ -405,6 +411,8 @@ fn Header(
     drawer: Option<bool>,
     inspector: Option<bool>,
     session_actions: Option<Vec<SessionActionView>>,
+    terminal_open: bool,
+    terminal_running: u32,
 ) -> Element {
     let sidebar = if sidebar_hidden {
         Control::ShowSidebar
@@ -451,6 +459,17 @@ fn Header(
                     title: if open { "Hide details" } else { "Show details" },
                     onclick: move |_| send(Intent::ToggleInspector),
                     Icon { d: ICON_DRAWER }
+                }
+            }
+            button {
+                class: if terminal_open { "icon-btn pressed" } else { "icon-btn" },
+                aria_label: if terminal_open { "Hide terminal" } else { "Show terminal" },
+                aria_pressed: "{terminal_open}",
+                title: if terminal_open { "Hide terminal (Cmd+J)" } else { "Show terminal (Cmd+J)" },
+                onclick: move |_| send(Intent::ToggleTerminalPanel),
+                Icon { d: crate::terminal::ICON_TERMINAL }
+                if terminal_running > 0 {
+                    span { class: "term-badge", "{terminal_running}" }
                 }
             }
             button {

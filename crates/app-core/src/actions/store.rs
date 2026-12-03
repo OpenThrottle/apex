@@ -1,0 +1,137 @@
+//! The actions the app has loaded: a list per repository it has looked at (the thread's, the
+//! selected one, the one being edited), and every checkout, which a run needs.
+//!
+//! Lists are asked for once per connection and again when the daemon says a repository's actions
+//! changed (`Change::ProjectActionsChanged`). An answer to a stale ask is harmless: it is the
+//! daemon's whole list at the time.
+
+use std::collections::{HashMap, HashSet};
+
+use ot_client::domain::{Checkout, CheckoutId, ProjectAction, ProjectActionId, RepositoryId};
+
+use super::Event;
+use crate::effect::Effect;
+
+/// See the module docs.
+#[derive(Debug, Default)]
+pub struct Actions {
+    lists: HashMap<RepositoryId, Vec<ProjectAction>>,
+    /// Repositories whose list was asked for on this connection.
+    asked: HashSet<RepositoryId>,
+    checkouts: Vec<Checkout>,
+    checkouts_asked: bool,
+    online: bool,
+}
+
+impl Actions {
+    pub(crate) const fn set_online(&mut self, online: bool) {
+        self.online = online;
+    }
+
+    pub(crate) fn update(&mut self, event: &Event) {
+        match event {
+            Event::Loaded {
+                repository_id,
+                actions,
+            }
+            | Event::Written {
+                repository_id,
+                outcome: Ok(actions),
+                ..
+            } => {
+                self.lists.insert(*repository_id, actions.clone());
+            }
+            Event::CheckoutsLoaded(checkouts) => self.checkouts.clone_from(checkouts),
+            Event::LoadFailed { repository_id, .. } => {
+                // Ask again the next time the list is wanted.
+                self.asked.remove(repository_id);
+            }
+            Event::CheckoutsFailed(_) => self.checkouts_asked = false,
+            Event::Written { .. } => {}
+        }
+    }
+
+    /// The repository's actions in order; empty until they are loaded.
+    #[must_use]
+    pub fn list(&self, repository_id: RepositoryId) -> &[ProjectAction] {
+        self.lists.get(&repository_id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether the repository's list has arrived.
+    #[must_use]
+    pub fn is_loaded(&self, repository_id: RepositoryId) -> bool {
+        self.lists.contains_key(&repository_id)
+    }
+
+    /// An action by id, from whichever list holds it.
+    #[must_use]
+    pub fn action(&self, id: ProjectActionId) -> Option<&ProjectAction> {
+        self.lists.values().flatten().find(|a| a.id == id)
+    }
+
+    #[must_use]
+    pub fn checkouts(&self) -> &[Checkout] {
+        &self.checkouts
+    }
+
+    #[must_use]
+    pub fn checkout(&self, id: CheckoutId) -> Option<&Checkout> {
+        self.checkouts.iter().find(|c| c.id == id)
+    }
+
+    /// Ask for a repository's list unless it was asked for on this connection.
+    pub(crate) fn want(&mut self, repository_id: RepositoryId) -> Vec<Effect> {
+        if self.online && self.asked.insert(repository_id) {
+            vec![Effect::LoadProjectActions { repository_id }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Ask for the checkouts unless they were asked for on this connection.
+    pub(crate) fn want_checkouts(&mut self) -> Vec<Effect> {
+        if self.online && !self.checkouts_asked {
+            self.checkouts_asked = true;
+            vec![Effect::LoadActionCheckouts]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The daemon says a repository's actions changed: read them again if they are in use.
+    pub(crate) fn changed(&mut self, repository_id: RepositoryId) -> Vec<Effect> {
+        if self.online && self.lists.contains_key(&repository_id) {
+            self.asked.insert(repository_id);
+            vec![Effect::LoadProjectActions { repository_id }]
+        } else {
+            self.asked.remove(&repository_id);
+            Vec::new()
+        }
+    }
+
+    /// A repository's checkouts changed: read them again.
+    pub(crate) fn checkouts_changed(&mut self) -> Vec<Effect> {
+        if self.online && self.checkouts_asked {
+            vec![Effect::LoadActionCheckouts]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// A new connection: everything held is read again.
+    pub(crate) fn reconnect(&mut self) -> Vec<Effect> {
+        self.asked.clear();
+        // Only what was in use is read again.
+        let had_checkouts = std::mem::take(&mut self.checkouts_asked);
+        let mut effects = if had_checkouts {
+            self.want_checkouts()
+        } else {
+            Vec::new()
+        };
+        let known: Vec<RepositoryId> = self.lists.keys().copied().collect();
+        for repository_id in known {
+            effects.extend(self.want(repository_id));
+        }
+        effects
+    }
+}

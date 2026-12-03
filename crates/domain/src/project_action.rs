@@ -1,0 +1,465 @@
+//! Project actions: named shell commands saved per repository, later run in a terminal from the
+//! app. A repository holds at most [`MAX_ACTIONS_PER_REPOSITORY`]; each may carry a keyboard
+//! shortcut, an [`ActionShortcut`].
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Patch, ProjectActionId, RepositoryId, UnixMillis};
+
+/// The most actions one repository may hold.
+pub const MAX_ACTIONS_PER_REPOSITORY: usize = 50;
+
+/// The longest an action's name may be, in characters.
+pub const ACTION_NAME_MAX: usize = 80;
+
+/// A saved shell command of one repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectAction {
+    pub id: ProjectActionId,
+    pub repository_id: RepositoryId,
+    /// Trimmed, 1 to [`ACTION_NAME_MAX`] characters, unique in its repository ignoring case.
+    pub name: String,
+    /// The shell command, not blank. Kept as typed (it may span lines).
+    pub command: String,
+    /// The chord that runs it, unique in its repository.
+    #[serde(default)]
+    pub shortcut: Option<ActionShortcut>,
+    /// Ascending within a repository; unique there.
+    pub sort_order: i64,
+    pub created_at: UnixMillis,
+    pub updated_at: UnixMillis,
+}
+
+/// What a caller supplies to add an action; it goes after the repository's last one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewProjectAction {
+    pub repository_id: RepositoryId,
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub shortcut: Option<ActionShortcut>,
+}
+
+/// A partial update of an action: what is absent stays.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectActionPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// `Clear` removes the shortcut.
+    #[serde(default, skip_serializing_if = "Patch::is_keep")]
+    pub shortcut: Patch<ActionShortcut>,
+}
+
+/// An action's name or command that cannot be saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ActionFieldError {
+    #[error("an action needs a name")]
+    NameBlank,
+    #[error("an action name is at most {ACTION_NAME_MAX} characters")]
+    NameTooLong,
+    #[error("an action needs a command")]
+    CommandBlank,
+}
+
+/// An action name, trimmed: 1 to [`ACTION_NAME_MAX`] characters.
+pub fn clean_action_name(name: &str) -> Result<&str, ActionFieldError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ActionFieldError::NameBlank);
+    }
+    if name.chars().count() > ACTION_NAME_MAX {
+        return Err(ActionFieldError::NameTooLong);
+    }
+    Ok(name)
+}
+
+/// An action command: not blank. Returned as given, so a multi-line script keeps its shape.
+pub fn clean_action_command(command: &str) -> Result<&str, ActionFieldError> {
+    if command.trim().is_empty() {
+        return Err(ActionFieldError::CommandBlank);
+    }
+    Ok(command)
+}
+
+/// A chord that cannot be an action's shortcut.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ShortcutError {
+    #[error("a shortcut cannot be empty")]
+    Empty,
+    #[error("unknown key or modifier {0:?} in a shortcut")]
+    Unknown(String),
+    #[error("a shortcut names {0} twice")]
+    Duplicate(&'static str),
+    #[error("a shortcut needs exactly one key")]
+    KeyCount,
+    #[error("a shortcut must include ⌘ (Ctrl off macOS)")]
+    NeedsCommand,
+    #[error("a shortcut must include at least one of ⌥, ⇧ or ⌃ besides ⌘")]
+    NeedsSecondModifier,
+    #[error("{0} is reserved by the app or the system")]
+    Reserved(String),
+}
+
+/// Chords the app's menus, text fields and the system already use, in canonical form. A chord here
+/// cannot be assigned to an action. The bare ⌘ ones are also refused for lacking a second
+/// modifier; they are listed so the refusal says "reserved". Sources: `ui::shortcuts` (⌘B, ⌘I, ⌘J, ⌘F),
+/// the commander (⌘K), `applications/app/src/menu.rs` and `native/apple/App` (text size, back and
+/// forward, new, dictation), the standard Window and Edit menus, and macOS's own.
+pub const RESERVED_SHORTCUTS: &[&str] = &[
+    // The app's accelerators.
+    "cmd+b",
+    "cmd+i",
+    "cmd+j",
+    "cmd+f",
+    "cmd+k",
+    "cmd+n",
+    "cmd+equal",
+    "cmd+shift+equal",
+    "cmd+minus",
+    "cmd+0",
+    "cmd+bracketleft",
+    "cmd+bracketright",
+    "cmd+left",
+    "cmd+right",
+    "cmd+shift+m",
+    // The Window and Edit menus.
+    "cmd+q",
+    "cmd+w",
+    "cmd+h",
+    "cmd+m",
+    "cmd+a",
+    "cmd+c",
+    "cmd+v",
+    "cmd+x",
+    "cmd+z",
+    "cmd+shift+z",
+    "cmd+alt+h",
+    "cmd+ctrl+f",
+    // macOS: log out, screenshots, force quit, app switching.
+    "cmd+shift+q",
+    "cmd+shift+3",
+    "cmd+shift+4",
+    "cmd+shift+5",
+    "cmd+alt+escape",
+    "cmd+tab",
+    "cmd+space",
+];
+
+/// Named keys besides letters, digits and F1 to F20.
+const NAMED_KEYS: &[&str] = &[
+    "space",
+    "enter",
+    "tab",
+    "up",
+    "down",
+    "left",
+    "right",
+    "minus",
+    "equal",
+    "comma",
+    "period",
+    "slash",
+    "semicolon",
+    "quote",
+    "backslash",
+    "bracketleft",
+    "bracketright",
+    "backquote",
+    "escape",
+];
+
+/// A keyboard chord that runs an action: ⌘ (Ctrl off macOS) plus at least one of ⌥ ⇧ ⌃, plus a key.
+///
+/// Its text form is canonical and what the store keeps: modifiers in the order `cmd`, `ctrl`,
+/// `alt`, `shift`, then the key, lower case, joined by `+` (for example `cmd+alt+r` or
+/// `cmd+shift+f5`). Parsing accepts the aliases `command`, `option`/`opt` and `control`, in any
+/// order and case, and prints the canonical form.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ActionShortcut {
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    key: String,
+}
+
+impl ActionShortcut {
+    /// Whether the chord carries ⌃.
+    #[must_use]
+    pub const fn ctrl(&self) -> bool {
+        self.ctrl
+    }
+
+    /// Whether the chord carries ⌥.
+    #[must_use]
+    pub const fn alt(&self) -> bool {
+        self.alt
+    }
+
+    /// Whether the chord carries ⇧.
+    #[must_use]
+    pub const fn shift(&self) -> bool {
+        self.shift
+    }
+
+    /// The key: a letter or digit, `f1` to `f20`, or a name such as `space` or `bracketleft`.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Read a stored value: the syntax is checked but the modifier and reserved rules are not, so
+    /// a chord saved before the reserved list grew still lists.
+    pub fn from_stored(text: &str) -> Result<Self, ShortcutError> {
+        let (cmd, shortcut) = Self::parse_parts(text)?;
+        if !cmd {
+            return Err(ShortcutError::NeedsCommand);
+        }
+        Ok(shortcut)
+    }
+
+    fn parse_parts(text: &str) -> Result<(bool, Self), ShortcutError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(ShortcutError::Empty);
+        }
+        let (mut cmd, mut ctrl, mut alt, mut shift) = (false, false, false, false);
+        let mut key: Option<String> = None;
+        for part in text.split('+') {
+            let part = part.trim().to_ascii_lowercase();
+            let (flag, label) = match part.as_str() {
+                "cmd" | "command" => (&mut cmd, "cmd"),
+                "ctrl" | "control" => (&mut ctrl, "ctrl"),
+                "alt" | "option" | "opt" => (&mut alt, "alt"),
+                "shift" => (&mut shift, "shift"),
+                _ => {
+                    if !is_key(&part) {
+                        return Err(ShortcutError::Unknown(part));
+                    }
+                    if key.replace(part).is_some() {
+                        return Err(ShortcutError::KeyCount);
+                    }
+                    continue;
+                }
+            };
+            if std::mem::replace(flag, true) {
+                return Err(ShortcutError::Duplicate(label));
+            }
+        }
+        let key = key.ok_or(ShortcutError::KeyCount)?;
+        Ok((
+            cmd,
+            Self {
+                ctrl,
+                alt,
+                shift,
+                key,
+            },
+        ))
+    }
+
+    /// Whether the app or the system already uses this chord ([`RESERVED_SHORTCUTS`]).
+    #[must_use]
+    pub fn is_reserved(&self) -> bool {
+        let text = self.to_string();
+        RESERVED_SHORTCUTS.contains(&text.as_str())
+    }
+}
+
+fn is_key(part: &str) -> bool {
+    let mut chars = part.chars();
+    if let (Some(first), None) = (chars.next(), chars.next()) {
+        return first.is_ascii_lowercase() || first.is_ascii_digit();
+    }
+    if let Some(number) = part.strip_prefix('f') {
+        // Digits only, no leading zero ("f05" is not canonical), 1 to 20.
+        if !number.starts_with('0') && number.chars().all(|c| c.is_ascii_digit()) {
+            return number.parse::<u8>().is_ok_and(|n| (1..=20).contains(&n));
+        }
+    }
+    NAMED_KEYS.contains(&part)
+}
+
+impl FromStr for ActionShortcut {
+    type Err = ShortcutError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (cmd, shortcut) = Self::parse_parts(text)?;
+        // Reserved first: "cmd+b" is more helpfully "reserved" than "needs a second modifier".
+        if cmd && shortcut.is_reserved() {
+            return Err(ShortcutError::Reserved(shortcut.to_string()));
+        }
+        if !cmd {
+            return Err(ShortcutError::NeedsCommand);
+        }
+        if !(shortcut.ctrl || shortcut.alt || shortcut.shift) {
+            return Err(ShortcutError::NeedsSecondModifier);
+        }
+        Ok(shortcut)
+    }
+}
+
+impl fmt::Display for ActionShortcut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("cmd")?;
+        if self.ctrl {
+            f.write_str("+ctrl")?;
+        }
+        if self.alt {
+            f.write_str("+alt")?;
+        }
+        if self.shift {
+            f.write_str("+shift")?;
+        }
+        write!(f, "+{}", self.key)
+    }
+}
+
+impl Serialize for ActionShortcut {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for ActionShortcut {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chord_round_trips_in_canonical_form() -> Result<(), ShortcutError> {
+        for (input, canonical) in [
+            ("cmd+alt+r", "cmd+alt+r"),
+            ("Option+Command+R", "cmd+alt+r"),
+            ("shift+cmd+ctrl+alt+f5", "cmd+ctrl+alt+shift+f5"),
+            ("cmd+shift+bracketleft", "cmd+shift+bracketleft"),
+            ("cmd+ctrl+1", "cmd+ctrl+1"),
+        ] {
+            let shortcut: ActionShortcut = input.parse()?;
+            assert_eq!(shortcut.to_string(), canonical);
+            assert_eq!(canonical.parse::<ActionShortcut>()?, shortcut);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_chord_needs_command_and_one_more_modifier() {
+        assert_eq!(
+            "alt+r".parse::<ActionShortcut>(),
+            Err(ShortcutError::NeedsCommand)
+        );
+        assert_eq!(
+            "cmd+r".parse::<ActionShortcut>(),
+            Err(ShortcutError::NeedsSecondModifier)
+        );
+        assert_eq!(
+            "cmd+alt".parse::<ActionShortcut>(),
+            Err(ShortcutError::KeyCount)
+        );
+        assert_eq!(
+            "cmd+alt+r+t".parse::<ActionShortcut>(),
+            Err(ShortcutError::KeyCount)
+        );
+        assert_eq!(
+            "cmd+cmd+r".parse::<ActionShortcut>(),
+            Err(ShortcutError::Duplicate("cmd"))
+        );
+        assert_eq!("".parse::<ActionShortcut>(), Err(ShortcutError::Empty));
+        assert!(matches!(
+            "cmd+alt+f21".parse::<ActionShortcut>(),
+            Err(ShortcutError::Unknown(_))
+        ));
+        assert!(matches!(
+            "cmd+alt+f05".parse::<ActionShortcut>(),
+            Err(ShortcutError::Unknown(_))
+        ));
+        assert!(matches!(
+            "cmd+alt+ß".parse::<ActionShortcut>(),
+            Err(ShortcutError::Unknown(_))
+        ));
+    }
+
+    #[test]
+    fn reserved_chords_are_refused() {
+        for reserved in [
+            "cmd+b",
+            "cmd+i",
+            "cmd+j",
+            "cmd+f",
+            "cmd+k",
+            "cmd+shift+m",
+            "cmd+alt+h",
+        ] {
+            assert!(
+                matches!(
+                    reserved.parse::<ActionShortcut>(),
+                    Err(ShortcutError::Reserved(_))
+                ),
+                "{reserved}"
+            );
+        }
+        assert!("cmd+alt+b".parse::<ActionShortcut>().is_ok());
+    }
+
+    #[test]
+    fn every_reserved_chord_is_canonical() {
+        for reserved in RESERVED_SHORTCUTS {
+            let (_, shortcut) = ActionShortcut::parse_parts(reserved).unwrap_or_else(|err| {
+                panic!("{reserved}: {err}");
+            });
+            assert_eq!(&shortcut.to_string(), reserved);
+        }
+    }
+
+    #[test]
+    fn a_stored_chord_skips_the_rules_that_can_change() -> Result<(), ShortcutError> {
+        assert_eq!(ActionShortcut::from_stored("cmd+b")?.to_string(), "cmd+b");
+        assert_eq!(
+            ActionShortcut::from_stored("alt+b"),
+            Err(ShortcutError::NeedsCommand)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn names_and_commands_are_checked() {
+        assert_eq!(clean_action_name("  Test "), Ok("Test"));
+        assert_eq!(clean_action_name("  "), Err(ActionFieldError::NameBlank));
+        assert_eq!(
+            clean_action_name(&"x".repeat(ACTION_NAME_MAX + 1)),
+            Err(ActionFieldError::NameTooLong)
+        );
+        assert_eq!(
+            clean_action_command(" \n "),
+            Err(ActionFieldError::CommandBlank)
+        );
+        assert_eq!(clean_action_command("cargo test\n"), Ok("cargo test\n"));
+    }
+
+    #[test]
+    fn the_wire_form_is_the_canonical_string() -> Result<(), serde_json::Error> {
+        let patch: ProjectActionPatch =
+            serde_json::from_str(r#"{"name":"Run","shortcut":"option+cmd+r"}"#)?;
+        assert_eq!(patch.name.as_deref(), Some("Run"));
+        assert!(matches!(patch.shortcut, Patch::Set(ref s) if s.to_string() == "cmd+alt+r"));
+        assert_eq!(
+            serde_json::from_str::<ProjectActionPatch>(r#"{"shortcut":null}"#)?.shortcut,
+            Patch::Clear
+        );
+        assert!(serde_json::from_str::<ProjectActionPatch>(r#"{"shortcut":"cmd+b"}"#).is_err());
+        Ok(())
+    }
+}

@@ -3,6 +3,7 @@
 //! [`OtApiServer`] is implemented by `ot-service`; [`OtApiClient`] is implemented for every
 //! jsonrpsee client, so `ot-client` gets the typed methods for free (ADR-14).
 
+mod actions;
 mod chat;
 mod cleanup;
 mod error;
@@ -33,16 +34,20 @@ use ot_domain::{
     ChatGroupId, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent,
     CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DriverCapabilities, ForgeKind,
     JobId, LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewCheckout, NewNote,
-    NewPlan, NewProject, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
-    NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch,
-    PlanRun, PlanTag, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
-    RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
-    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
-    WorkSession, WorkStatus, WorktreeSettingsPatch,
+    NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
+    Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage,
+    PlanPatch, PlanRun, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectId,
+    ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository,
+    RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer,
+    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task, TaskDraft, TaskId,
+    TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    WorktreeSettingsPatch,
 };
 
+pub use actions::{
+    TerminalEvent, TerminalExit, TerminalId, TerminalOutput, TerminalStatus, TerminalSummary,
+};
 pub use chat::{
     AgentSessionChange, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX, CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX,
     CHILD_STARTED_EVENT, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents,
@@ -1543,4 +1548,102 @@ pub trait OtApi {
         param_kind = map
     )]
     async fn scheduling_subscribe_list(&self, since: Option<i64>) -> SubscriptionResult;
+
+    /// A repository's actions in their order (`sortOrder`). Changes arrive on
+    /// `entity.subscribeChanges` as `projectActionsChanged`.
+    #[method(name = "actions.list", param_kind = map)]
+    async fn actions_list(&self, repository_id: RepositoryId) -> RpcResult<Vec<ProjectAction>>;
+
+    /// One action; `NOT_FOUND` for an unknown id.
+    #[method(name = "actions.get", param_kind = map)]
+    async fn actions_get(&self, id: ProjectActionId) -> RpcResult<ProjectAction>;
+
+    /// Save an action at the end of its repository's list. A taken name or shortcut, or a
+    /// repository already holding 50 actions, is `ACTION_REFUSED` (local clients only).
+    #[method(name = "actions.create", param_kind = map)]
+    async fn actions_create(&self, action: NewProjectAction) -> RpcResult<ProjectAction>;
+
+    /// Change an action's name, command or shortcut; what the patch leaves out stays. A running
+    /// terminal keeps the command it started with (local clients only).
+    #[method(name = "actions.update", param_kind = map)]
+    async fn actions_update(
+        &self,
+        id: ProjectActionId,
+        patch: ProjectActionPatch,
+    ) -> RpcResult<ProjectAction>;
+
+    /// Delete an action. Its terminals are left as they are (local clients only).
+    #[method(name = "actions.delete", param_kind = map)]
+    async fn actions_delete(&self, id: ProjectActionId) -> RpcResult<()>;
+
+    /// Put a repository's actions in the order of `ids`; ids left out follow in their old order.
+    /// Answers the new list (local clients only).
+    #[method(name = "actions.reorder", param_kind = map)]
+    async fn actions_reorder(
+        &self,
+        repository_id: RepositoryId,
+        ids: Vec<ProjectActionId>,
+    ) -> RpcResult<Vec<ProjectAction>>;
+
+    /// Run an action in a checkout of its repository, in a terminal. While one is running for the
+    /// same action and checkout that one is returned, and nothing starts; a finished one is
+    /// replaced (local clients only).
+    #[method(name = "actions.run", param_kind = map)]
+    async fn actions_run(
+        &self,
+        action_id: ProjectActionId,
+        checkout_id: CheckoutId,
+    ) -> RpcResult<TerminalSummary>;
+
+    /// Every terminal, running and finished, in start order.
+    #[method(name = "terminals.list")]
+    async fn terminals_list(&self) -> RpcResult<Vec<TerminalSummary>>;
+
+    /// Run the terminal's action again in the same checkout: a running terminal is stopped first,
+    /// a finished one is replaced. Reads the action's command afresh; `NOT_FOUND` once the action
+    /// or the checkout is gone (local clients only).
+    #[method(name = "terminals.restart", param_kind = map)]
+    async fn terminals_restart(&self, terminal_id: TerminalId) -> RpcResult<TerminalSummary>;
+
+    /// Follow a terminal's output: first a `snapshot` of the scrollback, then `data` chunks with
+    /// none missed or repeated, then `exited` and the end of the stream. A finished terminal
+    /// gets its snapshot and `exited`. A client that falls behind gets a fresh `snapshot`.
+    #[subscription(
+        name = "terminals.subscribeOutput" => "terminals.output",
+        unsubscribe = "terminals.unsubscribeOutput",
+        item = TerminalOutput,
+        param_kind = map
+    )]
+    async fn terminals_subscribe_output(&self, terminal_id: TerminalId) -> SubscriptionResult;
+
+    /// Send keystrokes or a paste to a running terminal (local clients only).
+    #[method(name = "terminals.input", param_kind = map)]
+    async fn terminals_input(&self, terminal_id: TerminalId, data: Base64Bytes) -> RpcResult<()>;
+
+    /// Resize a running terminal's window (local clients only).
+    #[method(name = "terminals.resize", param_kind = map)]
+    async fn terminals_resize(
+        &self,
+        terminal_id: TerminalId,
+        rows: u16,
+        cols: u16,
+    ) -> RpcResult<()>;
+
+    /// Stop a running terminal (SIGTERM, then SIGKILL after a grace) and keep it listed, now
+    /// exited. Stopping a finished one changes nothing (local clients only).
+    #[method(name = "terminals.stop", param_kind = map)]
+    async fn terminals_stop(&self, terminal_id: TerminalId) -> RpcResult<TerminalSummary>;
+
+    /// Stop the terminal if it runs and remove it from the list (local clients only).
+    #[method(name = "terminals.dismiss", param_kind = map)]
+    async fn terminals_dismiss(&self, terminal_id: TerminalId) -> RpcResult<()>;
+
+    /// Follow the terminal list: a [`TerminalEvent`] when one starts, ends or is dismissed.
+    /// Starts from now: list first, then subscribe.
+    #[subscription(
+        name = "terminals.subscribe" => "terminals.event",
+        unsubscribe = "terminals.unsubscribe",
+        item = TerminalEvent,
+    )]
+    async fn terminals_subscribe(&self) -> SubscriptionResult;
 }

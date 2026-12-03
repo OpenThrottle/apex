@@ -7,8 +7,9 @@ use std::sync::Arc;
 use ot_client::PrunedBranch;
 use ot_client::domain::{
     AddedFolder, CloneEvent, CloneStart, CloneStatus, CreatedRepository, ForgeKind, JobId,
-    McpField, McpScope, NewProjectRemote, PublishedRepository, RemoteOwner, RemoteRepository,
-    SearchSource, SettingKey, SettingsScope, WorktreeSettingsPatch,
+    McpField, McpScope, NewProjectAction, NewProjectRemote, ProjectAction, ProjectActionId,
+    ProjectActionPatch, PublishedRepository, RemoteOwner, RemoteRepository, SearchSource,
+    SettingKey, SettingsScope, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
     AgentStatus, AvatarMime, Chat, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatListItem,
@@ -27,8 +28,9 @@ use ot_client::{
     PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
     ResolvedItem, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
     ScheduledWorktree, ScheduledWorktreeSize, SettingEntry, SourceControlStatus, TaskStatusChanged,
-    TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
-    WorktreeRemoval, WorktreeSettingsState, codes,
+    TerminalEvent, TerminalId, TerminalOutput, TerminalSummary, TurnSettings, UsageSummary,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState,
+    codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -171,6 +173,12 @@ pub type ChatListStream = mpsc::UnboundedReceiver<ChatListItem>;
 pub type ScheduleListStream = mpsc::UnboundedReceiver<ScheduleListChanged>;
 /// Project and repository changes, as they arrive; ends like [`StatusStream`].
 pub type EntityStream = mpsc::UnboundedReceiver<EntityChanged>;
+
+/// The terminal list's changes (`terminals.subscribe`).
+pub type TerminalEventStream = mpsc::UnboundedReceiver<TerminalEvent>;
+
+/// One terminal's output (`terminals.subscribeOutput`): a snapshot, then data, then its exit.
+pub type TerminalOutputStream = mpsc::UnboundedReceiver<TerminalOutput>;
 
 /// The daemon calls the screen models use.
 pub trait AppClient: Send + Sync + 'static {
@@ -736,6 +744,59 @@ pub trait AppClient: Send + Sync + 'static {
     ) -> impl Future<Output = Fallible<SchedulePreview>> + Send;
     /// Follow the schedules list (`scheduling.subscribeList`).
     fn subscribe_schedule_list(&self) -> impl Future<Output = Fallible<ScheduleListStream>> + Send;
+
+    // ----- project actions and their terminals (plan 69db36ec) -----
+    fn actions_list(
+        &self,
+        repository_id: RepositoryId,
+    ) -> impl Future<Output = Fallible<Vec<ProjectAction>>> + Send;
+    fn actions_create(
+        &self,
+        action: NewProjectAction,
+    ) -> impl Future<Output = Fallible<ProjectAction>> + Send;
+    fn actions_update(
+        &self,
+        id: ProjectActionId,
+        patch: ProjectActionPatch,
+    ) -> impl Future<Output = Fallible<ProjectAction>> + Send;
+    fn actions_delete(&self, id: ProjectActionId) -> impl Future<Output = Fallible<()>> + Send;
+    fn actions_reorder(
+        &self,
+        repository_id: RepositoryId,
+        ids: Vec<ProjectActionId>,
+    ) -> impl Future<Output = Fallible<Vec<ProjectAction>>> + Send;
+    /// Run an action in a checkout: the running terminal for it, or a new one.
+    fn actions_run(
+        &self,
+        action_id: ProjectActionId,
+        checkout_id: CheckoutId,
+    ) -> impl Future<Output = Fallible<TerminalSummary>> + Send;
+    fn terminals_list(&self) -> impl Future<Output = Fallible<Vec<TerminalSummary>>> + Send;
+    fn terminals_restart(
+        &self,
+        id: TerminalId,
+    ) -> impl Future<Output = Fallible<TerminalSummary>> + Send;
+    fn terminals_input(
+        &self,
+        id: TerminalId,
+        data: Vec<u8>,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    fn terminals_resize(
+        &self,
+        id: TerminalId,
+        rows: u16,
+        cols: u16,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    fn terminals_stop(
+        &self,
+        id: TerminalId,
+    ) -> impl Future<Output = Fallible<TerminalSummary>> + Send;
+    fn terminals_dismiss(&self, id: TerminalId) -> impl Future<Output = Fallible<()>> + Send;
+    fn subscribe_terminals(&self) -> impl Future<Output = Fallible<TerminalEventStream>> + Send;
+    fn subscribe_terminal_output(
+        &self,
+        id: TerminalId,
+    ) -> impl Future<Output = Fallible<TerminalOutputStream>> + Send;
 }
 
 /// Makes (and re-makes) the connection to a daemon.
@@ -1731,6 +1792,114 @@ impl AppClient for ot_client::Client {
         tokio::spawn(async move {
             while let Some(Ok(change)) = changes.next().await {
                 if tx.send(change).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn actions_list(&self, repository_id: RepositoryId) -> Fallible<Vec<ProjectAction>> {
+        OtApiClient::actions_list(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn actions_create(&self, action: NewProjectAction) -> Fallible<ProjectAction> {
+        OtApiClient::actions_create(self, action)
+            .await
+            .map_err(failure)
+    }
+
+    async fn actions_update(
+        &self,
+        id: ProjectActionId,
+        patch: ProjectActionPatch,
+    ) -> Fallible<ProjectAction> {
+        OtApiClient::actions_update(self, id, patch)
+            .await
+            .map_err(failure)
+    }
+
+    async fn actions_delete(&self, id: ProjectActionId) -> Fallible<()> {
+        OtApiClient::actions_delete(self, id).await.map_err(failure)
+    }
+
+    async fn actions_reorder(
+        &self,
+        repository_id: RepositoryId,
+        ids: Vec<ProjectActionId>,
+    ) -> Fallible<Vec<ProjectAction>> {
+        OtApiClient::actions_reorder(self, repository_id, ids)
+            .await
+            .map_err(failure)
+    }
+
+    async fn actions_run(
+        &self,
+        action_id: ProjectActionId,
+        checkout_id: CheckoutId,
+    ) -> Fallible<TerminalSummary> {
+        OtApiClient::actions_run(self, action_id, checkout_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn terminals_list(&self) -> Fallible<Vec<TerminalSummary>> {
+        OtApiClient::terminals_list(self).await.map_err(failure)
+    }
+
+    async fn terminals_restart(&self, id: TerminalId) -> Fallible<TerminalSummary> {
+        OtApiClient::terminals_restart(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn terminals_input(&self, id: TerminalId, data: Vec<u8>) -> Fallible<()> {
+        OtApiClient::terminals_input(self, id, Base64Bytes(data))
+            .await
+            .map_err(failure)
+    }
+
+    async fn terminals_resize(&self, id: TerminalId, rows: u16, cols: u16) -> Fallible<()> {
+        OtApiClient::terminals_resize(self, id, rows, cols)
+            .await
+            .map_err(failure)
+    }
+
+    async fn terminals_stop(&self, id: TerminalId) -> Fallible<TerminalSummary> {
+        OtApiClient::terminals_stop(self, id).await.map_err(failure)
+    }
+
+    async fn terminals_dismiss(&self, id: TerminalId) -> Fallible<()> {
+        OtApiClient::terminals_dismiss(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn subscribe_terminals(&self) -> Fallible<TerminalEventStream> {
+        let mut events = OtApiClient::terminals_subscribe(self)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(event)) = events.next().await {
+                if tx.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn subscribe_terminal_output(&self, id: TerminalId) -> Fallible<TerminalOutputStream> {
+        let mut items = OtApiClient::terminals_subscribe_output(self, id)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(item)) = items.next().await {
+                if tx.send(item).is_err() {
                     break;
                 }
             }

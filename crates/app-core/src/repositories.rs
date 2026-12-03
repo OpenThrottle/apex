@@ -6,6 +6,7 @@
 
 use ot_client::domain::{Checkout, CheckoutKind, Repository, RepositoryId, RepositoryPatch};
 
+use crate::actions::{self, ActionsSettingsView};
 use crate::add_repository::{AddActionView, AddRepositoryView, add_actions};
 use crate::badge::{ProjectBadge, ProjectRefView, badge_of};
 use crate::catalog::Catalog;
@@ -233,6 +234,9 @@ pub struct RepositoryDetailView {
     /// c95247a4). The app fills it in from Settings' MCP model; send `Intent::Mcp` with
     /// `McpInput::SetRepository` to change one. Not drawn until `loaded`.
     pub mcp: McpRepositoryView,
+    /// The repository's project actions, to edit (plan 69db36ec). The app fills it in; send
+    /// `Intent::Actions` to change them.
+    pub actions: ActionsSettingsView,
     /// Publishing to a forge: only for a repository with no remote (and not archived).
     pub publish: Option<PublishView>,
 }
@@ -498,6 +502,7 @@ impl RepositoryDetailScreen {
                 self.error.clone()
             },
             mcp: McpRepositoryView::default(),
+            actions: actions::settings::view(None, self.repository_id, &[], false, false),
             publish: self.publish.view(repository),
         }
     }

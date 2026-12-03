@@ -1,0 +1,142 @@
+use std::collections::VecDeque;
+
+/// Bounds of a [`Scrollback`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The most newline-terminated lines kept (a trailing partial line is extra).
+    pub max_lines: usize,
+    /// The most bytes kept.
+    pub max_bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_lines: 5_000,
+            max_bytes: 8 * 1024 * 1024,
+        }
+    }
+}
+
+/// A ring buffer of raw terminal bytes, trimmed from the front. Past `max_lines` it drops whole lines;
+/// past `max_bytes` it drops bytes (so the front may start mid-line, or mid escape sequence).
+#[derive(Debug)]
+pub struct Scrollback {
+    limits: Limits,
+    bytes: VecDeque<u8>,
+    newlines: usize,
+}
+
+impl Scrollback {
+    /// An empty buffer with these limits.
+    #[must_use]
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            bytes: VecDeque::new(),
+            newlines: 0,
+        }
+    }
+
+    /// Appends output, then trims to the limits.
+    pub fn push(&mut self, chunk: &[u8]) {
+        self.newlines += chunk.iter().filter(|b| **b == b'\n').count();
+        self.bytes.extend(chunk);
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        if self.bytes.len() > self.limits.max_bytes {
+            let excess = self.bytes.len() - self.limits.max_bytes;
+            let dropped = self.bytes.drain(..excess).filter(|b| *b == b'\n').count();
+            self.newlines -= dropped;
+        }
+        while self.newlines > self.limits.max_lines {
+            let Some(end) = self.bytes.iter().position(|b| *b == b'\n') else {
+                break;
+            };
+            self.bytes.drain(..=end);
+            self.newlines -= 1;
+        }
+    }
+
+    /// Everything kept, oldest first.
+    #[must_use]
+    pub fn snapshot(&self) -> Vec<u8> {
+        self.bytes.iter().copied().collect()
+    }
+
+    /// Bytes kept.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Whether nothing is kept.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_everything_under_the_limits() {
+        let mut s = Scrollback::new(Limits::default());
+        s.push(b"a\nb\n");
+        s.push(b"partial");
+        assert_eq!(s.snapshot(), b"a\nb\npartial");
+    }
+
+    #[test]
+    fn trims_whole_lines_at_the_line_limit() {
+        let mut s = Scrollback::new(Limits {
+            max_lines: 3,
+            max_bytes: 1024,
+        });
+        for i in 1..=10 {
+            s.push(format!("l{i}\n").as_bytes());
+        }
+        assert_eq!(s.snapshot(), b"l8\nl9\nl10\n");
+    }
+
+    #[test]
+    fn line_limit_counts_across_chunk_boundaries() {
+        let mut s = Scrollback::new(Limits {
+            max_lines: 2,
+            max_bytes: 1024,
+        });
+        s.push(b"a\nb");
+        s.push(b"b\nc\nd");
+        assert_eq!(s.snapshot(), b"bb\nc\nd");
+    }
+
+    #[test]
+    fn trims_bytes_at_the_byte_limit() {
+        let mut s = Scrollback::new(Limits {
+            max_lines: 1000,
+            max_bytes: 10,
+        });
+        s.push(b"0123456789");
+        s.push(b"abc\n");
+        assert_eq!(s.len(), 10);
+        assert_eq!(s.snapshot(), b"456789abc\n");
+        s.push(b"x\ny\nz\n");
+        assert_eq!(s.len(), 10);
+        assert_eq!(s.snapshot(), b"abc\nx\ny\nz\n");
+    }
+
+    #[test]
+    fn byte_trim_keeps_the_newline_count_honest() {
+        let mut s = Scrollback::new(Limits {
+            max_lines: 2,
+            max_bytes: 6,
+        });
+        s.push(b"a\nb\nc\nd\ne\n");
+        // 6 bytes kept = "c\nd\ne\n"... but 3 newlines exceed 2 lines, so "d\ne\n" remains.
+        assert_eq!(s.snapshot(), b"d\ne\n");
+    }
+}

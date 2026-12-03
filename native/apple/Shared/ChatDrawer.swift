@@ -19,6 +19,9 @@ struct ChatDrawer: View {
                 if let cost = view.cost { CostSection(cost: cost) }
                 if let activity = view.activity { ActivitySection(activity: activity) }
                 if let agents = view.agents { AgentsSection(rows: agents, send: send) }
+                #if os(macOS)
+                if let actions = view.actions { ActionsSection(rows: actions, send: send) }
+                #endif
             }
             .otPadding(.lg)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -260,3 +263,52 @@ private struct AgentsSection: View {
         }
     }
 }
+
+#if os(macOS)
+/// The repository's project actions with where each stands in this thread's checkout (plan
+/// 69db36ec). Run starts one in a terminal; on a running one it shows its terminal.
+private struct ActionsSection: View {
+    let rows: [ActionRunRowView]
+    let send: (Intent) -> Void
+
+    var body: some View {
+        DrawerSection(title: "Actions") {
+            ForEach(rows, id: \.actionId) { row in
+                OTHStack(alignment: .top, spacing: .md) {
+                    OTVStack(alignment: .leading, spacing: .xxs) {
+                        OTHStack(spacing: .sm) {
+                            Text(row.name)
+                                .otFont(.caption, weight: .semibold)
+                                .foregroundStyle(Tokens.Colors.text)
+                                .lineLimit(1)
+                            if let hint = row.shortcutHint { KeyChip(text: hint) }
+                        }
+                        Text(row.command)
+                            .otFont(.caption, design: .monospaced)
+                            .foregroundStyle(Tokens.Colors.textMuted)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(row.command)
+                        if let label = row.stateLabel {
+                            OTHStack(spacing: .sm) {
+                                StatusDot(tone: row.tone, active: row.state == .running)
+                                Text(label).otFont(.caption).foregroundStyle(Tokens.Colors.text)
+                            }
+                        }
+                        if !row.canRun, let reason = row.runDisabledReason {
+                            Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(row.state == .running ? "Show" : "Run") {
+                        send(.runAction(actionId: row.actionId))
+                    }
+                    .controlSize(.small)
+                    .disabled(!row.canRun)
+                    .help(row.runDisabledReason ?? "")
+                }
+            }
+        }
+    }
+}
+#endif

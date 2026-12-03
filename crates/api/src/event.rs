@@ -41,6 +41,9 @@ pub enum Change {
     /// An MCP server (OT plan c95247a4) was added, edited, removed, enabled or disabled, or had a
     /// secret saved; refetch `mcp.list`.
     McpServersChanged,
+    /// A repository's project actions were created, edited, deleted or reordered; refetch
+    /// `actions.list` for it.
+    ProjectActionsChanged(RepositoryId),
 }
 
 /// A [`Change`] as recorded in the durable `events` table, in the same transaction as the write.

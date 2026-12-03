@@ -1,0 +1,152 @@
+//! Performing the effects of project actions and their terminals (plan 69db36ec).
+
+use ot_client::domain::NewProjectAction;
+
+use super::Out;
+use crate::actions::{self, ActionWrite};
+use crate::app::Event;
+use crate::client::{AppClient, ClientFailure, Fallible};
+use crate::effect::Effect;
+use crate::terminal;
+
+fn terminal_event(event: terminal::Event) -> Event {
+    Event::Terminal(event)
+}
+
+/// Report a terminal call's failure unless the connection is the problem, which the app handles.
+fn settle<T>(out: &Out, result: Fallible<T>) -> Result<T, ClientFailure> {
+    if let Err(failure) = &result {
+        out.failed(failure);
+    }
+    result
+}
+
+/// Perform one of the actions' or terminals' effects that needs a client.
+pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out) {
+    match effect {
+        Effect::LoadProjectActions { repository_id } => {
+            let event = match client.actions_list(repository_id).await {
+                Ok(actions) => actions::Event::Loaded {
+                    repository_id,
+                    actions,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    actions::Event::LoadFailed {
+                        repository_id,
+                        failure,
+                    }
+                }
+            };
+            out.send(Event::Actions(event));
+        }
+        Effect::LoadActionCheckouts => {
+            let event = match client.checkout_list(None).await {
+                Ok(checkouts) => actions::Event::CheckoutsLoaded(checkouts),
+                Err(failure) => {
+                    out.failed(&failure);
+                    actions::Event::CheckoutsFailed(failure)
+                }
+            };
+            out.send(Event::Actions(event));
+        }
+        Effect::WriteProjectAction {
+            repository_id,
+            write,
+        } => {
+            let kind = write.kind();
+            let outcome = write_action(client, repository_id, write).await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::Actions(actions::Event::Written {
+                repository_id,
+                kind,
+                outcome,
+            }));
+        }
+        Effect::RunProjectAction {
+            action_id,
+            checkout_id,
+        } => {
+            let outcome = settle(out, client.actions_run(action_id, checkout_id).await);
+            out.send(terminal_event(terminal::Event::Ran(outcome)));
+        }
+        Effect::LoadTerminals => {
+            let event = match client.terminals_list().await {
+                Ok(list) => terminal::Event::Loaded(list),
+                Err(failure) => {
+                    out.failed(&failure);
+                    terminal::Event::LoadFailed(failure)
+                }
+            };
+            out.send(terminal_event(event));
+        }
+        Effect::TerminalInput { terminal_id, data } => {
+            if let Err(failure) = settle(out, client.terminals_input(terminal_id, data).await) {
+                out.send(terminal_event(terminal::Event::WriteFailed(failure)));
+            }
+        }
+        Effect::ResizeTerminal {
+            terminal_id,
+            rows,
+            cols,
+        } => {
+            if let Err(failure) =
+                settle(out, client.terminals_resize(terminal_id, rows, cols).await)
+            {
+                out.send(terminal_event(terminal::Event::WriteFailed(failure)));
+            }
+        }
+        Effect::StopTerminal { terminal_id } => {
+            let outcome = settle(out, client.terminals_stop(terminal_id).await);
+            out.send(terminal_event(terminal::Event::Stopped(outcome)));
+        }
+        Effect::RestartTerminal { terminal_id } => {
+            let outcome = settle(out, client.terminals_restart(terminal_id.clone()).await);
+            out.send(terminal_event(terminal::Event::Restarted {
+                old: terminal_id,
+                outcome,
+            }));
+        }
+        Effect::DismissTerminal { terminal_id } => {
+            let outcome = settle(out, client.terminals_dismiss(terminal_id.clone()).await);
+            out.send(terminal_event(terminal::Event::Dismissed {
+                id: terminal_id,
+                outcome,
+            }));
+        }
+        // The driver follows the streams itself.
+        _ => {}
+    }
+}
+
+/// Write, then answer the repository's list as it stands.
+async fn write_action<C: AppClient>(
+    client: &C,
+    repository_id: ot_client::domain::RepositoryId,
+    write: ActionWrite,
+) -> Fallible<Vec<ot_client::domain::ProjectAction>> {
+    match write {
+        ActionWrite::Create {
+            name,
+            command,
+            shortcut,
+        } => {
+            client
+                .actions_create(NewProjectAction {
+                    repository_id,
+                    name,
+                    command,
+                    shortcut,
+                })
+                .await?;
+        }
+        ActionWrite::Update { id, patch } => {
+            client.actions_update(id, patch).await?;
+        }
+        ActionWrite::Delete(id) => client.actions_delete(id).await?,
+        ActionWrite::Reorder(ids) => return client.actions_reorder(repository_id, ids).await,
+    }
+    client.actions_list(repository_id).await
+}

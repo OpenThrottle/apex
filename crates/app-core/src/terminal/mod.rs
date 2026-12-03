@@ -1,0 +1,566 @@
+//! The terminals of project actions (plan 69db36ec): the bottom panel's model and each
+//! terminal's view model.
+//!
+//! The daemon owns the terminals, so they survive the app closing. [`Terminals`] keeps the list
+//! fresh (`terminals.list`, then `terminals.subscribe`: started, exited and dismissed events),
+//! knows which tab is in focus and whether the panel shows, and follows the focused terminal's
+//! output while the panel is open. Its parts:
+//!
+//! - [`buffer`]: the bounded byte buffer a terminal's output goes into, and the registry a UI
+//!   reads the bytes from (the view carries offsets, not bytes).
+//! - [`view_model`]: one terminal's status, buffer, input, resize, stop and restart.
+
+pub mod buffer;
+pub mod view_model;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use ot_client::{
+    TerminalEvent, TerminalExit, TerminalId, TerminalOutput, TerminalStatus, TerminalSummary,
+};
+
+pub use buffer::{BUFFER_CAP, ByteBuffer, TerminalBuffers, TerminalBytes};
+pub use view_model::{TerminalView, TerminalViewModel, exit_label, status_text};
+
+use crate::client::ClientFailure;
+use crate::common::Tone;
+use crate::effect::Effect;
+
+/// How long before the terminal list resubscribes after its stream ended on its own.
+pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
+
+/// What can happen to the terminals.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// `terminals.list` answered.
+    Loaded(Vec<TerminalSummary>),
+    LoadFailed(ClientFailure),
+    /// The list stream `generation` is established: read the list now, so nothing between the
+    /// list and the stream is missed.
+    Subscribed {
+        generation: u64,
+    },
+    SubscribeFailed {
+        generation: u64,
+        failure: ClientFailure,
+    },
+    Changed {
+        generation: u64,
+        event: TerminalEvent,
+    },
+    StreamEnded {
+        generation: u64,
+    },
+    /// `actions.run` answered: the terminal to show.
+    Ran(Result<TerminalSummary, ClientFailure>),
+    /// `terminals.restart` answered with the terminal that replaced `old`.
+    Restarted {
+        old: TerminalId,
+        outcome: Result<TerminalSummary, ClientFailure>,
+    },
+    Stopped(Result<TerminalSummary, ClientFailure>),
+    Dismissed {
+        id: TerminalId,
+        outcome: Result<(), ClientFailure>,
+    },
+    /// Typing or resizing was refused.
+    WriteFailed(ClientFailure),
+    /// One item of terminal `terminal_id`'s output, from attach number `generation`.
+    Output {
+        terminal_id: TerminalId,
+        generation: u64,
+        item: TerminalOutput,
+    },
+    OutputFailed {
+        terminal_id: TerminalId,
+        generation: u64,
+        failure: ClientFailure,
+    },
+    OutputEnded {
+        terminal_id: TerminalId,
+        generation: u64,
+    },
+}
+
+/// One tab of the panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalTabView {
+    pub terminal_id: String,
+    /// The action's name (the command's first line when the action is gone).
+    pub title: String,
+    /// The checkout it runs in.
+    pub subtitle: Option<String>,
+    pub running: bool,
+    /// "Running", "Done", "Failed (2)" or "Stopped".
+    pub status_label: String,
+    pub tone: Tone,
+    pub focused: bool,
+    /// The tab's close button works (it stops a running terminal and removes the tab).
+    pub can_dismiss: bool,
+}
+
+/// The bottom panel, ready to draw (`AppView::terminal_panel`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalPanelView {
+    /// The panel is shown (`Intent::ToggleTerminalPanel`).
+    pub open: bool,
+    /// One per terminal, in start order.
+    pub tabs: Vec<TerminalTabView>,
+    /// The focused tab's terminal id.
+    pub focused: Option<String>,
+    /// The focused terminal.
+    pub terminal: Option<TerminalView>,
+    /// How many terminals run, for a badge on the panel's toggle.
+    pub running_count: u32,
+    /// The last run, stop or restart that failed.
+    pub banner: Option<String>,
+    /// The terminal list is from the cache or the daemon is unreachable.
+    pub stale: bool,
+}
+
+/// What names a terminal's tab: the action and the checkout, when the app knows them.
+pub(crate) struct Labels<'a> {
+    pub title: &'a dyn Fn(&TerminalSummary) -> String,
+    pub subtitle: &'a dyn Fn(&TerminalSummary) -> Option<String>,
+}
+
+/// Events seen on the list stream before the list itself arrived: they are newer than the list
+/// when they name a terminal it still shows.
+#[derive(Debug, Default)]
+struct Seen {
+    exits: HashMap<TerminalId, TerminalExit>,
+    dismissed: HashSet<TerminalId>,
+}
+
+/// The panel and its terminals.
+#[derive(Debug)]
+pub struct Terminals {
+    buffers: Arc<TerminalBuffers>,
+    /// In start order.
+    models: Vec<TerminalViewModel>,
+    loaded: bool,
+    open: bool,
+    focused: Option<TerminalId>,
+    online: bool,
+    /// Counts list streams, so an event of an older one is dropped.
+    list_generation: u64,
+    /// Counts output attaches.
+    attach_generation: u64,
+    /// The model whose output is being followed.
+    attached: Option<TerminalId>,
+    seen: Option<Seen>,
+    banner: Option<String>,
+}
+
+impl Terminals {
+    #[must_use]
+    pub fn new(buffers: Arc<TerminalBuffers>) -> Self {
+        Self {
+            buffers,
+            models: Vec::new(),
+            loaded: false,
+            open: false,
+            focused: None,
+            online: false,
+            list_generation: 0,
+            attach_generation: 0,
+            attached: None,
+            seen: None,
+            banner: None,
+        }
+    }
+
+    pub(crate) fn set_online(&mut self, online: bool) {
+        self.online = online;
+        for model in &mut self.models {
+            model.set_online(online);
+        }
+    }
+
+    /// Every terminal's summary, in start order.
+    pub(crate) fn summaries(&self) -> impl Iterator<Item = &TerminalSummary> {
+        self.models.iter().map(TerminalViewModel::summary)
+    }
+
+    /// The terminal model of `id`.
+    #[must_use]
+    pub fn model(&self, id: &TerminalId) -> Option<&TerminalViewModel> {
+        self.models.iter().find(|m| m.id() == id)
+    }
+
+    fn model_mut(&mut self, id: &TerminalId) -> Option<&mut TerminalViewModel> {
+        self.models.iter_mut().find(|m| m.id() == id)
+    }
+
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.open
+    }
+
+    #[must_use]
+    pub const fn focused(&self) -> Option<&TerminalId> {
+        self.focused.as_ref()
+    }
+
+    /// A new connection: follow the list afresh and attach the focused terminal again.
+    pub(crate) fn reconnect(&mut self) -> Vec<Effect> {
+        self.list_generation += 1;
+        self.seen = Some(Seen::default());
+        self.attached = None;
+        for model in &mut self.models {
+            model.detach();
+            model.forget_size();
+        }
+        let mut effects = vec![Effect::SubscribeTerminals {
+            generation: self.list_generation,
+            delay: Duration::ZERO,
+        }];
+        effects.extend(self.follow());
+        effects
+    }
+
+    pub(crate) fn update(&mut self, event: Event) -> Vec<Effect> {
+        let mut effects = match event {
+            Event::Loaded(list) => {
+                self.loaded = true;
+                self.reconcile(list);
+                Vec::new()
+            }
+            Event::LoadFailed(failure) => {
+                self.banner = failure.display();
+                Vec::new()
+            }
+            Event::Subscribed { generation } => {
+                if generation == self.list_generation {
+                    vec![Effect::LoadTerminals]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::SubscribeFailed {
+                generation,
+                failure,
+            } => {
+                if generation == self.list_generation && !failure.is_unreachable() {
+                    // Not the connection: try the stream again.
+                    self.list_generation += 1;
+                    vec![Effect::SubscribeTerminals {
+                        generation: self.list_generation,
+                        delay: RESUBSCRIBE_DELAY,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::Changed { generation, event } => {
+                if generation == self.list_generation {
+                    self.changed(event);
+                }
+                Vec::new()
+            }
+            Event::StreamEnded { generation } => {
+                if generation == self.list_generation && self.online {
+                    self.list_generation += 1;
+                    self.seen = Some(Seen::default());
+                    vec![Effect::SubscribeTerminals {
+                        generation: self.list_generation,
+                        delay: RESUBSCRIBE_DELAY,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::Ran(outcome) => {
+                self.shown(outcome);
+                Vec::new()
+            }
+            Event::Restarted { old, outcome } => {
+                let replaced = outcome.is_ok();
+                self.shown(outcome);
+                // The replaced one is dismissed by the daemon's own event too.
+                if replaced {
+                    self.drop_model(&old);
+                }
+                Vec::new()
+            }
+            Event::Stopped(outcome) => {
+                match outcome {
+                    Ok(summary) => self.upsert(summary),
+                    Err(failure) => self.banner = failure.display(),
+                }
+                Vec::new()
+            }
+            Event::Dismissed { id, outcome } => {
+                match outcome {
+                    Ok(()) => self.drop_model(&id),
+                    Err(failure) => self.banner = failure.display(),
+                }
+                Vec::new()
+            }
+            Event::WriteFailed(failure) => {
+                self.banner = failure.display();
+                Vec::new()
+            }
+            Event::Output {
+                terminal_id,
+                generation,
+                item,
+            } => {
+                if let Some(model) = self.model_mut(&terminal_id) {
+                    model.output(generation, item);
+                }
+                Vec::new()
+            }
+            Event::OutputFailed {
+                terminal_id,
+                generation,
+                failure,
+            } => {
+                if let Some(model) = self.model_mut(&terminal_id) {
+                    model.output_failed(generation, &failure);
+                }
+                Vec::new()
+            }
+            Event::OutputEnded {
+                terminal_id,
+                generation,
+            } => {
+                if let Some(model) = self.model_mut(&terminal_id) {
+                    model.output_ended(generation);
+                }
+                Vec::new()
+            }
+        };
+        effects.extend(self.follow());
+        effects
+    }
+
+    /// Replace the list with the daemon's, keeping what the stream said since.
+    fn reconcile(&mut self, list: Vec<TerminalSummary>) {
+        let seen = self.seen.take().unwrap_or_default();
+        let ids: HashSet<TerminalId> = list.iter().map(|s| s.id.clone()).collect();
+        let gone: Vec<TerminalId> = self
+            .models
+            .iter()
+            .map(|m| m.id().clone())
+            .filter(|id| !ids.contains(id))
+            .collect();
+        for id in gone {
+            self.drop_model(&id);
+        }
+        for mut summary in list {
+            if seen.dismissed.contains(&summary.id) {
+                continue;
+            }
+            if let Some(exit) = seen.exits.get(&summary.id) {
+                summary.status = TerminalStatus::Exited { exit: exit.clone() };
+            }
+            self.upsert(summary);
+        }
+        // Those the stream already dropped before the list arrived stay dropped.
+        for id in &seen.dismissed {
+            self.drop_model(id);
+        }
+        // Start order, whatever order the events came in.
+        self.models.sort_by_key(|m| m.summary().started_at);
+    }
+
+    fn changed(&mut self, event: TerminalEvent) {
+        match event {
+            TerminalEvent::Started { terminal } => {
+                if let Some(seen) = &mut self.seen {
+                    seen.dismissed.remove(&terminal.id);
+                }
+                self.upsert(terminal);
+            }
+            TerminalEvent::Exited { id, exit } => {
+                if let Some(seen) = &mut self.seen {
+                    seen.exits.insert(id.clone(), exit.clone());
+                }
+                if let Some(model) = self.model_mut(&id) {
+                    model.set_exit(exit);
+                }
+            }
+            TerminalEvent::Dismissed { id } => {
+                if let Some(seen) = &mut self.seen {
+                    seen.dismissed.insert(id.clone());
+                }
+                self.drop_model(&id);
+            }
+        }
+    }
+
+    /// A run or restart answered: show that terminal.
+    fn shown(&mut self, outcome: Result<TerminalSummary, ClientFailure>) {
+        match outcome {
+            Ok(summary) => {
+                let id = summary.id.clone();
+                if let Some(seen) = &mut self.seen {
+                    seen.dismissed.remove(&id);
+                }
+                self.upsert(summary);
+                self.banner = None;
+                self.focused = Some(id);
+                self.open = true;
+            }
+            Err(failure) => self.banner = failure.display(),
+        }
+    }
+
+    fn upsert(&mut self, summary: TerminalSummary) {
+        let online = self.online;
+        if let Some(model) = self.model_mut(&summary.id.clone()) {
+            model.set_summary(summary);
+            return;
+        }
+        let mut model = TerminalViewModel::new(summary, &self.buffers);
+        model.set_online(online);
+        self.models.push(model);
+    }
+
+    /// Forget a terminal. When it was in focus, the tab beside it takes the focus.
+    fn drop_model(&mut self, id: &TerminalId) {
+        let Some(at) = self.models.iter().position(|m| m.id() == id) else {
+            return;
+        };
+        let model = self.models.remove(at);
+        model.close();
+        if self.attached.as_ref() == Some(id) {
+            self.attached = None;
+        }
+        if self.focused.as_ref() == Some(id) {
+            self.focused = self
+                .models
+                .get(at)
+                .or_else(|| self.models.last())
+                .map(|m| m.id().clone());
+        }
+    }
+
+    /// Follow the output of the focused terminal while the panel is open, and of no other.
+    fn follow(&mut self) -> Vec<Effect> {
+        let want = (self.open && self.online && self.loaded)
+            .then(|| self.focused.clone())
+            .flatten()
+            .filter(|id| self.model(id).is_some());
+        let mut effects = Vec::new();
+        if self.attached != want {
+            if let Some(old) = self.attached.take() {
+                if let Some(model) = self.model_mut(&old) {
+                    model.detach();
+                }
+                effects.push(Effect::UnsubscribeTerminalOutput);
+            }
+            if let Some(id) = want {
+                self.attach_generation += 1;
+                let generation = self.attach_generation;
+                if let Some(model) = self.model_mut(&id) {
+                    effects.extend(model.attach(generation));
+                }
+                self.attached = Some(id);
+            }
+        }
+        effects
+    }
+
+    // ----- what the user does -----
+
+    pub(crate) fn toggle(&mut self) -> Vec<Effect> {
+        self.open = !self.open;
+        self.banner = None;
+        if self.open && self.focused.is_none() {
+            self.focused = self.models.last().map(|m| m.id().clone());
+        }
+        self.follow()
+    }
+
+    pub(crate) fn focus(&mut self, id: &TerminalId) -> Vec<Effect> {
+        if self.model(id).is_some() {
+            self.focused = Some(id.clone());
+        }
+        self.follow()
+    }
+
+    pub(crate) fn input(&self, id: &TerminalId, data: Vec<u8>) -> Vec<Effect> {
+        self.model(id).map_or_else(Vec::new, |m| m.input(data))
+    }
+
+    pub(crate) fn resize(&mut self, id: &TerminalId, rows: u16, cols: u16) -> Vec<Effect> {
+        self.model_mut(id)
+            .map_or_else(Vec::new, |m| m.resize(rows, cols))
+    }
+
+    pub(crate) fn stop(&self, id: &TerminalId) -> Vec<Effect> {
+        self.model(id)
+            .map_or_else(Vec::new, TerminalViewModel::stop)
+    }
+
+    pub(crate) fn restart(&self, id: &TerminalId) -> Vec<Effect> {
+        self.model(id)
+            .map_or_else(Vec::new, TerminalViewModel::restart)
+    }
+
+    pub(crate) fn dismiss(&self, id: &TerminalId) -> Vec<Effect> {
+        if self.online && self.model(id).is_some() {
+            vec![Effect::DismissTerminal {
+                terminal_id: id.clone(),
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// A run could not start: say why, with the panel open.
+    pub(crate) fn refuse(&mut self, message: String) -> Vec<Effect> {
+        self.banner = Some(message);
+        self.open = true;
+        self.follow()
+    }
+
+    // ----- the view -----
+
+    /// The panel, with `labels` naming each tab.
+    pub(crate) fn view(&self, labels: &Labels<'_>) -> TerminalPanelView {
+        let tabs = self
+            .models
+            .iter()
+            .map(|model| {
+                let summary = model.summary();
+                let (status_label, tone) = status_text(&summary.status);
+                TerminalTabView {
+                    terminal_id: summary.id.to_string(),
+                    title: (labels.title)(summary),
+                    subtitle: (labels.subtitle)(summary),
+                    running: model.is_running(),
+                    status_label,
+                    tone,
+                    focused: self.focused.as_ref() == Some(&summary.id),
+                    can_dismiss: self.online,
+                }
+            })
+            .collect();
+        let terminal = self
+            .focused
+            .as_ref()
+            .and_then(|id| self.model(id))
+            .map(|model| {
+                let summary = model.summary();
+                model.view(
+                    &(labels.title)(summary),
+                    (labels.subtitle)(summary).as_deref(),
+                )
+            });
+        TerminalPanelView {
+            open: self.open,
+            tabs,
+            focused: self.focused.as_ref().map(ToString::to_string),
+            terminal,
+            running_count: u32::try_from(self.models.iter().filter(|m| m.is_running()).count())
+                .unwrap_or(u32::MAX),
+            banner: self.banner.clone(),
+            stale: !self.online || !self.loaded,
+        }
+    }
+}

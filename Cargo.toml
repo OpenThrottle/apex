@@ -34,6 +34,7 @@ ot-usage = { path = "crates/usage" }
 ot-oauth = { path = "crates/oauth" }
 ot-power = { path = "crates/power" }
 ot-file-index = { path = "crates/file-index" }
+ot-terminal = { path = "crates/terminal" }
 
 # Third-party crates. Members take them with `<name>.workspace = true`; never pin a version in a member.
 anyhow = "1.0.105"
@@ -54,6 +55,7 @@ hyper = "1.13.0"
 jiff = "1.0.3"
 jsonrpsee = "0.26.2"
 nix = { version = "0.31.4", default-features = false, features = ["signal", "user"] }
+portable-pty = "0.9.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rfd = { version = "0.17.2", default-features = false }
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }

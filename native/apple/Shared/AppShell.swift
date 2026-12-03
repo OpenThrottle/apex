@@ -17,6 +17,7 @@ struct AppShell: View {
             MacShell(model: model)
                 .onAppear { model.send(.setWidthClass(width: .wide)) }
                 .modifier(HistoryKeys(model: model))
+                .modifier(ActionChordKeys(model: model))
             #else
             PhoneShell(model: model)
                 .onChange(of: sizeClass, initial: true) { _, size in
@@ -88,6 +89,7 @@ private struct HistoryKeys: ViewModifier {
         guard modifiers == .command,
               event.keyCode == Self.leftArrow || event.keyCode == Self.rightArrow,
               !(event.window?.firstResponder is NSText),
+              !(event.window?.firstResponder is OTTerminalResponder),
               let view = model.view
         else { return false }
         if event.keyCode == Self.leftArrow, view.canGoHistoryBack {
@@ -227,6 +229,12 @@ private struct MacShell: View {
         )
     }
 
+    @ViewBuilder private var terminalToggle: some View {
+        if let panel = model.view?.terminalPanel {
+            TerminalToggle(panel: panel) { model.send(.toggleTerminalPanel) }
+        }
+    }
+
     private var editor: ScheduleEditorView? {
         if case let .scheduleEditor(view, _, _) = model.view?.screen { view } else { nil }
     }
@@ -262,8 +270,12 @@ private struct MacShell: View {
                     }
                 }
                 .navigationTitle(model.scheduleDetail?.name ?? "Scheduled")
-                .toolbar { ConnectionToolbarItem(connection: model.view?.connection) }
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) { terminalToggle }
+                    ConnectionToolbarItem(connection: model.view?.connection)
+                }
                 .background(Tokens.Colors.surface)
+                .terminalPanel(model)
             }
             .sheet(isPresented: Binding(
                 get: { editor != nil },
@@ -283,12 +295,14 @@ private struct MacShell: View {
                     .navigationSplitViewColumnWidth(min: 240, ideal: 290, max: 400)
             } detail: {
                 ChatDetail(model: model, list: chats.list, chat: chats.selected)
+                    .terminalPanel(model)
             }
         } else {
             NavigationSplitView(columnVisibility: columns(hidden: .detailOnly)) {
                 tabs
             } detail: {
                 ScreenContainer(model: model)
+                    .terminalPanel(model)
             }
         }
     }
@@ -353,6 +367,11 @@ private struct ChatDetail: View {
             if let chat, chat.drawer != nil {
                 ToolbarItem(placement: .primaryAction) {
                     ChatDrawerToggle(open: chat.drawerOpen) { model.send(.toggleChatDrawer) }
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                if let panel = model.view?.terminalPanel {
+                    TerminalToggle(panel: panel) { model.send(.toggleTerminalPanel) }
                 }
             }
             ConnectionToolbarItem(connection: model.view?.connection)
@@ -421,6 +440,10 @@ struct ScreenContainer: View {
                             Button { model.send(.openCommander) } label: {
                                 Label("Open Commander", systemImage: "magnifyingglass")
                             }
+                        }
+                        #else
+                        ToolbarItem(placement: .primaryAction) {
+                            TerminalToggle(panel: view.terminalPanel) { model.send(.toggleTerminalPanel) }
                         }
                         #endif
                         ConnectionToolbarItem(connection: view.connection)

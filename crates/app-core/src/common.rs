@@ -209,6 +209,10 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         }
         // The sentence names every step that finished and the one that failed.
         Conflict::PublishIncomplete { .. } => conflict.to_string(),
+        // The sentence says which rule and what to change.
+        Conflict::ActionCapReached { .. }
+        | Conflict::ActionNameTaken { .. }
+        | Conflict::ActionShortcutTaken { .. } => conflict.to_string(),
     }
 }
 

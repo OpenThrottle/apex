@@ -1,0 +1,155 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
+
+use crate::{Terminal, TerminalError, TerminalId, TerminalSpec, TerminalState};
+
+/// Registry settings.
+#[derive(Debug, Clone, Copy)]
+pub struct RegistryConfig {
+    /// Finished terminals kept; past this the oldest finished are dropped.
+    pub max_finished: usize,
+}
+
+impl Default for RegistryConfig {
+    fn default() -> Self {
+        Self { max_finished: 20 }
+    }
+}
+
+/// A terminal as listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalInfo {
+    /// Its id.
+    pub id: TerminalId,
+    /// The caller's key.
+    pub key: String,
+    /// The command line.
+    pub command: String,
+    /// The working directory.
+    pub cwd: PathBuf,
+    /// When it started.
+    pub started_at: SystemTime,
+    /// Running or exited.
+    pub state: TerminalState,
+}
+
+impl From<&Terminal> for TerminalInfo {
+    fn from(t: &Terminal) -> Self {
+        Self {
+            id: t.id().clone(),
+            key: t.key().to_string(),
+            command: t.command().to_string(),
+            cwd: t.cwd().to_path_buf(),
+            started_at: t.started_at(),
+            state: t.state(),
+        }
+    }
+}
+
+/// Terminals by id, each with an opaque caller-supplied key (the service uses
+/// `"action_id:checkout_id"`). Finished terminals stay until dismissed or replaced, at most
+/// [`RegistryConfig::max_finished`] of them. Cheap to clone; clones share the registry.
+#[derive(Debug, Clone, Default)]
+pub struct TerminalRegistry {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    config: RegistryConfig,
+    /// In start order.
+    terminals: Mutex<Vec<Terminal>>,
+}
+
+impl TerminalRegistry {
+    /// An empty registry.
+    #[must_use]
+    pub fn new(config: RegistryConfig) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                config,
+                terminals: Mutex::new(Vec::new()),
+            }),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Terminal>> {
+        self.inner
+            .terminals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Starts `spec` under `key`, replacing any finished terminal with that key. Must run inside a
+    /// tokio runtime.
+    ///
+    /// # Errors
+    /// [`TerminalError::AlreadyRunning`] if a terminal with this key is still running (use
+    /// [`find_running`](Self::find_running) first and focus it), or the spawn error.
+    pub fn start(&self, key: &str, spec: TerminalSpec) -> Result<Terminal, TerminalError> {
+        let mut all = self.lock();
+        if let Some(live) = all.iter().find(|t| t.key() == key && t.is_running()) {
+            return Err(TerminalError::AlreadyRunning(live.id().clone()));
+        }
+        let terminal = Terminal::spawn(key, spec)?;
+        all.retain(|t| t.key() != key);
+        all.push(terminal.clone());
+        prune(&mut all, self.inner.config.max_finished);
+        Ok(terminal)
+    }
+
+    /// The running terminal for `key`, if any.
+    #[must_use]
+    pub fn find_running(&self, key: &str) -> Option<Terminal> {
+        self.lock()
+            .iter()
+            .find(|t| t.key() == key && t.is_running())
+            .cloned()
+    }
+
+    /// A terminal by id.
+    #[must_use]
+    pub fn get(&self, id: &TerminalId) -> Option<Terminal> {
+        self.lock().iter().find(|t| t.id() == id).cloned()
+    }
+
+    /// Stops the terminal if it is running and removes it.
+    ///
+    /// # Errors
+    /// [`TerminalError::NotFound`] for an unknown id.
+    pub async fn dismiss(&self, id: &TerminalId) -> Result<(), TerminalError> {
+        let terminal = {
+            let mut all = self.lock();
+            let at = all
+                .iter()
+                .position(|t| t.id() == id)
+                .ok_or_else(|| TerminalError::NotFound(id.clone()))?;
+            all.remove(at)
+        };
+        terminal.stop().await;
+        Ok(())
+    }
+
+    /// Every terminal in start order, running and finished.
+    #[must_use]
+    pub fn list(&self) -> Vec<TerminalInfo> {
+        let mut all = self.lock();
+        prune(&mut all, self.inner.config.max_finished);
+        all.iter().map(TerminalInfo::from).collect()
+    }
+}
+
+/// Drops the oldest finished terminals beyond `max_finished`.
+fn prune(all: &mut Vec<Terminal>, max_finished: usize) {
+    let mut finished: Vec<u64> = all.iter().filter_map(Terminal::finish_seq).collect();
+    if finished.len() <= max_finished {
+        return;
+    }
+    finished.sort_unstable();
+    let cutoff = finished[finished.len() - max_finished..]
+        .first()
+        .copied()
+        .unwrap_or(0);
+    all.retain(|t| t.finish_seq().is_none_or(|seq| seq >= cutoff));
+}

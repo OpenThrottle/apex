@@ -77,6 +77,8 @@ pub(crate) const NAME: &str = "OpenThrottle";
 pub(crate) const BUNDLE_ID: &str = "ai.openthrottle.apex.swiftui";
 const SOURCES: &[&str] = &["native/apple/Shared", "native/apple/App"];
 const GENERATED: &str = "native/generated/OtFfi";
+/// Third-party Swift (SwiftTerm, for the macOS terminal panel), built by SwiftPM and linked in.
+const DEPENDENCIES: &str = "native/apple/Dependencies";
 const ASSETS: &str = "native/apple/Assets.xcassets";
 const ICON_SET: &str = "AppIcon.appiconset";
 const ICON_NAME: &str = "AppIcon";
@@ -166,6 +168,25 @@ fn plist_entries(plist: &str) -> anyhow::Result<&str> {
     Ok(plist[start..end].trim_matches('\n'))
 }
 
+/// Build `native/apple/Dependencies` with SwiftPM (pinned by its `Package.resolved`) and return the
+/// folder holding the `.swiftmodule` and the linkable object of each product. macOS only: the iOS
+/// app has no terminal.
+fn build_dependencies(root: &Path, release: bool) -> anyhow::Result<PathBuf> {
+    let configuration = if release { "release" } else { "debug" };
+    let package = root.join(DEPENDENCIES);
+    let swift = |args: &[&str]| {
+        let mut command = Command::new("xcrun");
+        command
+            .args(["swift", "build", "--package-path"])
+            .arg(&package);
+        command.args(["-c", configuration]).args(args);
+        command
+    };
+    workspace::run(&mut swift(&[]))?;
+    let products = workspace::output(&mut swift(&["--show-bin-path"]))?;
+    Ok(PathBuf::from(products.trim()))
+}
+
 /// Build the app, sign it ad hoc and return the `.app` path.
 pub(crate) fn build(root: &Path, platform: Platform, release: bool) -> anyhow::Result<PathBuf> {
     let bundle = compile(root, platform, release, None)?;
@@ -229,6 +250,11 @@ pub(crate) fn compile(
     fs::create_dir_all(&executable_dir)?;
 
     let generated = root.join(GENERATED);
+    let dependencies = if platform == Platform::Macos {
+        Some(build_dependencies(root, release)?)
+    } else {
+        None
+    };
     let mut swiftc = Command::new("xcrun");
     swiftc
         .current_dir(root)
@@ -257,6 +283,12 @@ pub(crate) fn compile(
                 swiftc.arg(path);
             }
         }
+    }
+    if let Some(products) = &dependencies {
+        swiftc
+            .arg("-I")
+            .arg(products)
+            .arg(products.join("SwiftTerm.o"));
     }
     swiftc.arg(&lib).arg("-o").arg(executable_dir.join(NAME));
     workspace::run(&mut swiftc)?;

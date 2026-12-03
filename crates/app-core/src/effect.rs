@@ -5,16 +5,17 @@ use std::time::Duration;
 
 use ot_client::domain::{
     ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, JobId, McpField,
-    McpInstanceId, McpScope, NewProjectRemote, PermissionChoice, PlanId, ProjectId,
-    QuestionAnswers, RepositoryId, RunId, ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey,
-    SettingsScope, UsageRange, WorktreeSettingsPatch,
+    McpInstanceId, McpScope, NewProjectRemote, PermissionChoice, PlanId, ProjectActionId,
+    ProjectId, QuestionAnswers, RepositoryId, RunId, ScheduleId, ScheduleRunId, ScheduleSpec,
+    SettingKey, SettingsScope, UsageRange, WorktreeSettingsPatch,
 };
 use ot_client::{
     Cursor, ForgeCredentialUpdate, McpImportPick, McpInstancePatch, NewMcpInstance,
-    PhoneAccessUpdate, TurnSettings,
+    PhoneAccessUpdate, TerminalId, TurnSettings,
 };
 use uuid::Uuid;
 
+use crate::actions::ActionWrite;
 use crate::chat_prefs::ChatPrefs;
 use crate::client::{CloneSource, PublishTarget};
 use crate::commander_prefs::CommanderPrefs;
@@ -698,6 +699,57 @@ pub enum Effect {
     /// Create or update a schedule (and, for an update, switch it on or off).
     SaveSchedule {
         save: ScheduleSave,
+    },
+    // ----- project actions and their terminals (plan 69db36ec) -----
+    /// `actions.list` for a repository. Reports `actions::Event::Loaded`.
+    LoadProjectActions {
+        repository_id: RepositoryId,
+    },
+    /// Every registered checkout (`checkout.list`), which an action runs in.
+    LoadActionCheckouts,
+    /// Create, update, delete or reorder a repository's actions, then read its list again.
+    WriteProjectAction {
+        repository_id: RepositoryId,
+        write: ActionWrite,
+    },
+    /// `actions.run`: the running terminal for the action in this checkout, or a new one.
+    RunProjectAction {
+        action_id: ProjectActionId,
+        checkout_id: CheckoutId,
+    },
+    /// `terminals.list`.
+    LoadTerminals,
+    /// After `delay`, follow the terminal list (`terminals.subscribe`), replacing any earlier
+    /// follow.
+    SubscribeTerminals {
+        generation: u64,
+        delay: Duration,
+    },
+    /// Follow one terminal's output (`terminals.subscribeOutput`), replacing any earlier follow.
+    /// `generation` is echoed back with every item.
+    SubscribeTerminalOutput {
+        terminal_id: TerminalId,
+        generation: u64,
+    },
+    UnsubscribeTerminalOutput,
+    /// Keystrokes or a paste for a running terminal.
+    TerminalInput {
+        terminal_id: TerminalId,
+        data: Vec<u8>,
+    },
+    ResizeTerminal {
+        terminal_id: TerminalId,
+        rows: u16,
+        cols: u16,
+    },
+    StopTerminal {
+        terminal_id: TerminalId,
+    },
+    RestartTerminal {
+        terminal_id: TerminalId,
+    },
+    DismissTerminal {
+        terminal_id: TerminalId,
     },
     // ----- dictation -----
     /// Tell the dictation engine to start listening for `session`. The driver's own: the engine

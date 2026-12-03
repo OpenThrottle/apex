@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE project_actions SET sort_order = -sort_order - 1 WHERE repository_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "cff33800fc937966f51ad9f321fba40af02152c31312a758c0b99f9ad346dec1"
+}

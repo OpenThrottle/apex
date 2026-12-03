@@ -36,6 +36,7 @@ use crate::memory::MemoryDaemon;
 use crate::notifications::{self, LogNotifier, Notification, Notifier};
 use crate::scheduled;
 use crate::search;
+use crate::terminal::{self, TerminalBuffers, TerminalBytes};
 
 /// The longest a new state waits before the UI sees it.
 pub const FRAME: Duration = Duration::from_millis(16);
@@ -140,6 +141,7 @@ impl Drop for Alive {
 pub struct Controller {
     events: mpsc::UnboundedSender<Event>,
     avatars: Arc<AvatarCache>,
+    terminals: Arc<TerminalBuffers>,
     _alive: Arc<Alive>,
 }
 
@@ -155,6 +157,20 @@ impl Controller {
     #[must_use]
     pub fn avatar(&self, project_id: &str, version: u32) -> Option<AvatarImage> {
         self.avatars.get(project_id.parse().ok()?, version)
+    }
+
+    /// The bytes of a terminal after offset `from`, for a view that last drew `epoch` (a
+    /// `TerminalView`'s `epoch` and `end_offset`): feed them to the terminal widget, then ask
+    /// again from `end`. `reset` says to clear the widget first. `None` for a terminal the app
+    /// does not know. Cheap; call it when a view changes.
+    #[must_use]
+    pub fn terminal_bytes(
+        &self,
+        terminal_id: &str,
+        epoch: u64,
+        from: u64,
+    ) -> Option<TerminalBytes> {
+        self.terminals.read(terminal_id, epoch, from)
     }
 
     /// Send any event to the app.
@@ -224,12 +240,14 @@ pub fn spawn_with<K: Connector>(
 ) -> Controller {
     let (tx, rx) = mpsc::unbounded_channel();
     let stop = Arc::new(Notify::new());
+    let terminals = Arc::clone(&config.terminal_buffers);
     let avatars = Arc::new(AvatarCache::new(
         options.cache_dir.as_ref().map(|dir| dir.join("avatars")),
     ));
     let controller = Controller {
         events: tx.clone(),
         avatars: Arc::clone(&avatars),
+        terminals,
         _alive: Arc::new(Alive(Arc::clone(&stop))),
     };
     tokio::spawn(run(
@@ -263,6 +281,9 @@ struct Shared<K: Connector> {
     chat_stream: Mutex<Option<AbortHandle>>,
     /// The schedules list's stream.
     schedule_list_stream: Mutex<Option<AbortHandle>>,
+    /// The terminal list's stream, and the focused terminal's output.
+    terminal_list_stream: Mutex<Option<AbortHandle>>,
+    terminal_output_stream: Mutex<Option<AbortHandle>>,
     /// The clone job being followed.
     clone_stream: Mutex<Option<AbortHandle>>,
     reconnecting: AtomicBool,
@@ -288,6 +309,8 @@ impl<K: Connector> Shared<K> {
             &self.chat_list_stream,
             &self.chat_stream,
             &self.schedule_list_stream,
+            &self.terminal_list_stream,
+            &self.terminal_output_stream,
             &self.clone_stream,
         ] {
             if let Some(handle) = lock(slot).take() {
@@ -622,6 +645,86 @@ impl<K: Connector> Shared<K> {
                     old.abort();
                 }
             }
+            Effect::SubscribeTerminals { generation, delay } => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    match client.subscribe_terminals().await {
+                        Err(failure) => {
+                            if failure.is_unreachable() {
+                                out.send(Event::Connection(ConnectionEvent::Lost {
+                                    reason: failure.message.clone(),
+                                }));
+                            }
+                            out.send(Event::Terminal(terminal::Event::SubscribeFailed {
+                                generation,
+                                failure,
+                            }));
+                        }
+                        Ok(mut events) => {
+                            out.send(Event::Terminal(terminal::Event::Subscribed { generation }));
+                            while let Some(event) = events.recv().await {
+                                out.send(Event::Terminal(terminal::Event::Changed {
+                                    generation,
+                                    event,
+                                }));
+                            }
+                            out.send(Event::Terminal(terminal::Event::StreamEnded { generation }));
+                        }
+                    }
+                });
+                if let Some(old) = lock(&self.terminal_list_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Effect::SubscribeTerminalOutput {
+                terminal_id,
+                generation,
+            } => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    match client.subscribe_terminal_output(terminal_id.clone()).await {
+                        Err(failure) => {
+                            if failure.is_unreachable() {
+                                out.send(Event::Connection(ConnectionEvent::Lost {
+                                    reason: failure.message.clone(),
+                                }));
+                            }
+                            out.send(Event::Terminal(terminal::Event::OutputFailed {
+                                terminal_id,
+                                generation,
+                                failure,
+                            }));
+                        }
+                        Ok(mut items) => {
+                            while let Some(item) = items.recv().await {
+                                out.send(Event::Terminal(terminal::Event::Output {
+                                    terminal_id: terminal_id.clone(),
+                                    generation,
+                                    item,
+                                }));
+                            }
+                            out.send(Event::Terminal(terminal::Event::OutputEnded {
+                                terminal_id,
+                                generation,
+                            }));
+                        }
+                    }
+                });
+                if let Some(old) = lock(&self.terminal_output_stream).replace(handle.abort_handle())
+                {
+                    old.abort();
+                }
+            }
+            Effect::UnsubscribeTerminalOutput => {
+                if let Some(handle) = lock(&self.terminal_output_stream).take() {
+                    handle.abort();
+                }
+            }
             Effect::SubscribeChat {
                 chat_id,
                 since,
@@ -760,6 +863,8 @@ async fn run<K: Connector>(
         chat_list_stream: Mutex::new(None),
         chat_stream: Mutex::new(None),
         schedule_list_stream: Mutex::new(None),
+        terminal_list_stream: Mutex::new(None),
+        terminal_output_stream: Mutex::new(None),
         clone_stream: Mutex::new(None),
         reconnecting: AtomicBool::new(false),
         commander_prefs: Mutex::new(None),
