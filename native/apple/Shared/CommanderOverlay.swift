@@ -125,7 +125,7 @@ struct CommanderOverlay: View {
                 Button("Cancel") { send(.closeCommander) }
                     .otFont(.body)
                     .buttonStyle(.plain)
-                    .foregroundStyle(Tokens.Colors.toneActive)
+                    .foregroundStyle(OTTheme.toneActive)
             }
         }
         .otPadding(.md)
@@ -227,7 +227,7 @@ private struct CommanderRow: View {
             .otPadding(.horizontal, .md)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                selected ? Tokens.Colors.toneActive.opacity(0.16) : Color.clear,
+                selected ? OTTheme.toneActive.opacity(0.16) : Color.clear,
                 in: RoundedRectangle(cornerRadius: Tokens.Radius.sm)
             )
             .contentShape(Rectangle())
@@ -268,7 +268,7 @@ private func highlighted(_ text: String, _ ranges: [HighlightRange], base: Color
         while j < scalars.count, marks[j] == marks[i] { j += 1 }
         var piece = AttributedString(String(String.UnicodeScalarView(scalars[i..<j])))
         if marks[i] {
-            piece.foregroundColor = Tokens.Colors.toneActive
+            piece.foregroundColor = OTTheme.toneActive
             piece.inlinePresentationIntent = .stronglyEmphasized
         } else {
             piece.foregroundColor = base

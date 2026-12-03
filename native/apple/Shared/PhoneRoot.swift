@@ -50,7 +50,8 @@ private struct RunningApp: View {
     }
 
     var body: some View {
-        AppShell(model: model)
+        // The appearance wraps the shell, not this view: the model it owns survives a palette change.
+        AppShell(model: model).otAppearance()
     }
 }
 #endif

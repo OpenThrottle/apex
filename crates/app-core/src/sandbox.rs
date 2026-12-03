@@ -24,6 +24,8 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
+use crate::appearance::{AppearancePrefs, AppearanceView};
+
 /// The content's policy: nothing over the network, inline script and style only, and no frames,
 /// forms or base URL. The host page uses the same policy, because a `srcdoc` frame inherits its
 /// parent's policy as well as having its own.
@@ -75,25 +77,44 @@ fn tokens_css() -> &'static str {
 
 /// The base style under the content's own: the app's type and colours, a transparent page.
 const BASE_CSS: &str = "html,body{margin:0;padding:0;background:transparent}\
-body{color:var(--ot-color-text);font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",\
-system-ui,sans-serif;font-size:var(--ot-font-size-body);line-height:var(--ot-line-height-body);\
+body{color:var(--ot-color-text);font-family:var(--ot-font-ui);font-size:var(--ot-font-size-body);line-height:var(--ot-line-height-body);\
 overflow:hidden;overflow-wrap:anywhere}\
 a{color:var(--ot-color-tone-active)}\
-pre,code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--ot-font-size-mono)}";
+pre,code{font-family:var(--ot-font-mono);font-size:var(--ot-font-size-mono)}";
 
 /// `content` (an HTML fragment or a whole document) wrapped as a sandboxed document: the policy,
 /// the theme at `text_scale` (1.0 is the default size) and the prelude come first, so they apply
-/// before anything of the content's own.
+/// before anything of the content's own. The theme is the default appearance; see
+/// [`themed_document`].
 #[must_use]
 pub fn document(content: &str, text_scale: f32) -> String {
+    themed_document(content, text_scale, &AppearancePrefs::default().view())
+}
+
+/// [`document`] in the user's appearance: the root carries the same `data-palette`, `data-scheme`
+/// and font and accent variables the app's own root does, so the content follows the palette,
+/// scheme, fonts and accent the user chose.
+#[must_use]
+pub fn themed_document(content: &str, text_scale: f32, appearance: &AppearanceView) -> String {
     let scale = if text_scale.is_finite() && text_scale > 0.0 {
         text_scale
     } else {
         1.0
     };
     let content = neuter(strip_doctype(content));
+    let mut root = format!(
+        " data-palette=\"{}\"",
+        escape_attribute(&appearance.palette)
+    );
+    if let Some(scheme) = &appearance.scheme_attribute {
+        root.push_str(&format!(" data-scheme=\"{}\"", escape_attribute(scheme)));
+    }
+    root.push_str(&format!(
+        " style=\"{}\"",
+        escape_attribute(&appearance.css_variables)
+    ));
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+        "<!DOCTYPE html><html{root}><head><meta charset=\"utf-8\">\
 <meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">\
 <meta name=\"referrer\" content=\"no-referrer\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
@@ -321,17 +342,49 @@ mod tests {
         );
         assert_eq!(doc.matches("<!DOCTYPE").count(), 1);
         assert!(!doc.to_ascii_lowercase().contains("<!doctype html>\n"));
-        assert!(doc.starts_with("<!DOCTYPE html><html><head><meta charset"));
+        assert!(doc.starts_with("<!DOCTYPE html><html"));
+        assert!(doc.contains("<head><meta charset"));
     }
 
     #[test]
     fn the_theme_is_the_design_tokens_at_the_text_scale() {
         let doc = document("", 1.5);
-        assert!(doc.contains("--ot-color-text: #1D1D1F"), "light colours");
+        assert!(doc.contains("--ot-color-text: #0A0A0A"), "light colours");
         assert!(doc.contains("prefers-color-scheme: dark"), "dark colours");
+        // The frame follows the root's `data-palette` and `data-scheme` like the app's own views.
+        assert!(doc.contains(":root[data-palette=\"nord\"]"), "palettes");
+        assert!(doc.contains("[data-scheme=\"dark\"]"), "forced dark");
         assert!(doc.contains(":root{--ot-text-scale:1.5}"));
         assert!(document("", f32::NAN).contains(":root{--ot-text-scale:1}"));
         assert!(document("", -2.0).contains(":root{--ot-text-scale:1}"));
+    }
+
+    #[test]
+    fn the_root_carries_the_users_appearance() {
+        let prefs = AppearancePrefs::default()
+            .with_palette("nord")
+            .with_scheme(crate::appearance::AppearanceScheme::Dark)
+            .with_accent(Some("#FF8800".to_owned()))
+            .with_ui_font(crate::appearance::FontChoice::custom("Evil\" onload=\"x"));
+        let doc = themed_document("", 1.0, &prefs.view());
+        assert!(doc.starts_with("<!DOCTYPE html><html data-palette=\"nord\" data-scheme=\"dark\""));
+        assert!(doc.contains("--ot-color-tone-active: #FF8800"));
+        // A font name cannot break out of the style attribute.
+        let root = &doc[..doc.find("<head>").unwrap_or(0)];
+        assert!(!root.contains("onload=\"x"), "{root}");
+        // Following the system sets no scheme; the default document names the default palette.
+        let plain = document("", 1.0);
+        assert!(plain.contains("<html data-palette=\"openthrottle\" style=\""));
+        assert!(
+            !plain
+                .split("<head>")
+                .next()
+                .unwrap_or("")
+                .contains("data-scheme")
+        );
+        // The frame's own type follows the variables, not a fixed stack.
+        assert!(plain.contains("font-family:var(--ot-font-ui)"));
+        assert!(plain.contains("font-family:var(--ot-font-mono)"));
     }
 
     #[test]

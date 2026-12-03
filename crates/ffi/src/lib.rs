@@ -61,6 +61,10 @@ use ot_app_core::{
     WorktreeToggleView,
 };
 use ot_app_core::{
+    AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, FontChoice,
+    FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView,
+};
+use ot_app_core::{
     ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
 };
 use ot_app_core::{
@@ -2634,6 +2638,7 @@ pub struct NotificationsView {
 #[uniffi::remote(Enum)]
 pub enum SettingsPage {
     General,
+    Appearance,
     Agents,
     Worktrees,
     SourceControl,
@@ -3749,6 +3754,185 @@ pub fn text_scale_can_decrease(scale: TextScale) -> bool {
 #[uniffi::export]
 pub fn text_scale_factor(scale: TextScale) -> f32 {
     scale.factor()
+}
+
+/// Which appearance the app draws in: see `ot_app_core::AppearanceScheme`.
+#[uniffi::remote(Enum)]
+pub enum AppearanceScheme {
+    System,
+    Light,
+    Dark,
+}
+
+/// A font choice: see `ot_app_core::FontChoice`.
+#[uniffi::remote(Enum)]
+pub enum FontChoice {
+    System,
+    SystemMono,
+    Serif,
+    Custom { name: String },
+}
+
+/// How SwiftUI picks a system font when no family is named.
+#[uniffi::remote(Enum)]
+pub enum FontDesign {
+    Default,
+    Serif,
+    Monospaced,
+}
+
+/// What a device stores for appearance: see `ot_app_core::AppearancePrefs`. Swift keeps the JSON
+/// text from [`appearance_prefs_to_json`] in `UserDefaults`.
+#[uniffi::remote(Record)]
+pub struct AppearancePrefs {
+    pub scheme: AppearanceScheme,
+    pub palette: String,
+    pub accent: Option<String>,
+    pub ui_font: FontChoice,
+    pub mono_font: FontChoice,
+}
+
+/// The appearance resolved to what the UI applies: see `ot_app_core::AppearanceView`.
+#[uniffi::remote(Record)]
+pub struct AppearanceView {
+    pub palette: String,
+    pub scheme_attribute: Option<String>,
+    pub accent: Option<String>,
+    pub focus_ring: Option<String>,
+    pub ui_font_stack: String,
+    pub mono_font_stack: String,
+    pub ui_font_family: Option<String>,
+    pub ui_font_design: FontDesign,
+    pub mono_font_family: Option<String>,
+    pub css_variables: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct SchemeChoiceView {
+    pub scheme: AppearanceScheme,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PaletteSwatchView {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+    pub light: Vec<String>,
+    pub dark: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct FontChoiceView {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+    pub custom: bool,
+    pub stack: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct FontRowView {
+    pub label: String,
+    pub help: String,
+    pub choices: Vec<FontChoiceView>,
+    pub custom_name: String,
+    pub custom_placeholder: String,
+    pub custom_help: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct AppearancePageView {
+    pub scheme_label: String,
+    pub scheme_help: String,
+    pub scheme: Vec<SchemeChoiceView>,
+    pub palette_label: String,
+    pub palette_help: String,
+    pub palettes: Vec<PaletteSwatchView>,
+    pub accent_label: String,
+    pub accent_help: String,
+    pub accent: Option<String>,
+    pub accent_default_light: String,
+    pub accent_default_dark: String,
+    pub can_reset_accent: bool,
+    pub ui_font: FontRowView,
+    pub mono_font: FontRowView,
+    pub text_size_label: String,
+    pub text_size_help: String,
+    pub text_size_percent: u16,
+    pub can_increase_text: bool,
+    pub can_decrease_text: bool,
+    pub text_size_is_default: bool,
+}
+
+/// The default appearance.
+#[uniffi::export]
+pub fn appearance_prefs_default() -> AppearancePrefs {
+    AppearancePrefs::default()
+}
+
+/// The prefs in stored JSON, normalised; unreadable text is the defaults.
+#[uniffi::export]
+pub fn appearance_prefs_from_json(json: String) -> AppearancePrefs {
+    AppearancePrefs::from_json(&json)
+}
+
+/// The stored JSON text for prefs.
+#[uniffi::export]
+pub fn appearance_prefs_to_json(prefs: AppearancePrefs) -> String {
+    prefs.to_json()
+}
+
+/// The prefs resolved to what the UI applies.
+#[uniffi::export]
+pub fn appearance_view(prefs: AppearancePrefs) -> AppearanceView {
+    prefs.view()
+}
+
+/// The Appearance page's rows.
+#[uniffi::export]
+pub fn appearance_page_view(prefs: AppearancePrefs, text_scale: TextScale) -> AppearancePageView {
+    prefs.page(text_scale)
+}
+
+#[uniffi::export]
+pub fn appearance_with_scheme(prefs: AppearancePrefs, scheme: AppearanceScheme) -> AppearancePrefs {
+    prefs.with_scheme(scheme)
+}
+
+/// An unknown palette id is the default palette.
+#[uniffi::export]
+pub fn appearance_with_palette(prefs: AppearancePrefs, palette: String) -> AppearancePrefs {
+    prefs.with_palette(&palette)
+}
+
+/// `#RRGGBB`, or none for the palette's own; a bad hex is none.
+#[uniffi::export]
+pub fn appearance_with_accent(prefs: AppearancePrefs, accent: Option<String>) -> AppearancePrefs {
+    prefs.with_accent(accent)
+}
+
+#[uniffi::export]
+pub fn appearance_with_ui_font(prefs: AppearancePrefs, font: FontChoice) -> AppearancePrefs {
+    prefs.with_ui_font(font)
+}
+
+#[uniffi::export]
+pub fn appearance_with_mono_font(prefs: AppearancePrefs, font: FontChoice) -> AppearancePrefs {
+    prefs.with_mono_font(font)
+}
+
+/// The font choice for a row's option id (`system`, `system-mono`, `serif`) or a typed family name.
+#[uniffi::export]
+pub fn font_choice_from_stored(stored: String) -> FontChoice {
+    FontChoice::from_stored(&stored)
+}
+
+/// A custom family from typed text; empty text is the system font.
+#[uniffi::export]
+pub fn font_choice_custom(name: String) -> FontChoice {
+    FontChoice::custom(&name)
 }
 
 /// See `ot_app_core::mark_first_frame`.

@@ -248,7 +248,7 @@ private struct TurnBlock: View {
                     .otPadding(.vertical, .md)
                     .otPadding(.horizontal, .md)
                     .background(
-                        Tokens.Colors.toneActive.opacity(0.12),
+                        OTTheme.toneActive.opacity(0.12),
                         in: RoundedRectangle(cornerRadius: Tokens.Radius.md)
                     )
             }
@@ -674,7 +674,7 @@ private struct QuestionCard: View {
             } icon: {
                 Image(systemName: "questionmark.circle.fill")
             }
-            .foregroundStyle(Tokens.Colors.toneActive)
+            .foregroundStyle(OTTheme.toneActive)
             ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
                 questionBlock(index, question)
             }
@@ -694,8 +694,8 @@ private struct QuestionCard: View {
         }
         .otPadding(.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Tokens.Colors.toneActive.opacity(0.06), in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
-        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.toneActive.opacity(0.6)))
+        .background(OTTheme.toneActive.opacity(0.06), in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(OTTheme.toneActive.opacity(0.6)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Question from the agent")
         .onAppear {
@@ -710,7 +710,7 @@ private struct QuestionCard: View {
     private func questionBlock(_ index: Int, _ question: QuestionView) -> some View {
         OTVStack(alignment: .leading, spacing: .sm) {
             if let header = question.header {
-                Text(header).otFont(.caption, weight: .semibold).foregroundStyle(Tokens.Colors.toneActive)
+                Text(header).otFont(.caption, weight: .semibold).foregroundStyle(OTTheme.toneActive)
             }
             Text(question.question)
                 .otFont(.body, weight: .semibold)
@@ -765,7 +765,7 @@ private struct QuestionCard: View {
                     }
                 }
             } icon: {
-                Image(systemName: icon).foregroundStyle(on ? Tokens.Colors.toneActive : Tokens.Colors.textMuted)
+                Image(systemName: icon).foregroundStyle(on ? OTTheme.toneActive : Tokens.Colors.textMuted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())

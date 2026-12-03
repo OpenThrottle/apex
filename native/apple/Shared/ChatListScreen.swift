@@ -328,7 +328,7 @@ private struct ChatRow: View {
                             .lineLimit(1)
                         if row.unread {
                             Circle()
-                                .fill(Tokens.Colors.toneActive)
+                                .fill(OTTheme.toneActive)
                                 .frame(width: 7, height: 7)
                                 .accessibilityLabel("Unread")
                         }
@@ -346,7 +346,7 @@ private struct ChatRow: View {
                                 .accessibilityLabel("Running")
                             Text("Running")
                                 .otFont(.caption)
-                                .foregroundStyle(Tokens.Colors.toneActive)
+                                .foregroundStyle(OTTheme.toneActive)
                             Text("·").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                         }
                         // Clamp to now: a row stamped a moment ahead (clock skew, a turn that just
@@ -577,7 +577,7 @@ private struct GroupDrop: ViewModifier {
                 } isTargeted: { targeted in
                     if targeted { over = key } else if over == key { over = nil }
                 }
-                .background(over == key ? Tokens.Colors.toneActive.opacity(0.12) : .clear)
+                .background(over == key ? OTTheme.toneActive.opacity(0.12) : .clear)
         } else {
             content
         }
@@ -632,7 +632,7 @@ private struct UndoToast: View {
                 Button("Undo") { send(.undoDeleteChat) }
                     .otFont(.body, weight: .semibold)
                     .buttonStyle(.borderless)
-                    .foregroundStyle(Tokens.Colors.toneActive)
+                    .foregroundStyle(OTTheme.toneActive)
             }
         }
         .otPadding(.vertical, .md)

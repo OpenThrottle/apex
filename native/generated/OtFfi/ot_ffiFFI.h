@@ -546,6 +546,57 @@ RustBuffer uniffi_ot_ffi_fn_method_pairflow_submit(uint64_t ptr, RustCallStatus 
 RustBuffer uniffi_ot_ffi_fn_method_pairflow_view(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PAGE_VIEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PAGE_VIEW
+RustBuffer uniffi_ot_ffi_fn_func_appearance_page_view(RustBuffer prefs, RustBuffer text_scale, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PREFS_DEFAULT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PREFS_DEFAULT
+RustBuffer uniffi_ot_ffi_fn_func_appearance_prefs_default(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PREFS_FROM_JSON
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PREFS_FROM_JSON
+RustBuffer uniffi_ot_ffi_fn_func_appearance_prefs_from_json(RustBuffer json, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PREFS_TO_JSON
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PREFS_TO_JSON
+RustBuffer uniffi_ot_ffi_fn_func_appearance_prefs_to_json(RustBuffer prefs, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_VIEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_VIEW
+RustBuffer uniffi_ot_ffi_fn_func_appearance_view(RustBuffer prefs, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_ACCENT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_ACCENT
+RustBuffer uniffi_ot_ffi_fn_func_appearance_with_accent(RustBuffer prefs, RustBuffer accent, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_MONO_FONT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_MONO_FONT
+RustBuffer uniffi_ot_ffi_fn_func_appearance_with_mono_font(RustBuffer prefs, RustBuffer font, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_PALETTE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_PALETTE
+RustBuffer uniffi_ot_ffi_fn_func_appearance_with_palette(RustBuffer prefs, RustBuffer palette, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_SCHEME
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_SCHEME
+RustBuffer uniffi_ot_ffi_fn_func_appearance_with_scheme(RustBuffer prefs, RustBuffer scheme, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_UI_FONT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_UI_FONT
+RustBuffer uniffi_ot_ffi_fn_func_appearance_with_ui_font(RustBuffer prefs, RustBuffer font, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_COMPOSER_HANDLE_KEY
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_COMPOSER_HANDLE_KEY
 RustBuffer uniffi_ot_ffi_fn_func_composer_handle_key(RustBuffer text, uint32_t selection_start, uint32_t selection_end, RustBuffer key, RustCallStatus *_Nonnull out_status
@@ -565,6 +616,16 @@ RustBuffer uniffi_ot_ffi_fn_func_composer_paste(RustBuffer text, uint32_t select
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_CORE_VERSION
 RustBuffer uniffi_ot_ffi_fn_func_core_version(RustCallStatus *_Nonnull out_status
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_FONT_CHOICE_CUSTOM
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_FONT_CHOICE_CUSTOM
+RustBuffer uniffi_ot_ffi_fn_func_font_choice_custom(RustBuffer name, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_FONT_CHOICE_FROM_STORED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_FONT_CHOICE_FROM_STORED
+RustBuffer uniffi_ot_ffi_fn_func_font_choice_from_stored(RustBuffer stored, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_MARK_FIRST_FRAME
@@ -894,6 +955,66 @@ void ffi_ot_ffi_rust_future_free_void(uint64_t handle
 void ffi_ot_ffi_rust_future_complete_void(uint64_t handle, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_PAGE_VIEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_PAGE_VIEW
+uint16_t uniffi_ot_ffi_checksum_func_appearance_page_view(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_PREFS_DEFAULT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_PREFS_DEFAULT
+uint16_t uniffi_ot_ffi_checksum_func_appearance_prefs_default(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_PREFS_FROM_JSON
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_PREFS_FROM_JSON
+uint16_t uniffi_ot_ffi_checksum_func_appearance_prefs_from_json(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_PREFS_TO_JSON
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_PREFS_TO_JSON
+uint16_t uniffi_ot_ffi_checksum_func_appearance_prefs_to_json(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_VIEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_VIEW
+uint16_t uniffi_ot_ffi_checksum_func_appearance_view(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_ACCENT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_ACCENT
+uint16_t uniffi_ot_ffi_checksum_func_appearance_with_accent(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_MONO_FONT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_MONO_FONT
+uint16_t uniffi_ot_ffi_checksum_func_appearance_with_mono_font(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_PALETTE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_PALETTE
+uint16_t uniffi_ot_ffi_checksum_func_appearance_with_palette(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_SCHEME
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_SCHEME
+uint16_t uniffi_ot_ffi_checksum_func_appearance_with_scheme(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_UI_FONT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_UI_FONT
+uint16_t uniffi_ot_ffi_checksum_func_appearance_with_ui_font(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_COMPOSER_HANDLE_KEY
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_COMPOSER_HANDLE_KEY
 uint16_t uniffi_ot_ffi_checksum_func_composer_handle_key(void
@@ -915,6 +1036,18 @@ uint16_t uniffi_ot_ffi_checksum_func_composer_paste(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CORE_VERSION
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CORE_VERSION
 uint16_t uniffi_ot_ffi_checksum_func_core_version(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_FONT_CHOICE_CUSTOM
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_FONT_CHOICE_CUSTOM
+uint16_t uniffi_ot_ffi_checksum_func_font_choice_custom(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_FONT_CHOICE_FROM_STORED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_FONT_CHOICE_FROM_STORED
+uint16_t uniffi_ot_ffi_checksum_func_font_choice_from_stored(void
     
 );
 #endif

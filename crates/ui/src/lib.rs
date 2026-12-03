@@ -6,6 +6,7 @@
 //! flags, show the `*_disabled_reason`, and send `Intent`s. Colours and sizes come from the
 //! generated `tokens.css`.
 
+mod appearance;
 mod avatar;
 mod badge;
 mod chat;
@@ -41,6 +42,7 @@ mod usage;
 
 use std::sync::{Arc, OnceLock};
 
+pub use appearance::{AppearancePrefs, use_appearance};
 pub use commander::{check_dictation_model, toggle_commander};
 use dioxus::prelude::*;
 pub use history::{HistoryState, history_back, history_forward, use_history_state};
@@ -49,7 +51,8 @@ pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 pub use ot_app_core::{
     AddAction, AddRepositoryInput, DictationEngine, DictationSink, Intent, McpImportInput,
-    McpInput, ModelAvailability, ModelSink, PublishInput, SourceError, Tab, source_from_env,
+    McpInput, ModelAvailability, ModelSink, PublishInput, SettingsPage, SourceError, Tab,
+    source_from_env,
 };
 pub use repository_sheets::{FolderPanel, PanelFuture};
 pub use shortcuts::{toggle_session_details, toggle_sidebar};

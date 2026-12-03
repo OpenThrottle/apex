@@ -81,7 +81,7 @@ struct ProjectBadgeView: View {
                 picture.resizable().scaledToFill()
             } else {
                 Text(badge.abbreviation)
-                    .font(.system(size: (side * 0.4).rounded(), weight: .semibold))
+                    .font(.otUI(size: (side * 0.4).rounded(), weight: .semibold))
                     .foregroundStyle(Color(hex: badge.textColorHex) ?? .white)
                     .minimumScaleFactor(0.5)
                     .lineLimit(1)

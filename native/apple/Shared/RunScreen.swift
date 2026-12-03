@@ -46,7 +46,7 @@ struct RunScreen: View {
                 OTVStack(alignment: .leading, spacing: .xs) {
                     Button("Run plan") { send(.startRun) }
                         .buttonStyle(.borderedProminent)
-                        .tint(Tokens.Colors.toneActive)
+                        .tint(OTTheme.toneActive)
                         .disabled(!view.canStart)
                     Reason(text: view.canStart ? nil : view.startDisabledReason)
                 }

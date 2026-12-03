@@ -527,6 +527,46 @@ mod tests {
         Ok(())
     }
 
+    /// Plan 9be2c046 decision 8: the project palette is unchanged, so every colour theme's dark
+    /// surface must still let its badges stand out (>= 2:1), not only the base surface.
+    #[test]
+    fn project_colours_stand_out_from_every_palettes_dark_surface() -> Result<(), ProjectValueError>
+    {
+        #[derive(Deserialize)]
+        struct Surface {
+            dark: ProjectColor,
+        }
+        #[derive(Deserialize)]
+        struct Colors {
+            surface: Surface,
+        }
+        #[derive(Deserialize)]
+        struct Palette {
+            color: Colors,
+        }
+        #[derive(Deserialize)]
+        struct File {
+            palette: std::collections::BTreeMap<String, Palette>,
+        }
+        let file: File =
+            toml::from_str(TOKENS).map_err(|err| ProjectValueError(err.to_string()))?;
+        assert!(file.palette.len() >= 11, "the palettes were not read");
+        let mut failures = Vec::new();
+        for (id, palette) in &file.palette {
+            for color in project_palette() {
+                let ratio = contrast(color, &palette.color.surface.dark);
+                if ratio < 2.0 {
+                    failures.push(format!(
+                        "{color} vs {id} dark surface {}: {ratio:.2}:1",
+                        palette.color.surface.dark
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        Ok(())
+    }
+
     #[test]
     fn the_seeded_pick_is_stable() {
         // Pinned values: if these change, every project's default colour changes with them, and

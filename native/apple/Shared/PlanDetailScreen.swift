@@ -139,7 +139,7 @@ private struct ActionButton: View {
             if prominent {
                 Button(title, action: action)
                     .buttonStyle(.borderedProminent)
-                    .tint(Tokens.Colors.toneActive)
+                    .tint(OTTheme.toneActive)
                     .disabled(!enabled)
             } else {
                 Button(title, role: destructive ? .destructive : nil, action: action)
@@ -325,7 +325,7 @@ private struct ProjectPicker: View {
                 OTSpacer(minLength: .sm)
                 Image(systemName: "checkmark")
                     .otFont(.body, weight: .semibold)
-                    .foregroundStyle(Tokens.Colors.toneActive)
+                    .foregroundStyle(OTTheme.toneActive)
                     .opacity(selected ? 1 : 0)
             }
             .otPadding(.vertical, .sm)

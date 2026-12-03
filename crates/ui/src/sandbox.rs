@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dioxus::prelude::*;
 use ot_app_core::sandbox;
 
+use crate::appearance::AppearancePrefs;
 use crate::text_scale::TextScale;
 
 /// The app page's own policy: no frame may load or navigate to anything. A `srcdoc` document is
@@ -23,11 +24,16 @@ static NEXT_FRAME: AtomicU64 = AtomicU64::new(1);
 /// shows dark; posts what Rust sends into the frame. `{id}` is the frame's element id.
 const RELAY: &str = r"
 const id = '{id}';
-const dark = window.matchMedia('(prefers-color-scheme: dark)');
+const system = window.matchMedia('(prefers-color-scheme: dark)');
+// A scheme the user chose in Settings wins over the system's.
+const dark = () => {
+  const chosen = document.documentElement.dataset.scheme;
+  return chosen ? chosen === 'dark' : system.matches;
+};
 window.addEventListener('message', (event) => {
   const frame = document.getElementById(id);
   if (!frame || event.source !== frame.contentWindow) return;
-  try { dioxus.send([JSON.stringify(event.data), dark.matches]); } catch (_) {}
+  try { dioxus.send([JSON.stringify(event.data), dark()]); } catch (_) {}
 });
 while (true) {
   const json = await dioxus.recv();
@@ -56,9 +62,12 @@ pub(crate) fn SandboxFrame(
 ) -> Element {
     let id = use_hook(|| format!("ot-sandbox-{}", NEXT_FRAME.fetch_add(1, Ordering::Relaxed)));
     let scale = try_use_context::<Signal<TextScale>>().map_or(1.0, |scale| scale().factor());
-    let srcdoc = use_memo(use_reactive!(|(content, scale)| sandbox::document(
-        &content, scale
-    )));
+    // The frame's root follows the page's palette, scheme, fonts and accent.
+    let appearance = try_use_context::<Signal<AppearancePrefs>>()
+        .map_or_else(|| AppearancePrefs::default().view(), |prefs| prefs().view());
+    let srcdoc = use_memo(use_reactive!(|(content, scale, appearance)| {
+        sandbox::themed_document(&content, scale, &appearance)
+    }));
     let mut height = use_signal(|| 0.0_f64);
     let mut relay = use_hook(|| document::eval(&RELAY.replace("{id}", &id)));
     use_future(move || async move {
