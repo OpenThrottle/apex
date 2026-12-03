@@ -36,6 +36,7 @@ async fn running_turn(store: &Store) -> anyhow::Result<(ChatId, ChatTurnId)> {
             access: ChatAccess::Supervised,
             targets: Vec::new(),
             enqueue: false,
+            subject: None,
         })
         .await?;
     store.start_chat_turn(turn.id).await?;
@@ -324,6 +325,7 @@ async fn a_childs_prompt_bubbles_up_to_every_chat_above_it() -> anyhow::Result<(
             access: ChatAccess::Supervised,
             targets: Vec::new(),
             enqueue: false,
+            subject: None,
         })
         .await?;
     store.start_chat_turn(turn.id).await?;

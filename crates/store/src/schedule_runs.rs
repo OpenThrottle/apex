@@ -587,7 +587,7 @@ impl Store {
                     access: draft.access,
                     targets: targets.clone(),
                 };
-                let chat = insert_chat_in(&mut tx, &new, Some(&id), None).await?;
+                let chat = insert_chat_in(&mut tx, &new, Some(&id), None, None).await?;
                 if continues {
                     set_schedule_chat_in(&mut tx, &id, chat.id).await?;
                 }
@@ -604,6 +604,7 @@ impl Store {
             access: draft.access,
             targets,
             enqueue: false,
+            subject: None,
         };
         let turn = append_turn_in(&mut tx, &new_turn, !busy, worktree.as_deref()).await?;
         set_turn_allowed_commands_in(&mut tx, &turn.id.to_string(), &draft.allowed_commands)
@@ -771,6 +772,7 @@ impl Store {
                 access: turn.access,
                 targets: turn.targets,
                 enqueue: false,
+                subject: None,
             },
             None => NewChatTurn {
                 chat_id: chat.id,
@@ -780,6 +782,7 @@ impl Store {
                 access: chat.access,
                 targets: chat.targets.clone(),
                 enqueue: false,
+                subject: None,
             },
         };
         let turn =

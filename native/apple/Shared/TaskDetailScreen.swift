@@ -6,6 +6,9 @@ struct TaskDetailScreen: View {
     let view: TaskDetailView
     let send: (Intent) -> Void
     @Environment(\.otCommanderOpen) private var commanderOpen
+    /// Whether the chat dock's text field has focus: ← / → then move its caret and Esc collapses the
+    /// dock, so the screen's shortcuts stand down.
+    @State private var dockFocused = false
 
     var body: some View {
         ScrollView {
@@ -30,6 +33,7 @@ struct TaskDetailScreen: View {
             .otMaxWidth(.reading, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .chatDock(view.dock, focused: $dockFocused, send: send)
         .background { shortcuts }
         .detailInspector(open: view.inspectorOpen, send: send) {
             fields
@@ -40,26 +44,30 @@ struct TaskDetailScreen: View {
     /// ← / → step to the previous / next task and Esc goes back to the plan. Hidden buttons rather
     /// than `.onKeyPress`, so the keys work without focusing the screen first, on macOS and with an
     /// iPad or iPhone hardware keyboard. Each matches the bare key only, so a held modifier passes
-    /// through; an edge has no button, so its arrow does nothing; and they stand down while the
-    /// commander's search field is over the screen.
+    /// through, and they stand down while the commander's search field is over the screen or the chat dock's field has focus. The
+    /// arrows send a direction and capture no task id: stepping replaces the route in place, the
+    /// screen keeps its identity, and SwiftUI keeps the first action it registered for a shortcut,
+    /// so a captured id kept → on task 2. app-core resolves the step (wrapping at the ends) from the
+    /// task on screen; a one-task plan has no buttons.
     private var shortcuts: some View {
         ZStack {
-            if let previous = view.previousTaskId {
-                Button("Previous task") { open(previous) }
+            if canStep {
+                Button("Previous task") { send(.stepTask(direction: .previous)) }
                     .keyboardShortcut(.leftArrow, modifiers: [])
-            }
-            if let next = view.nextTaskId {
-                Button("Next task") { open(next) }
+                Button("Next task") { send(.stepTask(direction: .next)) }
                     .keyboardShortcut(.rightArrow, modifiers: [])
             }
             Button("Back to the plan") { send(.back) }
                 .keyboardShortcut(.escape, modifiers: [])
         }
-        .disabled(commanderOpen)
+        .disabled(commanderOpen || dockFocused)
         .opacity(0)
         .frame(width: 0, height: 0)
         .accessibilityHidden(true)
     }
+
+    /// Whether the plan has another task to step to (app-core names one either side, wrapping).
+    private var canStep: Bool { view.previousTaskId != nil || view.nextTaskId != nil }
 
     private func open(_ taskId: String) {
         send(.openTask(planId: view.planId, taskId: taskId))
@@ -153,19 +161,17 @@ struct TaskDetailScreen: View {
     }
 
     @ViewBuilder private var steps: some View {
-        if view.previousTaskId != nil || view.nextTaskId != nil {
+        if canStep {
             HStack {
-                if let previous = view.previousTaskId {
-                    Button { open(previous) } label: { Label("Previous task", systemImage: "chevron.left") }
-                        .buttonStyle(.bordered)
+                Button { send(.stepTask(direction: .previous)) } label: {
+                    Label("Previous task", systemImage: "chevron.left")
                 }
+                .buttonStyle(.bordered)
                 Spacer(minLength: 0)
-                if let next = view.nextTaskId {
-                    Button { open(next) } label: {
-                        Label("Next task", systemImage: "chevron.right").labelStyle(TrailingIcon())
-                    }
-                    .buttonStyle(.bordered)
+                Button { send(.stepTask(direction: .next)) } label: {
+                    Label("Next task", systemImage: "chevron.right").labelStyle(TrailingIcon())
                 }
+                .buttonStyle(.bordered)
             }
         }
     }

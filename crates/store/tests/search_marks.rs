@@ -297,6 +297,7 @@ fn chat_turn(chat_id: ot_api::domain::ChatId, prompt: &str) -> NewChatTurn {
         access: ChatAccess::Supervised,
         targets: Vec::new(),
         enqueue: true,
+        subject: None,
     }
 }
 

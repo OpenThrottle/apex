@@ -2262,6 +2262,11 @@ impl AppClient for MemoryDaemon {
         Ok(self.chat_row(id))
     }
 
+    async fn chat_for_plan(&self, plan_id: PlanId) -> Fallible<Option<ChatListItem>> {
+        self.reach()?;
+        Ok(self.chat_for_plan_now(plan_id))
+    }
+
     async fn chat_children(&self, chat_id: ChatId) -> Fallible<Vec<ChatChild>> {
         self.reach()?;
         Ok(self.chat_children_now(chat_id))

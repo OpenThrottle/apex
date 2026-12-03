@@ -15,6 +15,7 @@ mod commander;
 mod common;
 mod composer;
 mod detail;
+mod dock;
 mod drawer;
 mod history;
 mod inspector;
@@ -52,7 +53,7 @@ use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 pub use ot_app_core::{
     AddAction, AddRepositoryInput, DictationEngine, DictationSink, Intent, McpImportInput,
     McpInput, ModelAvailability, ModelSink, PublishInput, SettingsPage, SourceError, Tab,
-    source_from_env,
+    WidthClass, source_from_env,
 };
 pub use repository_sheets::{FolderPanel, PanelFuture};
 pub use shortcuts::{toggle_session_details, toggle_sidebar};

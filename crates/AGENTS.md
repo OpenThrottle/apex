@@ -116,6 +116,17 @@ chat shows `driver_name` fixed, with `driver_disabled_reason`) send `SetChatDriv
 `RefreshAgents`. A driver whose CLI is missing or logged out has `can_select: false` and its one-line fix in
 `disabled_reason` (`login: unknown` never disables one). `billed_account` on a turn and a run is drawn as is.
 
+The plan chat dock (plan 43854e09) is `PlanDetailView::dock` / `TaskDetailView::dock`, a `DockView`: while
+a plan or task screen is on top, the app's one conversation and composer are the plan's chat (`thread`,
+with `thread.composer`), and the Chats tab gets its own conversation back when it opens. Draw the chip
+from `subject_label` / `has_subject` (`ClearDockSubject` clears it until the subject changes), send
+with `SendDockChat` (Return in its composer; it also expands a collapsed dock). `expanded` is remembered
+per width class: the expand button sends `ToggleChatDock`; the collapse control, Escape and the narrow
+sheet's `isPresented` binding send `SetChatDockExpanded { expanded }`, which saves only a change. The
+chip's clear button sends `ClearDockSubject`; "open in Chats" sends `OpenDockChat` once `chat_id` is set.
+The composer's own intents work as on the Chats tab. A dock's new chat with no target chosen works in
+the plan's own checkout (`run_config` `workspace.checkoutId`, when registered). A plan chat's sidebar row carries `plan_id` / `plan_title`.
+
 The ⌘K palette (plan e563d222) is `commander::CommanderScreen`, an overlay rather than a tab. Bind ⌘K (Ctrl+K off
 Apple platforms) to `ToggleCommander`, also while a text field has focus; Escape sends `CloseCommander`.
 The query box sends `SetCommanderQuery { query }` on every keystroke, the arrow keys

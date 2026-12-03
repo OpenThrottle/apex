@@ -89,6 +89,7 @@ pub mod dictation;
 pub mod dictation_model;
 pub mod dictation_settings;
 pub mod dictation_usage;
+pub mod dock;
 pub mod downloads;
 pub mod drawer;
 pub mod driver;
@@ -171,6 +172,7 @@ pub use dictation_model::{
 };
 pub use dictation_settings::DictationSettingsView;
 pub use dictation_usage::{DictationOutcome, DictationRecord, DictationUsage};
+pub use dock::DockView;
 pub use drawer::{
     ActivityView, ChildAgentRowView, ContextView, CostView, DrawerView, EnvironmentRow,
     InFlightView, SessionView, TokenRow,
@@ -230,7 +232,7 @@ pub use source_control::{
     SourceControlSourceKind, SourceControlTextView, SourceControlToggleView, SourceControlView,
     VcsRowView,
 };
-pub use task::TaskDetailView;
+pub use task::{StepDirection, TaskDetailView};
 pub use text_scale::{TEXT_SCALE_STEPS, TextScale};
 pub use usage::{
     UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,

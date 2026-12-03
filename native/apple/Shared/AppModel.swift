@@ -25,6 +25,14 @@ final class AppModel: ObservableObject {
         default: nil
         }
     }
+    /// The chat dock of the open plan or task, if either is showing.
+    private var detailDock: DockView? {
+        switch view?.screen {
+        case let .planDetail(detail): detail.dock
+        case let .taskDetail(detail): detail.dock
+        default: nil
+        }
+    }
     private var handle: AppHandle?
     /// Posts scheduled-run notifications; a tap opens the run's chat.
     private let notifier = ScheduleNotifier()
@@ -166,7 +174,7 @@ final class AppModel: ObservableObject {
     }
 
     // Screenshot driver: `OT_APP_SCRIPT=plan,run` opens the first plan (`plan:<id tail>` a given one), then its first run;
-    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…" (`open:Fix` opens it full screen, as a phone does; `opennew` a new chat's); `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|cron|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). Each step fires once, when its screen is showing; `provider:codex` filters the Usage tab to one provider; `newchat` opens a new chat's composer, `mic` presses its microphone; `install` presses Settings › Dictation's Download; `sidebar` hides the sidebar (⌘B).
+    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…" (`open:Fix` opens it full screen, as a phone does; `opennew` a new chat's); `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|cron|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). `task:3` opens the open plan's third task, `dock` expands its chat dock and `docksend:hello` sends from the dock. Each step fires once, when its screen is showing; `provider:codex` filters the Usage tab to one provider; `newchat` opens a new chat's composer, `mic` presses its microphone; `install` presses Settings › Dictation's Download; `sidebar` hides the sidebar (⌘B).
     private var script: [String] = (ProcessInfo.processInfo.environment["OT_APP_SCRIPT"] ?? "")
         .split(separator: ",").map(String.init)
 
@@ -194,6 +202,18 @@ final class AppModel: ObservableObject {
                 script.removeFirst()
                 send(.selectChat(chatId: row.id))
             }
+        case let (_, .planDetail(detail)) where step.hasPrefix("task:"):
+            if let n = Int(step.dropFirst(5)), detail.tasks.indices.contains(n - 1) {
+                script.removeFirst()
+                send(.openTask(planId: detail.planId, taskId: detail.tasks[n - 1].id))
+            }
+        case ("dock", .planDetail), ("dock", .taskDetail):
+            script.removeFirst()
+            send(.setChatDockExpanded(expanded: true))
+        case _ where step.hasPrefix("docksend:") && detailDock?.thread != nil:
+            script.removeFirst()
+            send(.setChatDraft(text: String(step.dropFirst(9))))
+            send(.sendDockChat)
         case (_, .chatList(let list, _)) where step.hasPrefix("open:"):
             let prefix = String(step.dropFirst(5))
             if let row = list.sections.flatMap(\.rows).first(where: { $0.title.hasPrefix(prefix) }) {

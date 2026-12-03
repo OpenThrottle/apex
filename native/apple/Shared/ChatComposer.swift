@@ -5,12 +5,25 @@
 
 import SwiftUI
 
+/// How the plan and task screens' chat dock (OT plan 43854e09) draws the composer.
+enum DockComposerStyle {
+    /// The collapsed dock's one row: the text field and Send, nothing else.
+    case row
+    /// The expanded dock: the full composer, sending with `Intent.sendDockChat`.
+    case full
+}
+
 struct ChatComposer: View {
     let composer: ComposerView
     let send: (Intent) -> Void
     /// The view's `focusComposer`: the field takes focus whenever it appears or changes while not
     /// 0 (a new thread was asked for).
     var focusRequest: UInt64 = 0
+    /// Set when the composer sits in the chat dock: Return and Send then send `.sendDockChat`
+    /// (which also expands a collapsed dock) instead of `.sendChat`.
+    var dock: DockComposerStyle?
+    /// Mirrors whether the text field has focus, so a screen can stand its ← / → / Esc shortcuts down.
+    var fieldFocus: Binding<Bool>?
 
     /// The text being typed. The model's draft only feeds it when it is cleared (after a send) or
     /// restored into an empty field, so a late echo of the draft never overwrites fresh typing.
@@ -18,14 +31,52 @@ struct ChatComposer: View {
     @State private var showTargets = false
     @FocusState private var focused: Bool
 
-    init(composer: ComposerView, send: @escaping (Intent) -> Void, focusRequest: UInt64 = 0) {
+    init(
+        composer: ComposerView, send: @escaping (Intent) -> Void, focusRequest: UInt64 = 0,
+        dock: DockComposerStyle? = nil, fieldFocus: Binding<Bool>? = nil
+    ) {
         self.composer = composer
         self.send = send
         self.focusRequest = focusRequest
+        self.dock = dock
+        self.fieldFocus = fieldFocus
         _text = State(initialValue: composer.draft)
     }
 
     var body: some View {
+        if dock == .row { rowBody } else { fullBody }
+    }
+
+    /// The collapsed dock: the field fills the row and Send follows it.
+    private var rowBody: some View {
+        OTVStack(alignment: .leading, spacing: .xs) {
+            if let error = composer.setupError ?? composer.error {
+                Label(error, systemImage: "exclamationmark.circle.fill")
+                    .otFont(.caption)
+                    .foregroundStyle(Tokens.Colors.toneDanger)
+                    .lineLimit(1)
+            }
+            OTHStack(spacing: .sm) {
+                plainField
+                Button(action: submit) {
+                    Label(composer.sendLabel, systemImage: composer.willQueue ? "text.append" : "arrow.up")
+                        .labelStyle(.iconOnly)
+                        .otFont(.body, weight: .medium)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Tokens.Colors.toneActive)
+                .disabled(!composer.canSend)
+                .help(composer.sendDisabledReason ?? composer.sendLabel)
+            }
+        }
+        .onChange(of: composer.draft) { _, draft in
+            if draft.isEmpty || text.isEmpty { text = draft }
+        }
+        .onChange(of: focused) { _, now in fieldFocus?.wrappedValue = now }
+        .onDisappear { fieldFocus?.wrappedValue = false }
+    }
+
+    private var fullBody: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
             if let error = composer.setupError ?? composer.error {
                 Label(error, systemImage: "exclamationmark.circle.fill")
@@ -58,6 +109,9 @@ struct ChatComposer: View {
         .onChange(of: composer.dictation.phase) { old, new in
             if old != .idle, new == .idle { text = composer.draft }
         }
+        .onChange(of: focused) { _, now in fieldFocus?.wrappedValue = now }
+        .onChange(of: liveFocused) { _, now in fieldFocus?.wrappedValue = now }
+        .onDisappear { fieldFocus?.wrappedValue = false }
     }
 
     @State private var liveFocused = false
@@ -136,7 +190,7 @@ struct ChatComposer: View {
 
     private func submit() {
         guard composer.canSend else { return }
-        send(.sendChat)
+        send(dock == nil ? .sendChat : .sendDockChat)
         text = ""
     }
 
@@ -144,6 +198,30 @@ struct ChatComposer: View {
     /// sideways on their own row and Send, which must always be in reach, gets the row below.
     private var toolbar: some View {
         #if os(iOS)
+        stackedToolbar
+        #else
+        // One row when it fits; in a narrow column (the dock beside an inspector) the settings
+        // scroll sideways on their own row and Send keeps the row below, as on a phone.
+        ViewThatFits(in: .horizontal) {
+            OTHStack(spacing: .sm) {
+                settings
+                OTSpacer(minLength: .sm)
+                actions
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            stackedToolbar
+        }
+        // A borderless-button menu is an AppKit pop-up that draws its label in the fixed system
+        // font, so it ignored the user's text size while the targets button and Send followed it.
+        // A button-style menu draws the SwiftUI label, so every control here uses the `.body` token.
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize(horizontal: false, vertical: true)
+        #endif
+    }
+
+    private var stackedToolbar: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
             ScrollView(.horizontal, showsIndicators: false) {
                 OTHStack(spacing: .md) { settings }
@@ -155,20 +233,6 @@ struct ChatComposer: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        #else
-        OTHStack(spacing: .sm) {
-            settings
-            OTSpacer(minLength: .sm)
-            actions
-        }
-        // A borderless-button menu is an AppKit pop-up that draws its label in the fixed system
-        // font, so it ignored the user's text size while the targets button and Send followed it.
-        // A button-style menu draws the SwiftUI label, so every control here uses the `.body` token.
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize(horizontal: false, vertical: true)
-        #endif
     }
 
     /// What the next turn runs with: agent, model, effort, access and where it works.

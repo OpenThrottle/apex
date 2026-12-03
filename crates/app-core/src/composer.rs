@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use ot_client::TurnSettings;
 use ot_client::domain::{
-    AgentStatus, Chat, ChatAccess, ChatId, Checkout, CheckoutId, CheckoutKind, DriverCapabilities,
-    Repository, RepositoryId,
+    AgentStatus, Chat, ChatAccess, ChatId, ChatSubject, Checkout, CheckoutId, CheckoutKind,
+    DriverCapabilities, PlanId, Repository, RepositoryId,
 };
 
 use crate::agents::{self, DriverChoiceView};
@@ -44,9 +44,12 @@ pub enum Event {
     /// The driver picker: a new chat starts on this driver. Ignored on a chat that has begun.
     DriverSelected(String),
     /// The conversation on screen changed: `None` for a new chat. `chat` is its row, when known.
+    /// `plan_id` is the plan whose chat dock opened it (none on the Chats tab): a new chat is
+    /// created as that plan's chat, and keeps a draft of its own.
     Opened {
         chat_id: Option<ChatId>,
         chat: Option<Chat>,
+        plan_id: Option<PlanId>,
     },
     /// The row of the chat on screen arrived after it opened.
     ChatLoaded(Chat),
@@ -284,7 +287,15 @@ pub struct ComposerScreen {
     remember: bool,
     draft: String,
     drafts: HashMap<ChatId, String>,
-    new_draft: String,
+    /// The draft of a chat not started yet, per plan whose dock it is in (`None`: the Chats tab).
+    new_drafts: HashMap<Option<PlanId>, String>,
+    /// The plan whose chat dock the conversation is in: a new chat is created as its chat.
+    plan_id: Option<PlanId>,
+    /// What the next turn is about (the plan dock's chip); set by the app before each send.
+    subject: Option<ChatSubject>,
+    /// The plan's own checkout (its `run_config` `workspace.checkoutId`): the dock's new chat
+    /// works in it when no target is chosen. Set by the app after every event.
+    plan_checkout: Option<CheckoutId>,
     sending: Option<u64>,
     token: u64,
     error: Option<String>,
@@ -348,7 +359,10 @@ impl ComposerScreen {
             remember: false,
             draft: String::new(),
             drafts: HashMap::new(),
-            new_draft: String::new(),
+            new_drafts: HashMap::new(),
+            plan_id: None,
+            subject: None,
+            plan_checkout: None,
             sending: None,
             token: 0,
             error: None,
@@ -586,8 +600,37 @@ impl ComposerScreen {
                     self.drafts.insert(id, self.draft.clone());
                 }
             }
-            None => self.new_draft.clone_from(&self.draft),
+            None => {
+                if self.draft.is_empty() {
+                    self.new_drafts.remove(&self.plan_id);
+                } else {
+                    self.new_drafts.insert(self.plan_id, self.draft.clone());
+                }
+            }
         }
+    }
+
+    /// Set what the next turn is about: the plan and task on screen when the plan chat dock sends,
+    /// none from the Chats tab. The app sets it before every send.
+    pub(crate) const fn set_subject(&mut self, subject: Option<ChatSubject>) {
+        self.subject = subject;
+    }
+
+    /// Set the plan's own checkout, for a dock's new chat with no target chosen.
+    pub(crate) const fn set_plan_checkout(&mut self, checkout: Option<CheckoutId>) {
+        self.plan_checkout = checkout;
+    }
+
+    /// The targets a send uses: the chosen ones, else, for a plan's chat not started yet, the
+    /// plan's own checkout when it is a registered one.
+    fn send_targets(&self) -> Vec<CheckoutId> {
+        if !self.targets.is_empty() || self.chat_id.is_some() || self.plan_id.is_none() {
+            return self.targets.clone();
+        }
+        self.plan_checkout
+            .filter(|id| self.checkouts.iter().any(|c| c.id == *id))
+            .into_iter()
+            .collect()
     }
 
     pub fn update(&mut self, event: Event) -> Vec<Effect> {
@@ -641,7 +684,11 @@ impl ComposerScreen {
                 }
                 Vec::new()
             }
-            Event::Opened { chat_id, chat } => {
+            Event::Opened {
+                chat_id,
+                chat,
+                plan_id,
+            } => {
                 // A transcript belongs to the chat it was spoken in.
                 let mut effects = self.dictation.cancel();
                 self.note_dictation_cancelled(&mut effects);
@@ -650,11 +697,12 @@ impl ComposerScreen {
                 }
                 self.store_draft();
                 self.chat_id = chat_id;
+                self.plan_id = plan_id;
                 self.error = None;
                 self.sending = None;
                 self.draft = match chat_id {
                     Some(id) => self.drafts.get(&id).cloned().unwrap_or_default(),
-                    None => self.new_draft.clone(),
+                    None => self.new_drafts.get(&plan_id).cloned().unwrap_or_default(),
                 };
                 match chat {
                     Some(chat) => {
@@ -770,11 +818,13 @@ impl ComposerScreen {
                     prompt: self.draft.trim().to_owned(),
                     driver: self.chat_id.is_none().then(|| self.driver.clone()),
                     settings: TurnSettings {
+                        subject: self.subject,
                         model: self.model.clone(),
                         effort: self.effort.clone(),
                         access: Some(self.access),
-                        targets: (!self.targets.is_empty()).then(|| self.targets.clone()),
+                        targets: Some(self.send_targets()).filter(|t| !t.is_empty()),
                         worktree: None,
+                        plan_id: self.plan_id.filter(|_| self.chat_id.is_none()),
                     },
                 });
                 effects
@@ -783,7 +833,7 @@ impl ComposerScreen {
                 if self.sending == Some(token) {
                     self.sending = None;
                     self.draft.clear();
-                    self.new_draft.clear();
+                    self.new_drafts.remove(&self.plan_id);
                     self.drafts.remove(&chat.id);
                     self.chat_id = Some(chat.id);
                     self.synced = true;
@@ -1026,7 +1076,7 @@ impl ComposerScreen {
             return Some(Blocker::Empty);
         }
         let caps = self.caps()?;
-        if caps.target_required && self.targets.is_empty() {
+        if caps.target_required && self.send_targets().is_empty() {
             return Some(Blocker::Reason(
                 "Choose a folder for the agent to work in".to_owned(),
             ));
@@ -1095,6 +1145,19 @@ impl ComposerScreen {
     /// Open or close the session drawer for `width`, and remember it.
     pub(crate) fn set_drawer_open(&mut self, width: WidthClass, open: bool) -> Vec<Effect> {
         self.prefs.set_drawer_open(width, open);
+        vec![Effect::SaveChatPrefs {
+            prefs: self.prefs.clone(),
+        }]
+    }
+
+    /// Whether the plan chat dock is expanded into its thread for `width`.
+    pub(crate) fn dock_expanded(&self, width: WidthClass) -> bool {
+        self.prefs.dock_expanded(width)
+    }
+
+    /// Expand or collapse the plan chat dock for `width`, and remember it.
+    pub(crate) fn set_dock_expanded(&mut self, width: WidthClass, expanded: bool) -> Vec<Effect> {
+        self.prefs.set_dock_expanded(width, expanded);
         vec![Effect::SaveChatPrefs {
             prefs: self.prefs.clone(),
         }]
@@ -1513,6 +1576,7 @@ mod tests {
         let effects = screen.update(Event::Opened {
             chat_id: Some(ChatId::new_v7()),
             chat: None,
+            plan_id: None,
         });
         assert_eq!(effects[0], Effect::CancelDictation { session: 1 });
         assert!(matches!(
@@ -1524,7 +1588,8 @@ mod tests {
         assert_eq!(
             screen.update(Event::Opened {
                 chat_id: None,
-                chat: None
+                chat: None,
+                plan_id: None,
             }),
             []
         );
@@ -1693,6 +1758,7 @@ mod tests {
         let effects = screen.update(Event::Opened {
             chat_id: Some(ChatId::new_v7()),
             chat: None,
+            plan_id: None,
         });
         let [record] = records(&effects).try_into().expect("one record");
         assert_eq!(
@@ -1846,11 +1912,13 @@ mod tests {
                 prompt: "fix it".to_owned(),
                 driver: Some("claude".to_owned()),
                 settings: TurnSettings {
+                    subject: None,
                     model: Some("sonnet".to_owned()),
                     effort: Some("high".to_owned()),
                     access: Some(ChatAccess::AutoAcceptEdits),
                     targets: Some(vec![main]),
                     worktree: None,
+                    plan_id: None,
                 },
             }]
         );
@@ -1948,6 +2016,7 @@ mod tests {
         screen.update(Event::Opened {
             chat_id: Some(grok.id),
             chat: Some(grok),
+            plan_id: None,
         });
         screen.update(Event::DraftChanged("hello".to_owned()));
         let v = screen.view(false);
@@ -1966,6 +2035,7 @@ mod tests {
         screen.update(Event::Opened {
             chat_id: None,
             chat: None,
+            plan_id: None,
         });
         screen.update(Event::DraftChanged("hello".to_owned()));
         assert_eq!(
@@ -2005,6 +2075,7 @@ mod tests {
         screen.update(Event::Opened {
             chat_id: Some(existing.id),
             chat: None,
+            plan_id: None,
         });
         assert!(screen.view(false).draft.is_empty());
         screen.update(Event::DraftChanged("half a thought".to_owned()));
@@ -2024,11 +2095,13 @@ mod tests {
         screen.update(Event::Opened {
             chat_id: None,
             chat: None,
+            plan_id: None,
         });
         assert_eq!(screen.view(false).draft, "new chat draft");
         screen.update(Event::Opened {
             chat_id: Some(existing.id),
             chat: Some(existing),
+            plan_id: None,
         });
         assert_eq!(screen.view(false).draft, "half a thought");
     }
@@ -2407,6 +2480,7 @@ mod tests {
         screen.update(Event::Opened {
             chat_id: None,
             chat: None,
+            plan_id: None,
         });
         assert_eq!(screen.view(false).driver_id, "claude");
 
@@ -2433,6 +2507,7 @@ mod tests {
         screen.update(Event::Opened {
             chat_id: Some(existing.id),
             chat: Some(existing),
+            plan_id: None,
         });
         let v = screen.view(false);
         assert!(!v.can_pick_driver);
@@ -2451,6 +2526,7 @@ mod tests {
         screen.update(Event::Opened {
             chat_id: None,
             chat: None,
+            plan_id: None,
         });
         assert!(screen.view(false).can_pick_driver);
         screen.set_online(false);

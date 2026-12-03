@@ -11,11 +11,13 @@ use crate::markdown::Markdown;
 use crate::shell::ScreenBanner;
 
 #[component]
-pub fn DetailScreen(view: PlanDetailView) -> Element {
+pub fn DetailScreen(view: PlanDetailView, online: bool) -> Element {
     let plan_id = view.plan_id.clone();
     rsx! {
         DetailLayout {
             open: view.inspector_open,
+            dock: view.dock.clone(),
+            online,
             inspector: rsx! {
                 Inspector { view: view.clone() }
             },

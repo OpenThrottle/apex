@@ -157,10 +157,29 @@ fn Mirror(runs: Vec<EditorRun>) -> Element {
     }
 }
 
+/// The intent that sends the composer's draft: the plan chat dock has its own.
+const fn send_intent(dock: bool) -> Intent {
+    if dock {
+        Intent::SendDockChat
+    } else {
+        Intent::SendChat
+    }
+}
+
 /// `focus` is the view's `focus_composer`: the text field takes focus whenever it appears or
 /// changes while not 0 (a new thread was asked for).
 #[component]
-pub fn Composer(composer: ComposerView, online: bool, focus: u64) -> Element {
+pub fn Composer(
+    composer: ComposerView,
+    online: bool,
+    focus: u64,
+    /// The plan chat dock's composer: Return sends `SendDockChat` instead of `SendChat`.
+    #[props(default)]
+    dock: bool,
+    /// One row: the field and Send, without the pickers, remember box and mic (the collapsed dock).
+    #[props(default)]
+    compact: bool,
+) -> Element {
     // What is typed. The model's draft only feeds it when it is cleared (after a send) or restored
     // into an empty field, so a late echo of the draft never overwrites fresh typing.
     let mut text = use_signal(|| composer.draft.clone());
@@ -212,7 +231,7 @@ pub fn Composer(composer: ComposerView, online: bool, focus: u64) -> Element {
     let rows = text.read().lines().count().clamp(1, 8);
     let mut submit = move || {
         if can_send {
-            send(Intent::SendChat);
+            send(send_intent(dock));
             text.set(String::new());
         }
     };
@@ -239,11 +258,13 @@ pub fn Composer(composer: ComposerView, online: bool, focus: u64) -> Element {
         "select"
     };
     rsx! {
-        div { class: "composer",
+        div { class: if compact { "composer compact" } else { "composer" },
             if let Some(error) = composer.setup_error.as_ref().or(composer.error.as_ref()) {
                 div { class: "composer-error", "{error}" }
             }
-            DictationStrip { dictation: composer.dictation.clone() }
+            if !compact {
+                DictationStrip { dictation: composer.dictation.clone() }
+            }
             if online && !composer.slash_commands.is_empty() {
                 div { class: "slash-menu", role: "listbox", aria_label: "Commands",
                     for command in composer.slash_commands.iter().cloned() {
@@ -298,7 +319,7 @@ pub fn Composer(composer: ComposerView, online: bool, focus: u64) -> Element {
                                         match composer_editor::handle_key(&value, number(2), number(3), key) {
                                             KeyOutcome::Send => {
                                                 if *sendable.peek() {
-                                                    send(Intent::SendChat);
+                                                    send(send_intent(dock));
                                                     text.set(String::new());
                                                 }
                                             }
@@ -356,6 +377,7 @@ pub fn Composer(composer: ComposerView, online: bool, focus: u64) -> Element {
                 }
             }
             div { class: "composer-bar",
+                if !compact {
                 DriverPicker {
                     name: composer.driver_name.clone(),
                     drivers: composer.drivers.clone(),
@@ -400,8 +422,9 @@ pub fn Composer(composer: ComposerView, online: bool, focus: u64) -> Element {
                     }
                 }
                 Targets { composer: composer.clone(), disabled: !editable }
+                }
                 div { class: "composer-actions",
-                if composer.can_remember_access {
+                if composer.can_remember_access && !compact {
                     label { class: "remember", title: "Keep this access level for new threads",
                         input {
                             r#type: "checkbox",
@@ -412,7 +435,9 @@ pub fn Composer(composer: ComposerView, online: bool, focus: u64) -> Element {
                         "Remember"
                     }
                 }
-                DictationButton { dictation: composer.dictation.clone() }
+                if !compact {
+                    DictationButton { dictation: composer.dictation.clone() }
+                }
                 button {
                     class: "btn primary send",
                     disabled: !can_send,
@@ -586,5 +611,18 @@ fn DictationStrip(dictation: DictationView) -> Element {
                 Icon { d: ICON_DISCARD }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_app_core::Intent;
+
+    use super::send_intent;
+
+    #[test]
+    fn the_docks_composer_sends_to_the_plan_chat() {
+        assert!(matches!(send_intent(true), Intent::SendDockChat));
+        assert!(matches!(send_intent(false), Intent::SendChat));
     }
 }

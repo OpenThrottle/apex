@@ -11,8 +11,8 @@ use ot_client::domain::{Task, TaskId, WorkStatus, requirement_text};
 use crate::common::{Tone, work_label};
 use crate::detail::PlanDetailScreen;
 
-/// The task detail screen, ready to draw. Move along the plan with `Intent::OpenTask` and the
-/// `previous_task_id` / `next_task_id` it carries.
+/// The task detail screen, ready to draw. Move along the plan with `Intent::StepTask`, which
+/// resolves against the task on screen; `previous_task_id` / `next_task_id` name where it lands.
 ///
 /// The main column draws the title, status, position, description and summary. The inspector
 /// (OT plan 2472466d) draws the details: `category`, `assignee`, `wave`, `skill`, the parent
@@ -51,9 +51,11 @@ pub struct TaskDetailView {
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub completed_at_ms: Option<i64>,
-    /// The task before this one in run order.
+    /// The task before this one in run order, wrapping from the first to the last. `None` when the
+    /// plan has fewer than two tasks.
     pub previous_task_id: Option<String>,
-    /// The task after this one in run order.
+    /// The task after this one in run order, wrapping from the last to the first. `None` when the
+    /// plan has fewer than two tasks.
     pub next_task_id: Option<String>,
     pub loading: bool,
     /// From the offline cache, or the daemon is unreachable.
@@ -62,6 +64,8 @@ pub struct TaskDetailView {
     pub banner_tone: Tone,
     /// Whether the inspector is shown (`Intent::ToggleInspector`); the app sets it.
     pub inspector_open: bool,
+    /// The plan chat dock at the foot of the main column; the app sets it.
+    pub dock: crate::dock::DockView,
 }
 
 /// The view of `task_id` as the plan's detail screen knows it.
@@ -82,7 +86,11 @@ pub fn view(detail: &PlanDetailScreen, task_id: TaskId) -> TaskDetailView {
     } else {
         None
     };
-    let id_at = |i: Option<usize>| i.and_then(|i| tasks.get(i)).map(|t| t.id.to_string());
+    let step = |direction| {
+        index
+            .and_then(|i| neighbour(tasks, i, direction))
+            .map(|t| t.id.to_string())
+    };
     let parent = task
         .and_then(|t| t.parent_task_id)
         .map(|id| (id, tasks.iter().find(|t| t.id == id)));
@@ -116,8 +124,8 @@ pub fn view(detail: &PlanDetailScreen, task_id: TaskId) -> TaskDetailView {
         created_at_ms: task.map_or(0, |t| t.created_at.0),
         updated_at_ms: task.map_or(0, |t| t.updated_at.0),
         completed_at_ms: task.and_then(|t| t.completed_at).map(|t| t.0),
-        previous_task_id: id_at(index.and_then(|i| i.checked_sub(1))),
-        next_task_id: id_at(index.map(|i| i + 1)),
+        previous_task_id: step(StepDirection::Previous),
+        next_task_id: step(StepDirection::Next),
         loading,
         stale: detail.is_stale(),
         banner_tone: if banner.is_some() {
@@ -127,7 +135,30 @@ pub fn view(detail: &PlanDetailScreen, task_id: TaskId) -> TaskDetailView {
         },
         banner,
         inspector_open: false,
+        dock: crate::dock::DockView::default(),
     }
+}
+
+/// Which way `Intent::StepTask` moves along the plan's tasks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepDirection {
+    Previous,
+    Next,
+}
+
+/// The task one step from `tasks[index]` in run order, wrapping at both ends. `None` when there is
+/// nowhere else to go: fewer than two tasks, or `index` out of range.
+#[must_use]
+pub(crate) fn neighbour(tasks: &[Task], index: usize, direction: StepDirection) -> Option<&Task> {
+    let len = tasks.len();
+    if len < 2 || index >= len {
+        return None;
+    }
+    let to = match direction {
+        StepDirection::Next => (index + 1) % len,
+        StepDirection::Previous => (index + len - 1) % len,
+    };
+    tasks.get(to)
 }
 
 fn requirements(task: &Task) -> Vec<String> {
@@ -205,8 +236,24 @@ mod tests {
         assert!(!shown.stale);
 
         let ends = (view(&screen, first.id), view(&screen, third.id));
-        assert_eq!(ends.0.previous_task_id, None, "the first has no previous");
-        assert_eq!(ends.1.next_task_id, None, "the last has no next");
+        assert_eq!(
+            ends.0.previous_task_id,
+            Some(third.id.to_string()),
+            "the first's previous wraps to the last"
+        );
+        assert_eq!(
+            ends.1.next_task_id,
+            Some(first.id.to_string()),
+            "the last's next wraps to the first"
+        );
+
+        let alone = loaded(vec![first.clone()], plan_id);
+        let shown = view(&alone, first.id);
+        assert_eq!(
+            (shown.previous_task_id, shown.next_task_id),
+            (None, None),
+            "a single task has nowhere to step"
+        );
     }
 
     #[test]

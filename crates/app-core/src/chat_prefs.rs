@@ -75,6 +75,13 @@ pub struct ChatPrefs {
     /// quote and code-block keys, chips) is off. Off by default, so the live editor is on.
     #[serde(default)]
     pub plain_composer: bool,
+    /// Whether the plan chat dock (the composer at the foot of the plan and task screens) was
+    /// left expanded into its thread on a wide window; none until the user expands or collapses it.
+    #[serde(default)]
+    pub dock_wide: Option<bool>,
+    /// The same for a narrow window, where the expanded dock is a sheet.
+    #[serde(default)]
+    pub dock_narrow: Option<bool>,
 }
 
 impl ChatPrefs {
@@ -119,6 +126,25 @@ impl ChatPrefs {
         match width {
             WidthClass::Wide => self.inspector_wide = Some(open),
             WidthClass::Narrow => self.inspector_narrow = Some(open),
+        }
+    }
+
+    /// Whether the plan chat dock is expanded into its thread: the user's last choice for this
+    /// width class, else collapsed to its composer row on both.
+    #[must_use]
+    pub fn dock_expanded(&self, width: WidthClass) -> bool {
+        match width {
+            WidthClass::Wide => self.dock_wide.unwrap_or(false),
+            WidthClass::Narrow => self.dock_narrow.unwrap_or(false),
+        }
+    }
+
+    /// Remember the dock expanded or collapsed for `width`.
+    pub fn set_dock_expanded(&mut self, width: WidthClass, expanded: bool) {
+        self.version = VERSION;
+        match width {
+            WidthClass::Wide => self.dock_wide = Some(expanded),
+            WidthClass::Narrow => self.dock_narrow = Some(expanded),
         }
     }
 
@@ -234,6 +260,24 @@ mod tests {
                 ..ChatPrefs::default()
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_dock_starts_collapsed_and_is_remembered_per_width_class_across_a_relaunch()
+    -> anyhow::Result<()> {
+        let mut prefs = ChatPrefs::default();
+        assert!(!prefs.dock_expanded(WidthClass::Wide));
+        assert!(!prefs.dock_expanded(WidthClass::Narrow));
+        prefs.set_dock_expanded(WidthClass::Wide, true);
+        assert!(prefs.dock_expanded(WidthClass::Wide));
+        assert!(!prefs.dock_expanded(WidthClass::Narrow));
+        let dir = std::env::temp_dir().join(format!("ot-prefs-{}", uuid::Uuid::now_v7()));
+        save(&dir, &prefs)?;
+        // A relaunch reads the file and starts a new session from it.
+        let relaunched = load(&dir).for_new_session();
+        assert!(relaunched.dock_expanded(WidthClass::Wide));
+        assert!(!relaunched.dock_expanded(WidthClass::Narrow));
         Ok(())
     }
 }

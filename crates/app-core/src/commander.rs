@@ -22,6 +22,7 @@ use crate::effect::Effect;
 use crate::plans::PlanFilter;
 use crate::search::lexical_notice;
 use crate::settings::SettingsPage;
+use crate::task::StepDirection;
 
 /// How long typing must pause before the lookups are sent.
 pub const DEBOUNCE: Duration = Duration::from_millis(120);
@@ -868,7 +869,7 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
                 if view.previous_task_id.is_some() {
                     Ok(())
                 } else {
-                    Err("This is the plan's first task".to_owned())
+                    Err("The plan has no other task".to_owned())
                 },
             );
             add(
@@ -879,7 +880,7 @@ pub(crate) fn catalogue(ctx: &Context<'_>) -> Vec<Command> {
                 if view.next_task_id.is_some() {
                     Ok(())
                 } else {
-                    Err("This is the plan's last task".to_owned())
+                    Err("The plan has no other task".to_owned())
                 },
             );
         }
@@ -1047,23 +1048,12 @@ pub(crate) fn intents(action: Action, screen: &ScreenView, on_plans_list: bool) 
             }],
             _ => Vec::new(),
         },
-        Action::PreviousTask | Action::NextTask => match screen {
-            ScreenView::TaskDetail { view } => {
-                let task_id = if action == Action::PreviousTask {
-                    view.previous_task_id.clone()
-                } else {
-                    view.next_task_id.clone()
-                };
-                task_id
-                    .map(|task_id| Intent::OpenTask {
-                        plan_id: view.plan_id.clone(),
-                        task_id,
-                    })
-                    .into_iter()
-                    .collect()
-            }
-            _ => Vec::new(),
-        },
+        Action::PreviousTask => vec![Intent::StepTask {
+            direction: StepDirection::Previous,
+        }],
+        Action::NextTask => vec![Intent::StepTask {
+            direction: StepDirection::Next,
+        }],
         Action::NewChat => vec![Intent::OpenChat { chat_id: None }],
         Action::ToggleSessionDetails => vec![Intent::ToggleChatDrawer],
         Action::ToggleSidebar => vec![Intent::ToggleSidebar],

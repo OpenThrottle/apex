@@ -35,6 +35,7 @@ fn turn(chat_id: ChatId, prompt: &str) -> NewChatTurn {
         access: ChatAccess::Supervised,
         targets: Vec::new(),
         enqueue: false,
+        subject: None,
     }
 }
 

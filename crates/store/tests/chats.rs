@@ -1,7 +1,8 @@
 //! Chat tables against a real SQLite file.
 
 use ot_api::domain::{
-    Chat, ChatAccess, ChatId, CheckoutId, NewChat, NewChatTurn, TurnEdit, TurnStatus,
+    Chat, ChatAccess, ChatId, CheckoutId, NewChat, NewChatTurn, NewPlan, PlanId, TurnEdit,
+    TurnStatus,
 };
 use ot_store::{CHAT_TURN_JOB, Store, StoreError};
 use serde_json::json;
@@ -34,6 +35,7 @@ fn turn(chat_id: ChatId, prompt: &str, enqueue: bool) -> NewChatTurn {
         access: ChatAccess::Supervised,
         targets: Vec::new(),
         enqueue,
+        subject: None,
     }
 }
 
@@ -586,5 +588,79 @@ async fn deleting_a_group_ungroups_its_chats_without_moving_them() -> anyhow::Re
         store.delete_chat_group(group.id).await,
         Err(StoreError::NotFound(_))
     ));
+    Ok(())
+}
+
+async fn plan(store: &Store) -> anyhow::Result<PlanId> {
+    Ok(store
+        .create_plan(NewPlan {
+            title: "p".to_owned(),
+            author: "a".to_owned(),
+            category: "c".to_owned(),
+            ..NewPlan::default()
+        })
+        .await?
+        .id)
+}
+
+#[tokio::test]
+async fn a_plans_chat_is_found_by_its_plan() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let (one, other) = (plan(&store).await?, plan(&store).await?);
+    let plain = store.create_chat(new_chat("plain")).await?;
+    assert_eq!(plain.plan_id, None);
+    assert!(store.get_plan_chat_item(one).await?.is_none());
+
+    let chat = store.create_plan_chat(new_chat("for one"), one).await?;
+    assert_eq!(chat.plan_id, Some(one));
+    assert_eq!(
+        store.get_chat(chat.id).await?.map(|c| c.plan_id),
+        Some(Some(one))
+    );
+    let found = store
+        .get_plan_chat_item(one)
+        .await?
+        .map(|item| item.chat.id);
+    assert_eq!(found, Some(chat.id));
+    assert!(store.get_plan_chat_item(other).await?.is_none());
+    // The chat without a plan is untouched.
+    assert_eq!(
+        store.get_chat(plain.id).await?.map(|c| c.plan_id),
+        Some(None)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_deleted_plan_chat_is_not_found_and_the_newest_wins() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let plan = plan(&store).await?;
+    let first = store.create_plan_chat(new_chat("first"), plan).await?;
+    tick().await;
+    let second = store.create_plan_chat(new_chat("second"), plan).await?;
+    let found = store
+        .get_plan_chat_item(plan)
+        .await?
+        .map(|item| item.chat.id);
+    assert_eq!(found, Some(second.id));
+
+    store.delete_chat(second.id).await?;
+    let found = store
+        .get_plan_chat_item(plan)
+        .await?
+        .map(|item| item.chat.id);
+    assert_eq!(found, Some(first.id));
+    store.delete_chat(first.id).await?;
+    assert!(store.get_plan_chat_item(plan).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_chat_for_an_unknown_plan_is_refused() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let result = store
+        .create_plan_chat(new_chat("orphan"), PlanId::new_v7())
+        .await;
+    assert!(matches!(result, Err(StoreError::NotFound("plan"))));
     Ok(())
 }

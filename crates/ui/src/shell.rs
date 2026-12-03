@@ -2,8 +2,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AppView, ConnectionView, Intent, ScreenView, SessionActionView, SettingsPageEntry, Tab,
-    WidthClass,
+    AppView, ConnectionView, Intent, ScreenView, SessionActionView, SettingsPageEntry,
+    StepDirection, Tab, WidthClass,
 };
 
 use crate::chat::ChatScreen;
@@ -42,6 +42,13 @@ document.addEventListener('keydown', (event) => {
       && !document.querySelector('.cmd-panel')) {
     event.preventDefault();
     dioxus.send('inspector');
+    return;
+  }
+  // Esc in the plan chat dock (or with its sheet open) folds the dock, never leaves the screen.
+  if (plain && event.key === 'Escape' && !document.querySelector('.cmd-panel')
+      && ((event.target.closest && event.target.closest('.dock')) || document.querySelector('.dock.sheet'))) {
+    event.preventDefault();
+    dioxus.send('dock');
     return;
   }
   const task = document.querySelector('[data-task-keys]');
@@ -83,14 +90,6 @@ await new Promise(() => {});
 
 const ICON_DRAWER: &str = "M3 5h18v14H3zM15 5v14";
 
-/// Where the task screen's arrows lead: its plan and the tasks either side in run order.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct TaskKeys {
-    pub plan_id: String,
-    pub previous_task_id: Option<String>,
-    pub next_task_id: Option<String>,
-}
-
 #[derive(Clone, Default)]
 struct HotkeyFlags {
     /// The history keys go back and forward.
@@ -102,10 +101,13 @@ struct HotkeyFlags {
     can_stop: bool,
     /// The drawer is a sheet over the chat, so Esc closes it instead of stopping the turn.
     sheet_open: bool,
-    /// The task screen is showing: ← / → step along its plan and Esc goes back to the plan.
-    task: Option<TaskKeys>,
+    /// The task screen is showing: ← / → step along its plan (app-core resolves where to, from the
+    /// task on screen) and Esc goes back to the plan.
+    on_task: bool,
     /// Cmd/Ctrl+Shift+M starts or finishes dictation into the composer.
     can_dictate: bool,
+    /// The plan chat dock is expanded: Esc in it collapses it.
+    dock_expanded: bool,
 }
 
 /// Keyboard shortcuts, app-wide: the history keys everywhere, the chat keys on the Chats tab and
@@ -117,8 +119,9 @@ fn Hotkeys(
     can_new: bool,
     can_stop: bool,
     sheet_open: bool,
-    task: Option<TaskKeys>,
+    on_task: bool,
     can_dictate: bool,
+    dock_expanded: bool,
 ) -> Element {
     let wide: Wide = use_context();
     let flags = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(HotkeyFlags::default())));
@@ -128,8 +131,9 @@ fn Hotkeys(
         can_new,
         can_stop,
         sheet_open,
-        task,
+        on_task,
         can_dictate,
+        dock_expanded,
     });
     // The page only takes the history keys from the caret when they would do something.
     use_effect(use_reactive!(|(can_history_back, can_history_forward)| {
@@ -143,14 +147,6 @@ fn Hotkeys(
             let mut listener = document::eval(KEY_LISTENER);
             while let Ok(key) = listener.recv::<String>().await {
                 let flags = flags.borrow().clone();
-                let step = |task_id: Option<String>| {
-                    if let (Some(task), Some(task_id)) = (&flags.task, task_id) {
-                        send(Intent::OpenTask {
-                            plan_id: task.plan_id.clone(),
-                            task_id,
-                        });
-                    }
-                };
                 match key.as_str() {
                     "history-back" if flags.can_history_back => send(Intent::HistoryBack),
                     "history-forward" if flags.can_history_forward => {
@@ -159,12 +155,17 @@ fn Hotkeys(
                     "new" if flags.can_new => open_chat(*wide.0.peek(), None),
                     "stop" if flags.sheet_open => send(Intent::ToggleChatDrawer),
                     "stop" if flags.can_stop => send(Intent::StopChat),
-                    "previous" => {
-                        step(flags.task.as_ref().and_then(|t| t.previous_task_id.clone()))
-                    }
-                    "next" => step(flags.task.as_ref().and_then(|t| t.next_task_id.clone())),
-                    "back" if flags.task.is_some() => send(Intent::Back),
+                    "previous" if flags.on_task => send(Intent::StepTask {
+                        direction: StepDirection::Previous,
+                    }),
+                    "next" if flags.on_task => send(Intent::StepTask {
+                        direction: StepDirection::Next,
+                    }),
+                    "back" if flags.on_task => send(Intent::Back),
                     "inspector" => send(Intent::ToggleInspector),
+                    "dock" if flags.dock_expanded => {
+                        send(Intent::SetChatDockExpanded { expanded: false });
+                    }
                     "dictate" if flags.can_dictate => send(Intent::ToggleDictation),
                     _ => {}
                 }
@@ -287,13 +288,11 @@ pub fn Shell(view: AppView) -> Element {
         view.screen,
         ScreenView::ChatList { .. } | ScreenView::Chat { .. }
     );
-    let task_keys = match &view.screen {
-        ScreenView::TaskDetail { view } => Some(TaskKeys {
-            plan_id: view.plan_id.clone(),
-            previous_task_id: view.previous_task_id.clone(),
-            next_task_id: view.next_task_id.clone(),
-        }),
-        _ => None,
+    let on_task = matches!(view.screen, ScreenView::TaskDetail { .. });
+    let dock_expanded = match &view.screen {
+        ScreenView::PlanDetail { view } => view.dock.expanded,
+        ScreenView::TaskDetail { view } => view.dock.expanded,
+        _ => false,
     };
     // A plan or task detail has an inspector: its own scroll column, so the content does not scroll.
     let inspector = match &view.screen {
@@ -323,8 +322,9 @@ pub fn Shell(view: AppView) -> Element {
                 can_new,
                 can_stop,
                 sheet_open,
-                task: task_keys,
+                on_task,
                 can_dictate,
+                dock_expanded,
             }
             TabBar { selected: view.tab, settings_pages: view.settings_pages.clone() }
             div { class: "main",
@@ -348,8 +348,8 @@ pub fn Shell(view: AppView) -> Element {
                 div { class: "{content_class}",
                     match view.screen {
                         ScreenView::Plans { view } => rsx! { plans::PlansScreen { view } },
-                        ScreenView::PlanDetail { view } => rsx! { detail::DetailScreen { view } },
-                        ScreenView::TaskDetail { view } => rsx! { task::TaskScreen { view } },
+                        ScreenView::PlanDetail { view } => rsx! { detail::DetailScreen { view, online } },
+                        ScreenView::TaskDetail { view } => rsx! { task::TaskScreen { view, online } },
                         ScreenView::Run { view } => rsx! { run::RunScreen { view } },
                         ScreenView::Projects { view } => rsx! { projects::ProjectsScreen { view } },
                         ScreenView::ProjectDetail { view } => rsx! { projects::ProjectDetailScreen { view } },

@@ -270,6 +270,8 @@ pub struct PlanDetailView {
     pub banner_tone: Tone,
     /// Whether the inspector is shown (`Intent::ToggleInspector`); the app sets it.
     pub inspector_open: bool,
+    /// The plan chat dock at the foot of the main column; the app sets it.
+    pub dock: crate::dock::DockView,
 }
 
 #[derive(Debug)]
@@ -1056,6 +1058,7 @@ impl PlanDetailScreen {
             },
             banner,
             inspector_open: false,
+            dock: crate::dock::DockView::default(),
         }
     }
 }

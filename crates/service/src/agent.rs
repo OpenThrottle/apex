@@ -89,6 +89,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "chat.compact",
     "chat.create",
     "chat.delete",
+    "chat.forPlan",
     "chat.fork",
     "chat.groupCreate",
     "chat.groupDelete",

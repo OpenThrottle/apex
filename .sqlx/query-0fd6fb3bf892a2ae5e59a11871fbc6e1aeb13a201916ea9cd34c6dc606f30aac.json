@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,\n                                         status, outcome, cost_usd, created_at, started_at,\n                                         finished_at, cancel_requested_at, agent_account_id,\n                                         subject_plan_id, subject_task_id)\n                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,\n                         ?17, ?18)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 18
+    },
+    "nullable": []
+  },
+  "hash": "0fd6fb3bf892a2ae5e59a11871fbc6e1aeb13a201916ea9cd34c6dc606f30aac"
+}

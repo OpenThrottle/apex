@@ -11,6 +11,9 @@
 //!   data, and always does on iOS for now. See `docs/remote-access.md`.
 //! - `OT_APP_START_TAB=plans|chats|scheduled|projects|repositories|search|usage|settings`, `OT_APP_OPEN_PLAN=<id>` (plus `OT_APP_OPEN_RUN=1`
 //!   for its live run) and `OT_APP_QUERY=<text>` open that first (screenshots, demos).
+//! - `OT_APP_OPEN_TASK=<task id>` (with `OT_APP_OPEN_PLAN`) opens one of the plan's tasks, and
+//!   `OT_APP_DOCK=expanded` expands the plan chat dock (screenshots; the demo's first plan,
+//!   `…0002`, has tasks `00000000-0000-7000-8000-00000000006c` to `…006f`).
 //! - `OT_APP_USAGE_PROVIDER=<provider>` filters the Usage tab to one provider, such as `codex`
 //!   (screenshots, demos).
 //! - `OT_APP_OPEN_CHAT=<chat id>` (or `new`) also opens a chat beside the chat list (screenshots,
@@ -47,7 +50,7 @@ use std::path::PathBuf;
 
 use dioxus::prelude::*;
 use ot_ui::driver::Source;
-use ot_ui::{App, Dictation, FolderPanel, Intent, Launch, OptionsSpec, Tab};
+use ot_ui::{App, Dictation, FolderPanel, Intent, Launch, OptionsSpec, Tab, WidthClass};
 
 /// The native folder panel behind Add folder, where the platform has one.
 fn folder_panel() -> Option<FolderPanel> {
@@ -123,6 +126,25 @@ fn start_intents() -> Vec<Intent> {
         intents.push(Intent::OpenPlan {
             plan_id: plan_id.clone(),
         });
+        if let Some(task_id) = var("OT_APP_OPEN_TASK") {
+            intents.push(Intent::OpenTask {
+                plan_id: plan_id.clone(),
+                task_id,
+            });
+        }
+        if var("OT_APP_DOCK").as_deref() == Some("expanded") {
+            // The page reports its width class only after these run, and the dock remembers
+            // expanded per width class: say it first, or a narrow window opens collapsed.
+            let narrow = var("OT_APP_WINDOW_SIZE")
+                .and_then(|size| size.split_once('x')?.0.parse::<f64>().ok())
+                .is_some_and(|width| width < 700.0);
+            if narrow {
+                intents.push(Intent::SetWidthClass {
+                    width: WidthClass::Narrow,
+                });
+            }
+            intents.push(Intent::SetChatDockExpanded { expanded: true });
+        }
         if var("OT_APP_OPEN_RUN").is_some() {
             intents.push(Intent::OpenRun {
                 plan_id,

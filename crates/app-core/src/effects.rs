@@ -1225,6 +1225,13 @@ pub(crate) async fn perform<C: AppClient>(
                 Err(failure) => conversation_failed(out, &failure),
             });
         }
+        Effect::LoadPlanChat { plan_id } => {
+            let outcome = client.chat_for_plan(plan_id).await;
+            if let Err(failure) = &outcome {
+                out.failed(failure);
+            }
+            out.send(Event::PlanChatLoaded { plan_id, outcome });
+        }
         Effect::LoadChatSetup => {
             let loaded = async {
                 let capabilities = client.chat_capabilities().await?;

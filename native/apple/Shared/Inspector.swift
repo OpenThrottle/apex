@@ -19,13 +19,14 @@ struct InspectorToggle: View {
 
 extension View {
     /// Presents `content` as the inspector while `open`: a trailing column wide, a sheet titled
-    /// "Details" on a compact width. The binding sends a toggle only when the value actually
-    /// differs (a presentation binding also sets its current value back).
+    /// "Details" on a compact width. The binding sets the value rather than toggling it: SwiftUI
+    /// writes it back after the toolbar button's toggle, and a toggle from a stale `open` reopened
+    /// the column.
     func detailInspector<Content: View>(
         open: Bool, send: @escaping (Intent) -> Void, @ViewBuilder content: @escaping () -> Content
     ) -> some View {
         self
-            .inspector(isPresented: Binding(get: { open }, set: { if $0 != open { send(.toggleInspector) } })) {
+            .inspector(isPresented: Binding(get: { open }, set: { send(.setInspectorOpen(open: $0)) })) {
                 InspectorSheet(send: send, content: content)
                     .inspectorColumnWidth(min: 280, ideal: 340, max: 460)
             }
@@ -50,7 +51,7 @@ private struct InspectorSheet<Content: View>: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { send(.toggleInspector) }
+                        Button("Done") { send(.setInspectorOpen(open: false)) }
                     }
                 }
         }

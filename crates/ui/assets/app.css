@@ -817,3 +817,30 @@ details > summary::-webkit-details-marker { display: none; }
 .ap-color:focus-visible { outline: 2px solid var(--ot-color-tone-active); outline-offset: 1px; }
 .ap-stack { display: flex; flex-direction: column; align-items: flex-end; gap: var(--ot-space-xs); max-width: 100%; }
 .ap-percent { min-width: calc(48px * var(--ot-text-scale)); text-align: center; font-variant-numeric: tabular-nums; }
+/* Plan chat dock (plan 43854e09): the composer under a plan or task, growing up into the chat */
+.detail-column { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; container-type: size; }
+.dock { flex: none; display: flex; flex-direction: column; background: var(--ot-color-surface); border-top: 1px solid var(--ot-color-border); }
+.dock-head { display: flex; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-sm) var(--ot-space-md) 0; }
+.dock-chip { display: inline-flex; align-items: center; gap: var(--ot-space-xs); border: 1px solid var(--ot-color-border); border-radius: 999px; padding: var(--ot-space-xxs) var(--ot-space-sm); font-size: var(--ot-font-size-caption); background: var(--ot-color-surface-raised); }
+.dock-chip.none { color: var(--ot-color-text-muted); border-style: dashed; background: none; }
+.dock-chip-clear { display: inline-flex; border: 0; background: none; padding: 0; color: var(--ot-color-text-muted); cursor: pointer; }
+.dock-chip-clear:hover { color: var(--ot-color-text); }
+.dock-chip-clear .icon { width: calc(12px * var(--ot-text-scale)); height: calc(12px * var(--ot-text-scale)); }
+.dock-thread { display: flex; flex-direction: column; height: 50vh; height: 50cqh; max-height: 50vh; max-height: 50cqh; min-height: 0; margin-top: var(--ot-space-sm); border-top: 1px solid var(--ot-color-border); }
+.dock-composer .composer { border-top: 0; }
+.dock-composer.busy { opacity: 0.6; pointer-events: none; }
+.dock-note { padding: var(--ot-space-sm) var(--ot-space-md); font-size: var(--ot-font-size-caption); }
+.dock.sheet { position: fixed; z-index: 21; inset: 0; border-top: 0; padding-top: env(safe-area-inset-top); animation: drawer-in 160ms ease-out; }
+.dock.sheet .dock-thread { flex: 1; height: auto; max-height: none; }
+/* Collapsed: chip, field and Send/expand on one row */
+.dock:not(.expanded) { flex-direction: row; align-items: center; flex-wrap: wrap; padding: 0 var(--ot-space-md); }
+.dock:not(.expanded) .dock-head { display: contents; }
+.dock:not(.expanded) .dock-chip { order: 0; flex: none; }
+.dock:not(.expanded) .dock-composer { order: 1; flex: 1; min-width: 0; }
+.dock:not(.expanded) .dock-head .icon-btn { order: 2; flex: none; }
+.dock:not(.expanded) .dock-note { order: 3; flex-basis: 100%; padding: 0 0 var(--ot-space-xs); }
+.dock:not(.expanded) .dock-head .spacer { display: none; }
+.composer.compact { max-width: none; flex-direction: row; flex-wrap: wrap; align-items: center; padding: var(--ot-space-sm) var(--ot-space-xs); }
+.composer.compact .composer-field { flex: 1; min-width: 0; }
+.composer.compact .composer-bar { flex: none; flex-wrap: nowrap; }
+.composer.compact .composer-error, .composer.compact .composer-warning { flex-basis: 100%; }

@@ -1,8 +1,8 @@
 //! Wire types of the `chat.*` methods (ADR-24).
 
 use ot_domain::{
-    AgentSession, Chat, ChatAccess, ChatEvent, ChatId, ChatTurn, ChatTurnId, CheckoutId,
-    CheckoutKind, RepositoryId, TokenUsage, UnixMillis,
+    AgentSession, Chat, ChatAccess, ChatEvent, ChatId, ChatSubject, ChatTurn, ChatTurnId,
+    CheckoutId, CheckoutKind, PlanId, RepositoryId, TokenUsage, UnixMillis,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,18 @@ pub struct TurnSettings {
     /// working directory. Only on a chat's first turn, and never with `targets`.
     #[serde(default)]
     pub worktree: Option<NewWorktree>,
+    /// The plan, and on a task screen the task, this turn is about. The daemon tells the agent
+    /// which they are when the turn starts. Per turn, not per chat: the next turn may name another
+    /// task. A plan that does not exist is `NOT_FOUND`; a task that is gone by the time the turn
+    /// runs is dropped and the agent is told the plan only.
+    #[serde(default)]
+    pub subject: Option<ChatSubject>,
+    /// The plan a new chat belongs to (the plan's chat, see `chat.forPlan`). Only `chat.send`
+    /// with no `chatId` reads it: it is ignored when sending to an existing chat, and by
+    /// `chat.delegate`. A plan that does not exist is `NOT_FOUND`, before anything is created.
+    /// Not the same as `subject`, which is per turn and may be cleared.
+    #[serde(default)]
+    pub plan_id: Option<PlanId>,
 }
 
 /// A new git worktree to start a chat in.

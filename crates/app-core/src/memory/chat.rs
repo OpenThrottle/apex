@@ -11,8 +11,9 @@ use ot_client::domain::{
     AgentAccount, AgentAccountIdentity, AgentInstall, AgentSession, AgentSessionEnd, AgentStatus,
     Chat, ChatAccess, ChatAttention, ChatChild, ChatEvent, ChatGroup, ChatGroupId, ChatId,
     ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, ChildState,
-    CredentialKind, DriverCapabilities, JobId, LoginStatus, ModelOption, Repository, RepositoryId,
-    ScheduleId, TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis, derive_title,
+    CredentialKind, DriverCapabilities, JobId, LoginStatus, ModelOption, PlanId, Repository,
+    RepositoryId, ScheduleId, TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis,
+    derive_title,
 };
 use ot_client::{
     AgentSessionChange, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
@@ -112,12 +113,14 @@ impl ChatState {
             unread: true,
             forked_from_chat_id: None,
             parent_chat_id: None,
+            plan_id: None,
             pr_url: None,
             group_id: None,
             created_at: now,
             updated_at: now,
         };
         let turn = ChatTurn {
+            subject: None,
             id: ChatTurnId::new_v7(),
             chat_id: chat.id,
             seq: 1,
@@ -504,6 +507,7 @@ impl MemoryDaemon {
                 unread: false,
                 forked_from_chat_id: None,
                 parent_chat_id: None,
+                plan_id: None,
                 pr_url: None,
                 group_id: None,
                 created_at: UnixMillis(now - age),
@@ -522,6 +526,7 @@ impl MemoryDaemon {
                             waiting: bool| {
             turn_n += 1;
             let turn = ChatTurn {
+                subject: None,
                 id: ChatTurnId::from(id(5000 + turn_n)),
                 chat_id: record.id,
                 seq,
@@ -731,6 +736,12 @@ impl MemoryDaemon {
 
         // Previous 7 days and older.
         let notes = new_chat(chat, "Draft the release notes", false, 3 * day, vec![apex]);
+        // The chat of the demo plan "App screens on macOS and iOS": its Chats row carries the plan's title.
+        if let Some(record) = chat.chats.iter_mut().find(|c| c.id == notes.id) {
+            record.plan_id = Some(PlanId::from(Uuid::from_u128(
+                0x0000_0000_0000_7000_8000_0000_0000_0002,
+            )));
+        }
         let t = new_turn(
             chat,
             &notes,
@@ -1110,6 +1121,18 @@ impl MemoryDaemon {
         self.state().chat.item(chat_id)
     }
 
+    /// The demo's chat of `plan_id`: its newest chat that is not deleted.
+    pub(super) fn chat_for_plan_now(&self, plan_id: PlanId) -> Option<ChatListItem> {
+        let state = self.state();
+        let chat = state
+            .chat
+            .chats
+            .iter()
+            .filter(|c| c.plan_id == Some(plan_id) && c.deleted_at.is_none())
+            .max_by_key(|c| (c.created_at, c.id))?;
+        state.chat.item(chat.id)
+    }
+
     /// The demo's delegated chats of `chat_id`: running or idle, as the demo keeps no turn ends.
     pub(super) fn chat_children_now(&self, chat_id: ChatId) -> Vec<ChatChild> {
         let state = self.state();
@@ -1362,6 +1385,7 @@ impl MemoryDaemon {
             unread: false,
             forked_from_chat_id: Some(source.id),
             parent_chat_id: None,
+            plan_id: None,
             created_at: now,
             updated_at: now,
             ..source
@@ -1428,6 +1452,7 @@ impl MemoryDaemon {
         settings: Option<TurnSettings>,
     ) -> Fallible<ChatSent> {
         let settings = settings.unwrap_or_default();
+        let subject = settings.subject;
         let caps = capabilities();
         let (sent, start) = {
             let mut state = self.state();
@@ -1473,6 +1498,7 @@ impl MemoryDaemon {
                         unread: false,
                         forked_from_chat_id: None,
                         parent_chat_id: None,
+                        plan_id: settings.plan_id,
                         pr_url: None,
                         group_id: None,
                         created_at: now,
@@ -1500,8 +1526,6 @@ impl MemoryDaemon {
             // A send brings an archived chat back and reads it.
             record.archived_at = None;
             record.unread = false;
-            let record = record.clone();
-            let queued = chat_state.running(record.id);
             let seq = chat_state
                 .turns
                 .iter()
@@ -1510,7 +1534,14 @@ impl MemoryDaemon {
                 .max()
                 .unwrap_or(0)
                 + 1;
+            // The first prompt names a chat still called by its default title.
+            if seq == 1 && !record.title_set_by_user {
+                record.title = derive_title(prompt);
+            }
+            let record = record.clone();
+            let queued = chat_state.running(record.id);
             let turn = ChatTurn {
+                subject,
                 id: ChatTurnId::new_v7(),
                 chat_id: record.id,
                 seq,

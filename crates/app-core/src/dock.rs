@@ -1,0 +1,229 @@
+//! The plan chat dock (plan 43854e09): the composer at the foot of the plan and task screens,
+//! which grows upward into the plan's chat, so the user can iterate on the plan and its tasks
+//! with an agent without leaving the screen.
+//!
+//! A plan has one chat, shared by the plan and all its tasks. The dock looks it up when the plan
+//! opens (`chat.forPlan`); a plan without one gets it on the first send (`chat.send` with the
+//! plan's id in its settings). The dock has no thread or composer of its own: while a plan or task screen is on
+//! top, the app's one conversation and composer are the plan chat's (see `App::show_dock_thread`),
+//! and the Chats tab gets its own conversation back when it is opened again.
+//!
+//! Each turn carries what it is about ([`ChatSubject`]): the plan, and the task on a task screen.
+//! The chip shows it; clearing it sends turns without one until the subject changes. Stepping to
+//! another task, or moving between the plan and a task, is a new subject, so the chip comes back.
+
+use ot_client::domain::{ChatId, ChatListItem, ChatSubject, PlanId};
+
+use crate::client::ClientFailure;
+use crate::conversation::ChatView;
+use crate::effect::Effect;
+
+/// The plan chat dock, ready to draw on the plan and task screens.
+///
+/// Collapsed (`expanded` false), draw one composer row: the chip and `thread.composer`. Expanded,
+/// draw `thread` above it, capped at about half the column (a sheet on a narrow window). The
+/// expand button sends `Intent::ToggleChatDock`; the collapse control, Escape while expanded and
+/// the narrow sheet's presentation binding send `Intent::SetChatDockExpanded`. The composer's own
+/// intents (`SetChatDraft`, the pickers, dictation) work as on the Chats tab, and
+/// Return sends `Intent::SendDockChat`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DockView {
+    /// The plan's chat, once it exists (found when the plan opened, or made by the first send).
+    /// While it is `Some`, `Intent::OpenDockChat` opens it on the Chats tab.
+    pub chat_id: Option<String>,
+    /// The plan's chat is being looked up: draw the composer disabled.
+    pub finding: bool,
+    /// Why the plan's chat could not be looked up; `Intent::Refresh` asks again.
+    pub error: Option<String>,
+    /// The plan's chat, or a chat not started yet that becomes it on the first send, with its
+    /// composer in `thread.composer`. `None` until the lookup answers.
+    pub thread: Option<ChatView>,
+    /// The chip: "Plan" on the plan screen, "Task 3" on the third task in run order.
+    pub subject_label: String,
+    /// The next turn carries the chip's subject. False after `Intent::ClearDockSubject`: draw the
+    /// chip cleared, and the turn goes without one.
+    pub has_subject: bool,
+    /// Expanded into the thread rather than one composer row; remembered per width class.
+    pub expanded: bool,
+}
+
+/// What the dock knows of the plan's chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lookup {
+    /// Not asked yet (offline), or the answer failed.
+    Unknown,
+    Finding,
+    /// The plan's chat, or none yet.
+    Known(Option<ChatId>),
+}
+
+/// The dock of one plan: its chat and the subject the user cleared.
+#[derive(Debug)]
+pub(crate) struct Dock {
+    plan_id: PlanId,
+    lookup: Lookup,
+    error: Option<String>,
+    /// The subject the user cleared; it stays cleared until the subject on screen changes.
+    cleared: Option<ChatSubject>,
+}
+
+impl Dock {
+    pub(crate) const fn new(plan_id: PlanId) -> Self {
+        Self {
+            plan_id,
+            lookup: Lookup::Unknown,
+            error: None,
+            cleared: None,
+        }
+    }
+
+    pub(crate) const fn plan_id(&self) -> PlanId {
+        self.plan_id
+    }
+
+    /// Ask for the plan's chat, unless it is known or on its way. Offline it waits for the
+    /// reconnect's reload.
+    pub(crate) fn find(&mut self, online: bool) -> Vec<Effect> {
+        if !online || self.lookup != Lookup::Unknown {
+            return Vec::new();
+        }
+        self.lookup = Lookup::Finding;
+        vec![Effect::LoadPlanChat {
+            plan_id: self.plan_id,
+        }]
+    }
+
+    /// `chat.forPlan` answered for this dock's plan: the chat is known (or the failure shown).
+    /// An answer nobody waits for any more (the first send made the chat meanwhile) is ignored.
+    pub(crate) fn found(&mut self, outcome: &Result<Option<ChatListItem>, ClientFailure>) {
+        if self.lookup != Lookup::Finding {
+            return;
+        }
+        match outcome {
+            Ok(item) => {
+                self.lookup = Lookup::Known(item.as_ref().map(|item| item.chat.id));
+                self.error = None;
+            }
+            Err(failure) => {
+                self.lookup = Lookup::Unknown;
+                self.error = failure.display();
+            }
+        }
+    }
+
+    /// The plan's chat (`Some(None)`: it has none yet), once known.
+    pub(crate) const fn chat(&self) -> Option<Option<ChatId>> {
+        match self.lookup {
+            Lookup::Known(chat) => Some(chat),
+            Lookup::Unknown | Lookup::Finding => None,
+        }
+    }
+
+    /// The first send made the plan's chat.
+    pub(crate) fn set_chat(&mut self, chat_id: ChatId) {
+        self.lookup = Lookup::Known(Some(chat_id));
+        self.error = None;
+    }
+
+    /// `chat_id` was deleted: when it is the plan's chat, look the plan's chat up again on the
+    /// next visit, so the dock never sends to a deleted chat (and finds it again after an undo).
+    pub(crate) fn forget(&mut self, chat_id: ChatId) {
+        if self.lookup == Lookup::Known(Some(chat_id)) {
+            self.lookup = Lookup::Unknown;
+        }
+    }
+
+    /// What the next turn is about, given the subject on screen: none once the user cleared it.
+    pub(crate) fn subject(&self, on_screen: ChatSubject) -> Option<ChatSubject> {
+        (self.cleared != Some(on_screen)).then_some(on_screen)
+    }
+
+    /// Send the next turns without `on_screen`'s subject.
+    pub(crate) const fn clear_subject(&mut self, on_screen: ChatSubject) {
+        self.cleared = Some(on_screen);
+    }
+
+    /// The subject on screen is now `on_screen` (or no plan screen is on top): a cleared subject
+    /// that is no longer on screen comes back for the next one.
+    pub(crate) fn subject_shown(&mut self, on_screen: Option<ChatSubject>) {
+        if self.cleared.is_some() && self.cleared != on_screen {
+            self.cleared = None;
+        }
+    }
+
+    /// The dock as drawn, around `thread` (the app's conversation, while the dock drives it).
+    pub(crate) fn view(
+        &self,
+        thread: Option<ChatView>,
+        subject_label: String,
+        has_subject: bool,
+        expanded: bool,
+    ) -> DockView {
+        DockView {
+            chat_id: self.chat().flatten().map(|id| id.to_string()),
+            finding: self.lookup == Lookup::Finding,
+            error: self.error.clone(),
+            thread,
+            subject_label,
+            has_subject,
+            expanded,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_client::domain::{ChatAttention, TaskId};
+
+    use super::*;
+    use crate::client::FailureKind;
+
+    #[test]
+    fn the_lookup_runs_once_online_and_again_after_a_failure() {
+        let plan_id = PlanId::new_v7();
+        let mut dock = Dock::new(plan_id);
+        assert!(dock.find(false).is_empty(), "offline it waits");
+        assert_eq!(dock.find(true), [Effect::LoadPlanChat { plan_id }]);
+        assert!(dock.find(true).is_empty(), "already on its way");
+        assert!(dock.view(None, String::new(), true, false).finding);
+        dock.found(&Err(ClientFailure::new(FailureKind::Other, "boom")));
+        assert_eq!(dock.chat(), None);
+        assert!(dock.view(None, String::new(), true, false).error.is_some());
+        assert_eq!(dock.find(true), [Effect::LoadPlanChat { plan_id }]);
+        let chat = crate::chat_list::tests::chat("Plan chat", 1, false);
+        dock.found(&Ok(Some(ChatListItem {
+            chat: chat.clone(),
+            running: false,
+            attention: ChatAttention::Idle,
+        })));
+        assert_eq!(dock.chat(), Some(Some(chat.id)));
+        assert!(dock.find(true).is_empty(), "known");
+        let view = dock.view(None, "Plan".to_owned(), true, false);
+        assert_eq!(view.chat_id, Some(chat.id.to_string()));
+        assert!(!view.finding && view.error.is_none());
+    }
+
+    #[test]
+    fn a_cleared_subject_stays_cleared_until_the_subject_on_screen_changes() {
+        let plan_id = PlanId::new_v7();
+        let on_task = |task_id| ChatSubject {
+            plan_id,
+            task_id: Some(task_id),
+        };
+        let (three, four) = (TaskId::new_v7(), TaskId::new_v7());
+        let mut dock = Dock::new(plan_id);
+        assert_eq!(dock.subject(on_task(three)), Some(on_task(three)));
+        dock.clear_subject(on_task(three));
+        assert_eq!(dock.subject(on_task(three)), None);
+        dock.subject_shown(Some(on_task(three)));
+        assert_eq!(dock.subject(on_task(three)), None, "still on task 3");
+        dock.subject_shown(Some(on_task(four)));
+        assert_eq!(dock.subject(on_task(four)), Some(on_task(four)));
+        dock.subject_shown(Some(on_task(three)));
+        assert_eq!(
+            dock.subject(on_task(three)),
+            Some(on_task(three)),
+            "stepping back is a new subject too"
+        );
+    }
+}

@@ -519,6 +519,7 @@ async fn a_recent_chat_turn_counts_as_activity() -> anyhow::Result<()> {
             access: ChatAccess::default(),
             targets: vec![wt.id],
             enqueue: false,
+            subject: None,
         })
         .await?;
     fx.store.start_chat_turn(turn.id).await?;
@@ -652,6 +653,7 @@ async fn a_running_chat_turn_refuses_removal() -> anyhow::Result<()> {
             access: ChatAccess::default(),
             targets: vec![wt.id],
             enqueue: false,
+            subject: None,
         })
         .await?;
     fx.store.start_chat_turn(turn.id).await?;
@@ -675,6 +677,7 @@ async fn a_running_chat_turn_refuses_removal() -> anyhow::Result<()> {
             access: ChatAccess::default(),
             targets: vec![wt.id],
             enqueue: false,
+            subject: None,
         })
         .await?;
     assert_eq!(

@@ -542,6 +542,11 @@ pub trait AppClient: Send + Sync + 'static {
         archived: bool,
     ) -> impl Future<Output = Fallible<Page<ChatListItem>>> + Send;
     fn chat_get(&self, id: ChatId) -> impl Future<Output = Fallible<Option<ChatListItem>>> + Send;
+    /// A plan's chat: its newest chat that is not deleted, or none (`chat.forPlan`).
+    fn chat_for_plan(
+        &self,
+        plan_id: PlanId,
+    ) -> impl Future<Output = Fallible<Option<ChatListItem>>> + Send;
     /// The chats `chat_id`'s agent delegated, with their state (`chat.children`, plan 01a2344c).
     fn chat_children(
         &self,
@@ -1365,6 +1370,12 @@ impl AppClient for ot_client::Client {
 
     async fn chat_get(&self, id: ChatId) -> Fallible<Option<ChatListItem>> {
         OtApiClient::chat_get(self, id).await.map_err(failure)
+    }
+
+    async fn chat_for_plan(&self, plan_id: PlanId) -> Fallible<Option<ChatListItem>> {
+        OtApiClient::chat_for_plan(self, plan_id)
+            .await
+            .map_err(failure)
     }
 
     async fn chat_children(&self, chat_id: ChatId) -> Fallible<Vec<ChatChild>> {

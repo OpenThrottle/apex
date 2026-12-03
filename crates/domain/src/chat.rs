@@ -7,7 +7,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentAccountRecord, ChatGroupId, ChatId, ChatTurnId, CheckoutId, JobId, ScheduleId, UnixMillis,
+    AgentAccountRecord, ChatGroupId, ChatId, ChatTurnId, CheckoutId, JobId, PlanId, ScheduleId,
+    TaskId, UnixMillis,
 };
 
 /// A stored chat value that is not one of the known names.
@@ -277,6 +278,10 @@ pub struct Chat {
     /// child is an ordinary chat otherwise: its own timeline, and the user can type into it.
     #[serde(default)]
     pub parent_chat_id: Option<ChatId>,
+    /// The plan this chat belongs to, when it is a plan's chat: one per plan, shared by the plan
+    /// screen and all its task screens.
+    #[serde(default)]
+    pub plan_id: Option<PlanId>,
     /// The pull request the chat's agent last opened (`https://github.com/<owner>/<repo>/pull/<n>`),
     /// detected by the daemon when a turn settles. None until one has.
     #[serde(default)]
@@ -567,6 +572,16 @@ pub struct NewChat {
     pub targets: Vec<CheckoutId>,
 }
 
+/// What a turn is about: the plan the user is looking at, and the task on a task screen. The
+/// runner names them to the agent when the turn starts (ADR-24, plan chat).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSubject {
+    pub plan_id: PlanId,
+    #[serde(default)]
+    pub task_id: Option<TaskId>,
+}
+
 /// One prompt and its run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -596,6 +611,9 @@ pub struct ChatTurn {
     /// the agent's login could not be told.
     #[serde(default)]
     pub agent_account: Option<AgentAccountRecord>,
+    /// The plan (and task) the turn was sent about; none for an ordinary turn.
+    #[serde(default)]
+    pub subject: Option<ChatSubject>,
 }
 
 /// A turn to append. `enqueue` also writes its `chat_turn` job, in the same transaction; leave it
@@ -615,6 +633,8 @@ pub struct NewChatTurn {
     pub targets: Vec<CheckoutId>,
     #[serde(default)]
     pub enqueue: bool,
+    #[serde(default)]
+    pub subject: Option<ChatSubject>,
 }
 
 /// A change to a queued turn; absent fields stay as they are. `model` and `effort` replace the

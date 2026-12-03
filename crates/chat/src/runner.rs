@@ -14,7 +14,7 @@ use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     Chat, ChatAccess, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId,
-    PermissionAnswer, PermissionResolvedBy, TurnPrUrl, TurnStatus,
+    PermissionAnswer, PermissionResolvedBy, PlanId, TaskId, TurnPrUrl, TurnStatus,
 };
 use ot_store::{CHAT_TURN_JOB, Refusal, Store, StoreError};
 
@@ -536,7 +536,10 @@ impl ChatRunner {
             model: turn.model.clone(),
             permission: PermissionMode::from(turn.access),
             effort: turn.effort.clone(),
-            append_system_prompt: seed.map(|summary| seeded_system_prompt(&summary)),
+            append_system_prompt: join_system_prompts(
+                self.subject_prompt(turn).await,
+                seed.map(|summary| seeded_system_prompt(&summary)),
+            ),
             cwd: paths.next(),
             add_dirs: paths.collect(),
             partial: true,
@@ -547,6 +550,40 @@ impl ChatRunner {
             // Set by the caller, from the turn, once the driver is known.
             allowed_commands: Vec::new(),
         })
+    }
+
+    /// What the turn is about, told to the agent: the plan and, on a task screen, the task, read
+    /// now (the turn may have waited in the queue). A plan or task that is gone is left out, and a
+    /// task of another plan counts as gone; none for a turn with no subject.
+    async fn subject_prompt(&self, turn: &ChatTurn) -> Option<String> {
+        let subject = turn.subject?;
+        let plan = match self.store.get_plan(subject.plan_id).await {
+            Ok(Some(plan)) => plan,
+            Ok(None) => return None,
+            Err(err) => {
+                tracing::warn!(%err, turn = %turn.id, "could not read the turn's plan");
+                return None;
+            }
+        };
+        let task = match subject.task_id {
+            Some(task_id) => match self.store.list_tasks(plan.id).await {
+                Ok(tasks) => tasks
+                    .iter()
+                    .position(|task| task.id == task_id)
+                    .map(|index| (index + 1, tasks.len(), tasks[index].clone())),
+                Err(err) => {
+                    tracing::warn!(%err, turn = %turn.id, "could not read the turn's tasks");
+                    None
+                }
+            },
+            None => None,
+        };
+        Some(subject_system_prompt(
+            plan.id,
+            &plan.title,
+            task.as_ref()
+                .map(|(position, total, task)| (*position, *total, task.id, task.title.as_str())),
+        ))
     }
 
     /// The MCP servers the turn gets (OT plan c95247a4): its first target's repository's set, or
@@ -564,7 +601,23 @@ impl ChatRunner {
             None => None,
         };
         let instances = match self.store.resolve_effective_mcp(repository_id).await {
-            Ok(instances) => instances,
+            Ok(mut instances) => {
+                // A turn about a plan is told to use the OpenThrottle tools, so it gets the
+                // built-in server even when the user turned it off for this repository.
+                if turn.subject.is_some() && !instances.iter().any(|instance| instance.builtin) {
+                    match self.store.list_mcp_instances().await {
+                        Ok(all) => instances.extend(
+                            all.into_iter()
+                                .map(|(instance, _)| instance)
+                                .filter(|instance| instance.builtin),
+                        ),
+                        Err(err) => {
+                            tracing::warn!(%err, turn = %turn.id, "could not read the built-in MCP server");
+                        }
+                    }
+                }
+                instances
+            }
             Err(err) => {
                 tracing::warn!(%err, turn = %turn.id, "could not resolve the turn's MCP servers");
                 self.warn(turn, &format!("MCP servers could not be resolved: {err}"))
@@ -954,6 +1007,36 @@ impl Handler for ChatRunner {
 
 /// The prompt a compaction turn sends to a driver that cannot compact natively.
 pub const SUMMARY_PROMPT: &str = "Summarise our conversation so far so that a fresh session can carry on from it: the goal, what was decided and done, the files involved, and what is left to do. Reply with the summary only.";
+
+/// What a turn about a plan (and maybe one of its tasks) is told before it starts. `task` is its
+/// 1-based position in run order, how many tasks the plan has, its id and its title.
+fn subject_system_prompt(
+    plan_id: PlanId,
+    plan_title: &str,
+    task: Option<(usize, usize, TaskId, &str)>,
+) -> String {
+    let mut prompt = format!(
+        "You are working with the user on an OpenThrottle plan. Plan: {plan_title} (id {plan_id})."
+    );
+    match task {
+        Some((position, total, id, title)) => prompt.push_str(&format!(
+            " The user is looking at task {position} of {total}: {title} (id {id}). When they say \"this plan\" or \"this task\" they mean these."
+        )),
+        None => prompt.push_str(" When they say \"this plan\" they mean this one."),
+    }
+    prompt.push_str(
+        " Read and change plans and tasks with the OpenThrottle MCP tools (ot-mcp); never ask the user for an id.",
+    );
+    prompt
+}
+
+/// The subject's prompt first, then the compaction seed's, when both apply.
+fn join_system_prompts(subject: Option<String>, seed: Option<String>) -> Option<String> {
+    match (subject, seed) {
+        (Some(subject), Some(seed)) => Some(format!("{subject}\n\n{seed}")),
+        (one, other) => one.or(other),
+    }
+}
 
 /// What a session reseeded by a compaction is told before its first turn.
 fn seeded_system_prompt(summary: &str) -> String {

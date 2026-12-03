@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use ot_api::domain::{
     AgentAccountIdentity, Chat, ChatAccess, ChatAttention, ChatChild, ChatEvent, ChatId,
-    ChatListItem, ChatTurn, ChatTurnId, CheckoutId, ChildState, JobId, NewChat, NewChatTurn,
-    TurnEdit, TurnStatus, UnixMillis, WorktreeRequest,
+    ChatListItem, ChatSubject, ChatTurn, ChatTurnId, CheckoutId, ChildState, JobId, NewChat,
+    NewChatTurn, PlanId, TurnEdit, TurnStatus, UnixMillis, WorktreeRequest,
 };
 use sqlx::SqliteConnection;
 
@@ -59,6 +59,7 @@ struct ChatRow {
     unread: bool,
     forked_from_chat_id: Option<String>,
     parent_chat_id: Option<String>,
+    plan_id: Option<String>,
     pr_url: Option<String>,
     group_id: Option<String>,
     created_at: i64,
@@ -106,6 +107,11 @@ impl TryFrom<ChatRow> for Chat {
                 .map(|id| id.parse())
                 .transpose()
                 .map_err(StoreError::corrupt)?,
+            plan_id: row
+                .plan_id
+                .map(|id| id.parse())
+                .transpose()
+                .map_err(StoreError::corrupt)?,
             pr_url: row.pr_url,
             group_id: row
                 .group_id
@@ -136,6 +142,8 @@ struct TurnRow {
     finished_at: Option<i64>,
     cancel_requested_at: Option<i64>,
     agent_account_id: Option<String>,
+    subject_plan_id: Option<String>,
+    subject_task_id: Option<String>,
 }
 
 impl TryFrom<TurnRow> for ChatTurn {
@@ -165,6 +173,19 @@ impl TryFrom<TurnRow> for ChatTurn {
             cancel_requested_at: row.cancel_requested_at.map(UnixMillis),
             // Filled in by `turns_in`, which looks the account up.
             agent_account: None,
+            subject: row
+                .subject_plan_id
+                .map(|plan| -> Result<_, StoreError> {
+                    Ok(ChatSubject {
+                        plan_id: plan.parse().map_err(StoreError::corrupt)?,
+                        task_id: row
+                            .subject_task_id
+                            .map(|task| task.parse())
+                            .transpose()
+                            .map_err(StoreError::corrupt)?,
+                    })
+                })
+                .transpose()?,
         })
     }
 }
@@ -257,7 +278,7 @@ pub(crate) async fn get_chat_in(
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                  deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, pr_url, group_id,
+                  deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, pr_url, group_id,
                   created_at AS "created_at!", updated_at AS "updated_at!"
            FROM chats WHERE id = ?1"#,
         id,
@@ -277,7 +298,7 @@ pub(crate) async fn get_turn_in(
         r#"SELECT id AS "id!", chat_id AS "chat_id!", seq AS "seq!", prompt AS "prompt!", model,
                   effort, access AS "access!", targets AS "targets!", status AS "status!",
                   job_id, outcome, cost_usd, created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id
+                      agent_account_id, subject_plan_id, subject_task_id
            FROM chat_turns WHERE id = ?1"#,
         id,
     )
@@ -362,6 +383,11 @@ pub(crate) async fn append_turn_with_job_in(
     let access = new.access.as_str();
     let targets = targets_json(&new.targets)?;
     let now = UnixMillis::now().0;
+    let subject_plan = new.subject.map(|subject| subject.plan_id.to_string());
+    let subject_task = new
+        .subject
+        .and_then(|subject| subject.task_id)
+        .map(|task| task.to_string());
     let job_id = match job {
         Some(when) => {
             let run_after = match when {
@@ -378,10 +404,10 @@ pub(crate) async fn append_turn_with_job_in(
     };
     sqlx::query!(
         "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,
-                                 job_id, created_at, worktree)
+                                 job_id, created_at, worktree, subject_plan_id, subject_task_id)
          VALUES (?1, ?2,
                  (SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_turns WHERE chat_id = ?2),
-                 ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         id,
         chat_id,
         new.prompt,
@@ -392,6 +418,8 @@ pub(crate) async fn append_turn_with_job_in(
         job_id,
         now,
         worktree,
+        subject_plan,
+        subject_task,
     )
     .execute(&mut *conn)
     .await
@@ -534,6 +562,7 @@ pub(crate) async fn insert_chat_in(
     new: &NewChat,
     schedule_id: Option<&str>,
     parent_chat_id: Option<&str>,
+    plan_id: Option<&str>,
 ) -> Result<Chat, StoreError> {
     let id = new.id.unwrap_or_else(ChatId::new_v7).to_string();
     let access = new.access.as_str();
@@ -541,8 +570,8 @@ pub(crate) async fn insert_chat_in(
     let now = UnixMillis::now().0;
     sqlx::query!(
         "INSERT INTO chats (id, title, title_set_by_user, driver, model, effort, access,
-                            targets, schedule_id, parent_chat_id, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?11, ?10, ?10)",
+                            targets, schedule_id, parent_chat_id, plan_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?11, ?12, ?10, ?10)",
         id,
         new.title,
         new.title_set_by_user,
@@ -554,6 +583,7 @@ pub(crate) async fn insert_chat_in(
         schedule_id,
         now,
         parent_chat_id,
+        plan_id,
     )
     .execute(&mut *conn)
     .await?;
@@ -566,7 +596,7 @@ impl Store {
     /// Create a chat. A chat is created active: not pinned, not deleted, `updated_at` = now.
     pub async fn create_chat(&self, new: NewChat) -> Result<Chat, StoreError> {
         let mut conn = self.pool.acquire().await?;
-        let chat = insert_chat_in(&mut conn, &new, None, None).await?;
+        let chat = insert_chat_in(&mut conn, &new, None, None, None).await?;
         drop(conn);
         self.publish_chat_changed(chat.id).await;
         Ok(chat)
@@ -587,10 +617,53 @@ impl Store {
         if parent_chat.deleted_at.is_some() {
             return Err(StoreError::Invalid("the parent chat is deleted".to_owned()));
         }
-        let chat = insert_chat_in(&mut tx, &new, None, Some(&parent_key)).await?;
+        let chat = insert_chat_in(&mut tx, &new, None, Some(&parent_key), None).await?;
         tx.commit().await?;
         self.publish_chat_changed(chat.id).await;
         Ok(chat)
+    }
+
+    /// Create a chat that belongs to `plan`. Refused when the plan is unknown.
+    pub async fn create_plan_chat(&self, new: NewChat, plan: PlanId) -> Result<Chat, StoreError> {
+        let plan_key = plan.to_string();
+        let mut tx = self.begin().await?;
+        let known = sqlx::query_scalar!(
+            r#"SELECT 1 AS "one!: i64" FROM plans WHERE id = ?1"#,
+            plan_key
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if known.is_none() {
+            return Err(StoreError::NotFound("plan"));
+        }
+        let chat = insert_chat_in(&mut tx, &new, None, None, Some(&plan_key)).await?;
+        tx.commit().await?;
+        self.publish_chat_changed(chat.id).await;
+        Ok(chat)
+    }
+
+    /// The newest chat of `plan` that is not soft-deleted, with its running flag; None when the
+    /// plan has none. Archived chats count: the plan's one chat stays its chat.
+    pub async fn get_plan_chat_item(
+        &self,
+        plan: PlanId,
+    ) -> Result<Option<ChatListItem>, StoreError> {
+        let plan_key = plan.to_string();
+        let id = sqlx::query_scalar!(
+            r#"SELECT id AS "id!" FROM chats
+               WHERE plan_id = ?1 AND deleted_at IS NULL
+               ORDER BY created_at DESC, id DESC LIMIT 1"#,
+            plan_key,
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        match id {
+            Some(id) => {
+                self.get_chat_item(id.parse().map_err(StoreError::corrupt)?)
+                    .await
+            }
+            None => Ok(None),
+        }
     }
 
     /// Every chat below `chat`: its children, theirs, and so on (plan 01a2344c), soft-deleted
@@ -738,7 +811,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, pr_url, group_id,
+                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, pr_url, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                    WHERE deleted_at IS NULL AND archived_at IS NOT NULL
@@ -761,7 +834,7 @@ impl Store {
                           (SELECT s.session_id FROM chat_sessions s WHERE s.chat_id = chats.id
                            ORDER BY s.seq DESC LIMIT 1) AS "resume_session_id?: String",
                           schedule_id,
-                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, pr_url, group_id,
+                          deleted_at, archived_at, unread AS "unread!: bool", forked_from_chat_id, parent_chat_id, plan_id, pr_url, group_id,
                           created_at AS "created_at!", updated_at AS "updated_at!"
                    FROM chats
                    WHERE deleted_at IS NULL AND archived_at IS NULL
@@ -1015,7 +1088,7 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id
+                      agent_account_id, subject_plan_id, subject_task_id
                FROM chat_turns
                WHERE chat_id = ?1 AND status NOT IN ('QUEUED', 'RUNNING')
                ORDER BY seq"#,
@@ -1028,8 +1101,10 @@ impl Store {
             sqlx::query!(
                 "INSERT INTO chat_turns (id, chat_id, seq, prompt, model, effort, access, targets,
                                          status, outcome, cost_usd, created_at, started_at,
-                                         finished_at, cancel_requested_at, agent_account_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                                         finished_at, cancel_requested_at, agent_account_id,
+                                         subject_plan_id, subject_task_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                         ?17, ?18)",
                 new_turn,
                 new_key,
                 turn.seq,
@@ -1046,6 +1121,8 @@ impl Store {
                 turn.finished_at,
                 turn.cancel_requested_at,
                 turn.agent_account_id,
+                turn.subject_plan_id,
+                turn.subject_task_id,
             )
             .execute(&mut *tx)
             .await?;
@@ -1210,7 +1287,7 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id
+                      agent_account_id, subject_plan_id, subject_task_id
                FROM chat_turns WHERE chat_id = ?1 ORDER BY seq"#,
             chat_id,
         )
@@ -1230,7 +1307,7 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id
+                      agent_account_id, subject_plan_id, subject_task_id
                FROM chat_turns
                WHERE chat_id = ?1
                  AND (status = 'RUNNING' OR (status = 'QUEUED' AND job_id IS NOT NULL))
@@ -1253,7 +1330,7 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id
+                      agent_account_id, subject_plan_id, subject_task_id
                FROM chat_turns
                WHERE chat_id = ?1 AND status = 'QUEUED' AND job_id IS NULL
                ORDER BY seq
@@ -1781,7 +1858,7 @@ impl Store {
                       model, effort, access AS "access!", targets AS "targets!",
                       status AS "status!", job_id, outcome, cost_usd,
                       created_at AS "created_at!", started_at, finished_at, cancel_requested_at,
-                      agent_account_id
+                      agent_account_id, subject_plan_id, subject_task_id
                FROM chat_turns WHERE chat_id = ?1 AND seq < ?2
                ORDER BY seq DESC
                LIMIT ?3"#,

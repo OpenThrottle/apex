@@ -61,8 +61,8 @@ use ot_app_core::{
     WorktreeToggleView,
 };
 use ot_app_core::{
-    AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, FontChoice,
-    FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView,
+    AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, DockView, FontChoice,
+    FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView, StepDirection,
 };
 use ot_app_core::{
     ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
@@ -390,6 +390,9 @@ pub enum Intent {
         plan_id: String,
         task_id: String,
     },
+    StepTask {
+        direction: StepDirection,
+    },
     OpenReference {
         id: String,
     },
@@ -690,6 +693,16 @@ pub enum Intent {
     },
     ToggleChatDrawer,
     ToggleInspector,
+    SetInspectorOpen {
+        open: bool,
+    },
+    ToggleChatDock,
+    SetChatDockExpanded {
+        expanded: bool,
+    },
+    SendDockChat,
+    ClearDockSubject,
+    OpenDockChat,
     ToggleSidebar,
     SetWidthClass {
         width: WidthClass,
@@ -1164,6 +1177,8 @@ pub struct ChatRowView {
     pub scheduled: bool,
     pub schedule_id: Option<String>,
     pub schedule_name: Option<String>,
+    pub plan_id: Option<String>,
+    pub plan_title: Option<String>,
     pub snippet: Option<String>,
     pub selected: bool,
     pub actions: Vec<RowActionView>,
@@ -1648,6 +1663,12 @@ pub enum AppSurfaceView {
 }
 
 #[uniffi::remote(Enum)]
+pub enum StepDirection {
+    Previous,
+    Next,
+}
+
+#[uniffi::remote(Enum)]
 pub enum WidthClass {
     Wide,
     Narrow,
@@ -1876,6 +1897,7 @@ pub struct PlanDetailView {
     pub banner: Option<String>,
     pub banner_tone: Tone,
     pub inspector_open: bool,
+    pub dock: DockView,
 }
 
 #[uniffi::remote(Record)]
@@ -2294,6 +2316,17 @@ pub struct RepositoryDetailView {
 }
 
 #[uniffi::remote(Record)]
+pub struct DockView {
+    pub chat_id: Option<String>,
+    pub finding: bool,
+    pub error: Option<String>,
+    pub thread: Option<ChatView>,
+    pub subject_label: String,
+    pub has_subject: bool,
+    pub expanded: bool,
+}
+
+#[uniffi::remote(Record)]
 pub struct TaskDetailView {
     pub plan_id: String,
     pub task_id: String,
@@ -2324,6 +2357,7 @@ pub struct TaskDetailView {
     pub banner: Option<String>,
     pub banner_tone: Tone,
     pub inspector_open: bool,
+    pub dock: DockView,
 }
 
 #[uniffi::remote(Record)]

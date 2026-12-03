@@ -66,6 +66,7 @@ impl Rig {
                 access: ChatAccess::Supervised,
                 targets: Vec::new(),
                 enqueue: false,
+                subject: None,
             })
             .await?;
         store.start_chat_turn(turn.id).await?;

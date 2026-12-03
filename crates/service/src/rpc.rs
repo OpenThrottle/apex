@@ -663,6 +663,14 @@ impl Service {
         Ok(())
     }
 
+    /// `NOT_FOUND` unless the plan exists. Checked before a chat or turn that names it is written.
+    async fn ensure_plan(&self, plan_id: PlanId) -> RpcResult<()> {
+        match self.store.get_plan(plan_id).await.map_err(store_error)? {
+            Some(_) => Ok(()),
+            None => Err(ApiError::NotFound("plan".to_owned()).into()),
+        }
+    }
+
     async fn require_chat(&self, id: ChatId) -> RpcResult<Chat> {
         self.store
             .get_chat(id)
@@ -1818,6 +1826,13 @@ impl OtApiServer for Service {
         self.store.child_chats(chat_id).await.map_err(store_error)
     }
 
+    async fn chat_for_plan(&self, plan_id: PlanId) -> RpcResult<Option<ChatListItem>> {
+        self.store
+            .get_plan_chat_item(plan_id)
+            .await
+            .map_err(store_error)
+    }
+
     async fn chat_create(
         &self,
         title: Option<String>,
@@ -1835,6 +1850,8 @@ impl OtApiServer for Service {
             access,
             targets,
             worktree: None,
+            subject: None,
+            plan_id: None,
         };
         let settings = self.resolve_chat_settings(&caps, given, None).await?;
         let title = title.map(|title| title.trim().to_owned());
@@ -1844,19 +1861,17 @@ impl OtApiServer for Service {
         {
             return invalid("a chat title is 1 to 200 characters");
         }
-        self.store
-            .create_chat(NewChat {
-                id: None,
-                title_set_by_user: title.is_some(),
-                title: title.unwrap_or_else(|| NEW_CHAT_TITLE.to_owned()),
-                driver,
-                model: settings.model,
-                effort: settings.effort,
-                access: settings.access,
-                targets: settings.targets,
-            })
-            .await
-            .map_err(store_error)
+        let new = NewChat {
+            id: None,
+            title_set_by_user: title.is_some(),
+            title: title.unwrap_or_else(|| NEW_CHAT_TITLE.to_owned()),
+            driver,
+            model: settings.model,
+            effort: settings.effort,
+            access: settings.access,
+            targets: settings.targets,
+        };
+        self.store.create_chat(new).await.map_err(store_error)
     }
 
     async fn chat_rename(&self, id: ChatId, title: String) -> RpcResult<Chat> {
@@ -1989,6 +2004,7 @@ impl OtApiServer for Service {
                 access: chat.access,
                 targets: chat.targets,
                 enqueue: true,
+                subject: None,
             })
             .await
             .map_err(store_error)
@@ -2054,6 +2070,14 @@ impl OtApiServer for Service {
             return invalid("a prompt needs words");
         }
         let given = settings.unwrap_or_default();
+        let subject = given.subject;
+        let new_chat_plan = given.plan_id.filter(|_| chat_id.is_none());
+        if let Some(plan_id) = new_chat_plan {
+            self.ensure_plan(plan_id).await?;
+        }
+        if let Some(subject) = subject {
+            self.ensure_plan(subject.plan_id).await?;
+        }
         if given.worktree.is_some() {
             if chat_id.is_some() {
                 return invalid("only a new chat can start in a new worktree");
@@ -2114,9 +2138,8 @@ impl OtApiServer for Service {
                 )
                 .await
                 .map_err(store_error)?,
-            None => self
-                .store
-                .create_chat(NewChat {
+            None => {
+                let new = NewChat {
                     id: None,
                     title: title.clone(),
                     title_set_by_user: false,
@@ -2125,9 +2148,13 @@ impl OtApiServer for Service {
                     effort: settings.effort.clone(),
                     access: settings.access,
                     targets: settings.targets.clone(),
-                })
-                .await
-                .map_err(store_error)?,
+                };
+                match new_chat_plan {
+                    Some(plan) => self.store.create_plan_chat(new, plan).await,
+                    None => self.store.create_chat(new).await,
+                }
+                .map_err(store_error)?
+            }
         };
         let new_turn = NewChatTurn {
             chat_id: chat.id,
@@ -2137,6 +2164,7 @@ impl OtApiServer for Service {
             access: settings.access,
             targets: settings.targets,
             enqueue: false,
+            subject,
         };
         let sent = match worktree {
             Some(request) => {
@@ -2191,7 +2219,12 @@ impl OtApiServer for Service {
             access,
             targets,
             worktree,
+            subject,
+            plan_id: _,
         } = settings.unwrap_or_default();
+        if let Some(subject) = subject {
+            self.ensure_plan(subject.plan_id).await?;
+        }
         if targets.is_some() || worktree.is_some() {
             return invalid(
                 "a delegated chat's checkout is its `target`, not `targets` or `worktree`",
@@ -2255,6 +2288,8 @@ impl OtApiServer for Service {
             access: Some(access),
             targets: Some(targets),
             worktree,
+            subject,
+            plan_id: None,
         };
         let settings = self.resolve_chat_settings(&caps, given, None).await?;
 
@@ -2283,6 +2318,7 @@ impl OtApiServer for Service {
             access: settings.access,
             targets: settings.targets,
             enqueue: false,
+            subject,
         };
         let sent = match pending {
             Some(pending) => {
