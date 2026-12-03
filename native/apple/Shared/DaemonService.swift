@@ -68,6 +68,12 @@ enum DaemonRegistration: Equatable {
     }
 }
 
+/// The id of the task that runs `DaemonService.watch(online:)`: a change in either restarts it.
+struct DaemonWatchKey: Equatable {
+    let online: Bool
+    let round: Int
+}
+
 @MainActor
 final class DaemonService: ObservableObject {
     /// The plist inside `Contents/Library/LaunchAgents/`; `cargo xtask package-macos` writes it.
@@ -78,6 +84,10 @@ final class DaemonService: ObservableObject {
     private(set) var uninstalling = false
     /// Re-registrations left to try while the daemon stays unreachable; see `watch(online:)`.
     private var healsLeft = 0
+    /// Goes up each time a register or restart arms the re-registrations. It is part of the id of the
+    /// task that runs `watch(online:)`, so arming starts a fresh watch whichever of the two ran first,
+    /// and again after an earlier watch used its tries up.
+    @Published private(set) var healRound = 0
     private let service = SMAppService.agent(plistName: DaemonService.plistName)
 
     init() {
@@ -92,8 +102,13 @@ final class DaemonService: ObservableObject {
             if replacesStaleDaemon() { return }
             return refresh()
         }
-        healsLeft = Self.healDelays.count
+        armHeals()
         register()
+    }
+
+    private func armHeals() {
+        healsLeft = Self.healDelays.count
+        healRound += 1
     }
 
     private func register() {
@@ -145,7 +160,7 @@ final class DaemonService: ObservableObject {
 
     func restart() {
         guard Self.isPackaged, !uninstalling else { return }
-        healsLeft = Self.healDelays.count
+        armHeals()
         Task { await reregister() }
     }
 
@@ -160,9 +175,10 @@ final class DaemonService: ObservableObject {
     /// The waits before each re-registration while the daemon stays unreachable.
     static let healDelays: [Duration] = [.seconds(20), .seconds(40), .seconds(80)]
 
-    /// Run on every change of whether the daemon is reachable (the caller cancels it on the next).
-    /// After a register or restart this launch made, an agent that reads `.enabled` but never answers
-    /// is registered again, backing off, a few times at most. The case it exists for: the first launch
+    /// Run on every change of whether the daemon is reachable and of `healRound` (the caller cancels
+    /// it on the next). After a register or restart this launch made, an agent that reads `.enabled`
+    /// but never answers is registered again, backing off, a few times at most. The case it exists
+    /// for: the first launch
     /// after an update registers while BackgroundTaskManagement still holds the old build's record
     /// (ad hoc signing gives every build a new code signature). launchd pins the job to that record,
     /// which BTM replaces some seconds later, so every respawn fails ("copy_bundle_path … 0x6f") and
