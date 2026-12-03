@@ -4648,6 +4648,7 @@ dependencies = [
  "ot-agents",
  "ot-app-core",
  "ot-client",
+ "ot-domain",
  "ot-service",
  "serde_json",
  "sha2 0.10.9",

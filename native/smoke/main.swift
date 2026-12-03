@@ -189,3 +189,36 @@ let sandbox: String = MainActor.assumeIsolated {
     return words.joined(separator: " ")
 }
 print("ot-ffi sandbox \(sandbox)")
+
+// Uninstall's pure logic (`UninstallLogic.swift`): `ot uninstall --json` into the result checklist.
+let uninstallJson = #"""
+{"steps":[
+ {"step":"mcp","status":"ok","detail":"removed","retry":null},
+ {"step":"links","status":"failed","detail":"needs administrator","retry":"sudo ot cli uninstall"},
+ {"step":"daemon","status":"skipped","detail":"not running","retry":null},
+ {"step":"data","status":"skipped","detail":"kept","retry":null}],
+ "needsAdmin":true,"liveRuns":2,"liveJobs":1,"exitCode":77}
+"""#
+let uninstallReport = OtUninstallReport.parse(Data(uninstallJson.utf8))
+let uninstallRows = UninstallLogic.rows(
+    loginItemFailure: nil, report: uninstallReport, failure: "", deleteData: false)
+let uninstallParse = uninstallReport?.steps.count == 4 && uninstallReport?.liveJobs == 1
+    && OtUninstallReport.parse(Data("nope".utf8)) == nil
+let uninstallRowsOk = uninstallRows.map(\.label)
+        == ["Login item", "Claude Code and Codex connections", "Command-line tools", "Background service", "Your data"]
+    && uninstallRows.map(\.state) == [.ok, .ok, .failed, .skipped, .skipped]
+    && UninstallLogic.rows(loginItemFailure: "boom", report: nil, failure: "x", deleteData: true)
+        .last?.retry == "ot uninstall --delete-data"
+let uninstallLive = UninstallLogic.liveWorkLine(runs: 2, jobs: 1) == "2 agent runs and 1 scheduled job are live and will be stopped."
+    && UninstallLogic.liveWorkLine(runs: 1, jobs: 0) == "1 agent run is live and will be stopped."
+    && UninstallLogic.liveWorkLine(runs: 0, jobs: 0) == nil
+    && UninstallLogic.liveWorkLine(runs: nil, jobs: nil) == nil
+let cancelled = UninstallLogic.applyAdminRerun(uninstallRows, failure: "")
+let rerun = UninstallLogic.applyAdminRerun(uninstallRows, failure: nil)
+let uninstallAdmin = UninstallLogic.wantsAdminRerun(status: 77, report: uninstallReport)
+    && !UninstallLogic.wantsAdminRerun(status: 1, report: uninstallReport)
+    && cancelled.first { $0.id == "links" }?.state == .failed
+    && cancelled.first { $0.id == "links" }?.retry == "sudo ot cli uninstall"
+    && !UninstallLogic.allDone(cancelled) && UninstallLogic.allDone(rerun)
+func flag(_ ok: Bool) -> String { ok ? "ok" : "bad" }
+print("ot-ffi uninstall parse:\(flag(uninstallParse)) rows:\(flag(uninstallRowsOk)) live:\(flag(uninstallLive)) admin:\(flag(uninstallAdmin))")

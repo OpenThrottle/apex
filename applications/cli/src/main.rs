@@ -12,10 +12,11 @@ mod pair;
 mod path;
 mod phone_access;
 mod repo;
+mod uninstall;
 mod worktree_settings;
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -93,6 +94,9 @@ enum Command {
         #[command(subcommand)]
         action: pair::DevicesAction,
     },
+    /// Remove everything `ot` set up: the MCP registrations, the PATH links and the daemon, and
+    /// with `--delete-data` the data folder. The macOS app's Uninstall runs it.
+    Uninstall(uninstall::Args),
     /// Import data from another OpenThrottle version into apex's SQLite file.
     Import {
         #[command(subcommand)]
@@ -164,6 +168,7 @@ fn main() -> anyhow::Result<()> {
         Command::Repo { action } => repo::run(action),
         Command::WorktreeSettings(args) => worktree_settings::run(&args),
         Command::Mcp(args) => mcp::run(args),
+        Command::Uninstall(args) => uninstall::run(&args),
         Command::Import {
             from: ImportFrom::V1(args),
         } => import_v1(&args),
@@ -181,7 +186,7 @@ fn import_v1(args: &V1Args) -> anyhow::Result<()> {
     let home = home()?;
     let db = match &args.db {
         Some(db) => db.clone(),
-        None => home.join(".openthrottle/apex/otd.db"),
+        None => ot_client::domain::data_dir(&home).join("otd.db"),
     };
     let options = match &args.database_url {
         Some(url) => ot_import::v1::options_from_url(url)?,
@@ -230,8 +235,10 @@ fn report_hook(event: &str, run_id: &str, payload: &[u8]) -> anyhow::Result<()> 
         .with_context(|| format!("{RUN_ID_ENV} is not a run id"))?;
     let socket = match std::env::var_os(SOCKET_ENV) {
         Some(socket) => PathBuf::from(socket),
-        None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?)
-            .join(".openthrottle/apex/otd.sock"),
+        None => ot_client::domain::data_dir(Path::new(
+            &std::env::var_os("HOME").context("HOME is not set")?,
+        ))
+        .join("otd.sock"),
     };
     let payload = if payload.iter().all(u8::is_ascii_whitespace) {
         None

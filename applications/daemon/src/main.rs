@@ -126,7 +126,7 @@ fn default_ot_bin() -> PathBuf {
 
 fn default_dir() -> anyhow::Result<PathBuf> {
     let home = std::env::var_os("HOME").context("HOME is not set; pass --db")?;
-    Ok(PathBuf::from(home).join(".openthrottle/apex"))
+    Ok(ot_domain::data_dir(Path::new(&home)))
 }
 
 /// Make `dir` and its parents, owner-only from the start, if they do not exist.

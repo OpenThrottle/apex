@@ -17,12 +17,14 @@ const GENERATED: &str = "native/generated/OtFfi";
 /// The Swift smoke program that calls the bindings.
 const SMOKE_MAIN: &str = "native/smoke/main.swift";
 /// What the smoke program prints after walking a parsed Markdown tree across the FFI.
-const SMOKE_PRINTS: &str = "ot-ffi markdown quote>list>checked>strong>link\not-ffi commander plan\not-ffi dictation please add a test\not-ffi sandbox fetch:blocked image:blocked bridge:blocked frames:blocked parent:blocked height:ok";
+const SMOKE_PRINTS: &str = "ot-ffi markdown quote>list>checked>strong>link\not-ffi commander plan\not-ffi dictation please add a test\not-ffi sandbox fetch:blocked image:blocked bridge:blocked frames:blocked parent:blocked height:ok\not-ffi uninstall parse:ok rows:ok live:ok admin:ok";
 /// The app's SpeechAnalyzer engine, compiled into the smoke program so a binding change that
 /// breaks it fails here (it needs a microphone, so the program never runs it).
 const SMOKE_DICTATION: &str = "native/apple/Shared/SpeechDictationEngine.swift";
 /// The app's sandboxed web view, compiled into the smoke program, which probes the sandbox in it.
 const SMOKE_SANDBOX: &str = "native/apple/Shared/SandboxSurface.swift";
+/// The Uninstall flow's pure logic (`ot uninstall --json` into a checklist), checked by the smoke program.
+const SMOKE_UNINSTALL: &str = "native/apple/Shared/UninstallLogic.swift";
 
 const FFI_LIB: &str = "ot_ffi";
 
@@ -100,6 +102,7 @@ pub(crate) fn swift_smoke(root: &Path) -> anyhow::Result<()> {
             .arg(generated.join(format!("{FFI_LIB}.swift")))
             .arg(root.join(SMOKE_DICTATION))
             .arg(root.join(SMOKE_SANDBOX))
+            .arg(root.join(SMOKE_UNINSTALL))
             .arg(root.join(SMOKE_MAIN))
             .arg(target.join("debug").join(format!("lib{FFI_LIB}.a")))
             .arg("-o")

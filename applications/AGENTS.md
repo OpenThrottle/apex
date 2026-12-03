@@ -55,5 +55,7 @@ needs a plist change. The plist does pass `--resolve-path`, the only caller that
 own PATH from the login shell (`crates/service/src/path_env.rs`) before the runtime starts, so a PATH
 change in the plist or in `ot path` is a daemon restart away. `ot` and `otd` canonicalize `current_exe()`
 before looking for each other, because `ot` may run through a symlink from `ot cli install`. The
-`ot-mcp` registration always uses the bundle path, never that symlink (`ot mcp`, `ot cli`). See
-[docs/release.md](../docs/release.md).
+`ot-mcp` registration always uses the bundle path, never that symlink (`ot mcp`, `ot cli`). Uninstalling
+is `ot uninstall` (`applications/cli/src/uninstall.rs`); the app's Settings unregisters the login item
+first and passes `--app`, because the command refuses (exit 78) while the launch agent is loaded. Its
+label is kept equal to the plist's by a test. See [docs/release.md](../docs/release.md).

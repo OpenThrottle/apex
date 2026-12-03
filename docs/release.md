@@ -76,15 +76,37 @@ customised entry alone. A project `.mcp.json` entry still wins in Claude Code. S
 
 ## Removing OpenThrottle
 
-Trashing `OpenThrottle.app` leaves the links and the registrations dangling, so undo them first:
+**From the app:** Settings → General → **Uninstall OpenThrottle…**. It unregisters the login item,
+then runs `ot uninstall --app`, which removes the `openthrottle-apex` registration from Claude Code and
+Codex, the `ot` and `ot-mcp` links, and stops `otd`. Links in `/usr/local/bin` come off through an
+administrator prompt. Tick **Delete my data** to also delete `~/.openthrottle/apex` (the database,
+settings, logs and phone pairing) and the app's preferences, permanently. The app ends with a checklist,
+with a retry command for anything that failed, reveals itself in Finder and quits; drag it to the Trash.
+
+**Headless:** `ot uninstall` does the same, without the login item:
 
 ```bash
-ot cli uninstall    # remove the ot and ot-mcp links
-ot mcp uninstall    # remove openthrottle-apex from Claude Code and Codex
+ot uninstall                  # registrations, links, the daemon
+ot uninstall --delete-data    # and ~/.openthrottle/apex
+ot uninstall --dry-run        # say what would go, and how much live work would stop
 ```
 
-Then quit the app and move it to the Trash. macOS removes the login item itself. The data folder
-(`~/.openthrottle/apex`) stays; delete it by hand to remove the database too.
+While the app's login item is registered, `ot uninstall` refuses (exit 78) and points to the app,
+because launchd would only restart `otd`. `--force` goes ahead and leaves the login item registered.
+Exit 77 means only the links are left and need an administrator: rerun `sudo ot cli uninstall`.
+
+**After trashing the app first**, `ot` points at nothing, so clean up by hand:
+
+```bash
+claude mcp remove openthrottle-apex --scope user
+codex mcp remove openthrottle-apex
+rm ~/.local/bin/ot ~/.local/bin/ot-mcp          # or /usr/local/bin, with sudo
+rm -rf ~/.openthrottle/apex                     # only to delete your data too
+```
+
+macOS removes the login item with the app. Nothing ever deletes `~/.openthrottle/repositories`,
+`~/.openthrottle/worktrees` or `~/.openthrottle/models`: your clones, worktrees and the model cache
+v1 shares stay.
 
 ## Cutting a release
 
