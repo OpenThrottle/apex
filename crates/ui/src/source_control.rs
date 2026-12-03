@@ -101,7 +101,7 @@ pub fn SourceControlSection(view: SourceControlView) -> Element {
 
 /// Title, description, error and the source line with its Reset, and the control to the right.
 #[component]
-fn Row(info: SourceControlRowInfo, locked: bool, children: Element) -> Element {
+pub(crate) fn Row(info: SourceControlRowInfo, locked: bool, children: Element) -> Element {
     let off = locked || !info.enabled;
     let class = if off { "ws-row disabled" } else { "ws-row" };
     rsx! {
@@ -167,7 +167,11 @@ fn ToggleRow(view: SourceControlToggleView, locked: bool, onchange: EventHandler
 /// A text box that edits a local draft and commits on Enter or blur, never per keystroke. A
 /// refused value stays in the box.
 #[component]
-fn TextRow(view: SourceControlTextView, locked: bool, oncommit: EventHandler<String>) -> Element {
+pub(crate) fn TextRow(
+    view: SourceControlTextView,
+    locked: bool,
+    oncommit: EventHandler<String>,
+) -> Element {
     let shown = view
         .rejected_value
         .clone()

@@ -6,31 +6,32 @@ use std::sync::Arc;
 
 use ot_client::PrunedBranch;
 use ot_client::domain::{
-    AddedFolder, CloneEvent, CloneStart, CloneStatus, CreatedRepository, ForgeKind, JobId,
-    McpField, McpScope, NewProjectAction, NewProjectRemote, ProjectAction, ProjectActionId,
-    ProjectActionPatch, PublishedRepository, RemoteOwner, RemoteRepository, SearchSource,
-    SettingKey, SettingsScope, WorktreeSettingsPatch,
+    AddedFolder, CloneEvent, CloneStart, CloneStatus, CreatedRepository, ForgeKind, Issue,
+    IssueComment, IssueFilter, IssueSummary, IssueTrackerKind, IssueTransition, JiraProject, JobId,
+    LinearTeam, McpField, McpScope, NewIssue, NewProjectAction, NewProjectRemote, ProjectAction,
+    ProjectActionId, ProjectActionPatch, PublishedRepository, RemoteOwner, RemoteRepository,
+    SearchSource, SettingKey, SettingsScope, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
-    AgentStatus, AvatarMime, Chat, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatListItem,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, NewProject,
-    NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanPatch, PlanRun, ProjectId,
-    ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RunId, ScheduleDraft,
-    ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TurnEdit, UsageRange,
-    WorkStatus,
+    AgentStatus, AvatarMime, Chat, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
+    ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities,
+    NewProject, NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanPatch, PlanRun,
+    ProjectId, ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RunId,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TurnEdit,
+    UsageRange, WorkStatus,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, ChatAppResource, ChatSent, ChatSession, ChatStreamEvent,
     ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FieldError, FileSearchParams,
-    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, McpCatalogEntry,
-    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpSecretSaved, NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo,
-    PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
-    ResolvedItem, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    ScheduledWorktree, ScheduledWorktreeSize, SettingEntry, SourceControlStatus, TaskStatusChanged,
-    TerminalEvent, TerminalId, TerminalOutput, TerminalSummary, TurnSettings, UsageSummary,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState,
-    codes,
+    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
+    IssueCredentialUpdate, IssueList, IssuesStatus, McpCatalogEntry, McpImportPick, McpImportScan,
+    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
+    McpSecretSaved, NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo, PathUpdate,
+    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, ResolvedItem,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, SettingEntry, SourceControlStatus, TaskStatusChanged, TerminalEvent,
+    TerminalId, TerminalOutput, TerminalSummary, TurnSettings, UsageSummary, WakeSetting,
+    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -428,6 +429,72 @@ pub trait AppClient: Send + Sync + 'static {
         host: String,
         repository_id: Option<RepositoryId>,
     ) -> impl Future<Output = Fallible<ForgeCredentialStatus>> + Send;
+    /// A repository's issues from its tracker (`issues.list`). A tracker that cannot be asked
+    /// (not signed in, no login saved, no team or project bound) is `Invalid` with what to do.
+    fn issues_list(
+        &self,
+        repository_id: RepositoryId,
+        filter: IssueFilter,
+    ) -> impl Future<Output = Fallible<IssueList>> + Send;
+    /// One issue with its body and comments (`issues.get`).
+    fn issues_get(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> impl Future<Output = Fallible<Issue>> + Send;
+    /// Comment on an issue as the signed-in account (`issues.comment`).
+    fn issues_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        body: String,
+    ) -> impl Future<Output = Fallible<IssueComment>> + Send;
+    /// The moves an issue can make from its state (`issues.transitions`).
+    fn issues_transitions(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> impl Future<Output = Fallible<Vec<IssueTransition>>> + Send;
+    /// Make one of those moves, by its id (`issues.transition`); the issue afterwards.
+    fn issues_transition(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        transition: String,
+    ) -> impl Future<Output = Fallible<IssueSummary>> + Send;
+    /// File an issue (`issues.create`); the issue as filed.
+    fn issues_create(
+        &self,
+        repository_id: RepositoryId,
+        issue: NewIssue,
+    ) -> impl Future<Output = Fallible<IssueSummary>> + Send;
+    /// What Settings > Issues shows for a scope (`issues.status`): `None` is All repositories.
+    fn issues_status(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> impl Future<Output = Fallible<IssuesStatus>> + Send;
+    /// Save a tracker login (`issues.setCredential`). Only a local client may.
+    fn issues_set_credential(
+        &self,
+        update: IssueCredentialUpdate,
+    ) -> impl Future<Output = Fallible<IssueCredentialStatus>> + Send;
+    /// Delete a tracker login (`issues.clearCredential`). Only a local client may.
+    fn issues_clear_credential(
+        &self,
+        kind: IssueTrackerKind,
+        site: Option<String>,
+        repository_id: Option<RepositoryId>,
+    ) -> impl Future<Output = Fallible<IssueCredentialStatus>> + Send;
+    /// The Linear teams the saved API key can see (`issues.linearTeams`).
+    fn issues_linear_teams(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> impl Future<Output = Fallible<Vec<LinearTeam>>> + Send;
+    /// The Jira projects the saved login for the resolved site can see (`issues.jiraProjects`).
+    fn issues_jira_projects(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> impl Future<Output = Fallible<Vec<JiraProject>>> + Send;
     /// What worktree cleanup would do now, removing nothing.
     fn worktree_cleanup_preview(
         &self,
@@ -568,6 +635,31 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         chat_id: ChatId,
     ) -> impl Future<Output = Fallible<Vec<ChatChild>>> + Send;
+    /// Create a chat with no turn yet on `targets` (`chat.create`), the driver's defaults for
+    /// the rest. Without a title its first prompt names it.
+    fn chat_create(
+        &self,
+        title: Option<String>,
+        targets: Vec<CheckoutId>,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Link an issue to a chat by key or URL (`chat.linkIssue`); the chat's links.
+    fn chat_link_issue(
+        &self,
+        chat_id: ChatId,
+        reference: String,
+    ) -> impl Future<Output = Fallible<Vec<ChatIssueLink>>> + Send;
+    /// Unlink an issue from a chat (`chat.unlinkIssue`); the chat's links.
+    fn chat_unlink_issue(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> impl Future<Output = Fallible<Vec<ChatIssueLink>>> + Send;
+    /// A chat's linked issues (`chat.issueLinks`).
+    fn chat_issue_links(
+        &self,
+        chat_id: ChatId,
+    ) -> impl Future<Output = Fallible<Vec<ChatIssueLink>>> + Send;
     fn chat_rename(&self, id: ChatId, title: String)
     -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_pin(&self, id: ChatId, pinned: bool) -> impl Future<Output = Fallible<Chat>> + Send;
@@ -1245,6 +1337,108 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn issues_list(
+        &self,
+        repository_id: RepositoryId,
+        filter: IssueFilter,
+    ) -> Fallible<IssueList> {
+        OtApiClient::issues_list(self, repository_id, Some(filter))
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_get(&self, repository_id: RepositoryId, key: String) -> Fallible<Issue> {
+        OtApiClient::issues_get(self, repository_id, key)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        body: String,
+    ) -> Fallible<IssueComment> {
+        OtApiClient::issues_comment(self, repository_id, key, body)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_transitions(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> Fallible<Vec<IssueTransition>> {
+        OtApiClient::issues_transitions(self, repository_id, key)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_transition(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        transition: String,
+    ) -> Fallible<IssueSummary> {
+        OtApiClient::issues_transition(self, repository_id, key, transition)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_create(
+        &self,
+        repository_id: RepositoryId,
+        issue: NewIssue,
+    ) -> Fallible<IssueSummary> {
+        OtApiClient::issues_create(self, repository_id, issue)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_status(&self, repository_id: Option<RepositoryId>) -> Fallible<IssuesStatus> {
+        OtApiClient::issues_status(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_set_credential(
+        &self,
+        update: IssueCredentialUpdate,
+    ) -> Fallible<IssueCredentialStatus> {
+        OtApiClient::issues_set_credential(self, update)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_clear_credential(
+        &self,
+        kind: IssueTrackerKind,
+        site: Option<String>,
+        repository_id: Option<RepositoryId>,
+    ) -> Fallible<IssueCredentialStatus> {
+        OtApiClient::issues_clear_credential(self, kind, site, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_linear_teams(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> Fallible<Vec<LinearTeam>> {
+        OtApiClient::issues_linear_teams(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_jira_projects(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> Fallible<Vec<JiraProject>> {
+        OtApiClient::issues_jira_projects(self, repository_id)
+            .await
+            .map_err(failure)
+    }
+
     async fn worktree_cleanup_preview(
         &self,
         scope: SettingsScope,
@@ -1459,6 +1653,39 @@ impl AppClient for ot_client::Client {
 
     async fn chat_children(&self, chat_id: ChatId) -> Fallible<Vec<ChatChild>> {
         OtApiClient::chat_children(self, chat_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_create(&self, title: Option<String>, targets: Vec<CheckoutId>) -> Fallible<Chat> {
+        OtApiClient::chat_create(self, title, None, None, None, None, Some(targets))
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_link_issue(
+        &self,
+        chat_id: ChatId,
+        reference: String,
+    ) -> Fallible<Vec<ChatIssueLink>> {
+        OtApiClient::chat_link_issue(self, chat_id, reference)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_unlink_issue(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> Fallible<Vec<ChatIssueLink>> {
+        OtApiClient::chat_unlink_issue(self, chat_id, repository_id, key)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_issue_links(&self, chat_id: ChatId) -> Fallible<Vec<ChatIssueLink>> {
+        OtApiClient::chat_issue_links(self, chat_id)
             .await
             .map_err(failure)
     }

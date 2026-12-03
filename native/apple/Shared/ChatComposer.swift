@@ -127,7 +127,9 @@ struct ChatComposer: View {
                 text: $text, placeholder: "Message \(composer.driverName)", chatRefs: composer.chatRefs,
                 enabled: composer.canEdit, focusRequest: focusRequest, focused: $liveFocused,
                 submit: submit, mentionKey: mentionsOpen ? sendMentionKey : nil,
-                caretRequest: caretRequest, onCaret: caretMoved
+                caretRequest: caretRequest, onCaret: caretMoved,
+                canLinkIssues: composer.canLinkPastedIssues,
+                linkIssue: { send(.linkPastedIssue(url: $0)) }
             )
             .otPadding(.md)
             .otFieldSurface(focused: liveFocused, radius: Tokens.Radius.md)

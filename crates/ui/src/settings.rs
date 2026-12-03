@@ -59,6 +59,7 @@ pub fn SettingsScreen(view: SettingsView) -> Element {
                     ScheduledWorktreesSection { view: view.scheduled_worktrees }
                 },
                 SettingsPage::SourceControl => rsx! { SourceControlSection { view: view.source_control } },
+                SettingsPage::Issues => rsx! { crate::issue_settings::IssueSettingsSection { view: view.issues } },
                 SettingsPage::Mcp => rsx! { McpSection { view: view.mcp } },
                 SettingsPage::Devices => rsx! {
                     if let Some(phone) = view.phone_access.clone() {

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM chat_issue_links\n             WHERE chat_id = ?1 AND repository_id = ?2 AND issue_key = ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "15602b77a029f1fd2f52442ec5fcd5dd772249423b976f48a97d3cd032d8919f"
+}

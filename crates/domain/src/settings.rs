@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{DEFAULT_REPOSITORIES_ROOT, ForgeKind, SettingSource, check_location};
+use crate::{
+    DEFAULT_REPOSITORIES_ROOT, ForgeKind, IssueTrackerKind, SettingSource, check_location,
+};
 
 /// The string forms of the forge kinds a host mapping or `forge.kind` may name: the strings of
 /// [`ForgeKind::ALL`].
@@ -38,6 +40,8 @@ pub enum SettingType {
     HostMappings,
     /// A folder: an absolute path or `~/...`, as [`check_location`] accepts.
     Location,
+    /// `null` for "the repository's forge", or one of [`IssueTrackerKind`]'s string forms.
+    OptionalIssueTracker,
 }
 
 /// A key a setting can be stored under. Unknown keys are errors.
@@ -55,6 +59,14 @@ pub enum SettingKey {
     SourceControlBaseBranch,
     /// Where cloned repositories and new projects go (global only).
     RepositoriesLocation,
+    /// Where a repository's issues live: `null` follows its forge, else a tracker kind.
+    IssuesTracker,
+    /// The Linear team (its key, `ENG`) a repository's issues are filed under.
+    IssuesLinearTeam,
+    /// The Jira Cloud site (`acme.atlassian.net`) a repository's issues live on.
+    IssuesJiraSite,
+    /// The Jira project (its key, `OPS`) a repository's issues are filed under.
+    IssuesJiraProject,
 }
 
 /// Why a key or a value was refused.
@@ -72,7 +84,7 @@ pub enum SettingError {
 
 impl SettingKey {
     /// Every key, in a stable order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 15] = [
         Self::ForgeGithubEnabled,
         Self::ForgeGitlabEnabled,
         Self::ForgeBitbucketEnabled,
@@ -84,6 +96,10 @@ impl SettingKey {
         Self::SourceControlDraft,
         Self::SourceControlBaseBranch,
         Self::RepositoriesLocation,
+        Self::IssuesTracker,
+        Self::IssuesLinearTeam,
+        Self::IssuesJiraSite,
+        Self::IssuesJiraProject,
     ];
 
     /// The stored and wire name.
@@ -101,6 +117,10 @@ impl SettingKey {
             Self::SourceControlDraft => "sourceControl.draft",
             Self::SourceControlBaseBranch => "sourceControl.baseBranch",
             Self::RepositoriesLocation => "repositories.location",
+            Self::IssuesTracker => "issues.tracker",
+            Self::IssuesLinearTeam => "issues.linear.team",
+            Self::IssuesJiraSite => "issues.jira.site",
+            Self::IssuesJiraProject => "issues.jira.project",
         }
     }
 
@@ -125,8 +145,12 @@ impl SettingKey {
             Self::ForgeHostMappings => SettingType::HostMappings,
             Self::ForgeKind => SettingType::OptionalForgeKind,
             Self::SourceControlRemote => SettingType::String,
-            Self::SourceControlBaseBranch => SettingType::OptionalString,
+            Self::SourceControlBaseBranch
+            | Self::IssuesLinearTeam
+            | Self::IssuesJiraSite
+            | Self::IssuesJiraProject => SettingType::OptionalString,
             Self::RepositoriesLocation => SettingType::Location,
+            Self::IssuesTracker => SettingType::OptionalIssueTracker,
         }
     }
 
@@ -148,7 +172,9 @@ impl SettingKey {
         match self.value_type() {
             SettingType::Bool => Value::Bool(true),
             SettingType::String => Value::String("origin".to_owned()),
-            SettingType::OptionalString | SettingType::OptionalForgeKind => Value::Null,
+            SettingType::OptionalString
+            | SettingType::OptionalForgeKind
+            | SettingType::OptionalIssueTracker => Value::Null,
             SettingType::HostMappings => Value::Object(serde_json::Map::new()),
             SettingType::Location => Value::String(DEFAULT_REPOSITORIES_ROOT.to_owned()),
         }
@@ -187,6 +213,17 @@ impl SettingKey {
                 Value::Null => Ok(Value::Null),
                 other => {
                     let kind = forge_kind(&text(other)?)?;
+                    Ok(Value::String(kind.as_str().to_owned()))
+                }
+            },
+            SettingType::OptionalIssueTracker => match value {
+                Value::Null => Ok(Value::Null),
+                other => {
+                    let kind = text(other)?.parse::<IssueTrackerKind>().map_err(|_| {
+                        let kinds: Vec<_> =
+                            IssueTrackerKind::ALL.iter().map(|k| k.as_str()).collect();
+                        bad(&format!("must be one of {}", kinds.join(", ")))
+                    })?;
                     Ok(Value::String(kind.as_str().to_owned()))
                 }
             },
@@ -381,6 +418,22 @@ mod tests {
         assert_eq!(
             key.validate_for(&json!("/srv/r"), false),
             Err(SettingError::GlobalOnly("repositories.location"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_issue_tracker_is_a_tracker_kind_or_null() -> Result<(), SettingError> {
+        let key = SettingKey::IssuesTracker;
+        assert_eq!(key.default_value(), Value::Null);
+        assert_eq!(key.validate(&json!(" linear "))?, json!("linear"));
+        assert_eq!(key.validate(&json!("azureDevOps"))?, json!("azureDevOps"));
+        assert!(key.validate(&json!("bitbucket")).is_err());
+        assert!(key.validate(&json!("trello")).is_err());
+        assert!(key.validate_for(&json!("jira"), true).is_ok());
+        assert_eq!(
+            SettingKey::IssuesLinearTeam.validate(&json!(" ENG "))?,
+            json!("ENG")
         );
         Ok(())
     }

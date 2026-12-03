@@ -505,6 +505,18 @@ pub fn RepositoryDetailScreen(view: RepositoryDetailView) -> Element {
                     div { class: "caption", "{reason}" }
                 }
                 div { class: "actions",
+                    {
+                        let repository_id = view.repository_id.clone();
+                        rsx! {
+                            button {
+                                class: "btn",
+                                onclick: move |_| {
+                                    send(Intent::OpenIssues { repository_id: Some(repository_id.clone()) });
+                                },
+                                "Issues"
+                            }
+                        }
+                    }
                     if let Some(publish) = &view.publish {
                         PublishButton { view: publish.clone() }
                     }

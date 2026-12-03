@@ -35,6 +35,7 @@ ot-oauth = { path = "crates/oauth" }
 ot-power = { path = "crates/power" }
 ot-file-index = { path = "crates/file-index" }
 ot-terminal = { path = "crates/terminal" }
+ot-issues = { path = "crates/issues" }
 
 # Third-party crates. Members take them with `<name>.workspace = true`; never pin a version in a member.
 anyhow = "1.0.105"

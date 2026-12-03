@@ -13,6 +13,7 @@ mod device;
 mod forge;
 mod id_query;
 mod ids;
+mod issue;
 mod ledger;
 mod mcp;
 mod mcp_import;
@@ -69,6 +70,12 @@ pub use ids::{
     AgentAccountId, ArtifactId, ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId,
     IdParseError, JobId, McpInstanceId, MessageId, NoteId, PlanId, ProjectActionId, ProjectId,
     RepositoryId, RunId, ScheduleId, ScheduleRunId, SessionId, TaskId,
+};
+pub use issue::{
+    ChatIssueLink, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue, IssueComment,
+    IssueFilter, IssueState, IssueStateCategory, IssueStateFilter, IssueSummary, IssueTrackerKind,
+    IssueTrackerKindParseError, IssueTransition, JiraProject, LinearTeam, NewIssue,
+    issue_key_from_url, jira_site_host,
 };
 pub use ledger::{
     ArtifactKind, CommitFooters, NewArtifact, WorkArtifact, is_commit_sha, parse_commit_footers,

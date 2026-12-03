@@ -4596,6 +4596,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ot-issues"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "ot-agents",
+ "ot-loop",
+ "ot-store",
+ "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "ot-jobs"
 version = "0.0.0"
 dependencies = [
@@ -4733,6 +4752,7 @@ dependencies = [
  "ot-chat",
  "ot-file-index",
  "ot-git",
+ "ot-issues",
  "ot-jobs",
  "ot-loop",
  "ot-oauth",

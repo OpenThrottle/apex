@@ -13,6 +13,7 @@ mod files;
 mod folders;
 mod forge;
 mod host_fs;
+mod issues;
 mod mcp;
 mod mcp_import;
 mod oauth;
@@ -298,6 +299,8 @@ pub struct Service {
     forges: Arc<ForgeRegistry>,
     /// Which forge CLIs are installed and signed in, cached, for `sourceControl.status`.
     forge_probe: Arc<ot_loop::Probe>,
+    /// Which issue tracker each repository's issues live in, and its adapter (OT plan 01a2344c).
+    issues: Arc<ot_issues::TrackerRegistry>,
     /// Worktree cleanup (OT plan 4ae66d2c): the `worktree_reap` job's handler, and `worktrees.cleanup*`.
     reaper: Reaper,
     config: Config,
@@ -377,6 +380,22 @@ impl Service {
                 .with_probe(Arc::clone(&forge_probe) as Arc<dyn ot_loop::ForgeProbe>),
             ForgeChoice::Fake(log) => ForgeRegistry::fake(store.clone(), log.clone()),
         });
+        let issues = Arc::new(match &config.forge {
+            ForgeChoice::Detect => ot_issues::TrackerRegistry::new(
+                store.clone(),
+                Arc::clone(&secrets),
+                Arc::clone(&forges),
+            ),
+            // The fake forge's daemon reads issues from an in-memory fake too.
+            ForgeChoice::Fake(_) => ot_issues::TrackerRegistry::fake(
+                store.clone(),
+                Arc::clone(&secrets),
+                Arc::clone(&forges),
+                Arc::new(ot_issues::FakeTracker::new(
+                    ot_api::domain::IssueTrackerKind::GitHub,
+                )),
+            ),
+        });
         let worktree_defaults = config
             .worktrees_override
             .as_ref()
@@ -399,6 +418,7 @@ impl Service {
             drivers: config.drivers.clone().unwrap_or_else(Drivers::standard),
             forges,
             forge_probe,
+            issues,
             reaper,
             usage,
             usage_queue,
@@ -636,7 +656,14 @@ impl Service {
                     mcp,
                     ..ChatConfig::default()
                 },
-            ),
+            )
+            .with_issue_reader({
+                let service = self.clone();
+                ot_chat::IssueReader::new(move |repository_id, key| {
+                    let service = service.clone();
+                    async move { service.read_issue_for_context(repository_id, &key).await }
+                })
+            }),
             harvests: HarvestRunner::new(self.store.clone(), Arc::clone(&self.forges)),
             reaper: self.reaper.clone(),
             search: self.search.clone(),

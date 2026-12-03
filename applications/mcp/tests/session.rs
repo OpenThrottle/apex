@@ -41,6 +41,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "claim_plan_messages",
     "clone_repository",
     "create_repository",
+    "create_issue",
     "create_note",
     "create_plan",
     "create_plans",
@@ -56,6 +57,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "get_activity_by_date",
     "get_chat",
     "get_events",
+    "get_issue",
     "get_last_activity",
     "get_note",
     "get_plan",
@@ -778,6 +780,37 @@ async fn every_tool_works_against_a_real_daemon() -> anyhow::Result<()> {
         array_at(&again, "/claim/messages")?.is_empty(),
         "delivered exactly once"
     );
+
+    // --- issues (the fake forge's tracker) ----------------------------------------------------
+    let filed = s
+        .ok(
+            "create_issue",
+            json!({ "title": " Crash on start ", "body": "It crashes.", "labels": ["bug"], "repositoryId": repo.id.to_string() }),
+        )
+        .await?;
+    assert_eq!(str_at(&filed, "/issue/title")?, "Crash on start");
+    let key = str_at(&filed, "/issue/key")?.to_owned();
+    let got = s
+        .ok(
+            "get_issue",
+            json!({ "key": key, "repositoryId": repo.id.to_string() }),
+        )
+        .await?;
+    assert_eq!(str_at(&got, "/issue/body")?, "It crashes.");
+    let untitled = s
+        .err(
+            "create_issue",
+            json!({ "title": " ", "repositoryId": repo.id.to_string() }),
+        )
+        .await?;
+    assert!(untitled.contains("title"), "{untitled}");
+    let missing = s
+        .err(
+            "get_issue",
+            json!({ "key": "999", "repositoryId": repo.id.to_string() }),
+        )
+        .await?;
+    assert!(missing.contains("not found"), "{missing}");
 
     // --- notes -------------------------------------------------------------------------------
     let note = s

@@ -10,6 +10,7 @@ mod agent_accounts;
 mod agent_sessions;
 mod chat_groups;
 mod chat_hub;
+mod chat_issue_links;
 mod chat_permissions;
 pub use chat_permissions::DECLINED as QUESTION_DECLINED;
 mod chat_session;

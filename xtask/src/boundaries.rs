@@ -63,6 +63,9 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
         "ot-chat",
         &["ot-store", "ot-jobs", "ot-agents", "ot-git", "ot-schedule"],
     ),
+    // Issue trackers (plan 01a2344c): the forges' issues through ot-loop's forge registry and CLIs,
+    // and Linear and Jira Cloud over HTTP.
+    ("ot-issues", &["ot-loop"]),
     // Agent usage from local transcripts (plan ed3dae8b): a sibling of ot-loop and ot-chat.
     ("ot-usage", &["ot-store", "ot-jobs", "ot-agents"]),
     (
@@ -75,6 +78,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-power",
             "ot-file-index",
             "ot-terminal",
+            "ot-issues",
         ],
     ),
     ("otd", &["ot-service"]),

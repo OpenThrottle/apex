@@ -40,6 +40,8 @@ use crate::dictation_settings;
 use crate::dictation_usage::{DictationRecord, DictationUsage};
 use crate::dock::Dock;
 use crate::effect::Effect;
+use crate::issue_settings::IssueSettingsInput;
+use crate::issues::{self, IssuesInput, IssuesScreen, IssuesView};
 use crate::mcp_settings::{self, McpInput};
 use crate::notifications::NotifyPrefs;
 use crate::plans::{self, PlanFilter, PlansScreen, PlansView};
@@ -66,6 +68,7 @@ use crate::worktree_settings::{self, WorktreeInput};
 
 mod actions_wiring;
 mod dock;
+mod issues_wiring;
 mod schedules;
 
 /// The top-level destinations. The tab stays highlighted while a plan or run opened from it is
@@ -78,6 +81,8 @@ pub enum Tab {
     Scheduled,
     Projects,
     Repositories,
+    /// A repository's issues, from its tracker (OT plan 01a2344c).
+    Issues,
     Search,
     Usage,
     Settings,
@@ -85,12 +90,13 @@ pub enum Tab {
 
 impl Tab {
     /// Every tab, in the order the sidebar, the bottom bar and the palette list them.
-    pub const ORDER: [Self; 8] = [
+    pub const ORDER: [Self; 9] = [
         Self::Chats,
         Self::Plans,
         Self::Scheduled,
         Self::Projects,
         Self::Repositories,
+        Self::Issues,
         Self::Search,
         Self::Usage,
         Self::Settings,
@@ -113,6 +119,34 @@ pub enum Intent {
     /// Switch to a top-level screen, dropping any plan or run stacked on the current one.
     OpenTab {
         tab: Tab,
+    },
+    /// Open the Issues tab on a repository (a repository's "Issues" action), or on the one it
+    /// showed last (`None`).
+    OpenIssues {
+        repository_id: Option<String>,
+    },
+    /// Something on the Issues screen (see [`IssuesInput`]).
+    Issues {
+        input: IssuesInput,
+    },
+    /// Something in Settings > Issues (see [`IssueSettingsInput`]).
+    IssueSettings {
+        input: IssueSettingsInput,
+    },
+    /// Link the issue at `url` to the chat on screen: what a paste into its composer does when
+    /// `composer_editor::paste_action` answers `LinkIssue`. A failure is the composer's error.
+    LinkPastedIssue {
+        url: String,
+    },
+    /// A linked issue chip's remove button (`ChatView::linked_issues`).
+    UnlinkChatIssue {
+        repository_id: String,
+        key: String,
+    },
+    /// A linked issue chip: open the issue in the Issues browser.
+    OpenLinkedIssue {
+        repository_id: String,
+        key: String,
     },
     /// Push the plan detail.
     OpenPlan {
@@ -845,6 +879,8 @@ pub enum Event {
     Search(search::Event),
     Usage(usage::Event),
     Settings(settings::Event),
+    /// An issues call answered (see [`crate::issues`]).
+    Issues(issues::Event),
     ChatList(chat_list::Event),
     Conversation(conversation::Event),
     Composer(composer::Event),
@@ -1032,6 +1068,12 @@ enum Route {
     ProjectEditor,
     Repositories,
     Repository(RepositoryId),
+    Issues,
+    /// One issue over the list (`IssuesView::detail`).
+    Issue {
+        repository_id: RepositoryId,
+        key: String,
+    },
     Search,
     Usage,
     /// One page of Settings; `Tab::Settings` opens General.
@@ -1059,6 +1101,7 @@ impl Route {
             Self::Plans | Self::Detail(_) | Self::Task { .. } | Self::Run { .. } => Tab::Plans,
             Self::Projects | Self::Project(_) | Self::ProjectEditor => Tab::Projects,
             Self::Repositories | Self::Repository(_) => Tab::Repositories,
+            Self::Issues | Self::Issue { .. } => Tab::Issues,
             Self::Search => Tab::Search,
             Self::Usage => Tab::Usage,
             Self::Settings(_) => Tab::Settings,
@@ -1126,6 +1169,11 @@ pub enum ScreenView {
     },
     RepositoryDetail {
         view: RepositoryDetailView,
+    },
+    /// The Issues tab: the list, with the open issue in `view.detail` while one is open (a wide
+    /// layout draws both, a narrow one the detail alone).
+    Issues {
+        view: IssuesView,
     },
     Search {
         view: SearchView,
@@ -1229,6 +1277,8 @@ pub struct App {
     catalog: Catalog,
     repositories: RepositoriesScreen,
     repository: Option<RepositoryDetailScreen>,
+    /// The Issues tab (OT plan 01a2344c).
+    issues: IssuesScreen,
     /// The Add menu's flows, drawn as a sheet over the repositories list.
     add: AddRepository,
     project: Option<ProjectDetailScreen>,
@@ -1363,6 +1413,11 @@ impl App {
         Self {
             search: SearchScreen::new(config.debounce),
             usage: UsageScreen::new(),
+            issues: {
+                let mut issues = IssuesScreen::new(config.clock.clone());
+                issues.set_catalog(&catalog);
+                issues
+            },
             cursor: cache.usable_cursor(now_ms),
             chat_list,
             conversation: None,
@@ -1479,6 +1534,7 @@ impl App {
         }
         self.search.set_online(online);
         self.usage.set_online(online);
+        self.issues.set_online(online);
         self.commander.set_online(online);
         self.settings.set_online(online);
         self.chat_list.set_online(online);
@@ -1556,12 +1612,26 @@ impl App {
             }
             Event::Usage(event) => self.usage.update(event),
             Event::Settings(event) => self.settings.update(event),
+            Event::Issues(issues::Event::LinkedToChat { token, result }) => {
+                self.issue_linked(token, result)
+            }
+            Event::Issues(event) => self.issues.update(event),
             Event::ChatList(event) => {
                 let forked = match &event {
                     chat_list::Event::Forked { chat } => Some(chat.id),
                     _ => None,
                 };
+                let changed = match &event {
+                    chat_list::Event::Changed { item, .. } => Some(item.chat.id),
+                    _ => None,
+                };
                 let mut effects = self.chat_list.update(event);
+                if let Some(chat_id) = changed {
+                    // Its linked issues may have changed with it.
+                    effects.extend(
+                        self.conversation_intent(conversation::Event::ChatChanged { chat_id }),
+                    );
+                }
                 if let Some(chat_id) = forked {
                     // Show the fork: pushed over the list on a narrow layout.
                     let push = self.width == WidthClass::Narrow;
@@ -1936,11 +2006,15 @@ impl App {
             // Followed unseen too, for the Threads tab's count.
             effects.extend(self.chat_list.follow());
         }
-        if chats_open || dock.drives_conversation {
+        // An issue's "Link to chat" menu reads the checkouts too.
+        let issue_open = matches!(self.stack.last(), Some(Route::Issue { .. }));
+        if chats_open || dock.drives_conversation || issue_open {
             effects.extend(self.composer.update(composer::Event::LoadSetup));
-            if let Some(conversation) = &mut self.conversation {
-                effects.extend(conversation.update(conversation::Event::Refresh));
-            }
+        }
+        if (chats_open || dock.drives_conversation)
+            && let Some(conversation) = &mut self.conversation
+        {
+            effects.extend(conversation.update(conversation::Event::Refresh));
         }
         effects.extend(dock.effects);
         effects
@@ -2167,6 +2241,7 @@ impl App {
         }
         let mut effects = vec![Effect::Persist];
         effects.extend(self.settings.set_catalog(&self.catalog));
+        effects.extend(self.issues.set_catalog(&self.catalog));
         effects.extend(self.avatar_requests());
         effects
     }
@@ -2460,6 +2535,7 @@ impl App {
                     Tab::Plans => Route::Plans,
                     Tab::Projects => Route::Projects,
                     Tab::Repositories => Route::Repositories,
+                    Tab::Issues => Route::Issues,
                     Tab::Search => Route::Search,
                     Tab::Usage => Route::Usage,
                     Tab::Settings => Route::Settings(SettingsPage::General),
@@ -2468,6 +2544,28 @@ impl App {
                 }];
                 self.enter()
             }
+            Intent::OpenIssues { repository_id } => self.open_issues(repository_id.as_deref()),
+            Intent::Issues { input } => self.issues_intent(input),
+            Intent::LinkPastedIssue { url } => {
+                self.conversation_intent(conversation::Event::LinkIssue { reference: url })
+            }
+            Intent::UnlinkChatIssue { repository_id, key } => {
+                match repository_id.parse::<RepositoryId>() {
+                    Ok(repository_id) => {
+                        self.conversation_intent(conversation::Event::UnlinkIssueTapped {
+                            repository_id,
+                            key,
+                        })
+                    }
+                    Err(_) => Vec::new(),
+                }
+            }
+            Intent::OpenLinkedIssue { repository_id, key } => {
+                self.open_linked_issue(&repository_id, key)
+            }
+            Intent::IssueSettings { input } => self.settings.update(settings::Event::Issues(
+                crate::issue_settings::Event::Input(input),
+            )),
             Intent::OpenPlan { plan_id } => match plan_id.parse() {
                 Ok(plan_id) => {
                     self.stack.push(Route::Detail(plan_id));
@@ -2616,6 +2714,9 @@ impl App {
                     effects.extend(self.repository_intent(repositories::Event::Refresh));
                     effects
                 }
+                Some(Route::Issues | Route::Issue { .. }) => self
+                    .issues
+                    .update(issues::Event::Input(IssuesInput::Refresh)),
                 Some(Route::Search) => self.search.update(search::Event::Refresh),
                 Some(Route::Usage) => self.usage.update(usage::Event::Refresh),
                 Some(Route::Settings(_)) => self.settings.update(settings::Event::Refresh),
@@ -3554,6 +3655,19 @@ impl App {
                     Vec::new()
                 }
             }
+            Some(Route::Issues) => {
+                let mut effects = self.load_catalog();
+                effects.extend(self.issues.opened());
+                effects
+            }
+            Some(Route::Issue { repository_id, key }) => {
+                let mut effects = self.load_catalog();
+                effects.extend(self.issues.show_issue(repository_id, &key));
+                // The "Link to chat" menu offers the chats, by their checkouts' repository.
+                effects.extend(self.chat_list.follow());
+                effects.extend(self.composer.update(composer::Event::LoadSetup));
+                effects
+            }
             Some(Route::Search) => Vec::new(),
             Some(Route::Usage) => self.usage.update(usage::Event::Opened),
             Some(Route::Settings(page)) => {
@@ -3725,7 +3839,7 @@ impl App {
                     .filter(|r| r.archived_at.is_none())
                     .count(),
             ),
-            Tab::Search | Tab::Usage | Tab::Settings => None,
+            Tab::Issues | Tab::Search | Tab::Usage | Tab::Settings => None,
         }
         .filter(|n| *n > 0)
     }
@@ -3869,6 +3983,15 @@ impl App {
                 view.actions = self.actions_settings_view(*id);
                 let title = view.name.clone();
                 (ScreenView::RepositoryDetail { view }, title)
+            }
+            Route::Issues | Route::Issue { .. } => {
+                let mut view = self.issues.view();
+                self.fill_issue_links(&mut view);
+                let title = view
+                    .detail
+                    .as_ref()
+                    .map_or_else(|| "Issues".to_owned(), |d| d.display_key.clone());
+                (ScreenView::Issues { view }, title)
             }
             Route::Search => (
                 ScreenView::Search {
@@ -4092,6 +4215,8 @@ mod tests {
             ScreenView::ProjectEditor { .. } => "project editor",
             ScreenView::Repositories { .. } => "repositories",
             ScreenView::RepositoryDetail { .. } => "repository",
+            ScreenView::Issues { view } if view.detail.is_some() => "issue",
+            ScreenView::Issues { .. } => "issues",
             ScreenView::Search { .. } => "search",
             ScreenView::Usage { .. } => "usage",
             ScreenView::Settings { .. } => "settings",
@@ -4123,6 +4248,7 @@ mod tests {
                 Tab::Scheduled,
                 Tab::Projects,
                 Tab::Repositories,
+                Tab::Issues,
                 Tab::Search,
                 Tab::Usage,
                 Tab::Settings,
@@ -4330,6 +4456,124 @@ mod tests {
             })
             .expect("the schedule list is followed");
         (app, chats, schedules)
+    }
+
+    #[test]
+    fn issues_open_on_a_repository_push_an_issue_and_reach_their_settings() {
+        let mut app = app();
+        let apex = repository("apex", false);
+        let site = repository("site", false);
+        app.update(Event::Catalog(catalog::Event::Loaded {
+            projects: Vec::new(),
+            repositories: vec![apex.clone(), site.clone()],
+        }));
+        // The tab shows the first repository.
+        let effects = intent(&mut app, Intent::OpenTab { tab: Tab::Issues });
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::LoadIssues { repository_id, .. } if *repository_id == apex.id
+        )));
+        assert_eq!(
+            (screen_name(&app), app.view().title.as_str()),
+            ("issues", "Issues")
+        );
+        assert_eq!(app.view().tab, Tab::Issues);
+
+        // A repository's "Issues" action opens the tab on it.
+        intent(
+            &mut app,
+            Intent::OpenRepository {
+                repository_id: site.id.to_string(),
+            },
+        );
+        let effects = intent(
+            &mut app,
+            Intent::OpenIssues {
+                repository_id: Some(site.id.to_string()),
+            },
+        );
+        let token = effects.iter().find_map(|e| match e {
+            Effect::LoadIssues {
+                token,
+                repository_id,
+                ..
+            } if *repository_id == site.id => Some(*token),
+            _ => None,
+        });
+        let token = token.expect("the repository's issues are read");
+        assert!(!app.view().can_go_back);
+        let summary = |key: &str| ot_client::domain::IssueSummary {
+            tracker: ot_client::domain::IssueTrackerKind::GitHub,
+            key: key.to_owned(),
+            title: "Crash".to_owned(),
+            state: ot_client::domain::IssueState::open(),
+            assignees: Vec::new(),
+            labels: Vec::new(),
+            url: "https://github.com/o/site/issues/7".to_owned(),
+            updated_at: None,
+        };
+        app.update(Event::Issues(issues::Event::Listed {
+            token,
+            repository_id: site.id,
+            result: Ok(ot_client::IssueList {
+                tracker: ot_client::domain::IssueTrackerKind::GitHub,
+                issues: vec![summary("7"), summary("8")],
+            }),
+        }));
+
+        // Opening an issue pushes it; another one replaces it; Back returns to the list.
+        let effects = intent(
+            &mut app,
+            Intent::Issues {
+                input: IssuesInput::OpenIssue {
+                    key: "7".to_owned(),
+                },
+            },
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadIssue { key, .. } if key == "7"))
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadIssueTransitions { key, .. } if key == "7"))
+        );
+        let view = app.view();
+        assert_eq!((screen_name(&app), view.title.as_str()), ("issue", "#7"));
+        assert!(view.can_go_back);
+        intent(
+            &mut app,
+            Intent::Issues {
+                input: IssuesInput::OpenIssue {
+                    key: "8".to_owned(),
+                },
+            },
+        );
+        assert_eq!(app.view().title, "#8");
+        let effects = intent(&mut app, Intent::Back);
+        assert_eq!(effects, [Effect::LoadCatalog], "the list is already read");
+        assert_eq!(screen_name(&app), "issues");
+
+        // The banner's action opens Settings > Issues on that repository.
+        let effects = intent(
+            &mut app,
+            Intent::Issues {
+                input: IssuesInput::OpenSettings,
+            },
+        );
+        assert_eq!(
+            effects,
+            [Effect::LoadIssueSettings {
+                scope: ot_client::domain::SettingsScope::Repository(site.id)
+            }]
+        );
+        let ScreenView::Settings { view } = app.view().screen else {
+            panic!("settings");
+        };
+        assert_eq!(view.page, SettingsPage::Issues);
+        assert_eq!(view.issues.scope_repository_id, Some(site.id.to_string()));
     }
 
     #[test]

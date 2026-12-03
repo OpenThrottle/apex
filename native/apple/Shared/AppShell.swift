@@ -113,6 +113,7 @@ extension Tab {
         case .scheduled: "Scheduled"
         case .projects: "Projects"
         case .repositories: "Repositories"
+        case .issues: "Issues"
         case .search: "Search"
         case .usage: "Usage"
         case .settings: "Settings"
@@ -126,6 +127,7 @@ extension Tab {
         case .scheduled: "clock.arrow.circlepath"
         case .projects: "folder"
         case .repositories: "externaldrive.connected.to.line.below"
+        case .issues: "exclamationmark.circle"
         case .search: "magnifyingglass"
         case .usage: "chart.xyaxis.line"
         case .settings: "gearshape"
@@ -526,6 +528,7 @@ struct ScreenContent: View {
         case let .projectEditor(view): ProjectEditorScreen(view: view, send: send)
         case let .repositories(view): RepositoriesScreen(view: view, send: send)
         case let .repositoryDetail(view): RepositoryDetailScreen(view: view, send: send)
+        case let .issues(view): IssuesScreen(view: view, send: send)
         case let .search(view): SearchScreen(view: view, send: send)
         case let .usage(view): UsageScreen(view: view, send: send)
         case let .settings(view): SettingsScreen(view: view, send: send)

@@ -98,6 +98,8 @@ pub mod driver;
 pub mod effect;
 mod effects;
 pub mod forge_picker;
+pub mod issue_settings;
+pub mod issues;
 pub mod mcp_import;
 pub mod mcp_settings;
 pub mod memory;
@@ -167,13 +169,13 @@ pub use composer::{
     TargetChoiceView, TargetGroupView,
 };
 pub use composer_editor::{
-    EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken,
+    EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken, PasteAction,
 };
 pub use control_tip::{Control, shortcut_text};
 pub use conversation::{
-    AppAskView, AppDecidedView, AppSurfaceView, ChatPhase, ChatView, OpenLinkView,
-    PermissionOutcome, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView,
-    QueuedTurnView, ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView,
+    AppAskView, AppDecidedView, AppSurfaceView, ChatPhase, ChatView, LinkedIssueChipView,
+    OpenLinkView, PermissionOutcome, QuestionOptionView, QuestionOutcome, QuestionReply,
+    QuestionView, QueuedTurnView, ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView,
 };
 pub use detail::{
     PlanDetailView, PlanProjectEditView, ProjectChoiceView, ReferenceKind, ReferenceView,
@@ -192,6 +194,16 @@ pub use drawer::{
 };
 pub use effect::Effect;
 pub use forge_picker::{ForgeTabView, OwnerChoiceView};
+pub use issue_settings::{
+    IssueCredentialInput, IssueCredentialView, IssuePickerOptionView, IssuePickerView,
+    IssueSettingsInput, IssueSettingsView, IssueTrackerChoiceView, IssueTrackerPickerView,
+    JiraSettingsView, LinearSettingsView,
+};
+pub use issues::{
+    IssueAssigneeChoiceView, IssueAssigneeMode, IssueCommentView, IssueDetailView, IssueRowView,
+    IssueStateChoiceView, IssueTransitionView, IssuesInput, IssuesUnavailableView, IssuesView,
+    LINK_CHAT_CHOICES_MAX, LinkChatChoiceView, LinkedChat, NewIssueSheetView,
+};
 pub use mcp_import::{
     McpImportEvent, McpImportInput, McpImportRenameView, McpImportRowView, McpImportView,
 };

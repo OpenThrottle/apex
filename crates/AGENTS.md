@@ -40,6 +40,9 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
   `process::run` gives the CLI its own process group; a run that is dropped (a cancel, a lost lease) is
   stopped with SIGTERM to the group and SIGKILL after `STOP_GRACE`, never SIGKILL alone.
 - `loop`: the OT Loop, orchestrating plan runs over `jobs` and `agents`.
+- `issues`: issue trackers (plan 01a2344c): one `IssueTracker` trait with an adapter per tracker, the
+  forges' CLIs (gh, glab, az, tea) and Linear and Jira Cloud over HTTP, picked per repository by the
+  `TrackerRegistry`. Logins live in the secret store, never SQLite. Used only by `service`.
 - `chat`: chat turns (ADR-24): the `chat_turn` job over `store`, `jobs` and `agents`, a sibling of `loop`
   that never depends on it. Streams deltas live, stores complete events as `ChatAgentEvent`s.
 - `usage`: agent usage (plan ed3dae8b): a `TranscriptReader` per agent CLI (Claude Code, Codex) over its

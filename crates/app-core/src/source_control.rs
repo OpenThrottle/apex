@@ -685,8 +685,12 @@ impl SourceControl {
             SettingKey::SourceControlRemote => status.remote.source,
             SettingKey::SourceControlDraft => status.draft.source,
             SettingKey::SourceControlBaseBranch => status.base_branch.source,
-            // Not a source-control setting: Settings > Worktrees owns it.
-            SettingKey::RepositoriesLocation => return None,
+            // Not source-control settings: Settings > Worktrees and Settings > Issues own them.
+            SettingKey::RepositoriesLocation
+            | SettingKey::IssuesTracker
+            | SettingKey::IssuesLinearTeam
+            | SettingKey::IssuesJiraSite
+            | SettingKey::IssuesJiraProject => return None,
         })
     }
 
@@ -1066,7 +1070,10 @@ fn forge_source(status: &SourceControlStatus, kind: ForgeKind) -> SettingSource 
         .map_or(SettingSource::Default, |f| f.enabled.source)
 }
 
-fn source_kind(source: SettingSource, scope: SettingsScope) -> SourceControlSourceKind {
+pub(crate) const fn source_kind(
+    source: SettingSource,
+    scope: SettingsScope,
+) -> SourceControlSourceKind {
     match (source, scope) {
         (SettingSource::Default, _) => SourceControlSourceKind::Default,
         (SettingSource::Global, SettingsScope::Global) | (SettingSource::Repository, _) => {

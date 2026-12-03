@@ -5,9 +5,9 @@
 use dioxus::prelude::*;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
-    AppSurfaceView, ChatPhase, ChatView, Intent, PermissionOutcome, QuestionOutcome, QuestionReply,
-    QuestionView, QueuedTurnView, SessionActionView, SessionDividerView, Tone, ToolCallView,
-    ToolCategory, TurnItemView, TurnView,
+    AppSurfaceView, ChatPhase, ChatView, Intent, LinkedIssueChipView, PermissionOutcome,
+    QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView, SessionActionView,
+    SessionDividerView, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView,
 };
 
 use crate::chat_list::open_chat;
@@ -86,8 +86,59 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
             if !view.queued.is_empty() {
                 QueueStrip { view: view.clone() }
             }
+            if !view.linked_issues.is_empty() {
+                LinkedIssues { chips: view.linked_issues.clone(), hint: view.linked_issues_hint.clone() }
+            }
             // Keyed by chat, so switching chats starts the composer's typing state afresh.
             Composer { key: "{key}", composer: view.composer.clone(), online, focus: view.focus_composer }
+        }
+    }
+}
+
+/// The issues linked to the chat, above the composer: a muted chip once a turn has carried it
+/// to the agent, an accent one while it waits for the next send.
+#[component]
+fn LinkedIssues(chips: Vec<LinkedIssueChipView>, hint: Option<String>) -> Element {
+    rsx! {
+        div { class: "issue-chips",
+            for chip in chips.iter().cloned() {
+                {
+                    let (open_repo, open_key) = (chip.repository_id.clone(), chip.key.clone());
+                    let (drop_repo, drop_key) = (chip.repository_id.clone(), chip.key.clone());
+                    let tip = format!("{}\n{}", chip.title, chip.url);
+                    rsx! {
+                        span {
+                            key: "{chip.repository_id}/{chip.key}",
+                            class: if chip.sent { "issue-chip sent" } else { "issue-chip" },
+                            button {
+                                r#type: "button",
+                                class: "issue-chip-open",
+                                title: "{tip}",
+                                onclick: move |_| send(Intent::OpenLinkedIssue {
+                                    repository_id: open_repo.clone(),
+                                    key: open_key.clone(),
+                                }),
+                                span { class: "mono", "{chip.display_key}" }
+                                span { class: "issue-chip-title", "{chip.title}" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "issue-chip-remove",
+                                title: "{chip.remove_label}",
+                                aria_label: "{chip.remove_label}",
+                                onclick: move |_| send(Intent::UnlinkChatIssue {
+                                    repository_id: drop_repo.clone(),
+                                    key: drop_key.clone(),
+                                }),
+                                Icon { d: ICON_REMOVE }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(hint) = hint {
+                span { class: "issue-chips-hint", "{hint}" }
+            }
         }
     }
 }
@@ -1091,5 +1142,31 @@ fn QueuedRow(turn: QueuedTurnView) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chip(key: &str, sent: bool) -> LinkedIssueChipView {
+        LinkedIssueChipView {
+            repository_id: "r1".to_owned(),
+            key: key.to_owned(),
+            display_key: format!("#{key}"),
+            title: "Crash on start".to_owned(),
+            url: format!("https://example.com/{key}"),
+            sent,
+            remove_label: format!("Unlink #{key}"),
+        }
+    }
+
+    #[test]
+    fn linked_issue_chips_build_sent_and_unsent() {
+        fn root() -> Element {
+            rsx! { LinkedIssues { chips: vec![chip("1", true), chip("2", false)], hint: Some("Will be sent with your next message".to_owned()) } }
+        }
+        let mut dom = VirtualDom::new(root);
+        dom.rebuild_in_place();
     }
 }

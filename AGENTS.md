@@ -27,7 +27,7 @@ recorded in a plan wins over the ADR it names.
 | Folder | Holds |
 | --- | --- |
 | `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `schedule`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `agents`, `loop`, `chat`, `usage`, `oauth`, `power`, `terminal`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `schedule`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `agents`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `service`, `client`, `app-core`, `ui`, `design-tokens`, `ffi` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `native/` | Swift: the generated UniFFI bindings (`native/generated/`) and native app projects |
 | `tests/` | Cross-crate integration tests |
@@ -49,6 +49,7 @@ domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← ser
 git ← {loop, chat}                 (a leaf: running git and creating worktrees, plan 9be2c046)
 markdown ← {app-core, search}      (a leaf with no internal dependencies, ADR-23)
 oauth ← service                    (the OAuth client otd signs in to MCP servers with, plan c95247a4)
+loop ← issues ← service            (issue trackers: the forges' issues, Linear and Jira Cloud, plan 01a2344c)
 api ← file-index ← service       (a folder's paths for `@` mentions: gitignore-aware walk, fuzzy search)
 power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run; macOS IOKit, plan 9be2c046)
 terminal ← service                 (a PTY shell with bounded scrollback for project actions, plan 69db36ec)

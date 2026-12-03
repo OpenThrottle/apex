@@ -1,0 +1,834 @@
+//! Forgejo and Gitea issues through the `tea` CLI.
+//!
+//! Every call is `tea api`: a raw, authenticated REST call against the login's instance that
+//! prints the JSON response, so nothing here parses a table. The host always comes from the
+//! repository's remote, never from `tea`'s default login: the login is the one in
+//! `tea login list --output json` whose URL names that host. Request bodies are JSON written to
+//! `tea`'s stdin (`--data @-`), never an argument, so a comment or an issue body can neither be
+//! seen in a process list nor be read as a flag.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use ot_store::domain::{
+    Issue, IssueComment, IssueFilter, IssueState, IssueStateFilter, IssueSummary, IssueTrackerKind,
+    IssueTransition, NewIssue, normalize_remote_url,
+};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use super::cli::{self, Call, issue_number, parse_json};
+use crate::{BoxFuture, IssueError, IssueTracker, checked_new_issue, comment_body};
+
+/// One Forgejo or Gitea repository's issues, through `tea api`.
+#[derive(Clone, Debug)]
+pub struct ForgejoTracker {
+    /// `tea`'s executable: a name looked up on [`Self::path`], or a path.
+    pub tea: OsString,
+    /// The `PATH` `tea` runs with; `None` keeps the daemon's.
+    pub path: Option<OsString>,
+    /// A folder to run `tea` in (the repository's checkout).
+    pub dir: PathBuf,
+    /// The instance's host (`codeberg.org`, `git.example.com`), from the remote.
+    pub host: String,
+    /// The repository's owner, a user or an organization.
+    pub owner: String,
+    /// The repository's name.
+    pub repo: String,
+}
+
+impl ForgejoTracker {
+    /// The tracker for the repository `remote_url` names, with `tea` on the user's `PATH`.
+    /// `None` when the URL is not a `host/owner/repo` remote.
+    #[must_use]
+    pub fn for_remote(dir: PathBuf, remote_url: &str) -> Option<Self> {
+        let normalized = normalize_remote_url(remote_url)?;
+        let rest = normalized.strip_prefix("https://")?;
+        let (host, path) = rest.split_once('/')?;
+        let mut parts = path.split('/');
+        let (owner, repo) = (parts.next()?, parts.next()?);
+        if parts.next().is_some() || host.is_empty() || owner.is_empty() || repo.is_empty() {
+            return None;
+        }
+        Some(Self {
+            tea: "tea".into(),
+            path: Some(default_path()),
+            dir,
+            host: host.to_owned(),
+            owner: owner.to_owned(),
+            repo: repo.to_owned(),
+        })
+    }
+
+    /// `/repos/{owner}/{repo}`, percent-encoded.
+    fn repo_path(&self) -> String {
+        format!("/repos/{}/{}", encode(&self.owner), encode(&self.repo))
+    }
+
+    async fn tea(
+        &self,
+        args: &[&str],
+        stdin: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<String, IssueError> {
+        let call = Call {
+            program: &self.tea,
+            path: self.path.as_ref(),
+            dir: &self.dir,
+            args,
+            env: &[],
+            stdin,
+        };
+        cli::run(&call, cancel).await
+    }
+
+    /// The name of the `tea` login for this host (`tea login list --output json`).
+    async fn login(&self, cancel: &CancellationToken) -> Result<String, IssueError> {
+        let json = self
+            .tea(&["login", "list", "--output", "json"], None, cancel)
+            .await?;
+        let logins: Value = parse_json("tea", &json)?;
+        find_login(&logins, &self.host).ok_or_else(|| {
+            IssueError::Unavailable(format!(
+                "tea has no login for {}: run `tea login add`",
+                self.host
+            ))
+        })
+    }
+
+    /// One `tea api` call on `login`; the JSON it prints (`Null` for an empty answer). A body
+    /// goes on stdin.
+    async fn api(
+        &self,
+        login: &str,
+        method: &str,
+        endpoint: &str,
+        body: Option<&Value>,
+        cancel: &CancellationToken,
+    ) -> Result<Value, IssueError> {
+        let mut args = vec!["api", "--login", login];
+        if method != "GET" {
+            args.extend(["--method", method]);
+        }
+        let body = body.map(Value::to_string);
+        if body.is_some() {
+            args.extend(["--data", "@-"]);
+        }
+        args.push(endpoint);
+        let out = self.tea(&args, body.as_deref(), cancel).await?;
+        if out.trim().is_empty() {
+            return Ok(Value::Null);
+        }
+        parse_json("tea api", &out)
+    }
+
+    /// `api`, with a not-found answer reported as issue `key`.
+    async fn api_issue(
+        &self,
+        login: &str,
+        method: &str,
+        endpoint: &str,
+        body: Option<&Value>,
+        key: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Value, IssueError> {
+        self.api(login, method, endpoint, body, cancel)
+            .await
+            .map_err(|err| match err {
+                IssueError::NotFound(_) => IssueError::NotFound(key.to_owned()),
+                other => other,
+            })
+    }
+
+    /// The signed-in account's username.
+    async fn me(&self, login: &str, cancel: &CancellationToken) -> Result<String, IssueError> {
+        let user = self.api(login, "GET", "/user", None, cancel).await?;
+        text(&user, "login")
+            .or_else(|| text(&user, "username"))
+            .ok_or_else(|| IssueError::Failed("tea api sent a user with no login".to_owned()))
+    }
+
+    async fn do_list(
+        &self,
+        filter: &IssueFilter,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<IssueSummary>, IssueError> {
+        let login = self.login(cancel).await?;
+        let assignee = match filter.assignee() {
+            Some("@me") => Some(self.me(&login, cancel).await?),
+            Some(name) => Some(name.to_owned()),
+            None => None,
+        };
+        let limit = filter.capped_limit();
+        let state = match filter.state {
+            IssueStateFilter::Open => "open",
+            IssueStateFilter::Closed => "closed",
+            IssueStateFilter::All => "all",
+        };
+        let mut endpoint = format!(
+            "{}/issues?type=issues&state={state}&limit={limit}&sort=recentupdate",
+            self.repo_path()
+        );
+        let labels: Vec<String> = filter.labels.iter().map(|label| encode(label)).collect();
+        if !labels.is_empty() {
+            endpoint.push_str(&format!("&labels={}", labels.join(",")));
+        }
+        let query = filter.query.trim();
+        if !query.is_empty() {
+            endpoint.push_str(&format!("&q={}", encode(query)));
+        }
+        if let Some(assignee) = &assignee {
+            endpoint.push_str(&format!("&assigned_by={}", encode(assignee)));
+        }
+        let json = self.api(&login, "GET", &endpoint, None, cancel).await?;
+        // Gitea's `q` also searches bodies, which `IssueFilter::admits` does not; the safety net
+        // checks everything else.
+        let net = IssueFilter {
+            query: String::new(),
+            ..filter.clone()
+        };
+        let mut issues = Vec::new();
+        for item in json.as_array().into_iter().flatten() {
+            if item.get("pull_request").is_some_and(|pr| !pr.is_null()) {
+                continue;
+            }
+            let summary = parse_summary(item)?;
+            if net.admits(&summary) {
+                issues.push(summary);
+            }
+        }
+        issues.truncate(limit);
+        Ok(issues)
+    }
+
+    async fn do_get(&self, key: &str, cancel: &CancellationToken) -> Result<Issue, IssueError> {
+        let number = issue_number(key)?;
+        let login = self.login(cancel).await?;
+        let endpoint = format!("{}/issues/{number}", self.repo_path());
+        let issue = self
+            .api_issue(&login, "GET", &endpoint, None, key, cancel)
+            .await?;
+        let comments = self
+            .api_issue(
+                &login,
+                "GET",
+                &format!("{endpoint}/comments"),
+                None,
+                key,
+                cancel,
+            )
+            .await?;
+        parse_issue(&issue, &comments)
+    }
+
+    async fn do_comment(
+        &self,
+        key: &str,
+        body: &str,
+        cancel: &CancellationToken,
+    ) -> Result<IssueComment, IssueError> {
+        let number = issue_number(key)?;
+        let body = comment_body(body)?;
+        let login = self.login(cancel).await?;
+        let endpoint = format!("{}/issues/{number}/comments", self.repo_path());
+        let created = self
+            .api_issue(
+                &login,
+                "POST",
+                &endpoint,
+                Some(&json!({ "body": body })),
+                key,
+                cancel,
+            )
+            .await?;
+        Ok(parse_comment(&created))
+    }
+
+    async fn do_transitions(
+        &self,
+        key: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<IssueTransition>, IssueError> {
+        let issue = self.do_get(key, cancel).await?;
+        Ok(IssueTransition::forge_transitions(&issue.summary.state))
+    }
+
+    async fn do_transition(
+        &self,
+        key: &str,
+        transition: &str,
+        cancel: &CancellationToken,
+    ) -> Result<IssueSummary, IssueError> {
+        let number = issue_number(key)?;
+        let state = match transition {
+            "close" => "closed",
+            "reopen" => "open",
+            other => {
+                return Err(IssueError::Invalid(format!(
+                    "{other:?} is not a transition on a Forgejo issue: use close or reopen"
+                )));
+            }
+        };
+        let login = self.login(cancel).await?;
+        let endpoint = format!("{}/issues/{number}", self.repo_path());
+        let updated = self
+            .api_issue(
+                &login,
+                "PATCH",
+                &endpoint,
+                Some(&json!({ "state": state })),
+                key,
+                cancel,
+            )
+            .await?;
+        parse_summary(&updated)
+    }
+
+    async fn do_create(
+        &self,
+        issue: &NewIssue,
+        cancel: &CancellationToken,
+    ) -> Result<IssueSummary, IssueError> {
+        let issue = checked_new_issue(issue)?;
+        let login = self.login(cancel).await?;
+        let mut assignees = Vec::new();
+        for assignee in &issue.assignees {
+            assignees.push(if assignee == "@me" {
+                self.me(&login, cancel).await?
+            } else {
+                assignee.clone()
+            });
+        }
+        let mut body = json!({ "title": issue.title, "body": issue.body });
+        if !assignees.is_empty() {
+            body["assignees"] = json!(assignees);
+        }
+        if !issue.labels.is_empty() {
+            // Gitea takes label ids, not names.
+            let endpoint = format!("{}/labels?limit=100", self.repo_path());
+            let known = self.api(&login, "GET", &endpoint, None, cancel).await?;
+            body["labels"] = json!(label_ids(&known, &issue.labels)?);
+        }
+        let created = self
+            .api(
+                &login,
+                "POST",
+                &format!("{}/issues", self.repo_path()),
+                Some(&body),
+                cancel,
+            )
+            .await?;
+        parse_summary(&created)
+    }
+}
+
+impl IssueTracker for ForgejoTracker {
+    fn kind(&self) -> IssueTrackerKind {
+        IssueTrackerKind::Forgejo
+    }
+
+    fn list<'a>(
+        &'a self,
+        filter: &'a IssueFilter,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssueSummary>, IssueError>> {
+        Box::pin(self.do_list(filter, cancel))
+    }
+
+    fn get<'a>(
+        &'a self,
+        key: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(self.do_get(key, cancel))
+    }
+
+    fn comment<'a>(
+        &'a self,
+        key: &'a str,
+        body: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueComment, IssueError>> {
+        Box::pin(self.do_comment(key, body, cancel))
+    }
+
+    fn transitions<'a>(
+        &'a self,
+        key: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssueTransition>, IssueError>> {
+        Box::pin(self.do_transitions(key, cancel))
+    }
+
+    fn transition<'a>(
+        &'a self,
+        key: &'a str,
+        transition: &'a str,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueSummary, IssueError>> {
+        Box::pin(self.do_transition(key, transition, cancel))
+    }
+
+    fn create<'a>(
+        &'a self,
+        issue: &'a NewIssue,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<IssueSummary, IssueError>> {
+        Box::pin(self.do_create(issue, cancel))
+    }
+}
+
+/// The user's `PATH` plus the Homebrew folders a GUI-launched daemon lacks.
+fn default_path() -> OsString {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        let extra = PathBuf::from(extra);
+        if !dirs.contains(&extra) {
+            dirs.push(extra);
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or_default()
+}
+
+/// `text` percent-encoded for a path segment or a query value.
+fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The name of the login in `tea login list --output json` whose URL is on `host`.
+fn find_login(logins: &Value, host: &str) -> Option<String> {
+    logins
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|login| {
+            text(login, "url").is_some_and(|url| {
+                let rest = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
+                let authority = rest.split('/').next().unwrap_or_default();
+                authority
+                    .rsplit_once('@')
+                    .map_or(authority, |(_, found)| found)
+                    .eq_ignore_ascii_case(host)
+            })
+        })
+        .and_then(|login| text(login, "name"))
+}
+
+/// A string field, or a number or boolean written as one.
+fn text(value: &Value, key: &str) -> Option<String> {
+    match value.get(key)? {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+    .filter(|text| !text.is_empty())
+}
+
+/// The login of a nested user object (`user`, `assignee`).
+fn login_of(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .filter(|user| !user.is_null())
+        .and_then(|user| text(user, "login").or_else(|| text(user, "username")))
+}
+
+/// One issue as Forgejo's REST API describes it, without its body.
+fn parse_summary(value: &Value) -> Result<IssueSummary, IssueError> {
+    let key = text(value, "number")
+        .ok_or_else(|| IssueError::Failed("tea api sent an issue with no number".to_owned()))?;
+    let title = text(value, "title")
+        .ok_or_else(|| IssueError::Failed(format!("tea api sent issue {key} with no title")))?;
+    let state = match text(value, "state")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "closed" => IssueState::closed(),
+        _ => IssueState::open(),
+    };
+    let mut assignees: Vec<String> = value
+        .get("assignees")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|user| text(user, "login").or_else(|| text(user, "username")))
+        .collect();
+    if assignees.is_empty()
+        && let Some(single) = login_of(value, "assignee")
+    {
+        assignees.push(single);
+    }
+    let labels = value
+        .get("labels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|label| text(label, "name"))
+        .collect();
+    Ok(IssueSummary {
+        tracker: IssueTrackerKind::Forgejo,
+        key,
+        title,
+        state,
+        assignees,
+        labels,
+        url: text(value, "html_url").unwrap_or_default(),
+        updated_at: text(value, "updated_at"),
+    })
+}
+
+fn parse_comment(value: &Value) -> IssueComment {
+    IssueComment {
+        author: login_of(value, "user"),
+        body: text(value, "body").unwrap_or_default(),
+        created_at: text(value, "created_at"),
+    }
+}
+
+/// An issue and its comments (a JSON array, oldest first as Forgejo sends them).
+fn parse_issue(issue: &Value, comments: &Value) -> Result<Issue, IssueError> {
+    Ok(Issue {
+        summary: parse_summary(issue)?,
+        body: text(issue, "body").unwrap_or_default(),
+        author: login_of(issue, "user"),
+        created_at: text(issue, "created_at"),
+        comments: comments
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(parse_comment)
+            .collect(),
+    })
+}
+
+/// The ids of the labels `wanted` names among `known` (the repository's labels, as Forgejo
+/// lists them); a name nobody has is [`IssueError::Invalid`].
+fn label_ids(known: &Value, wanted: &[String]) -> Result<Vec<i64>, IssueError> {
+    let known = known.as_array().map_or(&[][..], Vec::as_slice);
+    wanted
+        .iter()
+        .map(|name| {
+            known
+                .iter()
+                .find(|label| text(label, "name").is_some_and(|n| n.eq_ignore_ascii_case(name)))
+                .and_then(|label| label.get("id").and_then(Value::as_i64))
+                .ok_or_else(|| {
+                    IssueError::Invalid(format!("this repository has no label named {name:?}"))
+                })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forge::cli::stub::Bin;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    const ISSUE: &str = r#"{"number":7,"title":"Crash on launch","state":"open","html_url":"https://git.example.com/o/r/issues/7","updated_at":"2026-12-01T10:00:00Z","created_at":"2026-11-30T09:00:00Z","body":"It crashes.","user":{"login":"alice"},"assignees":[{"login":"matt"}],"labels":[{"id":3,"name":"bug"},{"id":4,"name":"ui"}]}"#;
+    const CLOSED: &str = r#"{"number":7,"title":"Crash on launch","state":"closed","html_url":"https://git.example.com/o/r/issues/7","assignees":null,"labels":[]}"#;
+    const COMMENTS: &str =
+        r#"[{"user":{"login":"bob"},"body":"Me too","created_at":"2026-12-01T09:00:00Z"}]"#;
+    const LABELS: &str = r#"[{"id":3,"name":"bug"},{"id":4,"name":"ui"}]"#;
+
+    fn script() -> String {
+        format!(
+            r#"
+for a in "$@"; do last="$a"; done
+case "$1" in
+login) echo '[{{"name":"other","url":"https://elsewhere.org"}},{{"name":"main","url":"https://git.example.com/"}}]'; exit 0;;
+esac
+case "$last" in
+/user) echo '{{"login":"matt"}}';;
+*issues?type*) echo '[{ISSUE},{{"number":8,"title":"A pull","state":"open","pull_request":{{"merged":false}}}}]';;
+/repos/o/r/issues/7/comments) echo '{COMMENTS}';;
+/repos/o/r/labels*) echo '{LABELS}';;
+/repos/o/r/issues/7) case "$*" in *PATCH*) echo '{CLOSED}';; *) echo '{ISSUE}';; esac;;
+/repos/o/r/issues) echo '{ISSUE}';;
+*) echo "unexpected $last" >&2; exit 1;;
+esac
+"#
+        )
+    }
+
+    fn tracker(bin: &Bin) -> Result<ForgejoTracker, std::io::Error> {
+        Ok(ForgejoTracker {
+            tea: bin.stub("tea", &script())?.into_os_string(),
+            path: None,
+            dir: bin.path().to_path_buf(),
+            host: "git.example.com".to_owned(),
+            owner: "o".to_owned(),
+            repo: "r".to_owned(),
+        })
+    }
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|&item| item.to_owned()).collect()
+    }
+
+    #[test]
+    fn remote_is_parsed_into_host_owner_and_repo() -> TestResult {
+        for url in [
+            "https://git.example.com/o/r.git",
+            "git@git.example.com:o/r.git",
+            "ssh://git@git.example.com/o/r",
+        ] {
+            let tracker = ForgejoTracker::for_remote(PathBuf::from("/tmp"), url)
+                .ok_or("remote should parse")?;
+            assert_eq!(
+                (&*tracker.host, &*tracker.owner, &*tracker.repo),
+                ("git.example.com", "o", "r")
+            );
+        }
+        assert!(ForgejoTracker::for_remote(PathBuf::new(), "https://git.example.com/o").is_none());
+        assert!(
+            ForgejoTracker::for_remote(PathBuf::new(), "https://git.example.com/a/b/c").is_none()
+        );
+        assert!(ForgejoTracker::for_remote(PathBuf::new(), "file:///srv/git/r.git").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_login_is_the_one_on_the_remotes_host() -> TestResult {
+        let logins: Value = serde_json::from_str(
+            r#"[{"name":"a","url":"https://x.org"},{"name":"b","url":"https://me@Git.Example.com/"}]"#,
+        )?;
+        assert_eq!(find_login(&logins, "git.example.com").as_deref(), Some("b"));
+        assert_eq!(find_login(&logins, "nope.org"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn issues_and_comments_are_parsed() -> TestResult {
+        let issue = parse_issue(
+            &serde_json::from_str(ISSUE)?,
+            &serde_json::from_str(COMMENTS)?,
+        )?;
+        assert_eq!(issue.summary.key, "7");
+        assert_eq!(issue.summary.state, IssueState::open());
+        assert_eq!(issue.summary.assignees, vec!["matt"]);
+        assert_eq!(issue.summary.labels, vec!["bug", "ui"]);
+        assert_eq!(issue.summary.url, "https://git.example.com/o/r/issues/7");
+        assert_eq!(
+            issue.summary.updated_at.as_deref(),
+            Some("2026-12-01T10:00:00Z")
+        );
+        assert_eq!(issue.body, "It crashes.");
+        assert_eq!(issue.author.as_deref(), Some("alice"));
+        assert_eq!(issue.comments.len(), 1);
+        assert_eq!(issue.comments[0].author.as_deref(), Some("bob"));
+        let closed = parse_summary(&serde_json::from_str(CLOSED)?)?;
+        assert_eq!(closed.state, IssueState::closed());
+        assert!(closed.assignees.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn label_names_resolve_to_ids_or_are_invalid() -> TestResult {
+        let known: Value = serde_json::from_str(LABELS)?;
+        assert_eq!(
+            label_ids(&known, &["UI".to_owned(), "bug".to_owned()])?,
+            vec![4, 3]
+        );
+        assert!(matches!(
+            label_ids(&known, &["nope".to_owned()]),
+            Err(IssueError::Invalid(_))
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn list_asks_with_every_filter_and_drops_pull_requests() -> TestResult {
+        let bin = Bin::new()?;
+        let tracker = tracker(&bin)?;
+        let filter = IssueFilter {
+            state: IssueStateFilter::All,
+            assignee: Some("@me".to_owned()),
+            labels: vec!["bug".to_owned(), "ui".to_owned()],
+            query: "crash".to_owned(),
+            limit: 5,
+        };
+        let issues = tracker.list(&filter, &CancellationToken::new()).await?;
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "7");
+        assert_eq!(
+            bin.calls("tea"),
+            vec![
+                argv(&["login", "list", "--output", "json"]),
+                argv(&["api", "--login", "main", "/user"]),
+                argv(&[
+                    "api",
+                    "--login",
+                    "main",
+                    "/repos/o/r/issues?type=issues&state=all&limit=5&sort=recentupdate&labels=bug,ui&q=crash&assigned_by=matt"
+                ]),
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn get_reads_the_issue_and_its_comments() -> TestResult {
+        let bin = Bin::new()?;
+        let issue = tracker(&bin)?.get("#7", &CancellationToken::new()).await?;
+        assert_eq!(issue.summary.title, "Crash on launch");
+        assert_eq!(issue.comments[0].body, "Me too");
+        assert_eq!(
+            bin.calls("tea"),
+            vec![
+                argv(&["login", "list", "--output", "json"]),
+                argv(&["api", "--login", "main", "/repos/o/r/issues/7"]),
+                argv(&["api", "--login", "main", "/repos/o/r/issues/7/comments"]),
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_comment_travels_on_stdin_not_argv() -> TestResult {
+        let bin = Bin::new()?;
+        let tracker = tracker(&bin)?;
+        // The stub answers the comments endpoint with an array; the adapter reads what it can.
+        let _ = tracker
+            .comment("7", "  secret body  ", &CancellationToken::new())
+            .await;
+        let calls = bin.calls("tea");
+        assert_eq!(
+            calls[1],
+            argv(&[
+                "api",
+                "--login",
+                "main",
+                "--method",
+                "POST",
+                "--data",
+                "@-",
+                "/repos/o/r/issues/7/comments"
+            ])
+        );
+        assert!(calls.iter().flatten().all(|arg| !arg.contains("secret")));
+        assert_eq!(bin.stdin("tea"), r#"{"body":"secret body"}"#);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn close_patches_the_state() -> TestResult {
+        let bin = Bin::new()?;
+        let issue = tracker(&bin)?
+            .transition("7", "close", &CancellationToken::new())
+            .await?;
+        assert_eq!(issue.state, IssueState::closed());
+        assert_eq!(
+            bin.calls("tea")[1],
+            argv(&[
+                "api",
+                "--login",
+                "main",
+                "--method",
+                "PATCH",
+                "--data",
+                "@-",
+                "/repos/o/r/issues/7"
+            ])
+        );
+        assert_eq!(bin.stdin("tea"), r#"{"state":"closed"}"#);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unknown_transition_is_refused_before_tea_runs() -> TestResult {
+        let bin = Bin::new()?;
+        let result = tracker(&bin)?
+            .transition("7", "start", &CancellationToken::new())
+            .await;
+        assert!(matches!(result, Err(IssueError::Invalid(_))));
+        assert!(bin.calls("tea").is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn create_resolves_labels_to_ids() -> TestResult {
+        let bin = Bin::new()?;
+        let created = tracker(&bin)?
+            .create(
+                &NewIssue {
+                    title: " Crash ".to_owned(),
+                    body: "It crashes.".to_owned(),
+                    labels: vec!["ui".to_owned(), "bug".to_owned()],
+                    assignees: vec!["@me".to_owned()],
+                },
+                &CancellationToken::new(),
+            )
+            .await?;
+        assert_eq!(created.key, "7");
+        let calls = bin.calls("tea");
+        assert_eq!(calls[1], argv(&["api", "--login", "main", "/user"]));
+        assert_eq!(
+            calls[2],
+            argv(&["api", "--login", "main", "/repos/o/r/labels?limit=100"])
+        );
+        assert_eq!(
+            calls[3],
+            argv(&[
+                "api",
+                "--login",
+                "main",
+                "--method",
+                "POST",
+                "--data",
+                "@-",
+                "/repos/o/r/issues"
+            ])
+        );
+        let sent: Value = serde_json::from_str(&bin.stdin("tea"))?;
+        assert_eq!(
+            sent,
+            json!({"title":"Crash","body":"It crashes.","assignees":["matt"],"labels":[4,3]})
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unknown_label_is_invalid_and_nothing_is_created() -> TestResult {
+        let bin = Bin::new()?;
+        let result = tracker(&bin)?
+            .create(
+                &NewIssue {
+                    title: "x".to_owned(),
+                    labels: vec!["nope".to_owned()],
+                    ..NewIssue::default()
+                },
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(result, Err(IssueError::Invalid(_))));
+        assert!(
+            bin.calls("tea")
+                .iter()
+                .all(|call| !call.contains(&"POST".to_owned()))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_host_without_a_login_is_unavailable() -> TestResult {
+        let bin = Bin::new()?;
+        let mut tracker = tracker(&bin)?;
+        tracker.host = "unknown.example".to_owned();
+        let result = tracker.get("7", &CancellationToken::new()).await;
+        assert!(matches!(result, Err(IssueError::Unavailable(_))));
+        Ok(())
+    }
+}

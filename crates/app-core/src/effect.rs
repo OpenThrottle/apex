@@ -4,14 +4,15 @@
 use std::time::Duration;
 
 use ot_client::domain::{
-    ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, JobId, McpField,
-    McpInstanceId, McpScope, NewProjectRemote, PermissionChoice, PlanId, ProjectActionId,
-    ProjectId, QuestionAnswers, RepositoryId, RunId, ScheduleId, ScheduleRunId, ScheduleSpec,
-    SettingKey, SettingsScope, UsageRange, WorktreeSettingsPatch,
+    ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, IssueFilter,
+    IssueTrackerKind, JobId, McpField, McpInstanceId, McpScope, NewIssue, NewProjectRemote,
+    PermissionChoice, PlanId, ProjectActionId, ProjectId, QuestionAnswers, RepositoryId, RunId,
+    ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey, SettingsScope, UsageRange,
+    WorktreeSettingsPatch,
 };
 use ot_client::{
-    Cursor, ForgeCredentialUpdate, McpImportPick, McpInstancePatch, NewMcpInstance,
-    PhoneAccessUpdate, TerminalId, TurnSettings,
+    Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick, McpInstancePatch,
+    NewMcpInstance, PhoneAccessUpdate, TerminalId, TurnSettings,
 };
 use uuid::Uuid;
 
@@ -294,6 +295,99 @@ pub enum Effect {
         kind: ForgeKind,
         host: String,
         repository_id: Option<RepositoryId>,
+    },
+    // ----- issues (OT plan 01a2344c) -----
+    /// A repository's issues (`issues.list`). `token` is echoed back, so an answer to an older
+    /// filter or repository is dropped.
+    LoadIssues {
+        token: u64,
+        repository_id: RepositoryId,
+        filter: IssueFilter,
+    },
+    /// One issue with its body and comments (`issues.get`).
+    LoadIssue {
+        token: u64,
+        repository_id: RepositoryId,
+        key: String,
+    },
+    /// The moves an issue can make (`issues.transitions`).
+    LoadIssueTransitions {
+        token: u64,
+        repository_id: RepositoryId,
+        key: String,
+    },
+    CommentOnIssue {
+        repository_id: RepositoryId,
+        key: String,
+        body: String,
+    },
+    TransitionIssue {
+        repository_id: RepositoryId,
+        key: String,
+        transition: String,
+    },
+    CreateIssue {
+        token: u64,
+        repository_id: RepositoryId,
+        issue: NewIssue,
+    },
+    /// Read what Settings > Issues shows for a scope (`issues.status`).
+    LoadIssueSettings {
+        scope: SettingsScope,
+    },
+    /// Override (`Some`) or clear (`None`) one `issues.*` setting at a scope.
+    WriteIssueSetting {
+        scope: SettingsScope,
+        key: SettingKey,
+        value: Option<serde_json::Value>,
+    },
+    /// Save a tracker login; its secret is never shown, even by `Debug`.
+    SaveIssueCredential {
+        scope: SettingsScope,
+        update: IssueCredentialUpdate,
+    },
+    ClearIssueCredential {
+        scope: SettingsScope,
+        kind: IssueTrackerKind,
+        site: Option<String>,
+        repository_id: Option<RepositoryId>,
+    },
+    /// Read a chat's linked issues (`chat.issueLinks`).
+    LoadChatIssueLinks {
+        chat_id: ChatId,
+    },
+    /// Link an issue to the chat on screen by URL or key (`chat.linkIssue`): a pasted issue URL.
+    /// A failure is the composer's error.
+    LinkChatIssue {
+        chat_id: ChatId,
+        reference: String,
+    },
+    /// Unlink an issue from a chat (`chat.unlinkIssue`).
+    UnlinkChatIssue {
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+        key: String,
+    },
+    /// The Issues browser's "Link to chat": link issue `key` to `chat_id`. `token` is echoed.
+    LinkIssueToChat {
+        token: u64,
+        chat_id: ChatId,
+        key: String,
+    },
+    /// The Issues browser's "New chat": create a chat on `checkout_id` (the repository's primary
+    /// checkout) with no turn, then link issue `key` to it. A chat whose link fails is deleted.
+    LinkIssueToNewChat {
+        token: u64,
+        checkout_id: CheckoutId,
+        key: String,
+    },
+    /// The Linear teams the scope's API key can see (`issues.linearTeams`).
+    LoadLinearTeams {
+        scope: SettingsScope,
+    },
+    /// The Jira projects the scope's site login can see (`issues.jiraProjects`).
+    LoadJiraProjects {
+        scope: SettingsScope,
     },
     /// Read the per-run worktrees scheduled runs left (`scheduling.worktrees`). `token` is
     /// echoed back, so an older answer is dropped.
