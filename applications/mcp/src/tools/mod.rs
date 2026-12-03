@@ -3,6 +3,7 @@
 mod activity;
 mod chats;
 mod delegate;
+mod events;
 mod machine;
 mod messages;
 mod notes;
@@ -16,6 +17,7 @@ mod search;
 mod sessions;
 mod system;
 mod tasks;
+mod threads;
 mod visuals;
 
 use crate::support::ToolDef;
@@ -32,10 +34,12 @@ pub(crate) fn all(toolsets: Toolsets) -> Vec<ToolDef> {
         activity::tools(),
         chats::tools(),
         delegate::tools(),
+        events::tools(),
         plans::tools(),
         projects::tools(),
         repositories::tools(),
         tasks::tools(),
+        threads::tools(),
         runs::tools(),
         sessions::tools(),
         output::tools(),

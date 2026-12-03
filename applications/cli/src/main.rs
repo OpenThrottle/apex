@@ -1,7 +1,7 @@
 //! `ot`: the command-line tool.
 //!
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
-//! `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18).
+//! `ot thread` drives chats from a shell (plan 01a23a7f). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18).
 
 mod cli_tools;
 mod daemon;
@@ -12,6 +12,7 @@ mod pair;
 mod path;
 mod phone_access;
 mod repo;
+mod thread;
 mod uninstall;
 mod worktree_settings;
 
@@ -82,6 +83,13 @@ enum Command {
     Repo {
         #[command(subcommand)]
         action: repo::Action,
+    },
+    /// Drive chats from a shell or script: list, read, start, send and wait (plan 01a23a7f). A
+    /// wait's exit code says how the turn ended.
+    #[command(after_long_help = thread::EXIT_CODES)]
+    Thread {
+        #[command(subcommand)]
+        action: thread::Action,
     },
     /// Show the worktree settings that apply to a folder: where new worktrees go and their branch
     /// prefix (OT plan 4ae66d2c). The `ot-worktree` skill reads them with `--field`.
@@ -166,6 +174,10 @@ fn main() -> anyhow::Result<()> {
         Command::Path { action } => path::run(action),
         Command::Cli { action } => cli_tools::run(action),
         Command::Repo { action } => repo::run(action),
+        Command::Thread { action } => match thread::run(action)? {
+            0 => Ok(()),
+            code => std::process::exit(i32::from(code)),
+        },
         Command::WorktreeSettings(args) => worktree_settings::run(&args),
         Command::Mcp(args) => mcp::run(args),
         Command::Uninstall(args) => uninstall::run(&args),

@@ -549,6 +549,17 @@ async fn settle_turn_in(
     )
     .execute(&mut *conn)
     .await?;
+    crate::events::record_feed(
+        conn,
+        &ot_api::FeedItem::TurnSettled {
+            chat_id: turn.chat_id,
+            turn_id: turn.id,
+            status,
+            outcome: outcome.map(str::to_owned),
+        },
+        UnixMillis(now),
+    )
+    .await?;
     let run_change = crate::schedule_runs::settle_run_in(conn, turn, status, outcome).await?;
     let turn = get_turn_in(conn, &id)
         .await?
@@ -1015,22 +1026,34 @@ impl Store {
     }
 
     /// Record the pull request the chat's agent opened, replacing any earlier one. Leaves
-    /// `updated_at` alone. Publishes the chat change only when the value changed.
+    /// `updated_at` alone. Only when the value changed does it publish the chat change and
+    /// record a `prOpened` feed event.
     pub async fn set_chat_pr_url(&self, id: ChatId, pr_url: &str) -> Result<Chat, StoreError> {
         let key = id.to_string();
-        let mut conn = self.pool.acquire().await?;
+        let mut tx = self.begin().await?;
         let changed = sqlx::query!(
             "UPDATE chats SET pr_url = ?2 WHERE id = ?1 AND pr_url IS NOT ?2",
             key,
             pr_url,
         )
-        .execute(&mut *conn)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
-        let chat = get_chat_in(&mut conn, &key)
+        let chat = get_chat_in(&mut tx, &key)
             .await?
             .ok_or(StoreError::NotFound("chat"))?;
-        drop(conn);
+        if changed > 0 {
+            crate::events::record_feed(
+                &mut tx,
+                &ot_api::FeedItem::PrOpened {
+                    chat_id: chat.id,
+                    url: pr_url.to_owned(),
+                },
+                UnixMillis::now(),
+            )
+            .await?;
+        }
+        tx.commit().await?;
         if changed > 0 {
             self.publish_chat_changed(chat.id).await;
         }

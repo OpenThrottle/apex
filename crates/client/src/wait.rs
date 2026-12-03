@@ -1,0 +1,224 @@
+//! Waiting on a chat from outside the apps (plan 01a23a7f): until a turn settles, needs the user,
+//! or a timeout passes. `ot-mcp`'s `wait_for_chat` and `ot thread wait` share it.
+
+use std::time::{Duration, Instant};
+
+use ot_api::domain::{ChatAgentEvent, ChatAttention, ChatId, ChatTurn, ChatTurnId};
+use ot_api::{CHAT_TURNS_MAX, ChatTurnEvents, InputKind, OtApiClient};
+
+use crate::{Client, ClientError};
+
+/// How a wait ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatWait {
+    /// The turn ended (completed, failed, cancelled or interrupted): see its `status`.
+    Settled {
+        turn: ChatTurn,
+        /// The agent's reply text, its `text` events joined.
+        reply: String,
+    },
+    /// A running turn of the chat waits on a tool approval or an answer. It may not be the turn
+    /// waited on: one queued behind a waiting turn cannot run until that one is answered.
+    AwaitingInput { turn: ChatTurn, input: PendingInput },
+    /// Neither happened before the timeout; the turn is as it was last seen.
+    TimedOut { turn: ChatTurn },
+}
+
+/// The request a turn paused on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingInput {
+    pub kind: InputKind,
+    pub request_id: String,
+    /// The `permissionRequested` or `questionAsked` event itself: the tool and its input, or
+    /// the questions and their options.
+    pub event: ChatAgentEvent,
+}
+
+/// Why a wait could not start or go on.
+#[derive(Debug, thiserror::Error)]
+pub enum WaitError {
+    #[error(transparent)]
+    Call(#[from] ClientError),
+    #[error("chat not found: {0}")]
+    NoChat(ChatId),
+    #[error("the chat has no turns yet: send it a message first")]
+    NoTurns,
+    #[error("turn {0} is not among the chat's latest {CHAT_TURNS_MAX} turns")]
+    NoTurn(ChatTurnId),
+}
+
+/// Wait on `turn` of `chat`, or on its newest turn when `turn` is `None` (chosen once, at the
+/// start, so a message sent during the wait does not move the target). Looks every `poll` until
+/// the turn settles, a running turn of the chat needs input, or `timeout` passes. A zero timeout
+/// looks once.
+pub async fn wait_for_chat(
+    client: &Client,
+    chat: ChatId,
+    turn: Option<ChatTurnId>,
+    timeout: Duration,
+    poll: Duration,
+) -> Result<ChatWait, WaitError> {
+    let deadline = Instant::now() + timeout;
+    let mut target = turn;
+    loop {
+        let item = client
+            .chat_get(chat)
+            .await?
+            .ok_or(WaitError::NoChat(chat))?;
+        let page = client.chat_turns(chat, None, Some(CHAT_TURNS_MAX)).await?;
+        let wanted = match target {
+            Some(id) => id,
+            None => {
+                let newest = page.turns.last().ok_or(WaitError::NoTurns)?.turn.id;
+                target = Some(newest);
+                newest
+            }
+        };
+        let found = page
+            .turns
+            .iter()
+            .find(|t| t.turn.id == wanted)
+            .ok_or(WaitError::NoTurn(wanted))?;
+        if found.turn.status.is_settled() {
+            return Ok(ChatWait::Settled {
+                turn: found.turn.clone(),
+                reply: reply_text(found),
+            });
+        }
+        if matches!(
+            item.attention,
+            ChatAttention::NeedsApproval | ChatAttention::NeedsInput
+        ) && let Some((waiting, input)) = page
+            .turns
+            .iter()
+            .rev()
+            .filter(|t| !t.turn.status.is_settled())
+            .find_map(|t| pending_input(t).map(|input| (t, input)))
+        {
+            return Ok(ChatWait::AwaitingInput {
+                turn: waiting.turn.clone(),
+                input,
+            });
+        }
+        if Instant::now() >= deadline {
+            return Ok(ChatWait::TimedOut {
+                turn: found.turn.clone(),
+            });
+        }
+        tokio::time::sleep(poll.min(deadline.saturating_duration_since(Instant::now()))).await;
+    }
+}
+
+/// A turn's reply: its `text` events, joined by blank lines.
+#[must_use]
+pub fn reply_text(turn: &ChatTurnEvents) -> String {
+    turn.events
+        .iter()
+        .filter(|event| event.kind == "text")
+        .filter_map(|event| event.payload.get("text").and_then(|t| t.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The newest request of `turn` that nothing has answered yet.
+#[must_use]
+pub fn pending_input(turn: &ChatTurnEvents) -> Option<PendingInput> {
+    let mut open: Vec<PendingInput> = Vec::new();
+    for event in &turn.events {
+        let Ok(parsed) = serde_json::from_value::<ChatAgentEvent>(event.payload.clone()) else {
+            continue;
+        };
+        match &parsed {
+            ChatAgentEvent::PermissionRequested { request_id, .. } => open.push(PendingInput {
+                kind: InputKind::Approval,
+                request_id: request_id.clone(),
+                event: parsed.clone(),
+            }),
+            ChatAgentEvent::QuestionAsked { request_id, .. } => open.push(PendingInput {
+                kind: InputKind::Question,
+                request_id: request_id.clone(),
+                event: parsed.clone(),
+            }),
+            ChatAgentEvent::PermissionResolved { request_id, .. }
+            | ChatAgentEvent::QuestionAnswered { request_id, .. } => {
+                open.retain(|input| &input.request_id != request_id);
+            }
+            _ => {}
+        }
+    }
+    open.pop()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ot_api::domain::{
+        ChatAccess, ChatEvent, PermissionAnswer, PermissionResolvedBy, TurnStatus, UnixMillis,
+    };
+    use serde_json::json;
+
+    fn turn(events: Vec<serde_json::Value>) -> ChatTurnEvents {
+        let chat_id = ChatId::new_v7();
+        let turn: ChatTurn = serde_json::from_value(json!({
+            "id": ChatTurnId::new_v7(),
+            "chatId": chat_id,
+            "seq": 1,
+            "prompt": "go",
+            "access": ChatAccess::Supervised,
+            "targets": [],
+            "status": TurnStatus::Running,
+            "createdAt": 0,
+        }))
+        .unwrap_or_else(|err| panic!("{err}"));
+        let events = events
+            .into_iter()
+            .enumerate()
+            .map(|(n, payload)| ChatEvent {
+                id: i64::try_from(n).unwrap_or_default(),
+                chat_id,
+                turn_id: Some(turn.id),
+                kind: payload["kind"].as_str().unwrap_or_default().to_owned(),
+                payload,
+                at: UnixMillis(0),
+            })
+            .collect();
+        ChatTurnEvents { turn, events }
+    }
+
+    fn json_of(event: &ChatAgentEvent) -> serde_json::Value {
+        serde_json::to_value(event).unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    #[test]
+    fn the_newest_unanswered_request_is_pending() {
+        let asked = |id: &str| ChatAgentEvent::PermissionRequested {
+            request_id: id.to_owned(),
+            tool: "Bash".to_owned(),
+            input: json!({}),
+            description: None,
+            blocked_path: None,
+        };
+        let resolved = ChatAgentEvent::PermissionResolved {
+            request_id: "a".to_owned(),
+            decision: PermissionAnswer::Allow,
+            by: PermissionResolvedBy::User,
+        };
+        let question = ChatAgentEvent::QuestionAsked {
+            request_id: "q".to_owned(),
+            questions: Vec::new(),
+        };
+        let done = turn(vec![json_of(&asked("a")), json_of(&resolved)]);
+        assert_eq!(pending_input(&done), None);
+
+        let waiting = turn(vec![
+            json_of(&asked("a")),
+            json_of(&resolved),
+            json!({"kind": "text", "text": "hi"}),
+            json_of(&question),
+        ]);
+        let pending = pending_input(&waiting);
+        assert_eq!(pending.as_ref().map(|p| p.kind), Some(InputKind::Question));
+        assert_eq!(pending.map(|p| p.request_id), Some("q".to_owned()));
+        assert_eq!(reply_text(&waiting), "hi");
+    }
+}

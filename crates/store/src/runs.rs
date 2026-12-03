@@ -414,6 +414,9 @@ impl Store {
         let run = get_run_in(&mut tx, &id_text)
             .await?
             .ok_or(StoreError::NotFound("run"))?;
+        if done.rows_affected() == 1 {
+            record_run_settled_in(&mut tx, &run).await?;
+        }
         // What a completed run shipped goes on the work ledger in the same transaction, so a
         // crash cannot settle it without. Only the settle that won writes; recording is
         // idempotent anyway. A ledger failure must not keep a run from settling.
@@ -504,7 +507,34 @@ impl Store {
             .fetch_all(&mut *tx)
             .await?,
         );
+        let runs = rows
+            .into_iter()
+            .map(PlanRun::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
+        for run in &runs {
+            record_run_settled_in(&mut tx, run).await?;
+        }
         tx.commit().await?;
-        rows.into_iter().map(PlanRun::try_from).collect()
+        Ok(runs)
     }
+}
+
+/// Record that `run` settled, as a `runSettled` feed event (plan 01a23a7f), on the caller's
+/// transaction.
+async fn record_run_settled_in(
+    conn: &mut SqliteConnection,
+    run: &PlanRun,
+) -> Result<(), StoreError> {
+    crate::events::record_feed(
+        conn,
+        &ot_api::FeedItem::RunSettled {
+            plan_id: run.plan_id,
+            run_id: run.id,
+            status: run.status,
+            pr_number: run.pr_number,
+        },
+        run.settled_at.unwrap_or_else(UnixMillis::now),
+    )
+    .await?;
+    Ok(())
 }

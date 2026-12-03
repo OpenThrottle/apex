@@ -273,6 +273,11 @@ impl Store {
             questions,
         } = new;
         let turn_key = turn_id.to_string();
+        let input_kind = if questions.is_some() {
+            ot_api::InputKind::Question
+        } else {
+            ot_api::InputKind::Approval
+        };
         let input_json = input.to_string();
         let questions_json = questions
             .map(serde_json::to_string)
@@ -312,6 +317,17 @@ impl Store {
             questions_json,
         )
         .execute(&mut *tx)
+        .await?;
+        crate::events::record_feed(
+            &mut tx,
+            &ot_api::FeedItem::InputRequested {
+                chat_id: turn.chat_id,
+                turn_id,
+                request_id: request_id.to_owned(),
+                input: input_kind,
+            },
+            UnixMillis(now),
+        )
         .await?;
         let stored = insert_chat_event_in(
             &mut tx,

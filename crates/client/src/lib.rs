@@ -26,6 +26,8 @@ use subtle::ConstantTimeEq;
 use tokio::net::{TcpStream, UnixStream};
 use tokio_rustls::TlsConnector;
 
+mod wait;
+
 pub use jsonrpsee::async_client::Client;
 pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
@@ -34,9 +36,10 @@ pub use ot_api::{
     CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHILD_STARTED_EVENT, Change, ChatAppResource, ChatSent,
     ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, CleanupAction,
     CleanupPolicy, Conflict, Cursor, DEFAULT_PHONE_BIND, DaemonInfo, DelegateTarget,
-    DirectoryEntry, DirectoryListing, EntityChanged, FieldError, FileKind, FileMatch,
-    FileSearchParams, FileSearchResult, ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate,
-    ForgeRow, ITEM_RESOLVE_MAX, IdMatch, KeptWorktree, McpCatalogEntry, McpImportCandidateState,
+    DirectoryEntry, DirectoryListing, EntityChanged, FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FeedEvent,
+    FeedItem, FeedKind, FeedPage, FieldError, FileKind, FileMatch, FileSearchParams,
+    FileSearchResult, ForgeAuth, ForgeCredentialStatus, ForgeCredentialUpdate, ForgeRow,
+    ITEM_RESOLVE_MAX, IdMatch, InputKind, KeptWorktree, McpCatalogEntry, McpImportCandidateState,
     McpImportFileState, McpImportPick, McpImportScan, McpImported, McpInstancePatch,
     McpInstanceRef, McpInstanceState, McpOAuthStarted, McpRepositoryOverride, McpResolved,
     McpSecretSaved, ModelCacheInfo, NewMcpInstance, NewWorktree, OtApiClient, PAIR_PATH,
@@ -51,10 +54,11 @@ pub use ot_api::{
     TerminalExit, TerminalId, TerminalOutput, TerminalStatus, TerminalSummary, TurnSettings,
     UsageCostByType, UsageSummary, VcsRow, VcsState, WakeSetting, WakeSettingUpdate,
     WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
-    chat_page_limit, chat_turns_limit, check_advertise, codes, domain, fingerprint_of,
-    id_resolve_limit, item_resolve_ids, normalize_fingerprint, parse_bind, plan_page_limit,
-    schedule_runs_limit, summarize_scheduled_worktrees,
+    chat_page_limit, chat_turns_limit, check_advertise, codes, domain, feed_page_limit,
+    fingerprint_of, id_resolve_limit, item_resolve_ids, normalize_fingerprint, parse_bind,
+    plan_page_limit, schedule_runs_limit, summarize_scheduled_worktrees,
 };
+pub use wait::{ChatWait, PendingInput, WaitError, pending_input, reply_text, wait_for_chat};
 
 /// How long reaching a daemon over TCP (connect, TLS, WebSocket upgrade) may take before giving
 /// up: a phone away from its network should fail fast, not hang.

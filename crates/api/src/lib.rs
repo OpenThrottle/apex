@@ -57,7 +57,10 @@ pub use chat::{
 };
 pub use cleanup::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeCleanupEvent};
 pub use error::{ApiError, Conflict, FieldError, ScheduleField, codes};
-pub use event::{Change, EntityChanged, TaskStatusChanged};
+pub use event::{
+    Change, EntityChanged, FEED_PAGE_DEFAULT, FEED_PAGE_MAX, FeedEvent, FeedItem, FeedKind,
+    FeedPage, InputKind, TaskStatusChanged, feed_page_limit,
+};
 pub use files::{FileKind, FileMatch, FileSearchParams, FileSearchResult};
 pub use fs::{DirectoryEntry, DirectoryListing, LIST_DIRECTORIES_MAX};
 pub use id::{
@@ -764,6 +767,23 @@ pub trait OtApi {
         plan_id: Option<PlanId>,
         since: Option<i64>,
     ) -> SubscriptionResult;
+
+    /// What outside agents wait on (plan 01a23a7f), from the durable log: chat turns settled,
+    /// turns waiting on an approval or a question, pull requests opened, and plan runs settled,
+    /// oldest first. Pass the previous page's `next` as `since` to resume with nothing repeated or
+    /// skipped (for as long as the log keeps events: 30 days). Without `since` nothing is returned
+    /// and `next` is the cursor of "from now on". `kinds` (absent or empty is every kind),
+    /// `chatId` and `planId` narrow it; a chat's events carry its plan when it has one. `limit`
+    /// defaults to [`FEED_PAGE_DEFAULT`] and is clamped to `1..=`[`FEED_PAGE_MAX`].
+    #[method(name = "events.list", param_kind = map)]
+    async fn events_list(
+        &self,
+        since: Option<i64>,
+        kinds: Option<Vec<FeedKind>>,
+        chat_id: Option<ChatId>,
+        plan_id: Option<PlanId>,
+        limit: Option<u32>,
+    ) -> RpcResult<FeedPage>;
 
     /// The agent drivers the daemon can run chats with and what each declares: models (with a
     /// default), efforts, access modes, how many targets a turn may name and whether one is

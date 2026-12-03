@@ -16,7 +16,7 @@ use crate::support::{Outcome, ToolDef, ToolError, ToolResult, id, to_json, tool}
 
 /// What a chat link starts with (`ot_app_core::chat_ref::CHAT_LINK_PREFIX`; this binary does not
 /// depend on app-core).
-const CHAT_LINK_PREFIX: &str = "openthrottle://chat/";
+pub(super) const CHAT_LINK_PREFIX: &str = "openthrottle://chat/";
 
 /// The most turns `get_chat` returns.
 const MAX_TURNS: u32 = 20;
@@ -205,7 +205,7 @@ struct TurnSummary {
 }
 
 /// The id in a chat link, or the argument as it is.
-fn chat_id(arg: &str) -> Result<ChatId, ToolError> {
+pub(super) fn chat_id(arg: &str) -> Result<ChatId, ToolError> {
     let arg = arg.trim();
     let bare = arg
         .get(..CHAT_LINK_PREFIX.len())

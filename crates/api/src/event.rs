@@ -1,7 +1,8 @@
 //! Events pushed to subscribers.
 
 use ot_domain::{
-    PlanId, ProjectId, RepositoryId, ScheduleId, SettingsScope, TaskId, UnixMillis, WorkStatus,
+    ChatId, ChatTurnId, PlanId, ProjectId, RepositoryId, RunId, RunStatus, ScheduleId,
+    SettingsScope, TaskId, TurnStatus, UnixMillis, WorkStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -55,4 +56,171 @@ pub struct EntityChanged {
     pub event_id: i64,
     pub change: Change,
     pub at: UnixMillis,
+}
+
+/// What a [`FeedItem`] is about, to filter `events.list` by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FeedKind {
+    TurnSettled,
+    InputRequested,
+    PrOpened,
+    RunSettled,
+}
+
+impl FeedKind {
+    /// Every kind, in declaration order.
+    pub const ALL: [Self; 4] = [
+        Self::TurnSettled,
+        Self::InputRequested,
+        Self::PrOpened,
+        Self::RunSettled,
+    ];
+
+    /// The `kind` its rows carry in the durable `events` table.
+    #[must_use]
+    pub const fn stored(self) -> &'static str {
+        match self {
+            Self::TurnSettled => "chat.turnSettled",
+            Self::InputRequested => "chat.inputRequested",
+            Self::PrOpened => "chat.prOpened",
+            Self::RunSettled => "run.settled",
+        }
+    }
+}
+
+/// What a running turn waits on the user for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InputKind {
+    /// A tool-permission prompt (`chat.permission.respond` answers it).
+    Approval,
+    /// A clarifying question (`chat.question.answer` answers it).
+    Question,
+}
+
+/// Something an outside agent waits on (plan 01a23a7f): a chat turn ended, a turn needs the user,
+/// a chat's agent opened a pull request, or a plan run settled. Recorded in the durable `events`
+/// table in the same transaction as the change it reports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum FeedItem {
+    /// A turn ended, however it ended.
+    TurnSettled {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        status: TurnStatus,
+        outcome: Option<String>,
+    },
+    /// A running turn paused on a tool prompt or a question.
+    InputRequested {
+        chat_id: ChatId,
+        turn_id: ChatTurnId,
+        request_id: String,
+        input: InputKind,
+    },
+    /// The chat's agent opened a pull request (or the chat's recorded one changed).
+    PrOpened { chat_id: ChatId, url: String },
+    /// A plan run settled.
+    RunSettled {
+        plan_id: PlanId,
+        run_id: RunId,
+        status: RunStatus,
+        pr_number: Option<i64>,
+    },
+}
+
+impl FeedItem {
+    /// Which kind it is.
+    #[must_use]
+    pub const fn kind(&self) -> FeedKind {
+        match self {
+            Self::TurnSettled { .. } => FeedKind::TurnSettled,
+            Self::InputRequested { .. } => FeedKind::InputRequested,
+            Self::PrOpened { .. } => FeedKind::PrOpened,
+            Self::RunSettled { .. } => FeedKind::RunSettled,
+        }
+    }
+
+    /// The chat it is about, if any.
+    #[must_use]
+    pub const fn chat_id(&self) -> Option<ChatId> {
+        match self {
+            Self::TurnSettled { chat_id, .. }
+            | Self::InputRequested { chat_id, .. }
+            | Self::PrOpened { chat_id, .. } => Some(*chat_id),
+            Self::RunSettled { .. } => None,
+        }
+    }
+}
+
+/// A [`FeedItem`] as recorded in the durable `events` table.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedEvent {
+    /// Its position in the durable log (shared with every other event): pass the page's `next`,
+    /// not this, as `since` to resume.
+    pub event_id: i64,
+    pub at: UnixMillis,
+    #[serde(flatten)]
+    pub item: FeedItem,
+}
+
+/// One page of `events.list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedPage {
+    /// Oldest first.
+    pub events: Vec<FeedEvent>,
+    /// The cursor to pass as `since` next time: past every event this page covered, matching or
+    /// not, so a filtered poll never reads the same rows again.
+    pub next: i64,
+    /// Whether more events are waiting past `next` (the page was full).
+    pub more: bool,
+}
+
+/// How many events `events.list` returns when no `limit` is given.
+pub const FEED_PAGE_DEFAULT: u32 = 100;
+/// The most `events.list` returns at once.
+pub const FEED_PAGE_MAX: u32 = 500;
+
+/// The page size `events.list` uses for a requested `limit`.
+#[must_use]
+pub fn feed_page_limit(limit: Option<u32>) -> u32 {
+    limit.map_or(FEED_PAGE_DEFAULT, |limit| limit.clamp(1, FEED_PAGE_MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_feed_event_is_flat_on_the_wire() -> Result<(), serde_json::Error> {
+        let event = FeedEvent {
+            event_id: 7,
+            at: UnixMillis(1),
+            item: FeedItem::PrOpened {
+                chat_id: ChatId::new_v7(),
+                url: "https://github.com/o/r/pull/1".to_owned(),
+            },
+        };
+        let json = serde_json::to_value(&event)?;
+        assert_eq!(json["kind"], "prOpened");
+        assert_eq!(json["eventId"], 7);
+        assert!(json["chatId"].is_string());
+        assert_eq!(serde_json::from_value::<FeedEvent>(json)?, event);
+        Ok(())
+    }
+
+    #[test]
+    fn stored_kinds_are_distinct() {
+        let mut kinds: Vec<_> = FeedKind::ALL.iter().map(|kind| kind.stored()).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        assert_eq!(kinds.len(), FeedKind::ALL.len());
+    }
 }
