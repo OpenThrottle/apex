@@ -299,8 +299,6 @@ pub struct ForgeKindView {
 /// The section, ready to draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceControlView {
-    /// "Source control".
-    pub title: String,
     /// "Applying settings for", before the picker.
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
@@ -909,7 +907,6 @@ impl SourceControl {
             detect_label: "Detect from remote".to_owned(),
         });
         SourceControlView {
-            title: "Source control".to_owned(),
             scope_label: "Applying settings for".to_owned(),
             scope_groups,
             scope_selected_label,

@@ -6,6 +6,11 @@ import SwiftUI
 
 // MARK: - Layout
 
+// The settings pages share one heading scale and draw no page title (the sidebar, or the iOS
+// navigation title, names the page): `SettingsSectionHeading` over each card or Form section, and
+// `SettingsSubheading` over a group inside a section. The Dioxus app's `h3.ws-heading` and
+// `h4.ws-subheading` (settings_rows.rs) match them.
+
 /// A heading above a settings card.
 struct SettingsSectionHeading: View {
     let text: String
@@ -18,6 +23,57 @@ struct SettingsSectionHeading: View {
             .foregroundStyle(Tokens.Colors.text)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A heading above one group inside a settings section.
+struct SettingsSubheading: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .otFont(.body, weight: .semibold)
+            .foregroundStyle(Tokens.Colors.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A grouped Form's section under a `SettingsSectionHeading`, in place of the system's header, so
+/// the Form pages (General, Agents, Devices) head their sections like the card pages do.
+struct SettingsFormSection<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        Section {
+            content
+        } header: {
+            SettingsSectionHeading(title)
+        }
+    }
+}
+
+/// One row of a `SettingsCard` whose content the caller lays out (the Appearance page's): the
+/// card's hairline on its top edge and the row padding every other settings row has.
+struct SettingsPlainRow<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider().overlay(Tokens.Colors.border)
+            content
+                .otPadding(.vertical, .md)
+                .otPadding(.horizontal, .lg)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 

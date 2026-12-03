@@ -534,8 +534,6 @@ pub struct McpManageView {
 /// The MCP servers section, ready to draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpSettingsView {
-    /// "MCP servers".
-    pub title: String,
     /// The section's id, a scroll target: [`ANCHOR`].
     pub anchor: String,
     /// One sentence on what MCP servers are.
@@ -1753,7 +1751,6 @@ impl McpSettings {
         presets.sort_by_key(|p| p.name.to_lowercase());
         presets.push(self.custom_view());
         McpSettingsView {
-            title: "MCP servers".to_owned(),
             anchor: ANCHOR.to_owned(),
             intro: "Servers that give agent runs more tools, like GitHub or a database. Turn one on for every repository, or only for some.".to_owned(),
             loaded: self.loaded(),

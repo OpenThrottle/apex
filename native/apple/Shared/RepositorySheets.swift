@@ -100,7 +100,7 @@ private struct Working: View {
 }
 
 /// The forge choice: an optional "No remote" first, then each forge, a disabled one carrying its
-/// reason underneath.
+/// reason as a tooltip.
 private struct ForgeChoices: View {
     let forges: [ForgeTabView]
     let loading: Bool
@@ -120,9 +120,6 @@ private struct ForgeChoices: View {
                         }
                     }
                 }
-            }
-            ForEach(forges.filter { !$0.enabled }, id: \.id) { forge in
-                if let reason = forge.reason { muted("\(forge.name): \(reason)") }
             }
             if loading { Working() }
         }
@@ -144,6 +141,7 @@ private struct ForgeChoices: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.5)
+        // Applied outside `.disabled`, so the tooltip still shows on a disabled chip.
         .help(reason ?? "")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

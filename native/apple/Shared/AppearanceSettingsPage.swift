@@ -18,24 +18,30 @@ struct AppearanceSettingsPage: View {
 
     var body: some View {
         let page = page
-        Section { preview }
-        Section {
-            schemeRow(page)
-            paletteRow(page)
-            accentRow(page)
+        // The settings page's own column (SettingsScreen): the preview, then two cards of rows, as
+        // the Dioxus page lays them out.
+        OTVStack(alignment: .leading, spacing: .md) {
+            preview
+            SettingsCard {
+                SettingsPlainRow { schemeRow(page) }
+                SettingsPlainRow { paletteRow(page) }
+                SettingsPlainRow { accentRow(page) }
+            }
+            SettingsCard {
+                SettingsPlainRow { FontRow(row: page.uiFont) { store.setUiFont($0) } }
+                SettingsPlainRow { FontRow(row: page.monoFont) { store.setMonoFont($0) } }
+                #if os(macOS)
+                SettingsPlainRow { textSizeRow(page) }
+                #endif
+            }
         }
-        Section {
-            FontRow(row: page.uiFont) { store.setUiFont($0) }
-            FontRow(row: page.monoFont) { store.setMonoFont($0) }
-            #if os(macOS)
-            textSizeRow(page)
-            #endif
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: Preview
 
-    /// A few lines drawn in the live tokens, so a change shows here as it is made.
+    /// A few lines drawn in the live tokens, so a change shows here as it is made. It sits on a
+    /// raised surface, like the Dioxus page's, so the palette's card colour shows too.
     private var preview: some View {
         OTVStack(alignment: .leading, spacing: .sm) {
             Text("Preview").otFont(.headline).foregroundStyle(Tokens.Colors.text)
@@ -52,8 +58,13 @@ struct AppearanceSettingsPage: View {
                 previewPill("Passed", tone: Tokens.Colors.toneSuccess)
             }
         }
-        .otPadding(.vertical, .xs)
+        .otPadding(.lg)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Tokens.Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: Tokens.Radius.md))
+        .overlay(
+            RoundedRectangle(cornerRadius: Tokens.Radius.md)
+                .strokeBorder(Tokens.Colors.border, lineWidth: 1)
+        )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Preview of the chosen appearance")
     }
@@ -159,7 +170,7 @@ struct AppearanceSettingsPage: View {
 
     private func labels(_ label: String, _ help: String) -> some View {
         OTVStack(alignment: .leading, spacing: .xs) {
-            Text(label).foregroundStyle(Tokens.Colors.text)
+            Text(label).otFont(.body, weight: .medium).foregroundStyle(Tokens.Colors.text)
             Text(help)
                 .otFont(.caption)
                 .foregroundStyle(Tokens.Colors.textMuted)
@@ -227,7 +238,7 @@ private struct PaletteSwatchButton: View {
         let colors = colors
         return OTHStack(spacing: .xs) {
             ForEach(Array(colors.dropFirst().enumerated()), id: \.offset) { _, color in
-                Circle().fill(color).frame(width: scale(14), height: scale(14))
+                Circle().fill(color).aspectRatio(1, contentMode: .fit).frame(maxWidth: scale(36))
             }
         }
         .otPadding(.sm)
@@ -301,7 +312,7 @@ private struct FontRow: View {
 
     private var labels: some View {
         OTVStack(alignment: .leading, spacing: .xs) {
-            Text(row.label).foregroundStyle(Tokens.Colors.text)
+            Text(row.label).otFont(.body, weight: .medium).foregroundStyle(Tokens.Colors.text)
             Text(row.help)
                 .otFont(.caption)
                 .foregroundStyle(Tokens.Colors.textMuted)

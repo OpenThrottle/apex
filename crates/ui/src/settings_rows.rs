@@ -15,12 +15,24 @@ use ot_app_core::{
 };
 
 /// A heading above a card of rows.
+///
+/// The settings pages share one heading scale, set here and in `app.css`, and draw no page title
+/// (the sidebar or the page picker names the page): a section heading (`h3.ws-heading`) over each
+/// card, and a sub-heading (`h4.ws-subheading`) over a group inside a section. The SwiftUI app's
+/// `SettingsSectionHeading` and `SettingsSubheading` match them.
+///
+/// `padded` gives a card of free-form content (fields, a status line, actions) its padding in
+/// place of hairline-separated rows.
 #[component]
-pub fn SettingsSection(title: String, children: Element) -> Element {
+pub fn SettingsSection(
+    title: String,
+    #[props(default)] padded: bool,
+    children: Element,
+) -> Element {
     rsx! {
         section { class: "ws-section",
             h3 { class: "ws-heading", "{title}" }
-            div { class: "ws-card", {children} }
+            div { class: if padded { "card pad" } else { "ws-card" }, {children} }
         }
     }
 }

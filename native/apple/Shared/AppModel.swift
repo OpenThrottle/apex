@@ -71,17 +71,21 @@ final class AppModel: ObservableObject {
         if let startTab {
             send(.openTab(tab: startTab))
         }
-        // `OT_APP_SETTINGS_SECTION=mcp|appearance` opens Settings on its MCP Servers or Appearance
-        // page, as the Dioxus app does (screenshots).
+        // `OT_APP_SETTINGS_SECTION=mcp` opens Settings on its MCP Servers page, and `general`,
+        // `appearance`, `agents`, `worktrees`, `source-control` or `devices` on that page, as the
+        // Dioxus app does (screenshots).
         if let section = ProcessInfo.processInfo.environment["OT_APP_SETTINGS_SECTION"] {
-            switch section {
-            case "mcp":
+            let pages: [String: SettingsPage] = [
+                "general": .general, "appearance": .appearance, "agents": .agents,
+                "worktrees": .worktrees, "source-control": .sourceControl, "devices": .devices,
+            ]
+            if section == "mcp" {
                 send(.openMcpSettings)
-            case "appearance":
+            } else if let page = pages[section] {
                 send(.openTab(tab: .settings))
-                send(.openSettingsPage(page: .appearance))
-            default:
-                NSLog("OT_APP_SETTINGS_SECTION: unknown section \(section); try mcp or appearance")
+                send(.openSettingsPage(page: page))
+            } else {
+                NSLog("OT_APP_SETTINGS_SECTION: unknown section \(section); try general, appearance, agents, worktrees, source-control, mcp or devices")
             }
         }
         // `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen and `OT_APP_MCP_IMPORT=1` its

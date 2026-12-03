@@ -26,7 +26,6 @@ fn reset(key: String) {
 pub fn SourceControlSection(view: SourceControlView) -> Element {
     let locked = view.read_only || !view.can_change;
     rsx! {
-        h3 { class: "section", "{view.title}" }
         div { class: "ws-page",
             ScopeBar {
                 label: view.scope_label.clone(),

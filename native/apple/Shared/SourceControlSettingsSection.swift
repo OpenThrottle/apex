@@ -17,7 +17,6 @@ struct SourceControlSettingsSection: View {
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .md) {
-            SettingsSectionHeading(view.title)
             SettingsScopeBar(prompt: view.scopeLabel, groups: view.scopeGroups) { option in
                 input(.scopeChanged(repositoryId: option.repositoryId))
             }
@@ -33,10 +32,7 @@ struct SourceControlSettingsSection: View {
                 cards
             }
         }
-        .otPadding(.vertical, .xs)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets())
     }
 
     private func muted(_ text: String) -> some View {

@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 use ot_app_core::{Intent, PhoneAccessView, Tone};
 
 use crate::common::{ActionButton, Banner, Field, Pill, send};
+use crate::settings_rows::SettingsSection;
 
 #[component]
 pub fn PhoneAccessSection(view: PhoneAccessView) -> Element {
@@ -19,8 +20,7 @@ pub fn PhoneAccessSection(view: PhoneAccessView) -> Element {
     let enabled = view.enabled;
     let status_tone = view.tone;
     rsx! {
-        h3 { class: "section", "Phone access" }
-        section { class: "card pad",
+        SettingsSection { title: "Phone access".to_owned(), padded: true,
             div { class: "title-row",
                 Pill {
                     label: if enabled { "On".to_owned() } else { "Off".to_owned() },

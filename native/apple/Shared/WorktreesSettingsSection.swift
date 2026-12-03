@@ -15,28 +15,22 @@ struct WorktreesSettingsSection: View {
     }
 
     var body: some View {
-        // Outside the Form's rows: the cards draw their own surface, so they sit in a plain section
-        // with no row chrome.
         OTVStack(alignment: .leading, spacing: .md) {
-            SettingsSectionHeading(view.title)
-                SettingsScopeBar(prompt: view.scopeLabel, groups: view.scopeGroups) { option in
-                    input(.scopeChanged(repositoryId: option.repositoryId))
-                }
-                .disabled(!view.scopeEnabled)
-                if let reason = view.disabledReason { muted(reason) }
-                if view.busy { muted("Saving…") }
-                if let error = view.error { Banner(text: error, tone: .danger) }
-                if let message = view.emptyMessage {
-                    muted(message)
-                } else {
-                    cards
-                    PreviewBlock(view: view, input: input)
-                }
+            SettingsScopeBar(prompt: view.scopeLabel, groups: view.scopeGroups) { option in
+                input(.scopeChanged(repositoryId: option.repositoryId))
             }
-            .otPadding(.vertical, .xs)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets())
+            .disabled(!view.scopeEnabled)
+            if let reason = view.disabledReason { muted(reason) }
+            if view.busy { muted("Saving…") }
+            if let error = view.error { Banner(text: error, tone: .danger) }
+            if let message = view.emptyMessage {
+                muted(message)
+            } else {
+                cards
+                PreviewBlock(view: view, input: input)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func muted(_ text: String) -> some View {

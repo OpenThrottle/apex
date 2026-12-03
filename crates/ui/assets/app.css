@@ -572,10 +572,12 @@ details > summary::-webkit-details-marker { display: none; }
 .md-ref:hover { text-decoration: underline; }
 .md-ref.code { font: var(--ot-font-size-mono) ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--ot-color-code-background); border-radius: 4px; padding: 0 var(--ot-space-xs); }
 @keyframes drawer-in { from { transform: translateX(100%); } }
-/* Settings rows (settings_rows.rs): section heading, card, rows and their controls. */
+/* Settings rows (settings_rows.rs): section heading, card, rows and their controls. The settings
+   heading scale is these two, on every settings page: a section heading and a group's sub-heading. */
 .ws-scope { display: flex; align-items: center; gap: var(--ot-space-sm); color: var(--ot-color-text-muted); }
 .ws-section { display: flex; flex-direction: column; gap: var(--ot-space-sm); }
 .ws-heading { margin: var(--ot-space-sm) 0 0; font-size: var(--ot-font-size-headline); font-weight: 600; color: var(--ot-color-text); }
+.ws-subheading { margin: 0; font-size: var(--ot-font-size-body); font-weight: 600; color: var(--ot-color-text); }
 .ws-card { border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-md); background: var(--ot-color-surface-raised); }
 .ws-card > .ws-row, .ws-card > .ws-advanced, .ws-advanced-body > .ws-row { border-top: 1px solid var(--ot-color-border); }
 .ws-card > :first-child { border-top: none; }
@@ -627,6 +629,7 @@ details > summary::-webkit-details-marker { display: none; }
 /* Scheduled runs: list, detail, editor modal. */
 .sched { flex: 1; min-height: 0; display: flex; }
 .sched-list, .sched-pane { min-width: 0; min-height: 0; overflow-y: auto; }
+.sched-list { background: var(--ot-color-surface); }
 .sched > .sched-pane { flex: 1; }
 .sched.wide > .sched-list { flex: none; width: calc(var(--ot-layout-list) * 1.35); border-right: 1px solid var(--ot-color-border); }
 .sched-row { align-items: flex-start; }
@@ -676,7 +679,9 @@ details > summary::-webkit-details-marker { display: none; }
 .field.time { width: auto; }
 .segmented { display: flex; border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); overflow: hidden; align-self: flex-start; max-width: 100%; }
 .seg { border: 0; background: none; padding: var(--ot-space-xs) var(--ot-space-md); }
-.seg + .seg { border-left: 1px solid var(--ot-color-border); }
+.seg + .seg, .seg + .seg-tip > .seg, .seg-tip + .seg-tip > .seg { border-left: 1px solid var(--ot-color-border); }
+.seg-tip { display: flex; }
+.seg-tip > .seg:disabled { pointer-events: none; }
 .seg.selected { background: var(--ot-color-tone-active); color: var(--ot-color-on-accent); }
 .preview-box { display: flex; flex-direction: column; gap: var(--ot-space-xs); padding: var(--ot-space-md); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); background: var(--ot-color-surface-raised); }
 .preview-fire { display: flex; align-items: baseline; gap: var(--ot-space-sm); flex-wrap: wrap; }
@@ -820,7 +825,7 @@ details > summary::-webkit-details-marker { display: none; }
 .ap-swatch-label { font-size: var(--ot-font-size-caption); font-weight: 500; }
 .ap-chips { display: flex; align-items: center; gap: var(--ot-space-xs); padding: var(--ot-space-sm); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); }
 .ap-chips.dark { display: none; }
-.ap-chip { flex: none; width: calc(14px * var(--ot-text-scale)); height: calc(14px * var(--ot-text-scale)); border-radius: 50%; border: 1px solid var(--ot-color-border); }
+.ap-chip { flex: 1 1 0; min-width: 0; max-width: calc(36px * var(--ot-text-scale)); aspect-ratio: 1; border-radius: 50%; border: 1px solid var(--ot-color-border); }
 /* The strip that matches the scheme in force: dark under the system's dark unless light is forced. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-scheme="light"]) .ap-chips.light { display: none; }

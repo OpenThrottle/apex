@@ -79,7 +79,6 @@ pub fn McpSection(view: McpSettingsView) -> Element {
     rsx! {
         OpenUrl { open: view.open_url.clone() }
         div { id: "{view.anchor}",
-            h3 { class: "section", "{view.title}" }
             div { class: "ws-page",
                 div { class: "subtitle", "{view.intro}" }
                 if let Some(error) = &view.error {
