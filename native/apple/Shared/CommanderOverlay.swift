@@ -180,7 +180,7 @@ struct CommanderOverlay: View {
         if view.searchModeNote != nil || view.stale {
             OTVStack(alignment: .leading, spacing: .xxs) {
                 if let note = view.searchModeNote { Text(note) }
-                if view.stale { Text("The daemon is unreachable. Commands still work; lookups are skipped.") }
+                if view.stale { Text("OpenThrottle is not connected. Commands still work; lookups are skipped.") }
             }
             .otFont(.caption)
             .foregroundStyle(Tokens.Colors.textMuted)

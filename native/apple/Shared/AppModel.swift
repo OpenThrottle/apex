@@ -164,6 +164,11 @@ final class AppModel: ObservableObject {
         handle?.send(intent: intent)
     }
 
+    /// What the Mac app is doing about its daemon (`DaemonService.lifecycle`), for the banner.
+    func daemonLifecycle(_ lifecycle: DaemonLifecycle) {
+        handle?.daemonLifecycle(lifecycle: lifecycle)
+    }
+
     /// What a terminal has gained since `from` (everything, after a new `epoch`): the panel's
     /// widget pulls its bytes here rather than carrying them in the view.
     func terminalBytes(terminalId: String, epoch: UInt64, from: UInt64) -> TerminalBytes? {
@@ -323,7 +328,13 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// `OT_APP_CACHE_DIR` names another folder, so a second copy of the app (`cargo xtask
+    /// daemon-repro`) does not write over this one's offline cache.
     private static func cacheDirectory() -> String? {
+        if let dir = ProcessInfo.processInfo.environment["OT_APP_CACHE_DIR"], !dir.isEmpty {
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            return dir
+        }
         guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
         else { return nil }
         let dir = base.appendingPathComponent("ai.openthrottle.apex", isDirectory: true)
@@ -341,8 +352,7 @@ final class AppModel: ObservableObject {
         static func fromEnvironment() -> Source {
             let env = ProcessInfo.processInfo.environment
             if env["OT_SOURCE"] == "daemon" {
-                let home = NSHomeDirectory()
-                return .daemon(socket: env["OTD_SOCKET"] ?? "\(home)/.openthrottle/apex/otd.sock")
+                return .daemon(socket: DaemonStartPlan.socketPath(environment: env, home: NSHomeDirectory()))
             }
             return .demo(
                 linesPerSecond: UInt32(env["OT_DEMO_LINES_PER_SECOND"] ?? "") ?? 200,

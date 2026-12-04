@@ -52,8 +52,14 @@ its crash/exit behaviour means changing that plist too. `otd` must exit 0 on a d
 non-zero on a crash: the plist's `KeepAlive` restarts only on the latter. The plist sets no `--tcp`: phone
 access is the saved setting `otd` reads from `phone-access.json` in its data folder, so enabling it never
 needs a plist change. The plist does pass `--resolve-path`, the only caller that does: `otd` then sets its
-own PATH from the login shell (`crates/service/src/path_env.rs`) before the runtime starts, so a PATH
-change in the plist or in `ot path` is a daemon restart away. `ot` and `otd` canonicalize `current_exe()`
+own PATH (`crates/service/src/path_env.rs`) before the runtime starts. It never waits for the login shell
+to do so once that shell has answered before: it starts from the PATH saved last time, listens, and asks
+the shell in the background; agent lookups and agent children wait for that answer
+(`ot_agents::search_path::settled`) and get the new PATH live. Only the very first start asks the shell
+before listening. `otd`'s own tools (`git`, the forge CLIs) are found on the PATH it started with, so a
+PATH change reaches them one daemon restart later than it reaches the agents. The plist's
+`ThrottleInterval` is 1 s on purpose: the app's start sequence
+(`native/apple/Shared/DaemonStartLogic.swift`) counts on launchd retrying a failed spawn that soon. `ot` and `otd` canonicalize `current_exe()`
 before looking for each other, because `ot` may run through a symlink from `ot cli install`. The
 `ot-mcp` registration always uses the bundle path, never that symlink (`ot mcp`, `ot cli`). Uninstalling
 is `ot uninstall` (`applications/cli/src/uninstall.rs`); the app's Settings unregisters the login item

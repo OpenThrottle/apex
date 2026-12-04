@@ -371,14 +371,9 @@ private struct ChatDetail: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if list.stale, let connection = model.view?.connection {
-                Banner(
-                    text: connection.online
-                        ? "Showing cached data. It has not been refreshed yet."
-                        : "Showing cached data. The daemon is unreachable.",
-                    tone: .warning
-                )
-                .otPadding([.horizontal, .top], .lg)
+            if let connection = model.view?.connection, list.stale || connection.banner != nil {
+                ConnectionBannerView(stale: list.stale, connection: connection, send: model.send)
+                    .otPadding([.horizontal, .top], .lg)
             }
             if let chat {
                 ChatScreen(view: chat, send: model.send, online: model.view?.connection.online ?? true)
@@ -449,14 +444,11 @@ struct ScreenContainer: View {
             Group {
                 if let view = model.view {
                     VStack(spacing: 0) {
-                        if view.screen.stale {
-                            Banner(
-                                text: view.connection.online
-                                    ? "Showing cached data. It has not been refreshed yet."
-                                    : "Showing cached data. The daemon is unreachable.",
-                                tone: .warning
+                        if view.screen.stale || view.connection.banner != nil {
+                            ConnectionBannerView(
+                                stale: view.screen.stale, connection: view.connection, send: model.send
                             )
-                                .otPadding([.horizontal, .top], .lg)
+                            .otPadding([.horizontal, .top], .lg)
                         }
                         ScreenContent(screen: view.screen, send: model.send, online: view.connection.online)
                     }

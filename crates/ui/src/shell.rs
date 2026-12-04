@@ -2,8 +2,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AppView, ConnectionView, Control, Intent, ScreenView, SessionActionView, SettingsPageEntry,
-    StepDirection, Tab, TabEntry, WidthClass,
+    AppView, ConnectionAction, ConnectionView, Control, Intent, ScreenView, SessionActionView,
+    SettingsPageEntry, StepDirection, Tab, TabEntry, Tone, WidthClass,
 };
 
 use crate::chat::ChatScreen;
@@ -356,15 +356,7 @@ pub fn Shell(view: AppView) -> Element {
                     terminal_open: view.terminal_panel.open,
                     terminal_running: view.terminal_panel.running_count,
                 }
-                if stale {
-                    div { class: "stale",
-                        if view.connection.online {
-                            "Showing saved data: it has not been refreshed yet."
-                        } else {
-                            "Showing saved data: the daemon is unreachable."
-                        }
-                    }
-                }
+                ConnectionRow { stale, connection: view.connection.clone() }
                 div { class: "{content_class}",
                     match view.screen {
                         ScreenView::Plans { view } => rsx! { plans::PlansScreen { view } },
@@ -619,5 +611,64 @@ pub fn ScreenBanner(banner: Option<String>, tone: ot_app_core::Tone) -> Element 
     match banner {
         Some(text) => rsx! { Banner { text, tone } },
         None => rsx! {},
+    }
+}
+
+/// The banner over a screen that shows saved data (OT plan 1859ca43), the same one the SwiftUI app
+/// draws (`ConnectionBanner.swift`). app-core decides the words, the tone, the spinner and the
+/// buttons: a daemon that is starting gets a quiet line with a spinner, one that is down a warning
+/// with a way out.
+#[component]
+fn ConnectionRow(stale: bool, connection: ConnectionView) -> Element {
+    let Some(banner) = connection.banner.clone() else {
+        return rsx! {
+            if stale && connection.online {
+                div { class: "stale", "Showing saved data. It has not been refreshed yet." }
+            }
+        };
+    };
+    // Starting is news, not a problem: no warning colour until there is something to do.
+    let quiet = !matches!(banner.tone, Tone::Warning | Tone::Danger);
+    let class = if quiet {
+        "conn-banner quiet".to_owned()
+    } else {
+        format!("conn-banner {}", crate::common::tone(banner.tone))
+    };
+    let diagnostics = connection.diagnostics.clone();
+    rsx! {
+        div { class: "{class}", role: "status",
+            if banner.busy {
+                span { class: "conn-spinner", aria_hidden: "true" }
+            }
+            span { class: "conn-banner-text", "{banner.text}" }
+            for action in banner.actions.iter().copied() {
+                // Only a host that runs the daemon can open its Login Items: the Mac app.
+                if action != ConnectionAction::OpenLoginItems {
+                    button {
+                        key: "{action:?}",
+                        class: "btn conn-banner-action",
+                        onclick: {
+                            let diagnostics = diagnostics.clone();
+                            move |_| match action {
+                                ConnectionAction::TryAgain => send(Intent::RetryConnection),
+                                ConnectionAction::CopyDiagnostics => {
+                                    crate::common::copy(&diagnostics, "Diagnostics");
+                                }
+                                ConnectionAction::OpenLoginItems => {}
+                            }
+                        },
+                        {action_label(action)}
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn action_label(action: ConnectionAction) -> &'static str {
+    match action {
+        ConnectionAction::TryAgain => "Try Again",
+        ConnectionAction::OpenLoginItems => "Open Login Items…",
+        ConnectionAction::CopyDiagnostics => "Copy Diagnostics",
     }
 }

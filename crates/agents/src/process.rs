@@ -97,6 +97,8 @@ pub async fn run(
     events: mpsc::UnboundedSender<AgentEvent>,
     input: Option<Input>,
 ) -> Result<Exit, RunError> {
+    // Never on a PATH the login shell is about to replace (`otd` listens before it answers).
+    crate::search_path::settled().await;
     let close_stdin = driver.traits().close_stdin && input.is_none();
     let mut command = Command::new(&spec.program);
     command

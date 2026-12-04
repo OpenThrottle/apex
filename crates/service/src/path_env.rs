@@ -459,6 +459,8 @@ pub struct Resolution {
     /// Aliases and functions in the shell that hide `ot` and `ot-mcp`. Only the login shell's
     /// answer carries any; a fallback PATH means unknown, so empty.
     pub shadowed: Vec<ShellShadow>,
+    /// Whether the shell has yet to be asked ([`quick`]): this is the PATH to start with.
+    pub pending: bool,
 }
 
 impl Resolution {
@@ -543,6 +545,40 @@ pub fn resolve(
         error,
         failure,
         shadowed: locate(shell, home, shadowed),
+        pending: false,
+    }
+}
+
+/// The PATH to start with, without waiting for the shell: `otd` listens first and asks in the
+/// background ([`PathState::reresolve`]), so a slow shell never delays the socket.
+///
+/// That is the PATH the shell answered with last time, marked [`Resolution::pending`]. When there
+/// is none (the first start ever), or no shell that can be asked, this is [`resolve`] itself: a
+/// first start waits for the shell once, because the process PATH (what `git` and the forge CLIs
+/// are found on) is fixed when the runtime starts and the static one may lack them.
+#[must_use]
+pub fn quick(
+    shell: Option<&Path>,
+    data_dir: &Path,
+    home: Option<&Path>,
+    timeout: Duration,
+) -> Resolution {
+    let askable = shell.filter(|shell| Shell::of(shell).is_some());
+    let (Some(shell), Some(base)) = (askable, load_last_good(data_dir)) else {
+        return resolve(shell, data_dir, home, timeout);
+    };
+    let (path, extra_path_applied) = compose(&load_extra(data_dir), &base, home);
+    Resolution {
+        path,
+        base,
+        source: PathSource::LastGood,
+        extra_path_applied,
+        shell: Some(shell.to_owned()),
+        took: None,
+        error: None,
+        failure: None,
+        shadowed: Vec::new(),
+        pending: true,
     }
 }
 
@@ -678,7 +714,12 @@ impl PathState {
             error: None,
             failure: None,
             shadowed: Vec::new(),
+            pending: false,
         });
+        if resolution.pending {
+            // Until the shell has answered: released by the first `reresolve`.
+            ot_agents::search_path::hold();
+        }
         Self {
             dir: dir.to_owned(),
             home: home(),
@@ -716,20 +757,38 @@ impl PathState {
     }
 
     /// Whether a background retry may still improve the PATH: `otd` resolves it, the shell's
-    /// answer is not in use, and asking that shell again can work.
+    /// answer is not in use, and asking that shell can work (again, or for the first time).
     pub(crate) fn wants_retry(&self) -> bool {
         let resolution = self.resolution();
-        self.resolves && resolution.source != PathSource::LoginShell && resolution.retryable()
+        self.resolves
+            && resolution.source != PathSource::LoginShell
+            && (resolution.pending || resolution.retryable())
+    }
+
+    /// Whether the shell has yet to be asked at all ([`quick`]).
+    pub(crate) fn pending(&self) -> bool {
+        self.resolves && self.resolution().pending
     }
 
     /// Ask the login shell again (blocking, at most `timeout`) and adopt the result for driver
     /// lookup and agent children ([`ot_agents::search_path`]). A failed ask never replaces a PATH
     /// the shell already gave. `None` when nothing was adopted (or `otd` keeps an inherited PATH).
+    ///
+    /// The first ask after a [`quick`] start also lets go of the PATH held back for it, whatever
+    /// the shell said.
     pub(crate) fn reresolve(&self, timeout: Duration) -> Option<Resolution> {
         if !self.resolves {
             return None;
         }
         let current = self.resolution();
+        let adopted = self.ask(&current, timeout);
+        if current.pending {
+            ot_agents::search_path::release();
+        }
+        adopted
+    }
+
+    fn ask(&self, current: &Resolution, timeout: Duration) -> Option<Resolution> {
         let next = resolve(
             current.shell.as_deref(),
             &self.dir,
@@ -979,6 +1038,86 @@ mod tests {
         std::fs::write(&shell, "#!/bin/sh\nexit 1\n").expect("break the shell");
         assert_eq!(state.reresolve(QUICK), None);
         assert_eq!(state.info().source, PathSource::LoginShell);
+    }
+
+    #[test]
+    fn a_start_after_the_first_does_not_wait_for_the_shell() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shell = fake_shell(
+            dir.path(),
+            "zsh",
+            "sleep 1\nprintf '__OT_PATH_BEGIN__/fresh/bin__OT_PATH_END__'",
+        );
+        std::fs::write(dir.path().join(LAST_GOOD_FILE), "/remembered/bin").expect("last good");
+        save_extra(dir.path(), &["/my/tools".to_owned()]).expect("extra");
+
+        let asked = Instant::now();
+        let start = quick(Some(&shell), dir.path(), None, Duration::from_secs(5));
+        assert!(asked.elapsed() < Duration::from_millis(500), "no shell yet");
+        assert!(start.pending);
+        assert_eq!(start.source, PathSource::LastGood);
+        assert_eq!(start.base, "/remembered/bin");
+        assert!(start.path.starts_with("/my/tools:/remembered/bin"));
+        assert!(start.extra_path_applied);
+        assert_eq!((start.took, start.failure), (None, None));
+
+        // The PATH is held back until the shell has been asked, then adopted.
+        let state = PathState::load(dir.path(), Some(start));
+        assert!(state.pending() && state.wants_retry());
+        let held = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let waited = held.block_on(async {
+            tokio::time::timeout(Duration::from_millis(50), ot_agents::search_path::settled()).await
+        });
+        assert!(waited.is_err(), "held back while the shell is unasked");
+        let adopted = state.reresolve(Duration::from_secs(5)).expect("adopted");
+        assert_eq!(adopted.source, PathSource::LoginShell);
+        assert!(!adopted.pending && !state.pending() && !state.wants_retry());
+        held.block_on(ot_agents::search_path::settled());
+        assert!(adopted.path.starts_with("/my/tools:/fresh/bin"));
+    }
+
+    #[test]
+    fn a_shell_that_fails_after_a_quick_start_keeps_the_last_good_path_and_lets_go() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shell = fake_shell(dir.path(), "zsh", "exit 1");
+        std::fs::write(dir.path().join(LAST_GOOD_FILE), "/remembered/bin").expect("last good");
+        let state = PathState::load(
+            dir.path(),
+            Some(quick(Some(&shell), dir.path(), None, QUICK)),
+        );
+        let adopted = state.reresolve(QUICK).expect("the failure is recorded");
+        assert_eq!(adopted.source, PathSource::LastGood);
+        assert_eq!(adopted.failure, Some(ShellFailure::Failed));
+        assert!(!state.pending());
+        assert!(state.wants_retry(), "a failed shell is asked again later");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime")
+            .block_on(ot_agents::search_path::settled());
+    }
+
+    #[test]
+    fn the_first_start_and_an_unaskable_shell_are_resolved_at_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let shell = fake_shell(
+            dir.path(),
+            "zsh",
+            "printf '__OT_PATH_BEGIN__/first/bin__OT_PATH_END__'",
+        );
+        // No PATH remembered: the shell is asked before anything runs.
+        let first = quick(Some(&shell), dir.path(), None, Duration::from_secs(5));
+        assert_eq!(first.source, PathSource::LoginShell);
+        assert!(!first.pending);
+        // Remembered now, but nothing that can be asked: the failure is known at once.
+        let unsupported = quick(Some(dir.path()), dir.path(), None, QUICK);
+        assert_eq!(unsupported.source, PathSource::LastGood);
+        assert_eq!(unsupported.failure, Some(ShellFailure::Unsupported));
+        assert!(!unsupported.pending);
+        assert!(!quick(None, dir.path(), None, QUICK).pending);
     }
 
     #[test]

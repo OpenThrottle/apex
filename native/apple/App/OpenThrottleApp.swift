@@ -1,5 +1,6 @@
 // The SwiftUI app entry point, shared by macOS and iOS.
 
+import Combine
 import SwiftUI
 
 @main
@@ -8,7 +9,7 @@ struct OpenThrottleApp: App {
     /// The model, held without observing it: the scene reads `model.chrome` instead (see `AppChrome`).
     @StateObject private var holder = ModelHolder()
     private var model: AppModel { holder.model }
-    @StateObject private var daemon = DaemonService()
+    private var daemon: DaemonService { holder.daemon }
     @StateObject private var claudeCode = ClaudeCodeWatch()
     @StateObject private var mcpLaunch = McpFirstLaunch()
     @StateObject private var cliLaunch = CliFirstLaunch()
@@ -80,6 +81,33 @@ struct OpenThrottleApp: App {
 @MainActor
 private final class ModelHolder: ObservableObject {
     let model = AppModel(source: .fromEnvironment(), startTab: AppModel.Source.startTabFromEnvironment())
+    /// Here, beside the model and not in a view: it starts the daemon at launch, window or not,
+    /// and tells app-core each step, so the banner says "starting" while it is.
+    let daemon = DaemonService()
+    private var lifecycle: AnyCancellable?
+
+    init() {
+        let model = model
+        lifecycle = daemon.$lifecycle
+            .compactMap { $0 }
+            .removeDuplicates()
+            .sink { model.daemonLifecycle($0) }
+        if let demo = DaemonLifecycle.demoFromEnvironment() { model.daemonLifecycle(demo) }
+    }
+}
+
+extension DaemonLifecycle {
+    /// `OT_DEMO_DAEMON_LIFECYCLE=registering|updating|needs-approval|failed`, for screenshots of
+    /// the banner's states: what the app reports when it manages no daemon (an unpackaged run).
+    static func demoFromEnvironment() -> DaemonLifecycle? {
+        switch ProcessInfo.processInfo.environment["OT_DEMO_DAEMON_LIFECYCLE"] {
+        case "registering": .registering
+        case "updating": .updating
+        case "needs-approval": .needsApproval
+        case "failed": .failed(reason: "The login item could not be registered.")
+        default: nil
+        }
+    }
 }
 
 /// The main window's content, with the launch tasks keyed on the daemon being online. It observes
@@ -97,13 +125,6 @@ private struct MainWindow: View {
             .otAppearance()
             .frame(minWidth: 720, minHeight: 520)
             .environment(\.daemonService, daemon)
-            .task { daemon.registerIfNeeded() }
-            // Register the agent again if launchd never starts it (the first launch after an update).
-            // `healRound` is in the id because this task can start before the one above arms the
-            // retries; without it the watch would find nothing to do and never run again.
-            .task(id: DaemonWatchKey(online: chrome.state.online, round: daemon.healRound)) {
-                await daemon.watch(online: chrome.state.online)
-            }
             // Repair a stale MCP registration, then offer to connect Claude Code (once ever).
             .task { await mcpLaunch.start() }
             .sheet(isPresented: $mcpLaunch.presenting) { ConnectClaudeCodeSheet(model: mcpLaunch) }

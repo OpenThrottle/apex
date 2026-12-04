@@ -131,6 +131,72 @@ async fn resolve_path_takes_the_login_shells_path_and_reports_it() -> anyhow::Re
     daemon.kill9().await
 }
 
+/// The start `otd` gets on every launch but the first (plan 1859ca43): the shell answered before,
+/// so the socket is up at once on that PATH while the shell is still being asked.
+#[tokio::test]
+async fn the_socket_answers_while_a_slow_login_shell_is_still_running() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    const SHELL_TAKES: Duration = Duration::from_secs(4);
+
+    let dir = tempfile::tempdir()?;
+    let zsh = dir.path().join("shell").join("zsh");
+    std::fs::create_dir_all(zsh.parent().context("no parent")?)?;
+    std::fs::write(
+        &zsh,
+        format!(
+            "#!/bin/sh\n/bin/sleep {}\nprintf '__OT_PATH_BEGIN__/new/shell/bin:/usr/bin__OT_PATH_END__'\n",
+            SHELL_TAKES.as_secs()
+        ),
+    )?;
+    std::fs::set_permissions(&zsh, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::write(dir.path().join("last-good-path"), "/last/good/bin:/usr/bin")?;
+
+    let started = std::time::Instant::now();
+    let daemon = Daemon::start_with_env(
+        dir.path(),
+        TIMING,
+        &["--resolve-path"],
+        &[("SHELL", zsh.as_path())],
+    )
+    .await?;
+    let client = daemon.unix().await?;
+    let info = client.system_info().await?;
+    ensure!(
+        started.elapsed() < SHELL_TAKES,
+        "otd answered only after {:?}: it waited for the shell",
+        started.elapsed()
+    );
+    assert_eq!(info.path.source, ot_client::PathSource::LastGood);
+    assert!(
+        info.path.retry_pending,
+        "the shell is being asked: {info:?}"
+    );
+    assert!(
+        info.path.effective.starts_with("/last/good/bin:/usr/bin:"),
+        "{info:?}"
+    );
+
+    // Anything that looks an agent CLI up waits for the shell rather than use the old PATH.
+    client.agents_list().await?;
+    ensure!(
+        started.elapsed() >= SHELL_TAKES,
+        "the agents were looked up after {:?}, before the shell answered",
+        started.elapsed()
+    );
+    let info = client.system_info().await?;
+    assert_eq!(info.path.source, ot_client::PathSource::LoginShell);
+    assert!(!info.path.retry_pending, "{info:?}");
+    assert!(
+        info.path.effective.starts_with("/new/shell/bin:/usr/bin:"),
+        "{info:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("last-good-path"))?,
+        "/new/shell/bin:/usr/bin"
+    );
+    daemon.kill9().await
+}
+
 #[tokio::test]
 async fn without_resolve_path_the_inherited_path_is_kept() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

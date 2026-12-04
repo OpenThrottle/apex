@@ -222,3 +222,19 @@ let uninstallAdmin = UninstallLogic.wantsAdminRerun(status: 77, report: uninstal
     && !UninstallLogic.allDone(cancelled) && UninstallLogic.allDone(rerun)
 func flag(_ ok: Bool) -> String { ok ? "ok" : "bad" }
 print("ot-ffi uninstall parse:\(flag(uninstallParse)) rows:\(flag(uninstallRowsOk)) live:\(flag(uninstallLive)) admin:\(flag(uninstallAdmin))")
+
+// Starting the daemon: the schedule of nudges, when "starting" becomes "failed", and the names
+// the app derives (`DaemonStartLogic.swift`).
+let daemonRounds = DaemonStartPlan.steps(round: 0, registeredThisStart: true)
+        == [.wait(seconds: 1.5), .reregister]
+    // A daemon that was only stopped gets a kickstart before its registration is replaced.
+    && DaemonStartPlan.steps(round: 0, registeredThisStart: false)
+        == [.wait(seconds: 1.5), .kickstart, .wait(seconds: 3), .reregister]
+    && DaemonStartPlan.wait(round: 99) == 30
+    && DaemonStartPlan.wait(round: -1) == 1.5
+    // The first rounds outlast the bundled agent's 1 s throttle, a later one launchd's default 10 s.
+    && DaemonStartPlan.waits[0] > 1 && DaemonStartPlan.waits[1] > 1 && DaemonStartPlan.waits[2] > 10
+let daemonPaths = DaemonStartPlan.label(plistName: "ai.openthrottle.otd.plist") == "ai.openthrottle.otd"
+    && DaemonStartPlan.socketPath(environment: [:], home: "/Users/me") == "/Users/me/.openthrottle/apex/otd.sock"
+    && DaemonStartPlan.socketPath(environment: ["OTD_SOCKET": "/tmp/x.sock"], home: "/Users/me") == "/tmp/x.sock"
+print("ot-ffi daemon rounds:\(flag(daemonRounds)) paths:\(flag(daemonPaths))")

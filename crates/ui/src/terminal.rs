@@ -360,7 +360,7 @@ fn Status(terminal: TerminalView) -> Element {
             }
             span { class: "term-status-command", title: "{terminal.cwd}", "{terminal.command}" }
             if terminal.stale {
-                span { class: "term-status-exit", "Out of date: the daemon is unreachable" }
+                span { class: "term-status-exit", "Out of date: OpenThrottle is not connected" }
             }
         }
     }

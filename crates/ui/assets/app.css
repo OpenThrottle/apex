@@ -93,6 +93,14 @@ button { font: inherit; color: inherit; cursor: pointer; }
   padding: 0 var(--ot-space-xs);
 }
 .stale { background: var(--ot-color-tone-warning); color: var(--ot-color-on-accent); padding: var(--ot-space-xs) var(--ot-space-lg); font-size: var(--ot-font-size-caption); font-weight: 600; }
+.conn-banner { display: flex; align-items: center; gap: var(--ot-space-sm); margin: var(--ot-space-sm) var(--ot-space-lg) 0; padding: var(--ot-space-sm) var(--ot-space-md); border: 1px solid transparent; border-radius: var(--ot-radius-sm); background: var(--tone); color: var(--ot-color-on-accent); }
+.conn-banner.quiet { background: var(--ot-color-surface-raised); border-color: var(--ot-color-border); color: var(--ot-color-text); }
+.conn-banner-text { flex: 1; min-width: 0; }
+.conn-banner-action { padding: var(--ot-space-xs) var(--ot-space-md); font-size: var(--ot-font-size-caption); white-space: nowrap; }
+.conn-banner:not(.quiet) .conn-banner-action { background: transparent; border-color: currentColor; color: inherit; }
+.conn-spinner { flex: none; width: 1em; height: 1em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; opacity: 0.6; animation: conn-spin 0.8s linear infinite; }
+@keyframes conn-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .conn-spinner { animation-duration: 4s; } }
 .content { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
 .screen { flex: none; display: flex; flex-direction: column; gap: var(--ot-space-md); padding: var(--ot-space-lg); }
 .screen.run { flex: 1; min-height: 0; }

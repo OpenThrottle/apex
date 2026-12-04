@@ -449,8 +449,8 @@ async fn offline_lists_commands_marks_stale_and_looks_nothing_up() -> anyhow::Re
     daemon.set_reachable(false);
     let (controller, frames) = start(&daemon, None);
     frames
-        .until("offline", |v| {
-            v.connection.status == ot_app_core::ConnectionStatus::Offline
+        .until("unreachable", |v| {
+            v.connection.status == ot_app_core::ConnectionStatus::Starting
         })
         .await?;
     controller.intent(Intent::OpenCommander);

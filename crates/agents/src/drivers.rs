@@ -82,6 +82,7 @@ impl Drivers {
     /// Every driver's CLI and account, probed concurrently with the environment a run would get
     /// and cached for about a minute; by driver id. A probe that fails shows as `unknown`.
     pub async fn statuses(&self) -> Vec<AgentStatus> {
+        crate::search_path::settled().await;
         let mut probes = tokio::task::JoinSet::new();
         for (id, entry) in &self.drivers {
             let driver = entry.driver.clone();
@@ -103,6 +104,7 @@ impl Drivers {
     /// The status of the driver named `id` (probed, or reused from the last minute); `None` when
     /// there is no such driver.
     pub async fn status(&self, id: &str) -> Option<AgentStatus> {
+        crate::search_path::settled().await;
         let entry = self.drivers.get(id)?;
         let path = self.resolve_binary(id);
         Some(

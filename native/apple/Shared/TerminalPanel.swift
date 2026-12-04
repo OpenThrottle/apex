@@ -152,7 +152,7 @@ private struct TerminalStatusLine: View {
             StatusDot(tone: terminal.tone, active: terminal.running)
             Text(terminal.statusLabel).fontWeight(.semibold).foregroundStyle(Tokens.Colors.text)
             if let exit = terminal.exitLabel { Text(exit) }
-            if terminal.stale { Text("Out of date: the daemon is unreachable") }
+            if terminal.stale { Text("Out of date: OpenThrottle is not connected") }
             OTSpacer(minLength: .sm)
             Text(terminal.command)
                 .otFont(.caption, design: .monospaced)

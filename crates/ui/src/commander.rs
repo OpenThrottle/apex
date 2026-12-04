@@ -298,7 +298,7 @@ pub fn Commander(view: CommanderView) -> Element {
                 if view.stale || view.search_mode_note.is_some() {
                     div { class: "cmd-footer",
                         if view.stale {
-                            div { "Showing saved data: the daemon is unreachable." }
+                            div { "OpenThrottle is not connected. Commands still work; lookups are skipped." }
                         }
                         if let Some(note) = &view.search_mode_note {
                             div { "{note}" }

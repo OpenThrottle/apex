@@ -7,6 +7,7 @@ mod boundaries;
 mod ci;
 mod codegen;
 mod commit_lint;
+mod daemon_repro;
 mod package;
 mod port_palettes;
 mod spacing;
@@ -85,6 +86,25 @@ enum Command {
         #[arg(long)]
         version: Option<String>,
     },
+    /// Install the packaged macOS app as a first install and then as updates, under its own
+    /// identity and a data folder in /tmp, and time each launch until its daemon answers.
+    DaemonRepro {
+        /// Updates to install after the first install.
+        #[arg(long, default_value_t = 1)]
+        updates: u32,
+        /// Seconds a launch may take to reach the daemon before the run fails.
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+        /// Seconds a launch should take; slower ones are listed.
+        #[arg(long, default_value_t = 10)]
+        target: u64,
+        /// Launch each update with no window, as a menu-bar-only app.
+        #[arg(long)]
+        window_closed: bool,
+        /// Leave the copy installed and running afterwards.
+        #[arg(long)]
+        keep: bool,
+    },
     /// Compile the committed Swift bindings against the Rust static library and run them (macOS).
     SwiftSmoke,
     /// Lint commit messages as conventional commits.
@@ -133,6 +153,22 @@ fn main() -> anyhow::Result<()> {
         Command::AppleApp { platform, release } => apple::build(&root, platform, release).map(drop),
         Command::PackageMacos { version } => package::macos(&root, version),
         Command::PackageIos { version } => package::ios(&root, version),
+        Command::DaemonRepro {
+            updates,
+            timeout,
+            target,
+            window_closed,
+            keep,
+        } => daemon_repro::run(
+            &root,
+            &daemon_repro::Options {
+                updates,
+                timeout,
+                target,
+                window_closed,
+                keep,
+            },
+        ),
         Command::SwiftSmoke => codegen::swift_smoke(&root),
         Command::LintCommit { file, range } => {
             commit_lint::run(&root, file.as_deref(), range.as_deref())

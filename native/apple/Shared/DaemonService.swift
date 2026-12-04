@@ -1,16 +1,24 @@
 // The macOS side of ADR-12: `otd` is a launchd agent the app registers with SMAppService, so it starts
-// at login and launchd restarts it after a crash (KeepAlive in the bundled plist). This file only
-// registers, replaces a daemon left over from before an update, re-registers one launchd failed to
-// start, and reports; whether the daemon is reachable still comes from app-core's connection state.
+// at login and launchd restarts it after a crash (KeepAlive in the bundled plist). This file
+// registers it, replaces a daemon left over from before an update, and keeps at launchd until the
+// daemon answers on its socket (`start`); what to try and when is `DaemonStartLogic.swift`. Whether
+// requests go through still comes from app-core's connection state.
 
 #if os(macOS)
 import Foundation
+import os
 import ServiceManagement
+
+/// Every step of registering and healing the agent, readable with
+/// `log show --predicate 'subsystem == "ai.openthrottle.apex" AND category == "daemon"'`.
+private let daemonLog = Logger(subsystem: "ai.openthrottle.apex", category: "daemon")
 
 /// What the menu-bar item shows: registration (this file) combined with the connection (app-core).
 enum DaemonHealth: Equatable {
     case connected
     case connecting
+    /// The daemon has not answered yet and is expected to: the banner's "Starting OpenThrottle…".
+    case starting
     case offline
     case needsApproval
     /// The app runs outside a packaged bundle, so there is no agent to register.
@@ -20,6 +28,7 @@ enum DaemonHealth: Equatable {
         switch self {
         case .connected: "Daemon running"
         case .connecting: "Connecting to daemon…"
+        case .starting: "Starting OpenThrottle…"
         case .offline: "Daemon offline"
         case .needsApproval: "Approve OpenThrottle in Login Items"
         case .notInstalled: "Daemon not installed"
@@ -29,14 +38,16 @@ enum DaemonHealth: Equatable {
     var symbol: String {
         switch self {
         case .connected: "gauge.with.dots.needle.67percent"
-        case .connecting: "arrow.triangle.2.circlepath"
+        case .connecting, .starting: "arrow.triangle.2.circlepath"
         case .offline, .notInstalled: "exclamationmark.triangle"
         case .needsApproval: "hand.raised"
         }
     }
 
     /// Pure, so it can be reasoned about without a launchd: approval and install state win over
-    /// the connection, which only matters once the agent is enabled.
+    /// the connection. The connection is app-core's, the one the banner draws, so the menu bar,
+    /// the toolbar and the banner never tell different stories: "starting" here is "starting"
+    /// there, and it is "offline" only once app-core says so.
     static func resolve(registration: DaemonRegistration, connection: ConnectionStatus?) -> DaemonHealth {
         switch registration {
         case .requiresApproval: return .needsApproval
@@ -45,7 +56,8 @@ enum DaemonHealth: Equatable {
             switch connection {
             case .online: return .connected
             case .offline: return .offline
-            case .connecting, nil: return registration == .enabled ? .connecting : .offline
+            case .starting: return .starting
+            case .connecting, nil: return .connecting
             }
         }
     }
@@ -66,58 +78,272 @@ enum DaemonRegistration: Equatable {
         default: self = .notRegistered
         }
     }
-}
 
-/// The id of the task that runs `DaemonService.watch(online:)`: a change in either restarts it.
-struct DaemonWatchKey: Equatable {
-    let online: Bool
-    let round: Int
+    /// For the log.
+    var name: String {
+        switch self {
+        case .notRegistered: "notRegistered"
+        case .enabled: "enabled"
+        case .requiresApproval: "requiresApproval"
+        case .notFound: "notFound"
+        case let .failed(message): "failed(\(message))"
+        }
+    }
 }
 
 @MainActor
 final class DaemonService: ObservableObject {
     /// The plist inside `Contents/Library/LaunchAgents/`; `cargo xtask package-macos` writes it.
-    static let plistName = "ai.openthrottle.otd.plist"
+    /// `OTDaemonAgentPlist` in Info.plist names another one: `cargo xtask daemon-repro` builds a
+    /// copy of the app with its own agent, so its runs never touch the installed app's daemon.
+    static let plistName = Bundle.main.object(forInfoDictionaryKey: "OTDaemonAgentPlist") as? String
+        ?? "ai.openthrottle.otd.plist"
 
     @Published private(set) var registration: DaemonRegistration
+    /// What the app is doing about the daemon; see `start(_:)`.
+    @Published private(set) var lifecycle: DaemonLifecycle?
     /// Set when the user starts Uninstall: from then on nothing registers the login item again.
     private(set) var uninstalling = false
-    /// Re-registrations left to try while the daemon stays unreachable; see `watch(online:)`.
-    private var healsLeft = 0
-    /// Goes up each time a register or restart arms the re-registrations. It is part of the id of the
-    /// task that runs `watch(online:)`, so arming starts a fresh watch whichever of the two ran first,
-    /// and again after an earlier watch used its tries up.
-    @Published private(set) var healRound = 0
+    /// The one start in flight. Held here, not by a view: it has to run with no window open, and
+    /// a view task is cancelled whenever SwiftUI rebuilds the view it hangs on.
+    private var starting: Task<Void, Never>?
     private let service = SMAppService.agent(plistName: DaemonService.plistName)
+    private let socket = DaemonStartPlan.socketPath(
+        environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory())
 
+    /// Starts the daemon at once: the app's scene builds this object at launch, window or not.
     init() {
         registration = DaemonRegistration(service.status)
+        daemonLog.notice("launch: packaged=\(Self.isPackaged) agent=\(Self.plistName, privacy: .public) status=\(self.registration.name, privacy: .public)")
+        start(.launch)
     }
 
-    /// First launch: register the agent once. Later launches find it enabled and leave it running,
-    /// unless the bundled `otd` changed since it was started: see `replacesStaleDaemon`.
-    func registerIfNeeded() {
-        guard Self.isPackaged, !uninstalling else { return }
-        if service.status == .enabled {
-            if replacesStaleDaemon() { return }
-            return refresh()
+    /// `service.status`, logged: each read is a round trip to BackgroundTaskManagement.
+    private func readStatus(_ why: String) -> SMAppService.Status {
+        let status = service.status
+        daemonLog.notice("status (\(why, privacy: .public)): \(DaemonRegistration(status).name, privacy: .public)")
+        return status
+    }
+
+    private func set(_ next: DaemonLifecycle?) {
+        guard lifecycle != next else { return }
+        daemonLog.notice("lifecycle: \(self.lifecycle?.name ?? "idle", privacy: .public) -> \(next?.name ?? "idle", privacy: .public)")
+        lifecycle = next
+    }
+
+    private enum Reason {
+        case launch
+        case restart
+        case retry
+    }
+
+    /// Menu bar → Restart Daemon, and after a change the daemon only reads at start.
+    func restart() {
+        start(.restart)
+    }
+
+    /// The banner's Try Again: start over without unregistering first, so a daemon that is
+    /// slow but on its way is not stopped mid-start. launchd is asked to start the job, and the
+    /// login item is registered again only on `DaemonStartPlan`'s schedule.
+    func tryAgain() {
+        start(.retry)
+    }
+
+    /// Bring the daemon up and do not stop until it answers (OT plan 1859ca43). Replaces any
+    /// start in flight.
+    ///
+    /// Registering is not enough to know it runs. After an update BackgroundTaskManagement still
+    /// holds the old build's record of the agent (ad hoc signing gives every build a new code
+    /// signature), `register` hands launchd a job pinned to that record, and its first spawn
+    /// fails. macOS throws the record away seconds later, after which launchd can never start
+    /// the job, while `status` reads `.enabled` throughout. So the daemon answering on its socket
+    /// is the only proof, and until it does the app nudges launchd and then registers again, on
+    /// `DaemonStartPlan`'s schedule.
+    private func start(_ reason: Reason) {
+        guard Self.isPackaged, !uninstalling else {
+            daemonLog.notice("start: skipped, packaged=\(Self.isPackaged) uninstalling=\(self.uninstalling)")
+            return
         }
-        armHeals()
-        register()
+        starting?.cancel()
+        starting = Task { [weak self] in
+            await self?.run(reason)
+        }
     }
 
-    private func armHeals() {
-        healsLeft = Self.healDelays.count
-        healRound += 1
+    private func run(_ reason: Reason) async {
+        var registered = true
+        switch reason {
+        case .restart:
+            daemonLog.notice("start: restart asked for")
+            set(.starting)
+            await unregister()
+            register()
+        case .retry:
+            daemonLog.notice("start: try again asked for")
+            set(.starting)
+            refresh()
+            registered = false
+        case .launch:
+            if readStatus("launch") != .enabled {
+                // First launch: register the agent once.
+                set(.registering)
+                register()
+            } else if bundledDaemonChanged() {
+                // An update copied over the app replaces `Contents/MacOS/otd` on disk, but launchd
+                // keeps running the old process: the agent is still enabled, and KeepAlive only
+                // relaunches it after a crash. The old daemon then lacks newer methods ("Method
+                // not found") and fixes, so restart the agent.
+                set(.updating)
+                await unregister()
+                register()
+            } else {
+                // The usual launch: the daemon has been running since login.
+                set(.starting)
+                refresh()
+                registered = false
+            }
+        }
+        await untilAnswered(registered: registered)
+    }
+
+    /// Look for the daemon, nudging launchd round after round, until it answers, the user has to
+    /// allow the login item, or this start is replaced. Reaching the daemon ends it for good, so
+    /// one stopped on purpose later (`ot daemon stop`) stays stopped until the next launch or
+    /// Restart Daemon.
+    private func untilAnswered(registered: Bool) async {
+        let began = ContinuousClock.now
+        var registered = registered
+        var round = 0
+        while !Task.isCancelled, !uninstalling {
+            for step in DaemonStartPlan.steps(round: round, registeredThisStart: registered) {
+                if Task.isCancelled || uninstalling { return }
+                if readStatus("round \(round)") == .requiresApproval {
+                    await untilApproved()
+                    continue
+                }
+                switch step {
+                case let .wait(seconds):
+                    if await answers(within: seconds) {
+                        let took = ContinuousClock.now - began
+                        daemonLog.notice("start: the daemon answered after \(String(describing: took), privacy: .public), round \(round)")
+                        refresh()
+                        set(.running)
+                        return
+                    }
+                case .kickstart:
+                    await kickstart()
+                case .reregister:
+                    daemonLog.notice("start: no answer in round \(round), registering again")
+                    await unregister()
+                    register()
+                    registered = true
+                }
+            }
+            round += 1
+        }
+    }
+
+    /// While the login item waits on the user: registering again would only repeat the system's
+    /// notification. Returns when it is allowed, or the daemon answers, or the start is replaced.
+    private func untilApproved() async {
+        set(.needsApproval)
+        registration = .requiresApproval
+        while !Task.isCancelled, !uninstalling {
+            if await answers(within: DaemonStartPlan.approvalPoll) { return }
+            if service.status != .requiresApproval {
+                daemonLog.notice("start: the login item was allowed")
+                set(.starting)
+                refresh()
+                return
+            }
+        }
+    }
+
+    /// Whether the daemon accepts a connection within `seconds`, looking every 100 ms.
+    private func answers(within seconds: Double) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        repeat {
+            if Self.accepts(socket: socket) { return true }
+            do {
+                try await Task.sleep(for: .milliseconds(100))
+            } catch {
+                return false
+            }
+        } while ContinuousClock.now < deadline
+        return false
+    }
+
+    /// Whether something is listening on the Unix socket at `path`. A socket file a dead daemon
+    /// left behind refuses the connection.
+    nonisolated static func accepts(socket path: String) -> Bool {
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8CString)
+        let capacity = MemoryLayout.size(ofValue: address.sun_path)
+        guard bytes.count <= capacity else { return false }
+        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            for (index, byte) in bytes.enumerated() {
+                buffer[index] = UInt8(bitPattern: byte)
+            }
+        }
+        let length = socklen_t(MemoryLayout<sockaddr_un>.size)
+        return withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, length) == 0 }
+        }
+    }
+
+    /// `launchctl kickstart`: start the job now if launchd has it and it is not running. What a
+    /// daemon stopped with `ot daemon stop` needs (a clean exit, which KeepAlive leaves alone).
+    /// Off the main thread and cut short: on a job that keeps failing, launchctl blocks until
+    /// the job's `ThrottleInterval` (1 s in the bundled plist, launchd's default 10 s) lets it try.
+    private func kickstart() async {
+        let target = "gui/\(getuid())/\(DaemonStartPlan.label(plistName: Self.plistName))"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["kickstart", target]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let exited = AsyncStream<Int32> { continuation in
+            process.terminationHandler = { finished in
+                continuation.yield(finished.terminationStatus)
+                continuation.finish()
+            }
+        }
+        do {
+            try process.run()
+        } catch {
+            daemonLog.error("kickstart: could not run launchctl: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        let limit = Task {
+            try? await Task.sleep(for: .seconds(DaemonStartPlan.kickstartLimit))
+            if process.isRunning { process.terminate() }
+        }
+        var status: Int32 = -1
+        for await code in exited { status = code }
+        limit.cancel()
+        daemonLog.notice("kickstart \(target, privacy: .public): exit \(status)")
     }
 
     private func register() {
+        // A start that was replaced, or an uninstall, may land while `unregister` is awaited:
+        // registering after it would bring the login item back.
+        guard !uninstalling, !Task.isCancelled else {
+            daemonLog.notice("register: skipped, the start was cancelled")
+            return
+        }
         do {
             try service.register()
+            daemonLog.notice("register: ok")
         } catch {
+            daemonLog.error("register: threw \(error.localizedDescription, privacy: .public)")
             // `register` throws when approval is still pending; the status says so.
-            if service.status != .requiresApproval {
+            if readStatus("after a failed register") != .requiresApproval {
                 registration = .failed(error.localizedDescription)
+                set(.failed(reason: error.localizedDescription))
                 return
             }
         }
@@ -125,19 +351,25 @@ final class DaemonService: ObservableObject {
         refresh()
     }
 
-    /// An update copied over the app (a new DMG) replaces `Contents/MacOS/otd` on disk, but launchd
-    /// keeps running the old process: the agent is still enabled, and KeepAlive only relaunches it
-    /// after a crash. The old daemon then lacks newer methods ("Method not found") and fixes. So when
-    /// the bundled binary is not the one last registered, restart the agent once. A stamp is missing
-    /// on the first launch of a build that predates it, which then restarts too: correct, since that
-    /// daemon is old.
-    private func replacesStaleDaemon() -> Bool {
-        guard let stamp = Self.bundledDaemonStamp(),
-              stamp != UserDefaults.standard.string(forKey: Self.stampKey)
-        else { return false }
-        // Recorded before restarting, so a failed restart cannot loop.
-        UserDefaults.standard.set(stamp, forKey: Self.stampKey)
-        restart()
+    private func unregister() async {
+        do {
+            try await service.unregister()
+            daemonLog.notice("unregister: ok")
+        } catch {
+            daemonLog.error("unregister: threw \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Whether the bundled `otd` is not the one last registered. A stamp is missing on the first
+    /// launch of a build that predates it, which then restarts too: correct, since that daemon
+    /// is old.
+    private func bundledDaemonChanged() -> Bool {
+        let recorded = UserDefaults.standard.string(forKey: Self.stampKey)
+        guard let stamp = Self.bundledDaemonStamp(), stamp != recorded else {
+            daemonLog.notice("stamp: unchanged, the running daemon is this build's")
+            return false
+        }
+        daemonLog.notice("stamp: changed from \(recorded ?? "none", privacy: .public) to \(stamp, privacy: .public)")
         return true
     }
 
@@ -158,53 +390,11 @@ final class DaemonService: ObservableObject {
         return "\(inode)-\(size)-\(modified)"
     }
 
-    func restart() {
-        guard Self.isPackaged, !uninstalling else { return }
-        armHeals()
-        Task { await reregister() }
-    }
-
-    /// Registers again straight after unregistering: `status` can still read `.enabled` just after
-    /// `unregister`, so going through `registerIfNeeded` could skip the register.
-    private func reregister() async {
-        try? await service.unregister()
-        guard !uninstalling else { return }
-        register()
-    }
-
-    /// The waits before each re-registration while the daemon stays unreachable.
-    static let healDelays: [Duration] = [.seconds(20), .seconds(40), .seconds(80)]
-
-    /// Run on every change of whether the daemon is reachable and of `healRound` (the caller cancels
-    /// it on the next). After a register or restart this launch made, an agent that reads `.enabled`
-    /// but never answers is registered again, backing off, a few times at most. The case it exists
-    /// for: the first launch
-    /// after an update registers while BackgroundTaskManagement still holds the old build's record
-    /// (ad hoc signing gives every build a new code signature). launchd pins the job to that record,
-    /// which BTM replaces some seconds later, so every respawn fails ("copy_bundle_path … 0x6f") and
-    /// only a second register, once BTM has caught up, starts `otd`. Reaching the daemon once disarms
-    /// it, so a daemon stopped on purpose later (`ot daemon stop`) stays stopped.
-    func watch(online: Bool) async {
-        if online {
-            healsLeft = 0
-            return
-        }
-        while healsLeft > 0 {
-            do {
-                try await Task.sleep(for: Self.healDelays[Self.healDelays.count - healsLeft])
-            } catch {
-                return
-            }
-            guard !uninstalling, service.status == .enabled else { return }
-            healsLeft -= 1
-            await reregister()
-        }
-    }
-
     /// Uninstall's first step: stop anything re-registering the agent, then unregister it. Returns
     /// nil when it worked (or was not registered), else why not.
     func unregisterForUninstall() async -> String? {
         uninstalling = true
+        starting?.cancel()
         defer { refresh() }
         switch service.status {
         case .notRegistered, .notFound: return nil
@@ -219,11 +409,21 @@ final class DaemonService: ObservableObject {
     }
 
     func refresh() {
-        registration = DaemonRegistration(service.status)
+        registration = DaemonRegistration(readStatus("refresh"))
     }
 
     func openLoginItems() {
         SMAppService.openSystemSettingsLoginItems()
+    }
+
+    /// For the banner's Copy Diagnostics: the login item and what the app is doing about it.
+    var diagnostics: String {
+        [
+            "Login item: \(DaemonRegistration(service.status).name)",
+            "Start: \(lifecycle?.name ?? "idle")",
+            "Packaged: \(Self.isPackaged)",
+            "Agent: \(Self.plistName)",
+        ].joined(separator: "\n")
     }
 
     static var isPackaged: Bool {

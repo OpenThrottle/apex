@@ -28,8 +28,10 @@ use crate::chat_prefs::{ChatPrefs, WidthClass};
 use crate::client::{ClientFailure, FailureKind};
 use crate::commander::{self, Activated, CommanderScreen, CommanderView};
 use crate::commander_prefs::{CommanderPrefs, RecentEntity, RecentEntityKind};
-use crate::common::{Clock, Tone};
+use crate::common::Clock;
 use crate::composer::{self, ComposerScreen};
+use crate::connection::{Connection, DaemonLifecycle};
+pub use crate::connection::{ConnectionEvent, ConnectionStatus, ConnectionView};
 use crate::conversation::{
     self, APP_MESSAGE_TOKEN, ChatView, ConversationScreen, QuestionReply, RETRY_TOKEN,
 };
@@ -192,6 +194,8 @@ pub enum Intent {
     HistoryForward,
     /// Reload what is on screen.
     Refresh,
+    /// The connection banner's "Try again": try the daemon now, as a new start.
+    RetryConnection,
     SetPlanFilter {
         filter: PlanFilter,
     },
@@ -895,17 +899,17 @@ pub enum Intent {
     SaveSchedule,
 }
 
-/// What the connection to the daemon is doing; the driver reports it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ConnectionEvent {
-    Connected,
-    Lost { reason: String },
-}
-
 /// Everything that can happen to the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Intent(Intent),
+    /// A start's grace period ran out (`Effect::StartingDeadline`); `generation` makes one from
+    /// an earlier start a no-op.
+    StartingDeadline {
+        generation: u64,
+    },
+    /// The host reports what it is doing about the daemon it manages.
+    DaemonLifecycle(DaemonLifecycle),
     /// A toast timer ran out (`Effect::ToastTimer`); `generation` makes a stale one a no-op.
     ToastExpired {
         toast_id: u64,
@@ -1059,6 +1063,8 @@ pub struct AppConfig {
     /// folder with a native panel; otherwise Add folder browses the daemon's folders. The
     /// driver sets it from the connection.
     pub same_host: bool,
+    /// How long a start may take before the app says the daemon is unreachable.
+    pub starting_grace: Duration,
     /// Where the terminals' bytes are kept for the UI to read (`Controller::terminal_bytes`). The
     /// driver shares it with the controller; a default config makes its own.
     pub terminal_buffers: std::sync::Arc<TerminalBuffers>,
@@ -1084,6 +1090,7 @@ impl Default for AppConfig {
             dictation_available: false,
             dictation_usage: DictationUsage::default(),
             same_host: true,
+            starting_grace: crate::connection::STARTING_GRACE,
             terminal_buffers: TerminalBuffers::new(),
         }
     }
@@ -1147,32 +1154,6 @@ impl Route {
             Self::Scheduled | Self::Schedule(_) | Self::ScheduleEditor => Tab::Scheduled,
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Link {
-    Connecting,
-    Online,
-    Offline(String),
-}
-
-/// The connection, ready to draw. Every screen's `stale` and disabled write intents follow it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ConnectionView {
-    pub status: ConnectionStatus,
-    pub online: bool,
-    /// "Connecting…", "Connected" or "Offline: showing the last known state".
-    pub label: String,
-    pub tone: Tone,
-    /// Why the daemon is unreachable.
-    pub detail: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConnectionStatus {
-    Connecting,
-    Online,
-    Offline,
 }
 
 /// The current screen's view.
@@ -1301,7 +1282,7 @@ pub struct AppView {
 #[derive(Debug)]
 pub struct App {
     config: AppConfig,
-    link: Link,
+    link: Connection,
     stack: Vec<Route>,
     /// Earlier stacks, newest last, for `Intent::HistoryBack`; see [`History`].
     history: History,
@@ -1422,6 +1403,7 @@ impl App {
     /// reports the connection.
     #[must_use]
     pub fn new(config: AppConfig, cache: Option<CacheData>, now_ms: i64) -> Self {
+        let restored = cache.is_some();
         let cache = cache.unwrap_or(CacheData {
             version: cache::VERSION,
             ..CacheData::default()
@@ -1457,6 +1439,7 @@ impl App {
             &config.dictation_usage,
         ));
         let (config_same_host, config_debounce) = (config.same_host, config.debounce);
+        let config_starting_grace = config.starting_grace;
         Self {
             search: SearchScreen::new(config.debounce),
             usage: UsageScreen::new(),
@@ -1501,7 +1484,7 @@ impl App {
             toasts: toasts::Toasts::new(&config.clock),
             watch: watch::Watch::default(),
             config,
-            link: Link::Connecting,
+            link: Connection::new(config_starting_grace, restored),
             stack: vec![Route::Plans],
             history: History::default(),
             plans,
@@ -1570,7 +1553,7 @@ impl App {
     }
 
     fn online(&self) -> bool {
-        self.link == Link::Online
+        self.link.online()
     }
 
     fn set_online(&mut self, online: bool) {
@@ -1835,8 +1818,10 @@ impl App {
                     })
                 },
             ),
+            Event::StartingDeadline { generation } => self.link.deadline(generation),
+            Event::DaemonLifecycle(lifecycle) => self.link.host(lifecycle),
             Event::Connection(ConnectionEvent::Connected) => {
-                self.link = Link::Online;
+                self.link.connected();
                 self.avatars_asked.clear();
                 self.set_online(true);
                 vec![Effect::Subscribe { since: self.cursor }]
@@ -1964,21 +1949,16 @@ impl App {
     fn change_notifications(&mut self, event: settings::Event) -> Vec<Effect> {
         let mut effects = self.settings.update(event);
         self.scheduled.set_notify(self.settings.notify_prefs());
-        if self.scheduled.is_watching() && matches!(self.link, Link::Online) {
+        if self.scheduled.is_watching() && self.online() {
             effects.extend(self.scheduled.watch());
         }
         effects
     }
 
     fn lost(&mut self, reason: String) -> Vec<Effect> {
-        let was_offline = matches!(self.link, Link::Offline(_));
-        self.link = Link::Offline(reason);
+        let effects = self.link.lost(reason);
         self.set_online(false);
-        if was_offline {
-            Vec::new()
-        } else {
-            vec![Effect::Reconnect]
-        }
+        effects
     }
 
     /// Everything on screen is read again: after (re)connecting, once the stream is up, so
@@ -2765,6 +2745,7 @@ impl App {
                 }
                 None => Vec::new(),
             },
+            Intent::RetryConnection => self.link.retry(),
             Intent::Refresh => match self.stack.last().cloned() {
                 Some(Route::Plans) => self.plans.update(plans::Event::Refresh),
                 Some(Route::Detail(_) | Route::Task { .. }) => self
@@ -3813,29 +3794,8 @@ impl App {
     }
 
     fn connection_view(&self) -> ConnectionView {
-        match &self.link {
-            Link::Connecting => ConnectionView {
-                status: ConnectionStatus::Connecting,
-                online: false,
-                label: "Connecting…".to_owned(),
-                tone: Tone::Neutral,
-                detail: None,
-            },
-            Link::Online => ConnectionView {
-                status: ConnectionStatus::Online,
-                online: true,
-                label: "Connected".to_owned(),
-                tone: Tone::Success,
-                detail: None,
-            },
-            Link::Offline(reason) => ConnectionView {
-                status: ConnectionStatus::Offline,
-                online: false,
-                label: "Offline: showing the last known state".to_owned(),
-                tone: Tone::Warning,
-                detail: Some(reason.clone()),
-            },
-        }
+        self.link
+            .view(self.config.same_host, &self.config.socket_label)
     }
 
     fn selected_chat(&self) -> Option<ChatId> {
@@ -5317,7 +5277,11 @@ mod tests {
                 reason: "gone".to_owned(),
             })
         };
-        assert_eq!(app.update(lost()), [Effect::Reconnect]);
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        assert_eq!(
+            app.update(lost()),
+            [Effect::Reconnect, Effect::RetryPace { fast: false }]
+        );
         assert_eq!(
             app.update(lost()),
             [],
@@ -5329,6 +5293,55 @@ mod tests {
         assert!(matches!(&view.screen, ScreenView::Plans { view } if view.stale));
         // A stream that ends while offline changes nothing.
         assert_eq!(app.update(Event::StatusStreamEnded), []);
+    }
+
+    #[test]
+    fn a_launch_before_the_daemon_answers_is_starting_and_shows_saved_data() {
+        let mut app = App::new(AppConfig::default(), None, 0);
+        let lost = || {
+            Event::Connection(ConnectionEvent::Lost {
+                reason: "Connection refused".to_owned(),
+            })
+        };
+        let effects = app.update(lost());
+        let Some(Effect::StartingDeadline { generation, .. }) = effects.get(1) else {
+            panic!("no grace period: {effects:?}");
+        };
+        let generation = *generation;
+        assert_eq!(effects[0], Effect::Reconnect);
+        assert_eq!(effects[2], Effect::RetryPace { fast: true });
+        assert_eq!(app.update(lost()), [], "a failed retry changes nothing");
+        let view = app.view();
+        assert_eq!(view.connection.status, ConnectionStatus::Starting);
+        assert!(view.connection.banner.as_ref().is_some_and(|b| b.busy));
+        assert!(matches!(&view.screen, ScreenView::Plans { view } if view.stale));
+
+        // The host says it is replacing the daemon: the words change, the state does not.
+        app.update(Event::DaemonLifecycle(DaemonLifecycle::Updating));
+        assert!(
+            app.view()
+                .connection
+                .banner
+                .is_some_and(|b| b.text.starts_with("Finishing the update…"))
+        );
+        // That was a new start: the first one's deadline no longer counts, its own does.
+        assert_eq!(app.update(Event::StartingDeadline { generation }), []);
+        assert_eq!(app.view().connection.status, ConnectionStatus::Starting);
+        assert_eq!(
+            app.update(Event::StartingDeadline {
+                generation: generation + 1
+            }),
+            [Effect::RetryPace { fast: false }]
+        );
+        assert_eq!(app.view().connection.status, ConnectionStatus::Offline);
+
+        // "Try again" is a start of its own.
+        let effects = app.update(Event::Intent(Intent::RetryConnection));
+        assert!(
+            effects.contains(&Effect::RetryPace { fast: true }),
+            "{effects:?}"
+        );
+        assert_eq!(app.view().connection.status, ConnectionStatus::Starting);
     }
 
     #[test]

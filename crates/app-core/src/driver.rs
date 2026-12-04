@@ -26,6 +26,7 @@ use crate::client::{AppClient, Connector, RemoteConnector, UnixConnector};
 use crate::commander;
 use crate::commander_prefs;
 use crate::composer;
+use crate::connection::STARTING_RETRY;
 use crate::conversation;
 use crate::dictation::{DictationEngine, DictationSink};
 use crate::dictation_model::ModelSink;
@@ -277,6 +278,19 @@ pub fn spawn_with<K: Connector>(
     controller
 }
 
+/// How long to wait before the next connect after a failed one: every [`STARTING_RETRY`] while
+/// the daemon is starting (`fast`), else `base` doubling up to five times `base`. Leaving the
+/// fast pace starts the backoff over.
+fn next_delay(last: Duration, base: Duration, fast: bool) -> Duration {
+    if fast {
+        STARTING_RETRY.min(base)
+    } else if last < base {
+        base
+    } else {
+        (last * 2).min(base * 5)
+    }
+}
+
 fn now_ms() -> i64 {
     UnixMillis::now().0
 }
@@ -300,6 +314,10 @@ struct Shared<K: Connector> {
     /// The clone job being followed.
     clone_stream: Mutex<Option<AbortHandle>>,
     reconnecting: AtomicBool,
+    /// The daemon is starting: the connection is tried every `STARTING_RETRY`, not backed off.
+    /// `retry_now` ends the wait in hand when that begins.
+    retry_fast: AtomicBool,
+    retry_now: Notify,
     /// The newest palette recents not yet written, and the lock that keeps writes in order.
     commander_prefs: Mutex<Option<commander_prefs::CommanderPrefs>>,
     commander_prefs_write: Mutex<()>,
@@ -332,7 +350,8 @@ impl<K: Connector> Shared<K> {
         }
     }
 
-    /// Make a new connection in the background, backing off until one is made.
+    /// Make a new connection in the background, backing off until one is made (or, while the
+    /// daemon is starting, trying every [`STARTING_RETRY`]).
     fn reconnect(self: &Arc<Self>) {
         if self.reconnecting.swap(true, Ordering::SeqCst) {
             return;
@@ -343,7 +362,10 @@ impl<K: Connector> Shared<K> {
             let mut delay = Duration::ZERO;
             loop {
                 if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
+                    tokio::select! {
+                        () = tokio::time::sleep(delay) => {}
+                        () = shared.retry_now.notified() => {}
+                    }
                 }
                 match shared.connector.connect().await {
                     Ok(client) => {
@@ -361,11 +383,7 @@ impl<K: Connector> Shared<K> {
                         shared.out.send(Event::Connection(ConnectionEvent::Lost {
                             reason: failure.message,
                         }));
-                        delay = if delay.is_zero() {
-                            base
-                        } else {
-                            (delay * 2).min(base * 5)
-                        };
+                        delay = next_delay(delay, base, shared.retry_fast.load(Ordering::SeqCst));
                     }
                 }
             }
@@ -408,6 +426,20 @@ impl<K: Connector> Shared<K> {
                 self.stop_subscription();
                 *lock(&self.client) = None;
                 self.reconnect();
+            }
+            Effect::RetryPace { fast } => {
+                self.retry_fast.store(fast, Ordering::SeqCst);
+                if fast {
+                    // Whatever backoff is being waited out, the next try is now.
+                    self.retry_now.notify_one();
+                }
+            }
+            Effect::StartingDeadline { generation, after } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(after).await;
+                    out.send(Event::StartingDeadline { generation });
+                });
             }
             Effect::Debounce { token, delay } => {
                 let out = self.out.clone();
@@ -906,6 +938,8 @@ async fn run<K: Connector>(
         terminal_output_stream: Mutex::new(None),
         clone_stream: Mutex::new(None),
         reconnecting: AtomicBool::new(false),
+        retry_fast: AtomicBool::new(false),
+        retry_now: Notify::new(),
         commander_prefs: Mutex::new(None),
         commander_prefs_write: Mutex::new(()),
         dictation_usage_write: Mutex::new(()),
@@ -970,5 +1004,28 @@ async fn run<K: Connector>(
     shared.stop_subscription();
     if persist_pending && let Some(dir) = cache_dir {
         let _ = cache::save(&dir, &app.snapshot(now_ms()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_starting_daemon_is_tried_often_and_an_offline_one_backed_off() {
+        let base = Duration::from_secs(1);
+        let ms = Duration::from_millis;
+        // Starting: every 250 ms, however long it has been.
+        assert_eq!(next_delay(Duration::ZERO, base, true), ms(250));
+        assert_eq!(next_delay(ms(250), base, true), ms(250));
+        assert_eq!(next_delay(base * 5, base, true), ms(250));
+        // Offline: 1, 2, 4, 5, 5 s; and from the fast pace, the backoff starts over.
+        assert_eq!(next_delay(Duration::ZERO, base, false), base);
+        assert_eq!(next_delay(ms(250), base, false), base);
+        assert_eq!(next_delay(base, base, false), base * 2);
+        assert_eq!(next_delay(base * 4, base, false), base * 5);
+        assert_eq!(next_delay(base * 5, base, false), base * 5);
+        // A test's short delay is never made longer.
+        assert_eq!(next_delay(Duration::ZERO, ms(10), true), ms(10));
     }
 }

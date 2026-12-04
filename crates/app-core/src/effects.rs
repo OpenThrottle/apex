@@ -1834,6 +1834,8 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::CopyText { .. }
         | Effect::OpenUrl { .. }
         | Effect::Reconnect
+        | Effect::RetryPace { .. }
+        | Effect::StartingDeadline { .. }
         | Effect::Debounce { .. }
         | Effect::Subscribe { .. }
         | Effect::SubscribeChatList { .. }
