@@ -115,10 +115,12 @@ impl Store {
         Ok(true)
     }
 
-    /// The newest `limit` cleanup decisions, optionally one repository's, newest first.
+    /// Up to `limit` cleanup decisions, optionally one repository's, newest first. `before` keeps
+    /// only events with a smaller id, the keyset for the next page.
     pub async fn worktree_decisions(
         &self,
         repository_id: Option<RepositoryId>,
+        before: Option<i64>,
         limit: i64,
     ) -> Result<Vec<WorktreeCleanupEvent>, StoreError> {
         let repository_id = repository_id.map(|id| id.to_string());
@@ -126,8 +128,10 @@ impl Store {
             r#"SELECT id AS "id!", payload AS "payload!", at AS "at!" FROM events
                WHERE kind LIKE 'worktree.%'
                  AND (?1 IS NULL OR json_extract(payload, '$.repositoryId') = ?1)
-               ORDER BY id DESC LIMIT ?2"#,
+                 AND (?2 IS NULL OR id < ?2)
+               ORDER BY id DESC LIMIT ?3"#,
             repository_id,
+            before,
             limit,
         )
         .fetch_all(&self.pool)

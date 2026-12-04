@@ -615,6 +615,40 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(settings::Event::Worktrees(event)));
         }
+        Effect::RunWorktreeCleanup { scope, token } => {
+            let event = match client.worktree_cleanup_now(scope).await {
+                Ok(entries) => worktrees::Event::CleanupRan {
+                    token,
+                    scope,
+                    entries,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    worktrees::Event::CleanupFailed { token, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Worktrees(event)));
+        }
+        Effect::LoadWorktreeCleanupLog {
+            scope,
+            token,
+            after,
+        } => {
+            let append = after.is_some();
+            let event = match client.worktree_cleanup_log(scope, after, None).await {
+                Ok(page) => worktrees::Event::CleanupLogLoaded {
+                    token,
+                    scope,
+                    page,
+                    append,
+                },
+                Err(failure) => {
+                    out.failed(&failure);
+                    worktrees::Event::CleanupLogFailed { token, failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Worktrees(event)));
+        }
         Effect::LoadSourceControl { scope, refresh } => {
             let repository_id = match scope {
                 SettingsScope::Global => None,

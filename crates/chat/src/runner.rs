@@ -13,8 +13,9 @@ use ot_agents::{
 use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    Chat, ChatAccess, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId,
-    PermissionAnswer, PermissionResolvedBy, PlanId, TaskId, TurnPrUrl, TurnStatus,
+    BranchNaming, Chat, ChatAccess, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId,
+    PermissionAnswer, PermissionResolvedBy, PlanId, RepositoryId, TaskId, TurnPrUrl, TurnStatus,
+    WorktreeSettings,
 };
 use ot_store::{CHAT_TURN_JOB, Refusal, Store, StoreError};
 use ot_textgen::{TextContext, TextGen, TextKind};
@@ -464,18 +465,39 @@ impl ChatRunner {
     }
 
     /// A branch named for the turn's prompt, `chat/<generated slug>-<first 8 of the chat id>`,
-    /// when the request carries the default `chat/<first 8 of the chat id>`; `None` when the
-    /// branch was chosen (by the user or a schedule) or nothing was generated.
-    async fn generated_branch(&self, turn: &ChatTurn, branch: &str) -> Option<String> {
+    /// when the request carries the default `chat/<first 8 of the chat id>` and the repository's
+    /// branch naming is `generated` (OT plan f2995bf7); `None` when the branch was chosen (by the
+    /// user or a schedule), the naming is `staticPrefix`, or nothing was generated in time.
+    async fn generated_branch(
+        &self,
+        turn: &ChatTurn,
+        repository_id: RepositoryId,
+        branch: &str,
+    ) -> Option<String> {
         let id = turn.chat_id.to_string();
         let id8 = id.get(..8).unwrap_or(&id);
         if branch != format!("chat/{id8}") {
             return None;
         }
+        // Only the mode is read here, so the built-in defaults stand in for the daemon's.
+        let naming = match self
+            .store
+            .resolve_worktree_settings(Some(repository_id), &WorktreeSettings::default())
+            .await
+        {
+            Ok(resolved) => resolved.settings.branch_naming,
+            Err(err) => {
+                tracing::warn!(%err, "could not read the worktree settings; naming the branch statically");
+                BranchNaming::StaticPrefix
+            }
+        };
+        if naming == BranchNaming::StaticPrefix {
+            return None;
+        }
         let slug = self
             .config
             .textgen
-            .generate(TextKind::BranchName, &TextContext::new(turn.prompt.clone()))
+            .generate_branch_name(&TextContext::new(turn.prompt.clone()))
             .await?;
         Some(format!("chat/{slug}-{id8}"))
     }
@@ -551,7 +573,10 @@ impl ChatRunner {
             Some(request) if turn.targets.is_empty() => request,
             _ => return Ok(turn.clone()),
         };
-        if let Some(branch) = self.generated_branch(turn, &request.branch).await {
+        if let Some(branch) = self
+            .generated_branch(turn, request.repository_id, &request.branch)
+            .await
+        {
             request.branch = branch;
         }
         let checkout = create_turn_worktree(

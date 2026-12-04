@@ -62,12 +62,15 @@ impl Submodules {
     }
 }
 
-/// How a run's branch is named. Only a static prefix for now; naming from the first message is a
-/// follow-up (OT plan 4ae66d2c), and the column exists so this can grow.
+/// How a new worktree's branch is named (OT plans 4ae66d2c, f2995bf7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BranchNaming {
+    /// The prefix and a slug of the plan's title (or the chat's id), with no model call.
     StaticPrefix,
+    /// The prefix and a short slug the background text model writes from the plan's title or the
+    /// chat's first message, falling back to [`Self::StaticPrefix`]'s name when it writes none.
+    Generated,
 }
 
 impl BranchNaming {
@@ -76,13 +79,17 @@ impl BranchNaming {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::StaticPrefix => "staticPrefix",
+            Self::Generated => "generated",
         }
     }
+
+    /// Every mode, in the order a picker lists them.
+    pub const ALL: [Self; 2] = [Self::Generated, Self::StaticPrefix];
 
     /// The inverse of [`as_str`](Self::as_str).
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
-        (text == Self::StaticPrefix.as_str()).then_some(Self::StaticPrefix)
+        Self::ALL.into_iter().find(|mode| mode.as_str() == text)
     }
 }
 
@@ -165,7 +172,7 @@ impl WorktreeSettings {
             location: Some(location.into()),
             start_from_remote: true,
             submodules: Submodules::None,
-            branch_naming: BranchNaming::StaticPrefix,
+            branch_naming: BranchNaming::Generated,
             branch_prefix: DEFAULT_BRANCH_PREFIX.to_owned(),
             delete_with_deleted: false,
             delete_merged: false,
@@ -660,6 +667,18 @@ mod tests {
         )?;
         assert_eq!(patch.submodules, Patch::Set(Submodules::Recursive));
         assert_eq!(patch.branch_naming, Patch::Set(BranchNaming::StaticPrefix));
+        assert_eq!(
+            serde_json::from_str::<BranchNaming>(r#""generated""#)?,
+            BranchNaming::Generated
+        );
+        for mode in BranchNaming::ALL {
+            assert_eq!(BranchNaming::parse(mode.as_str()), Some(mode));
+            assert_eq!(
+                serde_json::to_string(&mode)?,
+                format!("\"{}\"", mode.as_str())
+            );
+        }
+        assert_eq!(BranchNaming::parse("random"), None);
         assert_eq!(patch.inactive_days, Patch::Set(InactiveDays::Off));
         assert_eq!(patch.location, Patch::Clear);
         assert_eq!(patch.dry_run, Patch::Keep);

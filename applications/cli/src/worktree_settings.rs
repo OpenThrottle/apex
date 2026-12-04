@@ -11,7 +11,7 @@ use clap::{Args as ClapArgs, ValueEnum};
 use ot_client::OtApiClient;
 use ot_client::domain::SettingsScope;
 
-use crate::daemon::{CALL, Where, connect};
+use crate::daemon::{Where, call_timeout, connect};
 
 #[derive(Debug, ClapArgs)]
 pub(crate) struct Args {
@@ -47,7 +47,7 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     let state = runtime.block_on(async {
-        tokio::time::timeout(CALL, async {
+        tokio::time::timeout(call_timeout(), async {
             let client = connect(&socket).await?;
             let scope = match client
                 .checkout_resolve(path.to_string_lossy().into_owned())

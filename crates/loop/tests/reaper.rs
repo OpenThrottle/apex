@@ -227,7 +227,7 @@ impl Fixture {
     async fn kinds(&self) -> anyhow::Result<Vec<String>> {
         Ok(self
             .store
-            .worktree_decisions(None, 50)
+            .worktree_decisions(None, None, 50)
             .await?
             .into_iter()
             .rev()

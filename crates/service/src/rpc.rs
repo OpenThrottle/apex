@@ -37,9 +37,9 @@ use ot_api::{
     ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
     SessionTarget, SessionToolCall, SettingEntry, SourceControlStatus, TerminalId, TerminalSummary,
     TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState,
-    chat_page_limit, chat_turns_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
-    plan_page_limit, schedule_runs_limit,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -3031,6 +3031,49 @@ impl OtApiServer for Service {
         scope: SettingsScope,
     ) -> RpcResult<Vec<WorktreeCleanupEntry>> {
         self.worktree_cleanup(scope, ReapMode::Apply).await
+    }
+
+    async fn worktrees_cleanup_log(
+        &self,
+        scope: SettingsScope,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> RpcResult<Page<WorktreeCleanupEvent>> {
+        let repository_id = match scope {
+            SettingsScope::Global => None,
+            SettingsScope::Repository(id) => {
+                if self
+                    .store
+                    .get_repository(id)
+                    .await
+                    .map_err(store_error)?
+                    .is_none()
+                {
+                    return Err(ApiError::NotFound("repository".to_owned()).into());
+                }
+                Some(id)
+            }
+        };
+        let before = after
+            .map(|cursor| cursor.decode::<i64>().map(|(_, id)| id))
+            .transpose()?;
+        let limit = cleanup_log_limit(limit) as usize;
+        let mut items = self
+            .store
+            .worktree_decisions(
+                repository_id,
+                before,
+                i64::try_from(limit + 1).unwrap_or(i64::MAX),
+            )
+            .await
+            .map_err(store_error)?;
+        let next = if items.len() > limit {
+            items.truncate(limit);
+            items.last().map(|last| Cursor::new(last.at, last.event_id))
+        } else {
+            None
+        };
+        Ok(Page { items, next })
     }
 
     async fn mcp_catalog(&self) -> RpcResult<Vec<McpCatalogEntry>> {

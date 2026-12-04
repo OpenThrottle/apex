@@ -20752,6 +20752,220 @@ public func FfiConverterTypeWorktreeChoiceView_lift(_ buf: RustBuffer) throws ->
 }
 
 
+public struct WorktreeCleanNowView: Equatable, Hashable {
+    public var buttonLabel: String
+    public var canRun: Bool
+    public var running: Bool
+    public var summary: String?
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(buttonLabel: String, canRun: Bool, running: Bool, summary: String?, error: String?) {
+        self.buttonLabel = buttonLabel
+        self.canRun = canRun
+        self.running = running
+        self.summary = summary
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreeCleanNowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeCleanNowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeCleanNowView {
+        return
+            try WorktreeCleanNowView(
+                buttonLabel: FfiConverterString.read(from: &buf), 
+                canRun: FfiConverterBool.read(from: &buf), 
+                running: FfiConverterBool.read(from: &buf), 
+                summary: FfiConverterOptionString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreeCleanNowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.buttonLabel, into: &buf)
+        FfiConverterBool.write(value.canRun, into: &buf)
+        FfiConverterBool.write(value.running, into: &buf)
+        FfiConverterOptionString.write(value.summary, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeCleanNowView_lift(_ buf: RustBuffer) throws -> WorktreeCleanNowView {
+    return try FfiConverterTypeWorktreeCleanNowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeCleanNowView_lower(_ value: WorktreeCleanNowView) -> RustBuffer {
+    return FfiConverterTypeWorktreeCleanNowView.lower(value)
+}
+
+
+public struct WorktreeCleanupLogRowView: Equatable, Hashable {
+    public var whenLabel: String
+    public var path: String
+    public var branch: String?
+    public var policyLabel: String
+    public var actionLabel: String
+    public var tone: Tone
+    public var reason: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(whenLabel: String, path: String, branch: String?, policyLabel: String, actionLabel: String, tone: Tone, reason: String) {
+        self.whenLabel = whenLabel
+        self.path = path
+        self.branch = branch
+        self.policyLabel = policyLabel
+        self.actionLabel = actionLabel
+        self.tone = tone
+        self.reason = reason
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreeCleanupLogRowView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeCleanupLogRowView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeCleanupLogRowView {
+        return
+            try WorktreeCleanupLogRowView(
+                whenLabel: FfiConverterString.read(from: &buf), 
+                path: FfiConverterString.read(from: &buf), 
+                branch: FfiConverterOptionString.read(from: &buf), 
+                policyLabel: FfiConverterString.read(from: &buf), 
+                actionLabel: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                reason: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreeCleanupLogRowView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.whenLabel, into: &buf)
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterOptionString.write(value.branch, into: &buf)
+        FfiConverterString.write(value.policyLabel, into: &buf)
+        FfiConverterString.write(value.actionLabel, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterString.write(value.reason, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeCleanupLogRowView_lift(_ buf: RustBuffer) throws -> WorktreeCleanupLogRowView {
+    return try FfiConverterTypeWorktreeCleanupLogRowView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeCleanupLogRowView_lower(_ value: WorktreeCleanupLogRowView) -> RustBuffer {
+    return FfiConverterTypeWorktreeCleanupLogRowView.lower(value)
+}
+
+
+public struct WorktreeCleanupLogView: Equatable, Hashable {
+    public var heading: String
+    public var rows: [WorktreeCleanupLogRowView]
+    public var emptyLabel: String
+    public var loading: Bool
+    public var canLoadMore: Bool
+    public var loadMoreLabel: String
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(heading: String, rows: [WorktreeCleanupLogRowView], emptyLabel: String, loading: Bool, canLoadMore: Bool, loadMoreLabel: String, error: String?) {
+        self.heading = heading
+        self.rows = rows
+        self.emptyLabel = emptyLabel
+        self.loading = loading
+        self.canLoadMore = canLoadMore
+        self.loadMoreLabel = loadMoreLabel
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WorktreeCleanupLogView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWorktreeCleanupLogView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WorktreeCleanupLogView {
+        return
+            try WorktreeCleanupLogView(
+                heading: FfiConverterString.read(from: &buf), 
+                rows: FfiConverterSequenceTypeWorktreeCleanupLogRowView.read(from: &buf), 
+                emptyLabel: FfiConverterString.read(from: &buf), 
+                loading: FfiConverterBool.read(from: &buf), 
+                canLoadMore: FfiConverterBool.read(from: &buf), 
+                loadMoreLabel: FfiConverterString.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WorktreeCleanupLogView, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.heading, into: &buf)
+        FfiConverterSequenceTypeWorktreeCleanupLogRowView.write(value.rows, into: &buf)
+        FfiConverterString.write(value.emptyLabel, into: &buf)
+        FfiConverterBool.write(value.loading, into: &buf)
+        FfiConverterBool.write(value.canLoadMore, into: &buf)
+        FfiConverterString.write(value.loadMoreLabel, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWorktreeCleanupLogView_lift(_ buf: RustBuffer) throws -> WorktreeCleanupLogView {
+    return try FfiConverterTypeWorktreeCleanupLogView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeWorktreeCleanupLogView_lower(_ value: WorktreeCleanupLogView) -> RustBuffer {
+    return FfiConverterTypeWorktreeCleanupLogView.lower(value)
+}
+
+
 public struct WorktreeFieldInfo: Equatable, Hashable {
     public var field: WorktreeField
     public var label: String
@@ -21191,13 +21405,15 @@ public struct WorktreeSettingsView: Equatable, Hashable {
     public var deleteMergedBranches: WorktreeToggleView
     public var dryRun: WorktreeToggleView
     public var preview: WorktreePreviewView
+    public var cleanNow: WorktreeCleanNowView
+    public var cleanupLog: WorktreeCleanupLogView
     public var resetScopeLabel: String
     public var resetScopeDescription: String
     public var canResetScope: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(scopeLabel: String, scopeGroups: [WorktreeScopeGroupView], scopeSelectedLabel: String, scopeRepositoryId: String?, scopeEnabled: Bool, loaded: Bool, stale: Bool, canChange: Bool, disabledReason: String?, emptyMessage: String?, busy: Bool, error: String?, creationHeading: String, location: WorktreeTextView, repositoriesLocation: WorktreeTextView?, startFromRemote: WorktreeToggleView, creationAdvanced: WorktreeAdvancedView, submodules: WorktreeChoiceView, branchesHeading: String, branchNaming: WorktreeChoiceView, branchPrefix: WorktreeTextView, cleanupHeading: String, cleanupNote: String, deleteWithDeleted: WorktreeToggleView, deleteMerged: WorktreeToggleView, inactive: WorktreeInactiveView, cleanupAdvanced: WorktreeAdvancedView, deleteMergedBranches: WorktreeToggleView, dryRun: WorktreeToggleView, preview: WorktreePreviewView, resetScopeLabel: String, resetScopeDescription: String, canResetScope: Bool) {
+    public init(scopeLabel: String, scopeGroups: [WorktreeScopeGroupView], scopeSelectedLabel: String, scopeRepositoryId: String?, scopeEnabled: Bool, loaded: Bool, stale: Bool, canChange: Bool, disabledReason: String?, emptyMessage: String?, busy: Bool, error: String?, creationHeading: String, location: WorktreeTextView, repositoriesLocation: WorktreeTextView?, startFromRemote: WorktreeToggleView, creationAdvanced: WorktreeAdvancedView, submodules: WorktreeChoiceView, branchesHeading: String, branchNaming: WorktreeChoiceView, branchPrefix: WorktreeTextView, cleanupHeading: String, cleanupNote: String, deleteWithDeleted: WorktreeToggleView, deleteMerged: WorktreeToggleView, inactive: WorktreeInactiveView, cleanupAdvanced: WorktreeAdvancedView, deleteMergedBranches: WorktreeToggleView, dryRun: WorktreeToggleView, preview: WorktreePreviewView, cleanNow: WorktreeCleanNowView, cleanupLog: WorktreeCleanupLogView, resetScopeLabel: String, resetScopeDescription: String, canResetScope: Bool) {
         self.scopeLabel = scopeLabel
         self.scopeGroups = scopeGroups
         self.scopeSelectedLabel = scopeSelectedLabel
@@ -21228,6 +21444,8 @@ public struct WorktreeSettingsView: Equatable, Hashable {
         self.deleteMergedBranches = deleteMergedBranches
         self.dryRun = dryRun
         self.preview = preview
+        self.cleanNow = cleanNow
+        self.cleanupLog = cleanupLog
         self.resetScopeLabel = resetScopeLabel
         self.resetScopeDescription = resetScopeDescription
         self.canResetScope = canResetScope
@@ -21279,6 +21497,8 @@ public struct FfiConverterTypeWorktreeSettingsView: FfiConverterRustBuffer {
                 deleteMergedBranches: FfiConverterTypeWorktreeToggleView.read(from: &buf), 
                 dryRun: FfiConverterTypeWorktreeToggleView.read(from: &buf), 
                 preview: FfiConverterTypeWorktreePreviewView.read(from: &buf), 
+                cleanNow: FfiConverterTypeWorktreeCleanNowView.read(from: &buf), 
+                cleanupLog: FfiConverterTypeWorktreeCleanupLogView.read(from: &buf), 
                 resetScopeLabel: FfiConverterString.read(from: &buf), 
                 resetScopeDescription: FfiConverterString.read(from: &buf), 
                 canResetScope: FfiConverterBool.read(from: &buf)
@@ -21316,6 +21536,8 @@ public struct FfiConverterTypeWorktreeSettingsView: FfiConverterRustBuffer {
         FfiConverterTypeWorktreeToggleView.write(value.deleteMergedBranches, into: &buf)
         FfiConverterTypeWorktreeToggleView.write(value.dryRun, into: &buf)
         FfiConverterTypeWorktreePreviewView.write(value.preview, into: &buf)
+        FfiConverterTypeWorktreeCleanNowView.write(value.cleanNow, into: &buf)
+        FfiConverterTypeWorktreeCleanupLogView.write(value.cleanupLog, into: &buf)
         FfiConverterString.write(value.resetScopeLabel, into: &buf)
         FfiConverterString.write(value.resetScopeDescription, into: &buf)
         FfiConverterBool.write(value.canResetScope, into: &buf)
@@ -30785,6 +31007,8 @@ public enum WorktreeInput: Equatable, Hashable {
     case resetScope
     case previewCleanup
     case dismissPreview
+    case cleanUpNow
+    case loadMoreCleanupLog
 
 
 
@@ -30856,6 +31080,10 @@ public struct FfiConverterTypeWorktreeInput: FfiConverterRustBuffer {
         case 17: return .previewCleanup
         
         case 18: return .dismissPreview
+        
+        case 19: return .cleanUpNow
+        
+        case 20: return .loadMoreCleanupLog
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -30950,6 +31178,14 @@ public struct FfiConverterTypeWorktreeInput: FfiConverterRustBuffer {
         
         case .dismissPreview:
             writeInt(&buf, Int32(18))
+        
+        
+        case .cleanUpNow:
+            writeInt(&buf, Int32(19))
+        
+        
+        case .loadMoreCleanupLog:
+            writeInt(&buf, Int32(20))
         
         }
     }
@@ -35689,6 +35925,31 @@ fileprivate struct FfiConverterSequenceTypeWorktreeChoiceOptionView: FfiConverte
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeWorktreeChoiceOptionView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWorktreeCleanupLogRowView: FfiConverterRustBuffer {
+    typealias SwiftType = [WorktreeCleanupLogRowView]
+
+    public static func write(_ value: [WorktreeCleanupLogRowView], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWorktreeCleanupLogRowView.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WorktreeCleanupLogRowView] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WorktreeCleanupLogRowView]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWorktreeCleanupLogRowView.read(from: &buf))
         }
         return seq
     }

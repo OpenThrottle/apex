@@ -33,7 +33,10 @@ async fn search_until(
     what: &str,
     done: impl Fn(&SearchResults) -> bool,
 ) -> anyhow::Result<SearchResults> {
-    for _ in 0..200 {
+    // Indexing is a background job: a drain that hits a busy database retries after 5 s, so
+    // allow several retries before calling it a failure on a loaded machine.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while tokio::time::Instant::now() < deadline {
         let results = search(client, query, None).await?;
         if done(&results) {
             return Ok(results);

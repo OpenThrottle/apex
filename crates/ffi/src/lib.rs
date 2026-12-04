@@ -61,7 +61,8 @@ use ot_app_core::{
     TurnItemView, TurnView, UndoView, UsageBreakdown, UsageBreakdownChoiceView,
     UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
     UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView, WakeView, WeekdayChipView,
-    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
+    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView,
+    WorktreeCleanNowView, WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField,
     WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
     WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
     WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
@@ -3651,6 +3652,8 @@ pub enum WorktreeInput {
     ResetScope,
     PreviewCleanup,
     DismissPreview,
+    CleanUpNow,
+    LoadMoreCleanupLog,
 }
 
 #[uniffi::remote(Record)]
@@ -3882,6 +3885,37 @@ pub struct WorktreePreviewView {
 }
 
 #[uniffi::remote(Record)]
+pub struct WorktreeCleanNowView {
+    pub button_label: String,
+    pub can_run: bool,
+    pub running: bool,
+    pub summary: Option<String>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeCleanupLogRowView {
+    pub when_label: String,
+    pub path: String,
+    pub branch: Option<String>,
+    pub policy_label: String,
+    pub action_label: String,
+    pub tone: Tone,
+    pub reason: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorktreeCleanupLogView {
+    pub heading: String,
+    pub rows: Vec<WorktreeCleanupLogRowView>,
+    pub empty_label: String,
+    pub loading: bool,
+    pub can_load_more: bool,
+    pub load_more_label: String,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct WorktreeSettingsView {
     pub scope_label: String,
     pub scope_groups: Vec<WorktreeScopeGroupView>,
@@ -3913,6 +3947,8 @@ pub struct WorktreeSettingsView {
     pub delete_merged_branches: WorktreeToggleView,
     pub dry_run: WorktreeToggleView,
     pub preview: WorktreePreviewView,
+    pub clean_now: WorktreeCleanNowView,
+    pub cleanup_log: WorktreeCleanupLogView,
     pub reset_scope_label: String,
     pub reset_scope_description: String,
     pub can_reset_scope: bool,

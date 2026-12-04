@@ -28,7 +28,8 @@ use ot_client::{
     NewMcpInstance, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
     ResolvedItem, ResolvedKind, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
     TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeSettingsState, id_resolve_limit, plan_page_limit,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState, cleanup_log_limit,
+    id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -129,6 +130,10 @@ struct State {
     worktree_repositories: Vec<(RepositoryId, WorktreeOverrides)>,
     /// What a cleanup preview returns.
     cleanup_preview: Vec<WorktreeCleanupEntry>,
+    /// What "Clean up now" returns; each entry is also recorded in `cleanup_log`.
+    cleanup_result: Vec<WorktreeCleanupEntry>,
+    /// The recorded cleanup decisions, oldest first.
+    cleanup_log: Vec<WorktreeCleanupEvent>,
     /// How many `settings.worktrees.set` and `reset` calls were answered.
     worktree_writes: usize,
     chat: chat::ChatState,
@@ -398,6 +403,8 @@ impl MemoryDaemon {
                     worktree_global: WorktreeOverrides::default(),
                     worktree_repositories: Vec::new(),
                     cleanup_preview: Vec::new(),
+                    cleanup_result: Vec::new(),
+                    cleanup_log: Vec::new(),
                     worktree_writes: 0,
                     chat: chat::ChatState::default(),
                     schedule: scheduling::ScheduleState::default(),
@@ -845,6 +852,74 @@ impl MemoryDaemon {
     /// What the next cleanup previews will return.
     pub fn set_cleanup_preview(&self, entries: Vec<WorktreeCleanupEntry>) {
         self.state().cleanup_preview = entries;
+    }
+
+    /// What the next "Clean up now" passes return (and record in the log).
+    pub fn set_cleanup_result(&self, entries: Vec<WorktreeCleanupEntry>) {
+        self.state().cleanup_result = entries;
+    }
+
+    /// Seed the recorded cleanup decisions; `events` are in any order, ids are theirs.
+    pub fn set_cleanup_log(&self, events: Vec<WorktreeCleanupEvent>) {
+        let mut events = events;
+        events.sort_by_key(|event| event.event_id);
+        self.state().cleanup_log = events;
+    }
+
+    /// Run a cleanup pass for `scope`: the seeded result, recorded in the log.
+    pub fn cleanup_now_now(&self, scope: SettingsScope) -> Fallible<Vec<WorktreeCleanupEntry>> {
+        self.reach()?;
+        let mut state = self.state();
+        worktree_state(&state, scope)?;
+        let entries: Vec<WorktreeCleanupEntry> = state
+            .cleanup_result
+            .iter()
+            .filter(|entry| in_scope(scope, entry))
+            .cloned()
+            .collect();
+        for entry in &entries {
+            let event_id = state.cleanup_log.last().map_or(1, |last| last.event_id + 1);
+            state.cleanup_log.push(WorktreeCleanupEvent {
+                event_id,
+                at: UnixMillis::now(),
+                entry: entry.clone(),
+            });
+        }
+        Ok(entries)
+    }
+
+    /// A page of the recorded cleanup decisions, newest first.
+    pub fn cleanup_log_now(
+        &self,
+        scope: SettingsScope,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> Fallible<Page<WorktreeCleanupEvent>> {
+        self.reach()?;
+        let before = after
+            .map(|cursor| cursor.decode::<i64>().map(|(_, id)| id))
+            .transpose()
+            .map_err(|err| ClientFailure::new(FailureKind::Other, err.to_string()))?;
+        let limit = cleanup_log_limit(limit) as usize;
+        let state = self.state();
+        worktree_state(&state, scope)?;
+        let mut items: Vec<WorktreeCleanupEvent> = state
+            .cleanup_log
+            .iter()
+            .rev()
+            .filter(|event| in_scope(scope, &event.entry))
+            .filter(|event| before.is_none_or(|id| event.event_id < id))
+            .take(limit + 1)
+            .cloned()
+            .collect();
+        let next = (items.len() > limit).then(|| {
+            items.truncate(limit);
+            items.last().map(|last| Cursor::new(last.at, last.event_id))
+        });
+        Ok(Page {
+            items,
+            next: next.flatten(),
+        })
     }
 
     /// How many worktree settings writes (`set` and `reset`) the daemon has answered.
@@ -1531,6 +1606,22 @@ impl AppClient for MemoryDaemon {
         let state = self.state();
         worktree_state(&state, scope)?;
         Ok(state.cleanup_preview.clone())
+    }
+
+    async fn worktree_cleanup_now(
+        &self,
+        scope: SettingsScope,
+    ) -> Fallible<Vec<WorktreeCleanupEntry>> {
+        self.cleanup_now_now(scope)
+    }
+
+    async fn worktree_cleanup_log(
+        &self,
+        scope: SettingsScope,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> Fallible<Page<WorktreeCleanupEvent>> {
+        self.cleanup_log_now(scope, after, limit)
     }
 
     async fn issues_list(
@@ -3108,6 +3199,14 @@ impl Connector for MemoryDaemon {
 }
 
 /// A scope's worktree settings as the daemon resolves them.
+/// Whether a cleanup decision belongs to `scope`.
+fn in_scope(scope: SettingsScope, entry: &WorktreeCleanupEntry) -> bool {
+    match scope {
+        SettingsScope::Global => true,
+        SettingsScope::Repository(id) => entry.repository_id == id,
+    }
+}
+
 fn worktree_state(state: &State, scope: SettingsScope) -> Fallible<WorktreeSettingsState> {
     let defaults = WorktreeSettings::default();
     let stored = match scope {

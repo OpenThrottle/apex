@@ -240,6 +240,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "usage.summary",
     "wake.get",
     "wake.set",
+    "worktrees.cleanupLog",
     "worktrees.cleanupNow",
     "worktrees.cleanupPreview",
 ];

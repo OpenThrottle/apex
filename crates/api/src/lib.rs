@@ -76,7 +76,10 @@ pub use mcp::{
     McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
     McpRepositoryOverride, McpResolved, McpSecretSaved, NewMcpInstance,
 };
-pub use page::{Cursor, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PlanPage, plan_page_limit};
+pub use page::{
+    CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX, Cursor, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PlanPage,
+    cleanup_log_limit, plan_page_limit,
+};
 pub use pairing::{
     AGENT_PATH, PAIR_PATH, PairedDevice, PairingInvite, PairingPayload, PayloadError,
     fingerprint_of, normalize_fingerprint, to_hex,
@@ -1457,6 +1460,19 @@ pub trait OtApi {
         &self,
         scope: SettingsScope,
     ) -> RpcResult<Vec<WorktreeCleanupEntry>>;
+
+    /// The recorded cleanup decisions (`worktree.removed`, `worktree.refused`, `worktree.wouldRemove`),
+    /// newest first, for `scope`: `global` is every repository's, a repository scope is that
+    /// repository's. A page's `next` is the cursor to pass back as `after`. `limit` defaults to
+    /// [`CLEANUP_LOG_DEFAULT`] and is clamped to `1..=`[`CLEANUP_LOG_MAX`]. A repository that does
+    /// not exist is `NOT_FOUND`.
+    #[method(name = "worktrees.cleanupLog", param_kind = map)]
+    async fn worktrees_cleanup_log(
+        &self,
+        scope: SettingsScope,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> RpcResult<Page<WorktreeCleanupEvent>>;
 
     /// The built-in MCP server catalog (OT plan c95247a4), sorted by key, each preset with the
     /// runtimes this machine lacks ("needs uv").

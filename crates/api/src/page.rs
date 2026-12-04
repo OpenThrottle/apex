@@ -21,6 +21,18 @@ pub fn plan_page_limit(limit: Option<u32>) -> u32 {
     limit.map_or(PLAN_PAGE_DEFAULT, |limit| limit.clamp(1, PLAN_PAGE_MAX))
 }
 
+/// How many decisions `worktrees.cleanupLog` returns when the caller names no limit.
+pub const CLEANUP_LOG_DEFAULT: u32 = 50;
+/// The most decisions one `worktrees.cleanupLog` call returns.
+pub const CLEANUP_LOG_MAX: u32 = 200;
+
+/// The page size `worktrees.cleanupLog` uses for a requested `limit`: the default when none is
+/// named, otherwise clamped to `1..=CLEANUP_LOG_MAX`.
+#[must_use]
+pub fn cleanup_log_limit(limit: Option<u32>) -> u32 {
+    limit.map_or(CLEANUP_LOG_DEFAULT, |limit| limit.clamp(1, CLEANUP_LOG_MAX))
+}
+
 /// Where the next page starts. Opaque to clients: they pass back exactly what a page gave them.
 /// It holds the last row's sort key, `(created_at, id)`, hex-encoded.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -168,5 +180,13 @@ mod tests {
         assert_eq!(plan_page_limit(Some(0)), 1);
         assert_eq!(plan_page_limit(Some(10_000)), PLAN_PAGE_MAX);
         assert_eq!(plan_page_limit(Some(42)), 42);
+    }
+
+    #[test]
+    fn the_cleanup_log_limit_defaults_and_clamps() {
+        assert_eq!(cleanup_log_limit(None), CLEANUP_LOG_DEFAULT);
+        assert_eq!(cleanup_log_limit(Some(0)), 1);
+        assert_eq!(cleanup_log_limit(Some(10_000)), CLEANUP_LOG_MAX);
+        assert_eq!(cleanup_log_limit(Some(7)), 7);
     }
 }
