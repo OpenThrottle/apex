@@ -36,9 +36,10 @@ use ot_api::{
     ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
     ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
     SessionTarget, SessionToolCall, SettingEntry, SourceControlStatus, TerminalId, TerminalSummary,
-    TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
-    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
+    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState,
+    chat_page_limit, chat_turns_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
+    plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -901,6 +902,28 @@ impl OtApiServer for Service {
     async fn wake_set(&self, update: WakeSettingUpdate) -> RpcResult<WakeSetting> {
         self.local_only("change the wake setting")?;
         Ok(self.wake_update(update).await?)
+    }
+
+    async fn textgen_get(&self) -> RpcResult<TextGenState> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        Ok(self.textgen_state().await)
+    }
+
+    async fn textgen_set(&self, update: TextGenUpdate) -> RpcResult<TextGenState> {
+        self.local_only("change text generation")?;
+        Ok(self.textgen_update(update).await?)
+    }
+
+    async fn textgen_test(&self, config: Option<TextGenConfig>) -> RpcResult<TextGenTest> {
+        self.local_only("test text generation")?;
+        Ok(self.textgen_try(config).await)
+    }
+
+    async fn textgen_draft_issue(&self, summary: String, report: String) -> RpcResult<TextGenTest> {
+        self.local_only("draft an issue")?;
+        Ok(self.textgen_draft_issue(&summary, &report).await)
     }
 
     async fn pairing_begin(&self) -> RpcResult<PairingInvite> {

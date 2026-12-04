@@ -94,6 +94,8 @@ impl Daemon {
             .args(default_model)
             // Never the real Keychain: MCP secrets live in the daemon's memory.
             .args(["--secrets", "memory"])
+            // No agent runs for a title or a branch name unless a test asks for one.
+            .args(["--textgen", "off"])
             // A stand-in `ot-mcp`, so whether the built-in server resolves never depends on what
             // the build or PATH holds.
             .arg("--mcp-bin")

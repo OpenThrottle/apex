@@ -23,6 +23,7 @@ mod scheduling;
 mod settings;
 mod source_control;
 mod system;
+mod textgen;
 mod usage;
 mod wake;
 
@@ -101,6 +102,10 @@ pub use settings::{
 };
 pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, VcsRow, VcsState};
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
+pub use textgen::{
+    TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState, TextGenTest,
+    TextGenUpdate, TextGeneration,
+};
 pub use usage::{UsageCostByType, UsageSummary};
 pub use uuid::Uuid;
 pub use wake::{WakeSetting, WakeSettingUpdate};
@@ -160,6 +165,27 @@ pub trait OtApi {
     /// [`WakeSetting::error`]); off cancels it. Local clients only.
     #[method(name = "wake.set", param_kind = map)]
     async fn wake_set(&self, update: WakeSettingUpdate) -> RpcResult<WakeSetting>;
+
+    /// Background text generation (plan 01a23a7f): the chosen generator, what it resolves to,
+    /// the HTTP providers (whether a key is saved, never the key) and the recent generations.
+    #[method(name = "textgen.get")]
+    async fn textgen_get(&self) -> RpcResult<TextGenState>;
+
+    /// Change the generator and/or save or delete a provider's API key (in the Keychain). Applies
+    /// at once. Local clients only.
+    #[method(name = "textgen.set", param_kind = map)]
+    async fn textgen_set(&self, update: TextGenUpdate) -> RpcResult<TextGenState>;
+
+    /// Generate one chat title with `config` (the saved choice when absent) from a sample prompt,
+    /// and say how it went. Recorded in the recent generations. Local clients only.
+    #[method(name = "textgen.test", param_kind = map)]
+    async fn textgen_test(&self, config: Option<TextGenConfig>) -> RpcResult<TextGenTest>;
+
+    /// Draft a GitHub issue about a problem with OpenThrottle (`ot triage`) with the saved
+    /// generator: `summary` is the user's account of it, `report` the redacted `ot doctor` output
+    /// and log tail. The draft's title is its first line. Never files anything. Local clients only.
+    #[method(name = "textgen.draftIssue", param_kind = map)]
+    async fn textgen_draft_issue(&self, summary: String, report: String) -> RpcResult<TextGenTest>;
 
     /// Paired devices, oldest first. A phone sees only itself.
     #[method(name = "device.list")]

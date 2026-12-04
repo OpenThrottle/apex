@@ -27,6 +27,7 @@ use ot_store::domain::{
     UnattributedReason,
 };
 use ot_store::{QUESTION_DECLINED, Store, StoreError};
+use ot_textgen::{FakeGenerator, TextGen, TextKind};
 use tokio::sync::watch;
 
 /// One scripted run of the fake CLI.
@@ -460,6 +461,8 @@ struct Harness {
     accounts: Option<AccountResolver>,
     /// Stands in for the issue trackers when set.
     issues: Option<IssueReader>,
+    /// The runner's text generation (titles); disabled by default.
+    textgen: TextGen,
 }
 
 impl Harness {
@@ -478,6 +481,7 @@ impl Harness {
             shutdown: watch::channel(false).0,
             accounts: None,
             issues: None,
+            textgen: TextGen::disabled(),
         })
     }
 
@@ -491,6 +495,7 @@ impl Harness {
             ChatConfig {
                 cancel_poll: Duration::from_millis(20),
                 busy_poll: Duration::from_millis(20),
+                textgen: self.textgen.clone(),
                 ..ChatConfig::default()
             },
         );
@@ -696,6 +701,76 @@ async fn wait_for_buffer(store: &Store, chat: ChatId) -> anyhow::Result<String> 
 }
 
 const FIXTURE_SESSION: &str = "00000000-0000-4000-8000-000000000001";
+
+/// A chat not named by the user, on the stub driver.
+async fn unnamed_stub_chat(h: &Harness) -> anyhow::Result<Chat> {
+    Ok(h.store
+        .create_chat(NewChat {
+            id: None,
+            title: "New chat".to_owned(),
+            title_set_by_user: false,
+            driver: "stub".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+        })
+        .await?)
+}
+
+async fn wait_title(h: &Harness, chat: ChatId, want: &str) -> anyhow::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let title = h.store.get_chat(chat).await?.context("chat gone")?.title;
+        if title == want {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "title stuck at {title:?}, wanted {want:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_first_turn_names_the_chat_and_a_users_title_stays() -> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    let fake = Arc::new(FakeGenerator::new([
+        Ok("\"Daemon start-up\"".to_owned()),
+        Ok("Never used".to_owned()),
+    ]));
+    h.textgen = TextGen::new(fake.clone());
+    let worker = h.start_worker();
+
+    let chat = unnamed_stub_chat(&h).await?;
+    let turn = h.send(&chat, "why won't otd start").await?;
+    h.wait_status(turn.id, TurnStatus::Completed).await?;
+    wait_title(&h, chat.id, "Daemon start-up").await?;
+    let prompts = fake.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].kind, TextKind::Title);
+    assert!(prompts[0].user.starts_with("why won't otd start"));
+    assert!(prompts[0].user.contains("stub reply"));
+
+    // A later turn never renames it.
+    let second = h.send(&chat, "and now?").await?;
+    h.wait_status(second.id, TurnStatus::Completed).await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(fake.prompts().len(), 1);
+
+    // A chat the user named keeps its name.
+    let named = h.stub_chat().await?;
+    let turn = h.send(&named, "hello").await?;
+    h.wait_status(turn.id, TurnStatus::Completed).await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        h.store.get_chat(named.id).await?.context("chat")?.title,
+        "s"
+    );
+
+    h.stop(worker).await
+}
 
 #[tokio::test]
 async fn two_turns_resume_the_first_ones_session() -> anyhow::Result<()> {

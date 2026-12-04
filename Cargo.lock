@@ -4490,6 +4490,7 @@ dependencies = [
  "ot-jobs",
  "ot-schedule",
  "ot-store",
+ "ot-textgen",
  "reqwest",
  "rustls",
  "serde",
@@ -4642,6 +4643,7 @@ dependencies = [
  "ot-jobs",
  "ot-search",
  "ot-store",
+ "ot-textgen",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
@@ -4760,6 +4762,7 @@ dependencies = [
  "ot-schedule",
  "ot-store",
  "ot-terminal",
+ "ot-textgen",
  "ot-usage",
  "rcgen",
  "rustls",
@@ -4799,6 +4802,24 @@ version = "0.0.0"
 dependencies = [
  "nix 0.31.4",
  "portable-pty",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "ot-textgen"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "ot-agents",
+ "ot-api",
+ "ot-git",
+ "ot-oauth",
+ "reqwest",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

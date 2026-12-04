@@ -20,6 +20,7 @@ use ot_store::domain::{
     NewRepository, NewSchedule, RepositoryId, Schedule, ScheduleDraft, ScheduleRunTrigger,
     ScheduleSpec, TurnStatus, UnixMillis, Weekday, Workspace, WorktreeRequest,
 };
+use ot_textgen::{FakeGenerator, TextGen};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -333,6 +334,15 @@ impl AgentDriver for Probe {
 }
 
 async fn run_turn(w: &World, probe: &Arc<Probe>, turn: &ChatTurn) -> anyhow::Result<ChatTurn> {
+    run_turn_with(w, probe, turn, TextGen::disabled()).await
+}
+
+async fn run_turn_with(
+    w: &World,
+    probe: &Arc<Probe>,
+    turn: &ChatTurn,
+    textgen: TextGen,
+) -> anyhow::Result<ChatTurn> {
     let jobs = Jobs::new(w.store.pool().clone(), Duration::from_secs(30));
     let runner = ChatRunner::new(
         w.store.clone(),
@@ -341,6 +351,7 @@ async fn run_turn(w: &World, probe: &Arc<Probe>, turn: &ChatTurn) -> anyhow::Res
             cancel_poll: Duration::from_millis(20),
             busy_poll: Duration::from_millis(20),
             worktrees_root: w.root.clone(),
+            textgen,
             ..ChatConfig::default()
         },
     );
@@ -898,5 +909,63 @@ async fn a_chat_started_in_a_new_worktree_works_there() -> anyhow::Result<()> {
         .clone();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].cwd.as_deref(), Some(Path::new(&checkout.path)));
+    Ok(())
+}
+
+/// A new worktree on the chat's default branch is named for the prompt when a generator answers.
+#[tokio::test]
+async fn a_default_chat_branch_is_named_for_the_prompt() -> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    let chat = w
+        .store
+        .create_chat(ot_store::domain::NewChat {
+            id: None,
+            title: "New thread".to_owned(),
+            title_set_by_user: false,
+            driver: "claude".to_owned(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets: Vec::new(),
+        })
+        .await?;
+    let id = chat.id.to_string();
+    let request = WorktreeRequest {
+        repository_id: w.repository,
+        base: None,
+        branch: format!("chat/{}", &id[..8]),
+    };
+    let turn = w
+        .store
+        .send_chat_turn_in_worktree(
+            ot_store::domain::NewChatTurn {
+                chat_id: chat.id,
+                prompt: "fix the flaky test".to_owned(),
+                model: None,
+                effort: None,
+                access: ChatAccess::Supervised,
+                targets: Vec::new(),
+                enqueue: false,
+                subject: None,
+            },
+            &request,
+        )
+        .await?;
+    let probe = Arc::new(Probe::default());
+    let textgen = TextGen::new(Arc::new(FakeGenerator::new([
+        Ok("feat/Fix Flaky Test".to_owned()),
+        Ok("Flaky test".to_owned()),
+    ])));
+    run_turn_with(&w, &probe, &turn, textgen).await?;
+
+    let chat = w.store.get_chat(chat.id).await?.context("chat")?;
+    let [target] = chat.targets.as_slice() else {
+        anyhow::bail!("expected one target, got {:?}", chat.targets);
+    };
+    let checkout = w.store.get_checkout(*target).await?.context("checkout")?;
+    assert_eq!(
+        checkout.branch.as_deref(),
+        Some(format!("chat/fix-flaky-test-{}", &id[..8]).as_str())
+    );
     Ok(())
 }

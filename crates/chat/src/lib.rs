@@ -19,8 +19,10 @@
 //! before the agent runs: see [`worktrees`]. The agent learns its chat and turn from
 //! [`CHAT_ID_ENV`] and [`CHAT_TURN_ID_ENV`], so a `delegate_task` call can name its parent.
 //!
-//! The chat title comes from the first prompt when the API creates the chat; the runner never
-//! touches it, so a name the user chose stays.
+//! The chat title comes from the first prompt when the API creates the chat. After the first turn
+//! completes, the runner asks [`ChatConfig::textgen`] for a better one in the background (plan
+//! 01a23a7f); a name the user chose always stays. A new worktree on the default `chat/<id>` branch
+//! is named for the prompt the same way, `chat/<slug>-<id>`.
 
 pub mod apps;
 mod linked_issues;

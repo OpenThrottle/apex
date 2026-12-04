@@ -7,13 +7,14 @@ use dioxus::prelude::*;
 use ot_app_core::{
     AgentRowView, AppearanceScheme, DictationModelStatus, DictationSettingsView, ExtraPathView,
     FontChoice, FontRowView, Intent, NotificationsView, PaletteSwatchView, ScheduledWorktreeInput,
-    ScheduledWorktreesView, SettingsPage, SettingsView, Tone, WakeView, WorktreeField,
-    WorktreeGroup, WorktreeInput, WorktreeSettingsView,
+    ScheduledWorktreesView, SettingsPage, SettingsView, TextGenChoiceView, TextGenInput,
+    TextGenSettingsView, Tone, WakeView, WorktreeField, WorktreeGroup, WorktreeInput,
+    WorktreeSettingsView,
 };
 
 use crate::appearance::{AppearancePrefs, update};
 use crate::common::{
-    ActionButton, Banner, Field, Pill, Progress, copy_text, date_time, open_url, send,
+    ActionButton, Banner, Field, Pill, Progress, Segmented, copy_text, date_time, open_url, send,
 };
 use crate::mcp::McpSection;
 use crate::pairing::DevicesSection;
@@ -30,6 +31,10 @@ fn worktrees(input: WorktreeInput) {
 
 fn scheduled(input: ScheduledWorktreeInput) {
     send(Intent::ScheduledWorktrees { input });
+}
+
+fn textgen(input: TextGenInput) {
+    send(Intent::TextGen { input });
 }
 
 #[component]
@@ -271,6 +276,180 @@ fn AgentsPage(view: SettingsView) -> Element {
         if let Some(extra) = &view.extra_path {
             SettingsSection { title: extra.title.clone(), padded: true,
                 ExtraPathBlock { view: extra.clone() }
+            }
+        }
+        TextGenSection { view: view.textgen.clone() }
+    }
+}
+
+/// A picker over app-core's choices; `onpick` gets the chosen id.
+#[component]
+fn ChoicePicker(
+    label: String,
+    choices: Vec<TextGenChoiceView>,
+    enabled: bool,
+    onpick: EventHandler<String>,
+) -> Element {
+    let none_selected = !choices.iter().any(|c| c.selected);
+    rsx! {
+        label { class: "field-label", "{label}" }
+        select {
+            class: "select",
+            aria_label: "{label}",
+            disabled: !enabled,
+            onchange: move |event| onpick.call(event.value()),
+            if none_selected {
+                option { value: "", selected: true, disabled: true, "Choose…" }
+            }
+            for choice in choices.iter() {
+                option {
+                    key: "{choice.id}",
+                    value: "{choice.id}",
+                    selected: choice.selected,
+                    "{choice.label}"
+                }
+            }
+        }
+    }
+}
+
+/// Settings › Agents › Background text (plan 01a23a7f): which generator writes titles, branch
+/// names and commit and PR text, its key, a test, and the recent generations. app-core's view
+/// decides every word and what is enabled.
+#[component]
+fn TextGenSection(view: TextGenSettingsView) -> Element {
+    let modes = view.modes.clone();
+    let editable = view.disabled_reason.is_none() && !view.busy;
+    rsx! {
+        SettingsSection { title: view.title.clone(), padded: true,
+            div { class: "title-row",
+                Pill { label: view.status.clone(), tone: view.tone }
+            }
+            p { class: "para", "{view.explanation}" }
+            Segmented {
+                label: "Generator".to_owned(),
+                items: view.modes.iter().map(|m| (m.label.clone(), m.selected)).collect::<Vec<_>>(),
+                onpick: move |index: usize| {
+                    if let Some(mode) = modes.get(index) {
+                        textgen(TextGenInput::SetMode { mode: mode.id.clone() });
+                    }
+                },
+            }
+            if view.show_driver {
+                ChoicePicker {
+                    label: "Agent".to_owned(),
+                    choices: view.drivers.clone(),
+                    enabled: editable,
+                    onpick: |driver| textgen(TextGenInput::SetDriver { driver }),
+                }
+            }
+            if view.show_provider {
+                ChoicePicker {
+                    label: "Provider".to_owned(),
+                    choices: view.providers.clone(),
+                    enabled: editable,
+                    onpick: |provider| textgen(TextGenInput::SetProvider { provider }),
+                }
+                label { class: "field-label", "Base URL" }
+                input {
+                    class: "field",
+                    value: "{view.base_url}",
+                    placeholder: "{view.base_url_placeholder}",
+                    disabled: !editable,
+                    oninput: |event| textgen(TextGenInput::SetBaseUrl { text: event.value() }),
+                }
+            }
+            if view.show_model {
+                label { class: "field-label", "Model" }
+                input {
+                    class: "field",
+                    value: "{view.model}",
+                    placeholder: "{view.model_placeholder}",
+                    disabled: !editable,
+                    oninput: |event| textgen(TextGenInput::SetModel { text: event.value() }),
+                }
+            }
+            if view.show_provider {
+                label { class: "field-label", "API key" }
+                div { class: "caption", "{view.key_status}" }
+                div { class: "actions",
+                    input {
+                        class: "field",
+                        r#type: "password",
+                        autocomplete: "off",
+                        value: "{view.key}",
+                        disabled: !editable,
+                        oninput: |event| textgen(TextGenInput::SetKey { text: event.value() }),
+                    }
+                    ActionButton {
+                        label: "Save key".to_owned(),
+                        enabled: view.can_save_key,
+                        reason: view.disabled_reason.clone(),
+                        primary: false,
+                        onclick: |()| textgen(TextGenInput::SaveKey),
+                    }
+                    ActionButton {
+                        label: "Delete key".to_owned(),
+                        enabled: view.can_clear_key,
+                        reason: view.disabled_reason.clone(),
+                        primary: false,
+                        onclick: |()| textgen(TextGenInput::ClearKey),
+                    }
+                }
+            }
+            if let Some(error) = &view.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            div { class: "actions",
+                ActionButton {
+                    label: if view.busy { "Saving…".to_owned() } else { "Save".to_owned() },
+                    enabled: view.can_save,
+                    reason: view.disabled_reason.clone(),
+                    primary: true,
+                    onclick: |()| textgen(TextGenInput::Save),
+                }
+                if view.dirty {
+                    ActionButton {
+                        label: "Revert".to_owned(),
+                        enabled: !view.busy,
+                        reason: None,
+                        primary: false,
+                        onclick: |()| textgen(TextGenInput::Revert),
+                    }
+                }
+                ActionButton {
+                    label: if view.testing { "Testing…".to_owned() } else { "Test".to_owned() },
+                    enabled: view.can_test,
+                    reason: view.disabled_reason.clone(),
+                    primary: false,
+                    onclick: |()| textgen(TextGenInput::Test),
+                }
+            }
+            if let Some(test) = &view.test {
+                Banner {
+                    text: if test.detail.is_empty() {
+                        test.text.clone()
+                    } else {
+                        format!("{} ({})", test.text, test.detail)
+                    },
+                    tone: if test.ok { Tone::Success } else { Tone::Danger },
+                }
+            }
+            div { class: "field-label", "{view.recent_title}" }
+            if view.recent.is_empty() {
+                div { class: "caption", "{view.recent_empty}" }
+            }
+            for (index, row) in view.recent.iter().enumerate() {
+                div { class: "agent-row", key: "{index}",
+                    div { class: "title-row",
+                        Pill {
+                            label: row.kind_label.clone(),
+                            tone: if row.ok { Tone::Neutral } else { Tone::Danger },
+                        }
+                        span { class: "muted", "{row.generator} · {row.elapsed} · {date_time(row.at_ms)}" }
+                    }
+                    pre { class: "code", "{row.text}" }
+                }
             }
         }
     }

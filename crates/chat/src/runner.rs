@@ -17,6 +17,7 @@ use ot_store::domain::{
     PermissionAnswer, PermissionResolvedBy, PlanId, TaskId, TurnPrUrl, TurnStatus,
 };
 use ot_store::{CHAT_TURN_JOB, Refusal, Store, StoreError};
+use ot_textgen::{TextContext, TextGen, TextKind};
 
 use crate::linked_issues::{IssueReader, linked_issue_block, with_linked_issues};
 use crate::worktrees::{WorktreeError, create_turn_worktree};
@@ -45,6 +46,9 @@ pub struct ChatConfig {
     pub git: OsString,
     /// Where the MCP servers' secrets come from (OT plan c95247a4).
     pub mcp: McpContext,
+    /// Writes a chat's title after its first turn (plan 01a23a7f); disabled by default, which
+    /// keeps the title derived from the first prompt.
+    pub textgen: TextGen,
 }
 
 impl Default for ChatConfig {
@@ -55,6 +59,7 @@ impl Default for ChatConfig {
             worktrees_root: std::env::temp_dir().join("ot-worktrees"),
             git: "git".into(),
             mcp: McpContext::default(),
+            textgen: TextGen::disabled(),
         }
     }
 }
@@ -413,6 +418,7 @@ impl ChatRunner {
                     .await;
             }
             Ended::Exited(Ok(_)) => {
+                let reply = seen.result.clone();
                 let (status, outcome) = match seen.finished.map(|(outcome, _)| outcome) {
                     Some(Outcome::Success) => (TurnStatus::Completed, None),
                     Some(Outcome::Error { message }) => (TurnStatus::Failed, Some(message)),
@@ -449,9 +455,48 @@ impl ChatRunner {
                 };
                 self.settle(&started, status, outcome.as_deref(), cost)
                     .await;
+                if status == TurnStatus::Completed && started.seq == 1 && !compacting {
+                    self.retitle(&started, reply);
+                }
             }
         }
         Ok(())
+    }
+
+    /// A branch named for the turn's prompt, `chat/<generated slug>-<first 8 of the chat id>`,
+    /// when the request carries the default `chat/<first 8 of the chat id>`; `None` when the
+    /// branch was chosen (by the user or a schedule) or nothing was generated.
+    async fn generated_branch(&self, turn: &ChatTurn, branch: &str) -> Option<String> {
+        let id = turn.chat_id.to_string();
+        let id8 = id.get(..8).unwrap_or(&id);
+        if branch != format!("chat/{id8}") {
+            return None;
+        }
+        let slug = self
+            .config
+            .textgen
+            .generate(TextKind::BranchName, &TextContext::new(turn.prompt.clone()))
+            .await?;
+        Some(format!("chat/{slug}-{id8}"))
+    }
+
+    /// Name the chat from its first exchange, in the background: the turn is already settled, and
+    /// a title the user set, or a generation that fails, leaves the title as it is.
+    fn retitle(&self, turn: &ChatTurn, reply: Option<String>) {
+        let (store, textgen) = (self.store.clone(), self.config.textgen.clone());
+        let chat_id = turn.chat_id;
+        let mut context = TextContext::new(turn.prompt.clone());
+        if let Some(reply) = reply {
+            context = context.with_details(format!("The assistant replied:\n{reply}"));
+        }
+        tokio::spawn(async move {
+            let Some(title) = textgen.generate(TextKind::Title, &context).await else {
+                return;
+            };
+            if let Err(err) = store.set_derived_title(chat_id, &title).await {
+                tracing::warn!(%err, chat = %chat_id, "could not save a generated chat title");
+            }
+        });
     }
 
     /// A turn that opened a pull request leaves it on the chat, replacing an earlier one; a turn
@@ -502,10 +547,13 @@ impl ChatRunner {
         turn: &ChatTurn,
         cancel: &CancellationToken,
     ) -> Result<ChatTurn, WorktreeError> {
-        let request = match self.store.chat_turn_worktree(turn.id).await? {
+        let mut request = match self.store.chat_turn_worktree(turn.id).await? {
             Some(request) if turn.targets.is_empty() => request,
             _ => return Ok(turn.clone()),
         };
+        if let Some(branch) = self.generated_branch(turn, &request.branch).await {
+            request.branch = branch;
+        }
         let checkout = create_turn_worktree(
             &self.store,
             &self.git,

@@ -374,6 +374,18 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         update: PhoneAccessUpdate,
     ) -> impl Future<Output = Fallible<PhoneAccess>> + Send;
+    /// The background text generation setting, providers and recent generations.
+    fn textgen(&self) -> impl Future<Output = Fallible<ot_client::TextGenState>> + Send;
+    /// Change the text generation choice and/or save or delete a key. Only a local client may.
+    fn set_textgen(
+        &self,
+        update: ot_client::TextGenUpdate,
+    ) -> impl Future<Output = Fallible<ot_client::TextGenState>> + Send;
+    /// Generate one title with `config`.
+    fn test_textgen(
+        &self,
+        config: ot_client::TextGenConfig,
+    ) -> impl Future<Output = Fallible<ot_client::TextGenTest>> + Send;
     /// The "wake this Mac for scheduled runs" setting and the wake registered for it.
     fn wake_setting(&self) -> impl Future<Output = Fallible<WakeSetting>> + Send;
     /// Turn the wake on or off. Only a local client may.
@@ -1253,6 +1265,28 @@ impl AppClient for ot_client::Client {
 
     async fn set_phone_access(&self, update: PhoneAccessUpdate) -> Fallible<PhoneAccess> {
         OtApiClient::phone_access_set(self, update)
+            .await
+            .map_err(failure)
+    }
+
+    async fn textgen(&self) -> Fallible<ot_client::TextGenState> {
+        OtApiClient::textgen_get(self).await.map_err(failure)
+    }
+
+    async fn set_textgen(
+        &self,
+        update: ot_client::TextGenUpdate,
+    ) -> Fallible<ot_client::TextGenState> {
+        OtApiClient::textgen_set(self, update)
+            .await
+            .map_err(failure)
+    }
+
+    async fn test_textgen(
+        &self,
+        config: ot_client::TextGenConfig,
+    ) -> Fallible<ot_client::TextGenTest> {
+        OtApiClient::textgen_test(self, Some(config))
             .await
             .map_err(failure)
     }

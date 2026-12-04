@@ -57,6 +57,7 @@ use crate::summary;
 use crate::worktree::{self, Committed, Workspace};
 use crate::{PLAN_RUN, PlanRunPayload, STUB_DRIVER, StubPlanRunner};
 use ot_git::{Git, GitError, slug};
+use ot_textgen::{PullRequestText, TextContext, TextGen, TextKind};
 
 /// The longest task summary kept.
 const MAX_SUMMARY: usize = 4000;
@@ -86,6 +87,9 @@ pub struct RunnerConfig {
     pub cancel_poll: Duration,
     /// Where the MCP servers' secrets come from (OT plan c95247a4).
     pub mcp: McpContext,
+    /// Writes the branch name, the squash commit's message and the pull request (plan 01a23a7f);
+    /// disabled, or failing, keeps the text derived from the plan.
+    pub textgen: TextGen,
 }
 
 impl RunnerConfig {
@@ -101,6 +105,7 @@ impl RunnerConfig {
             validation_timeout: Duration::from_secs(30 * 60),
             cancel_poll: Duration::from_secs(1),
             mcp: McpContext::default(),
+            textgen: TextGen::disabled(),
         }
     }
 }
@@ -281,6 +286,14 @@ fn squash_message(plan: &Plan, commits: &[worktree::Commit]) -> String {
     for commit in commits {
         message.push_str(&format!("- {}\n", commit.subject));
     }
+    message.push_str(&squash_footers(plan, commits));
+    message
+}
+
+/// The squash commit's footers: every `Plan-Id:` and `Task-Id:` the task commits carried, after
+/// a blank line.
+fn squash_footers(plan: &Plan, commits: &[worktree::Commit]) -> String {
+    let mut message = String::new();
     let mut plan_ids = vec![plan.id];
     let mut task_ids = Vec::new();
     for commit in commits {
@@ -304,6 +317,33 @@ fn squash_message(plan: &Plan, commits: &[worktree::Commit]) -> String {
         message.push_str(&format!("Task-Id: {id}\n"));
     }
     message
+}
+
+/// Whether `header` reads as a conventional commit header: `type(scope)!: subject`, with a
+/// lower-case ASCII type and a subject.
+fn conventional(header: &str) -> bool {
+    let Some((kind, subject)) = header.split_once(": ") else {
+        return false;
+    };
+    let kind = kind.strip_suffix('!').unwrap_or(kind);
+    let (kind, scope_ok) = match kind.split_once('(') {
+        Some((kind, scope)) => (
+            kind,
+            scope
+                .strip_suffix(')')
+                .is_some_and(|s| !s.is_empty() && !s.contains(['(', ')', ' '])),
+        ),
+        None => (kind, true),
+    };
+    !kind.is_empty()
+        && kind.chars().all(|c| c.is_ascii_lowercase())
+        && scope_ok
+        && !subject.trim().is_empty()
+}
+
+/// What the plan is about, for a generator: its title, and its description cut to size.
+fn plan_context(plan: &Plan) -> TextContext {
+    TextContext::new(plan.title.clone()).with_details(plan.description.clone().unwrap_or_default())
 }
 
 /// Why a run cannot start, in words the run's output and settled reason show the user. The
@@ -610,7 +650,13 @@ impl Inner {
             .resolve_worktree_settings(Some(repository.id), &self.config.worktree_defaults)
             .await?
             .settings;
-        let branch = branch_name(run, plan, &settings.branch_prefix);
+        let mut branch = self
+            .generated_branch(run, plan, &settings.branch_prefix)
+            .await
+            .unwrap_or_else(|| branch_name(run, plan, &settings.branch_prefix));
+        if !ot_git::valid_branch(&self.git, &primary, &branch, cancel).await? {
+            branch = branch_name(run, plan, &settings.branch_prefix);
+        }
         if !ot_git::valid_branch(&self.git, &primary, &branch, cancel).await? {
             return Err(Stop::Fail(format!("{branch:?} is not a valid branch name")));
         }
@@ -689,6 +735,76 @@ impl Inner {
             forge,
             managed_ignored,
         })
+    }
+
+    /// A branch name written by the text generator: `<prefix><generated slug>-<plan id prefix>`.
+    /// `None` when the run already has a branch (a retry keeps the one it recorded) or nothing
+    /// was generated.
+    async fn generated_branch(&self, run: &PlanRun, plan: &Plan, prefix: &str) -> Option<String> {
+        if run.branch.as_deref().is_some_and(|b| !b.trim().is_empty()) {
+            return None;
+        }
+        let slug = self
+            .config
+            .textgen
+            .generate(TextKind::BranchName, &plan_context(plan))
+            .await?;
+        let id = plan.id.to_string();
+        Some(format!("{prefix}{slug}-{}", id.get(..8).unwrap_or(&id)))
+    }
+
+    /// The squash commit's message from the text generator, with the task commits' footers;
+    /// `None` when nothing usable was generated (or the header is not a conventional one).
+    async fn generated_squash_message(
+        &self,
+        plan: &Plan,
+        commits: &[worktree::Commit],
+    ) -> Option<String> {
+        let subjects: Vec<String> = commits.iter().map(|c| format!("- {}", c.subject)).collect();
+        let mut details = format!("The commits being squashed:\n{}", subjects.join("\n"));
+        if let Some(description) = plan.description.as_deref().filter(|d| !d.trim().is_empty()) {
+            details = format!("{description}\n\n{details}");
+        }
+        let text = self
+            .config
+            .textgen
+            .generate(
+                TextKind::CommitMessage,
+                &TextContext::new(plan.title.clone()).with_details(details),
+            )
+            .await?;
+        if !conventional(text.lines().next().unwrap_or_default()) {
+            return None;
+        }
+        // A generated footer would be wrong; only the commits' own are kept.
+        let body: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.starts_with("Plan-Id:") && !line.starts_with("Task-Id:"))
+            .collect();
+        Some(format!(
+            "{}\n{}",
+            body.join("\n").trim_end(),
+            squash_footers(plan, commits)
+        ))
+    }
+
+    /// The pull request's title and body from the text generator; `None` when nothing usable
+    /// was generated.
+    async fn generated_pull_request(&self, plan: &Plan, message: &str) -> Option<(String, String)> {
+        let mut details = format!("The squashed commit:\n{message}");
+        if let Some(description) = plan.description.as_deref().filter(|d| !d.trim().is_empty()) {
+            details = format!("{description}\n\n{details}");
+        }
+        let text = self
+            .config
+            .textgen
+            .generate(
+                TextKind::PullRequest,
+                &TextContext::new(plan.title.clone()).with_details(details),
+            )
+            .await?;
+        let pr = PullRequestText::split(&text);
+        (!pr.title.is_empty()).then_some((pr.title, pr.body))
     }
 
     /// The MCP servers the run's repository gets (OT plan c95247a4): the global set, plus what
@@ -1259,13 +1375,28 @@ impl Inner {
                 .await?;
             return Ok(());
         }
-        let message = squash_message(&ctx.plan, &commits);
-        let already = matches!(commits.as_slice(), [only] if only.message.trim() == message.trim());
+        let derived = squash_message(&ctx.plan, &commits);
+        let already = matches!(commits.as_slice(), [only] if only.message.trim() == derived.trim());
         let before = ctx.ws.head(git, ctx.cancel).await?;
+        let mut message = derived.clone();
         let head = if already {
             before.clone()
         } else {
-            let head = ctx.ws.squash(git, &message, ctx.cancel).await?;
+            let generated = self.generated_squash_message(&ctx.plan, &commits).await;
+            let head = match generated {
+                Some(generated) => match ctx.ws.squash(git, &generated, ctx.cancel).await {
+                    Ok(head) => {
+                        message = generated;
+                        head
+                    }
+                    // A hook refused the generated message: the plan's own is the fallback.
+                    Err(err) => {
+                        tracing::info!(run_id = %ctx.run.id, %err, "the generated squash message was refused");
+                        ctx.ws.squash(git, &derived, ctx.cancel).await?
+                    }
+                },
+                None => ctx.ws.squash(git, &derived, ctx.cancel).await?,
+            };
             ctx.out
                 .line(
                     None,
@@ -1298,15 +1429,18 @@ impl Inner {
                 return Ok(());
             }
         }
-        let title = message.lines().next().unwrap_or_default().to_owned();
-        let body = format!(
-            "{}\n\nOpened by the OT Loop (run {}).",
-            message
-                .split_once("\n\n")
-                .map_or("", |(_, rest)| rest)
-                .trim(),
-            ctx.run.id
-        );
+        let (title, body) = match self.generated_pull_request(&ctx.plan, &message).await {
+            Some(generated) => generated,
+            None => (
+                message.lines().next().unwrap_or_default().to_owned(),
+                message
+                    .split_once("\n\n")
+                    .map_or("", |(_, rest)| rest)
+                    .trim()
+                    .to_owned(),
+            ),
+        };
+        let body = format!("{body}\n\nOpened by the OT Loop (run {}).", ctx.run.id);
         let resolved = &ctx.ws.forge;
         let request = PullRequestRequest {
             kind: resolved.kind,
@@ -1465,5 +1599,26 @@ mod tests {
             "feature/x"
         );
         assert_eq!(branch_for(Some(""), "Add", id, ""), "add-9be2c046");
+    }
+
+    #[test]
+    fn only_a_conventional_header_is_kept_from_a_generator() {
+        for good in [
+            "feat: add it",
+            "fix(loop): mend it",
+            "feat(textgen)!: break it",
+        ] {
+            assert!(conventional(good), "{good}");
+        }
+        for bad in [
+            "Add it",
+            "Feat: add it",
+            "feat(): add it",
+            "feat(a b): add it",
+            "feat: ",
+            "feat:add it",
+        ] {
+            assert!(!conventional(bad), "{bad}");
+        }
     }
 }

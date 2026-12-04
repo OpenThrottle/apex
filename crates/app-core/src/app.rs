@@ -380,6 +380,10 @@ pub enum Intent {
     ScheduledWorktrees {
         input: crate::scheduled_worktrees::ScheduledWorktreeInput,
     },
+    /// On settings → Agents: something in the background text section (plan 01a23a7f).
+    TextGen {
+        input: crate::textgen_settings::TextGenInput,
+    },
     /// On settings, or a repository's screen: something in the MCP servers section (OT plan c95247a4):
     /// the catalog, the connect form, a server's manage panel, a switch or a repository override.
     Mcp {
@@ -2896,6 +2900,9 @@ impl App {
             Intent::ScheduledWorktrees { input } => self.settings.update(
                 settings::Event::ScheduledWorktrees(scheduled_worktrees::Event::Input(input)),
             ),
+            Intent::TextGen { input } => self.settings.update(settings::Event::TextGen(
+                crate::textgen_settings::Event::Input(input),
+            )),
             Intent::Mcp { input } => self
                 .settings
                 .update(settings::Event::Mcp(mcp_settings::Event::Input(input))),

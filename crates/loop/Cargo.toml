@@ -16,6 +16,7 @@ ot-git.workspace = true
 ot-jobs.workspace = true
 ot-search.workspace = true
 ot-store.workspace = true
+ot-textgen.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
