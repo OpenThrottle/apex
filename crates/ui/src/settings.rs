@@ -14,7 +14,7 @@ use ot_app_core::{
 
 use crate::appearance::{AppearancePrefs, update};
 use crate::common::{
-    ActionButton, Banner, Field, Pill, Progress, Segmented, copy_text, date_time, open_url, send,
+    ActionButton, Banner, Field, Pill, Progress, Segmented, copy, date_time, open_url, send,
 };
 use crate::mcp::McpSection;
 use crate::pairing::DevicesSection;
@@ -879,7 +879,7 @@ fn AgentRow(agent: AgentRowView) -> Element {
                                 r#type: "button",
                                 onclick: {
                                     let command = command.clone();
-                                    move |_| copy_text(&command)
+                                    move |_| copy(&command, "command")
                                 },
                                 "{install.copy_label}"
                             }

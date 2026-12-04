@@ -294,6 +294,7 @@ pub(crate) async fn perform<C: AppClient>(
                     out.failed(&failure);
                     run_screen::Event::PollFailed {
                         generation,
+                        run_id,
                         failure,
                     }
                 }
@@ -1828,6 +1829,10 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::SubscribeClone { .. }
         | Effect::UnsubscribeClone
         | Effect::ReloadPlans
+        | Effect::Toast(_)
+        | Effect::ToastTimer { .. }
+        | Effect::CopyText { .. }
+        | Effect::OpenUrl { .. }
         | Effect::Reconnect
         | Effect::Debounce { .. }
         | Effect::Subscribe { .. }

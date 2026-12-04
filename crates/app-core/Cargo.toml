@@ -16,6 +16,7 @@ ot-client.workspace = true
 ot-commander.workspace = true
 ot-markdown.workspace = true
 ot-charts.workspace = true
+ot-toast.workspace = true
 ot-design-tokens.workspace = true
 serde.workspace = true
 serde_json.workspace = true

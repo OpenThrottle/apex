@@ -6,12 +6,14 @@
 
 use ot_client::domain::{PlanListItem, ProjectId, Repository, RepositoryId};
 
+use crate::app::Intent;
 use crate::badge::{ProjectBadge, badge_of};
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone, count_of};
 use crate::effect::Effect;
 use crate::plans::{PlanRowView, plan_row};
+use crate::toasts::{RetryTarget, Toast};
 
 /// One write to a project's repositories, or to the project itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,7 +179,8 @@ pub struct ProjectDetailScreen {
     project_id: ProjectId,
     plans: Option<Vec<PlanListItem>>,
     loading: bool,
-    working: bool,
+    /// The write in flight.
+    writing: Option<ProjectWrite>,
     online: bool,
     error: Option<String>,
 }
@@ -189,7 +192,7 @@ impl ProjectDetailScreen {
             project_id,
             plans: None,
             loading: false,
-            working: false,
+            writing: None,
             online: false,
             error: None,
         }
@@ -204,7 +207,7 @@ impl ProjectDetailScreen {
         self.online = online;
         if !online {
             self.loading = false;
-            self.working = false;
+            self.writing = None;
         }
     }
 
@@ -223,7 +226,7 @@ impl ProjectDetailScreen {
             Some(OFFLINE_REASON.to_owned())
         } else if !exists {
             Some("The project has not loaded".to_owned())
-        } else if self.working {
+        } else if self.writing.is_some() {
             Some("Saving…".to_owned())
         } else {
             None
@@ -256,8 +259,7 @@ impl ProjectDetailScreen {
     /// `exists`: the project is in the catalog.
     pub(crate) fn update(&mut self, event: Event, exists: bool) -> Vec<Effect> {
         let write = |this: &mut Self, write: ProjectWrite| {
-            this.working = true;
-            this.error = None;
+            this.writing = Some(write.clone());
             vec![Effect::WriteProject {
                 project_id: this.project_id,
                 write,
@@ -298,13 +300,36 @@ impl ProjectDetailScreen {
                 write(self, ProjectWrite::Delete)
             }
             Event::WriteFailed { failure } => {
-                self.working = false;
-                self.error = failure.display();
-                Vec::new()
+                let Some(write) = self.writing.take() else {
+                    return Vec::new();
+                };
+                let (title, retry) = match write {
+                    ProjectWrite::Link(repository_id) => (
+                        "Could not link the repository",
+                        Some(Intent::LinkRepository {
+                            repository_id: repository_id.to_string(),
+                        }),
+                    ),
+                    ProjectWrite::Unlink(repository_id) => (
+                        "Could not unlink the repository",
+                        Some(Intent::UnlinkRepository {
+                            repository_id: repository_id.to_string(),
+                        }),
+                    ),
+                    ProjectWrite::Delete => ("Could not delete the project", None),
+                };
+                match retry {
+                    Some(intent) => Toast::action_failed_retry(
+                        title,
+                        &failure,
+                        intent,
+                        RetryTarget::Project(self.project_id),
+                    ),
+                    None => Toast::action_failed(title, &failure),
+                }
             }
             Event::Written => {
-                self.working = false;
-                self.error = None;
+                self.writing = None;
                 self.load()
             }
             Event::PlansLoaded { .. } | Event::LoadFailed { .. } => Vec::new(),
@@ -379,7 +404,7 @@ impl ProjectDetailScreen {
             edit_disabled_reason: block.clone(),
             can_delete: block.is_none(),
             delete_disabled_reason: block,
-            working: self.working,
+            working: self.writing.is_some(),
             loading: self.loading,
             stale: catalog.is_stale() || !self.online,
             banner_tone: if self.error.is_some() || not_found {
@@ -523,13 +548,25 @@ mod tests {
             }]
         );
         assert!(screen.view(&catalog).working);
-        screen.update(
+        let effects = screen.update(
             Event::WriteFailed {
                 failure: ClientFailure::new(crate::client::FailureKind::Conflict, "refused"),
             },
             true,
         );
-        assert_eq!(screen.view(&catalog).banner.as_deref(), Some("refused"));
+        assert_eq!(screen.view(&catalog).banner, None);
+        assert_eq!(
+            effects,
+            [Effect::Toast(
+                Toast::error("Could not link the repository", "refused").with_retry(
+                    "Retry",
+                    Intent::LinkRepository {
+                        repository_id: other.id.to_string()
+                    },
+                    RetryTarget::Project(screen.project_id())
+                )
+            )]
+        );
     }
 
     #[test]

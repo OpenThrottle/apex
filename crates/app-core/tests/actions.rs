@@ -715,9 +715,9 @@ async fn without_a_current_repository_a_shortcut_and_a_run_do_nothing_and_offlin
     controller.intent(Intent::RunAction {
         action_id: action.id.to_string(),
     });
-    let view = frames
-        .until("the reason", |v| v.terminal_panel.banner.is_some())
-        .await?;
+    let view = frames.until("the reason", |v| !v.toasts.is_empty()).await?;
+    assert_eq!(view.terminal_panel.banner, None);
+    assert_eq!(view.toasts[0].title, "Could not run the action");
     assert!(view.terminal_panel.open);
     assert_eq!(daemon.action_runs(), 0);
     let _: ProjectActionId = action.id;

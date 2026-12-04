@@ -39,6 +39,8 @@ final class AppModel: ObservableObject {
     private var handle: AppHandle?
     /// Posts scheduled-run notifications; a tap opens the run's chat.
     private let notifier = ScheduleNotifier()
+    /// Copies text and opens links for toasts.
+    private let platform = SystemPlatform()
 
     init(source: Source, startTab: Tab? = nil, script: [String]? = nil) {
         if let script { self.script = script }
@@ -52,16 +54,18 @@ final class AppModel: ObservableObject {
             handle = AppHandle.demo(
                 listener: listener, linesPerSecond: linesPerSecond, autostart: autostart,
                 startOnRun: false, cacheDir: cacheDir, dictation: dictation, notifier: notifier,
-                onboarding: onboarding
+                platform: platform, onboarding: onboarding
             )
         case let .daemon(socket):
             handle = AppHandle.daemon(
-                listener: listener, socket: socket, cacheDir: cacheDir, dictation: dictation, notifier: notifier
+                listener: listener, socket: socket, cacheDir: cacheDir, dictation: dictation, notifier: notifier,
+                platform: platform
             )
         case let .remote(addresses, fingerprint, token):
             handle = AppHandle.remote(
                 listener: listener, addresses: addresses, fingerprint: fingerprint, token: token,
-                cacheDir: cacheDir, dictation: dictation, notifier: notifier
+                cacheDir: cacheDir, dictation: dictation, notifier: notifier,
+                platform: platform
             )
         }
         // Chat day sections follow the local clock: tell app-core the offset now and when it moves.
@@ -99,6 +103,10 @@ final class AppModel: ObservableObject {
             if env["OT_APP_MCP_IMPORT"] != nil {
                 send(.mcp(input: .import(.open(repositoryId: repositoryId))))
             }
+        }
+        // `OT_APP_TOASTS=sample` raises one toast of each kind, as the Dioxus app does (screenshots).
+        if env["OT_APP_TOASTS"] == "sample" {
+            send(.showSampleToasts)
         }
         if let script = env["OT_APP_REPOSITORY_FLOW"] {
             let delay = UInt64(env["OT_APP_STEP_DELAY_MS"] ?? "") ?? 0

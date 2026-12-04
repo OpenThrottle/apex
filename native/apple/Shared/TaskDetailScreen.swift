@@ -37,6 +37,8 @@ struct TaskDetailScreen: View {
         .background { shortcuts }
         .detailInspector(open: view.inspectorOpen, send: send) {
             fields
+            Button("Copy task id") { send(.copyText(text: view.taskId, label: "task id")) }
+                .buttonStyle(.bordered)
             requirements
         }
     }

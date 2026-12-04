@@ -89,13 +89,14 @@ final class UninstallModel: ObservableObject {
 
 /// General's last section. Packaged builds only: outside a bundle there is nothing installed.
 struct UninstallSettingsSection: View {
+    let send: (Intent) -> Void
     @State private var presenting = false
 
     var body: some View {
         if DaemonService.isPackaged {
             Section {
                 Button("Uninstall OpenThrottle…") { presenting = true }
-                    .sheet(isPresented: $presenting) { UninstallSheet(presenting: $presenting) }
+                    .sheet(isPresented: $presenting) { UninstallSheet(presenting: $presenting, send: send) }
             }
         }
     }
@@ -105,6 +106,7 @@ struct UninstallSettingsSection: View {
 
 struct UninstallSheet: View {
     @Binding var presenting: Bool
+    let send: (Intent) -> Void
     @StateObject private var model = UninstallModel()
     @Environment(\.daemonService) private var daemon
 
@@ -113,7 +115,8 @@ struct UninstallSheet: View {
             model: model,
             cancel: { presenting = false },
             confirm: { Task { await model.confirm(daemon: daemon) } },
-            runDeleting: { Task { await model.run(daemon: daemon) } }
+            runDeleting: { Task { await model.run(daemon: daemon) } },
+            send: send
         )
         .task { await model.loadLiveWork() }
         .interactiveDismissDisabled(model.phase == .running || model.phase == .result)
@@ -126,6 +129,7 @@ struct UninstallSheetContent: View {
     let cancel: () -> Void
     let confirm: () -> Void
     let runDeleting: () -> Void
+    let send: (Intent) -> Void
 
     var body: some View {
         Group {
@@ -199,7 +203,7 @@ struct UninstallSheetContent: View {
             Text(UninstallLogic.allDone(model.rows) ? "OpenThrottle is uninstalled" : "Uninstall needs attention")
                 .otFont(.title)
             OTVStack(alignment: .leading, spacing: .sm) {
-                ForEach(model.rows) { row in UninstallRowView(row: row) }
+                ForEach(model.rows) { row in UninstallRowView(row: row, send: send) }
             }
             Text("Drag OpenThrottle to the Trash to finish.")
             OTHStack(spacing: .sm) {
@@ -213,6 +217,7 @@ struct UninstallSheetContent: View {
 
 private struct UninstallRowView: View {
     let row: UninstallRow
+    let send: (Intent) -> Void
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .xxs) {
@@ -229,10 +234,7 @@ private struct UninstallRowView: View {
             if row.state == .failed, let retry = row.retry {
                 OTHStack(spacing: .sm) {
                     Text(retry).otFont(.caption).textSelection(.enabled)
-                    Button("Copy") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(retry, forType: .string)
-                    }
+                    Button("Copy") { send(.copyText(text: retry, label: "command")) }
                     .controlSize(.small)
                 }
             }

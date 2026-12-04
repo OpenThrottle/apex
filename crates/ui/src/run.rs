@@ -3,7 +3,7 @@
 use dioxus::prelude::*;
 use ot_app_core::{Intent, RunView, Tone};
 
-use crate::common::{ActionButton, Dot, Pill, Progress, send};
+use crate::common::{ActionButton, Dot, Pill, Progress, copy, send};
 use crate::shell::ScreenBanner;
 
 #[component]
@@ -43,6 +43,28 @@ pub fn RunScreen(view: RunView) -> Element {
                         enabled: view.can_cancel,
                         reason: view.cancel_disabled_reason.clone(),
                         onclick: move |()| send(Intent::CancelRun),
+                    }
+                    if !view.log_lines.is_empty() {
+                        button {
+                            class: "btn",
+                            r#type: "button",
+                            onclick: {
+                                let output = view.log_lines.join("\n");
+                                move |_| copy(&output, "output")
+                            },
+                            "Copy output"
+                        }
+                    }
+                    if let Some(error) = &view.banner && view.banner_tone == Tone::Danger {
+                        button {
+                            class: "btn",
+                            r#type: "button",
+                            onclick: {
+                                let error = error.clone();
+                                move |_| copy(&error, "error")
+                            },
+                            "Copy error"
+                        }
                     }
                 }
             }

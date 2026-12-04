@@ -23,6 +23,7 @@ use ot_client::domain::{
 };
 use ot_client::{ScheduleField, ScheduleListItem, SchedulePreview};
 
+use crate::app::Intent;
 use crate::badge::ProjectRefView;
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
@@ -32,6 +33,7 @@ use crate::detail::ProjectChoiceView;
 use crate::effect::Effect;
 use crate::projects::RepositoryChoiceView;
 use crate::scheduled::{ScheduleSetup, relative_time};
+use crate::toasts::{RetryTarget, Toast};
 
 const DEFAULT_TIME: &str = "09:00";
 const DEFAULT_EVERY: &str = "30";
@@ -384,6 +386,8 @@ pub struct ScheduleEditorScreen {
     field_errors: HashMap<ScheduleField, String>,
     saving: bool,
     online: bool,
+    /// Tells this editor from another opened later, for a toast's Retry.
+    token: u64,
     error: Option<String>,
     clock: Clock,
 }
@@ -503,9 +507,14 @@ impl ScheduleEditorScreen {
             field_errors: HashMap::new(),
             saving: false,
             online: false,
+            token: crate::toasts::next_screen_token(),
             error: None,
             clock,
         }
+    }
+
+    pub(crate) const fn token(&self) -> u64 {
+        self.token
     }
 
     /// An editor for `known`, or (`None`: it is not loaded yet) for the schedule `id` once it
@@ -1005,14 +1014,18 @@ impl ScheduleEditorScreen {
             }
             Event::SaveFailed { failure } => {
                 self.saving = false;
-                match failure.field {
+                return match failure.field {
                     Some(error) => {
-                        self.error = None;
                         self.field_errors.insert(error.field, error.message);
+                        Vec::new()
                     }
-                    None => self.error = failure.display(),
-                }
-                return Vec::new();
+                    None => Toast::action_failed_retry(
+                        "Could not save the schedule",
+                        &failure,
+                        Intent::SaveSchedule,
+                        RetryTarget::ScheduleEditor(self.token),
+                    ),
+                };
             }
         }
         self.normalize();
@@ -1871,14 +1884,21 @@ mod tests {
         // Editing the field clears its error.
         rig.screen.update(Event::BaseBranchChanged(String::new()));
         assert_eq!(rig.screen.view().base_branch_error, None);
-        // Any other failure is the banner.
+        // Any other failure is an error toast with Copy and a Retry that saves again.
         rig.screen.update(Event::SaveTapped);
-        rig.screen.update(Event::SaveFailed {
+        let effects = rig.screen.update(Event::SaveFailed {
             failure: ClientFailure::new(FailureKind::Other, "the daemon is busy"),
         });
+        assert_eq!(rig.screen.view().banner, None);
         assert_eq!(
-            rig.screen.view().banner.as_deref(),
-            Some("the daemon is busy")
+            effects,
+            [Effect::Toast(
+                Toast::error("Could not save the schedule", "the daemon is busy").with_retry(
+                    "Retry",
+                    Intent::SaveSchedule,
+                    RetryTarget::ScheduleEditor(rig.screen.token())
+                )
+            )]
         );
     }
 

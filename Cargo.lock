@@ -4462,6 +4462,7 @@ dependencies = [
  "ot-commander",
  "ot-design-tokens",
  "ot-markdown",
+ "ot-toast",
  "serde",
  "serde_json",
  "tempfile",
@@ -4825,6 +4826,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "ot-toast"
+version = "0.0.0"
 
 [[package]]
 name = "ot-ui"

@@ -299,6 +299,20 @@ typedef void (*UniffiCallbackInterfaceNotifierMethod1)(uint64_t, void* _Nonnull,
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PLATFORM_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PLATFORM_METHOD0
+typedef void (*UniffiCallbackInterfacePlatformMethod0)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_PLATFORM_METHOD1
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_PLATFORM_METHOD1
+typedef void (*UniffiCallbackInterfacePlatformMethod1)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_VIEW_LISTENER
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_VIEW_LISTENER
 typedef struct UniffiVTableCallbackInterfaceAppViewListener {
@@ -331,6 +345,16 @@ typedef struct UniffiVTableCallbackInterfaceNotifier {
 } UniffiVTableCallbackInterfaceNotifier;
 
 #endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PLATFORM
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_PLATFORM
+typedef struct UniffiVTableCallbackInterfacePlatform {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfacePlatformMethod0 _Nonnull copyText;
+    UniffiCallbackInterfacePlatformMethod1 _Nonnull openUrl;
+} UniffiVTableCallbackInterfacePlatform;
+
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_APPHANDLE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_APPHANDLE
 uint64_t uniffi_ot_ffi_fn_clone_apphandle(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -343,17 +367,17 @@ void uniffi_ot_ffi_fn_free_apphandle(uint64_t handle, RustCallStatus *_Nonnull o
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DAEMON
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DAEMON
-uint64_t uniffi_ot_ffi_fn_constructor_apphandle_daemon(uint64_t listener, RustBuffer socket, RustBuffer cache_dir, RustBuffer dictation, RustBuffer notifier, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_ot_ffi_fn_constructor_apphandle_daemon(uint64_t listener, RustBuffer socket, RustBuffer cache_dir, RustBuffer dictation, RustBuffer notifier, RustBuffer platform, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DEMO
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_DEMO
-uint64_t uniffi_ot_ffi_fn_constructor_apphandle_demo(uint64_t listener, uint32_t lines_per_second, int8_t autostart, int8_t start_on_run, RustBuffer cache_dir, RustBuffer dictation, RustBuffer notifier, RustBuffer onboarding, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_ot_ffi_fn_constructor_apphandle_demo(uint64_t listener, uint32_t lines_per_second, int8_t autostart, int8_t start_on_run, RustBuffer cache_dir, RustBuffer dictation, RustBuffer notifier, RustBuffer platform, RustBuffer onboarding, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_REMOTE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CONSTRUCTOR_APPHANDLE_REMOTE
-uint64_t uniffi_ot_ffi_fn_constructor_apphandle_remote(uint64_t listener, RustBuffer addresses, RustBuffer fingerprint, RustBuffer token, RustBuffer cache_dir, RustBuffer dictation, RustBuffer notifier, RustCallStatus *_Nonnull out_status
+uint64_t uniffi_ot_ffi_fn_constructor_apphandle_remote(uint64_t listener, RustBuffer addresses, RustBuffer fingerprint, RustBuffer token, RustBuffer cache_dir, RustBuffer dictation, RustBuffer notifier, RustBuffer platform, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_AVATAR
@@ -549,6 +573,31 @@ RustBuffer uniffi_ot_ffi_fn_method_pairflow_submit(uint64_t ptr, RustCallStatus 
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_VIEW
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PAIRFLOW_VIEW
 RustBuffer uniffi_ot_ffi_fn_method_pairflow_view(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_PLATFORM
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_PLATFORM
+uint64_t uniffi_ot_ffi_fn_clone_platform(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_PLATFORM
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_PLATFORM
+void uniffi_ot_ffi_fn_free_platform(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_INIT_CALLBACK_VTABLE_PLATFORM
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_INIT_CALLBACK_VTABLE_PLATFORM
+void uniffi_ot_ffi_fn_init_callback_vtable_platform(const UniffiVTableCallbackInterfacePlatform* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PLATFORM_COPY_TEXT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PLATFORM_COPY_TEXT
+void uniffi_ot_ffi_fn_method_platform_copy_text(uint64_t ptr, RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PLATFORM_OPEN_URL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_PLATFORM_OPEN_URL
+void uniffi_ot_ffi_fn_method_platform_open_url(uint64_t ptr, RustBuffer url, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PAGE_VIEW
@@ -1313,6 +1362,18 @@ uint16_t uniffi_ot_ffi_checksum_method_pairflow_submit(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_VIEW
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PAIRFLOW_VIEW
 uint16_t uniffi_ot_ffi_checksum_method_pairflow_view(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PLATFORM_COPY_TEXT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PLATFORM_COPY_TEXT
+uint16_t uniffi_ot_ffi_checksum_method_platform_copy_text(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PLATFORM_OPEN_URL
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PLATFORM_OPEN_URL
+uint16_t uniffi_ot_ffi_checksum_method_platform_open_url(void
     
 );
 #endif

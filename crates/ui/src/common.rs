@@ -17,7 +17,17 @@ pub(crate) fn control_tooltip(control: Control) -> String {
     control.tooltip(cfg!(target_os = "macos"))
 }
 
-/// Writes `text` to the system clipboard. The text goes to the page as a JSON string, so nothing in
+/// Copies `text` through app-core, which asks the platform to write it and confirms with a
+/// "Copied <label>" toast.
+pub(crate) fn copy(text: &str, label: &str) {
+    send(Intent::CopyText {
+        text: text.to_owned(),
+        label: label.to_owned(),
+    });
+}
+
+/// Writes `text` to the system clipboard. Only the platform implementation calls this; screens use
+/// [`copy`]. The text goes to the page as a JSON string, so nothing in
 /// it can end the script.
 pub(crate) fn copy_text(text: &str) {
     let json = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned());

@@ -13,9 +13,11 @@ use ot_client::domain::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::app::Intent;
 use crate::client::{ClientFailure, OUTPUT_PAGE};
 use crate::common::{OFFLINE_REASON, Tone, progress, run_label, work_label};
 use crate::effect::Effect;
+use crate::toasts::{RetryTarget, Toast};
 
 /// How many log lines the view carries. Older lines are counted, not kept: the view is copied to
 /// the UI every frame, so it must stay small however long the run.
@@ -78,6 +80,7 @@ pub enum Event {
     },
     PollFailed {
         generation: u64,
+        run_id: RunId,
         failure: ClientFailure,
     },
     /// The user asked to run the plan.
@@ -256,6 +259,12 @@ impl RunScreen {
         }
     }
 
+    /// Whether this screen's own poll chain is running for `run_id`; the watch leaves such a run
+    /// alone, since the chain's answers already reach it.
+    pub(crate) fn is_polling(&self, run_id: RunId) -> bool {
+        self.polling && self.run.as_ref().is_some_and(|r| r.id == run_id)
+    }
+
     fn is_open(&self) -> bool {
         self.run.as_ref().is_some_and(|r| !r.status.is_settled())
     }
@@ -390,6 +399,7 @@ impl RunScreen {
             Event::PollFailed {
                 generation,
                 failure,
+                ..
             } => {
                 if generation != self.generation {
                     return Vec::new();
@@ -411,7 +421,6 @@ impl RunScreen {
                     return Vec::new();
                 }
                 self.starting = true;
-                self.error = None;
                 vec![Effect::StartRun { plan_id }]
             }
             Event::RunStarted { run } if run.plan_id == plan_id => {
@@ -422,8 +431,12 @@ impl RunScreen {
             }
             Event::StartFailed { failure } => {
                 self.starting = false;
-                self.error = failure.display();
-                Vec::new()
+                Toast::action_failed_retry(
+                    "Could not start the run",
+                    &failure,
+                    Intent::StartRun,
+                    RetryTarget::Run(plan_id),
+                )
             }
             Event::CancelTapped => {
                 if self.cancel_block().is_some() {
@@ -444,8 +457,12 @@ impl RunScreen {
             }
             Event::CancelFailed { failure } => {
                 self.cancelling = false;
-                self.error = failure.display();
-                Vec::new()
+                Toast::action_failed_retry(
+                    "Could not cancel the run",
+                    &failure,
+                    Intent::CancelRun,
+                    RetryTarget::Run(plan_id),
+                )
             }
             Event::Loaded { .. }
             | Event::LoadFailed { .. }
@@ -970,10 +987,20 @@ mod tests {
         let (mut screen, _) = loaded(vec![snap(1, WorkStatus::Pending)], Vec::new());
         let plan_id = screen.plan_id();
         screen.update(Event::StartTapped);
-        screen.update(Event::StartFailed {
+        let effects = screen.update(Event::StartFailed {
             failure: ClientFailure::new(crate::client::FailureKind::Other, "daemon refused"),
         });
-        assert_eq!(screen.view().banner_tone, Tone::Danger);
+        assert_eq!(screen.view().banner, None);
+        assert_eq!(
+            effects,
+            [Effect::Toast(
+                Toast::error("Could not start the run", "daemon refused").with_retry(
+                    "Retry",
+                    Intent::StartRun,
+                    RetryTarget::Run(plan_id)
+                )
+            )]
+        );
         assert_eq!(
             screen.update(Event::StartTapped),
             [Effect::StartRun { plan_id }]

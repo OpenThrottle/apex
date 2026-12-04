@@ -1,0 +1,259 @@
+//! The app's toast queue (plan f0d67eeb): screens return `Effect::Toast`, intents act on the
+//! queue, and every mutation ends in `Effect::ToastTimer`s for the driver to sleep on.
+//!
+//! The queue runs on the app's [`Clock`]: "now" is the milliseconds since the app was built, so a
+//! test that injects a clock drives time by hand. The production clock is the wall clock while the
+//! driver's timers sleep on a monotonic one, so a timer can fire a few ms early (or the clock step
+//! back): the queue re-arms such a toast for the time left, and a jump backwards before the start
+//! just holds it still (it never goes negative).
+
+use std::time::Duration;
+
+use ot_toast::{ToastActionId, ToastDuration, ToastId, ToastQueue};
+
+use super::{App, Route};
+use crate::common::Clock;
+use crate::effect::Effect;
+use crate::toasts::{
+    COPIED_FOR, COPIED_KEY, RetryTarget, Toast, ToastAction, ToastActionView, ToastLink, ToastView,
+};
+use ot_client::domain::ChatId;
+
+/// The queue and the clock it runs on.
+#[derive(Debug)]
+pub(super) struct Toasts {
+    queue: ToastQueue<ToastAction>,
+    clock: Clock,
+    epoch_ms: i64,
+}
+
+impl Toasts {
+    pub(super) fn new(clock: &Clock) -> Self {
+        Self {
+            queue: ToastQueue::new(),
+            epoch_ms: clock.now_ms(),
+            clock: clock.clone(),
+        }
+    }
+
+    fn now(&self) -> Duration {
+        let elapsed = self.clock.now_ms().saturating_sub(self.epoch_ms);
+        Duration::from_millis(u64::try_from(elapsed).unwrap_or_default())
+    }
+}
+
+/// Copy `text` and confirm it: one keyed toast, so copying twice shows one.
+pub(super) fn copy_text_effects(text: String, label: &str) -> Vec<Effect> {
+    vec![
+        Effect::CopyText { text },
+        Effect::Toast(
+            Toast::success(format!("Copied {label}"))
+                .with_key(COPIED_KEY)
+                .with_duration(ToastDuration::After(COPIED_FOR)),
+        ),
+    ]
+}
+
+/// How long a sample toast stays, so a screenshot catches it with its progress bar.
+const SAMPLE_FOR: Duration = Duration::from_secs(120);
+
+/// The demo's first seeded chat, which the sample "Open chat" button opens.
+const SAMPLE_CHAT: &str = "00000000-0000-7000-8000-0000000103e9";
+
+/// One toast of each kind, oldest first, so three show and one waits behind them
+/// (`Intent::ShowSampleToasts`, for screenshots).
+pub(super) fn sample_toasts() -> Vec<Effect> {
+    let mut pr = Toast::success("Pull request opened")
+        .with_body("openthrottle/apex#70")
+        .with_duration(ToastDuration::After(SAMPLE_FOR))
+        .with_action(
+            "Open PR",
+            ToastAction::OpenUrl {
+                url: "https://github.com/openthrottle/apex/pull/70".to_owned(),
+            },
+            true,
+        );
+    if let Ok(chat_id) = SAMPLE_CHAT.parse::<ChatId>() {
+        pr = pr.with_link("Open chat", ToastLink::Chat(chat_id));
+    }
+    vec![
+        Effect::Toast(
+            Toast::warning("Reconnecting to otd").with_duration(ToastDuration::After(SAMPLE_FOR)),
+        ),
+        Effect::Toast(
+            Toast::info("Plans refreshed")
+                .with_body("12 plans, 3 in progress")
+                .with_duration(ToastDuration::After(SAMPLE_FOR)),
+        ),
+        Effect::Toast(pr),
+        Effect::Toast(Toast::error(
+            "Could not update the schedule",
+            "that time has already passed: a one-off schedule cannot be turned back on after its time",
+        )),
+    ]
+}
+
+impl App {
+    /// Take every `Effect::Toast` out of `effects` into the queue, then turn the timers the queue
+    /// now wants into `Effect::ToastTimer`s. Runs after every event, so a mutation made anywhere
+    /// (an intent, an expiry, a screen's effect) is scheduled.
+    pub(super) fn resolve_toasts(&mut self, effects: &mut Vec<Effect>) {
+        if effects.iter().any(|e| matches!(e, Effect::Toast(_))) {
+            let now = self.toasts.now();
+            let mut kept = Vec::with_capacity(effects.len());
+            for effect in effects.drain(..) {
+                match effect {
+                    Effect::Toast(toast) => {
+                        self.toasts.queue.push(toast.into_spec(), now);
+                    }
+                    other => kept.push(other),
+                }
+            }
+            *effects = kept;
+        }
+        let now = self.toasts.now();
+        effects.extend(self.toasts.queue.take_timers(now).into_iter().map(|timer| {
+            Effect::ToastTimer {
+                toast_id: timer.id.0,
+                generation: timer.generation,
+                after: timer.after,
+            }
+        }));
+    }
+
+    /// Show `toast` from outside the screen models (a headless embedder, a test): the same path
+    /// as an `Effect::Toast`. Returns the timers to schedule.
+    pub fn push_toast(&mut self, toast: Toast) -> Vec<Effect> {
+        let mut effects = vec![Effect::Toast(toast)];
+        self.resolve_toasts(&mut effects);
+        effects
+    }
+
+    pub(super) fn toast_expired(&mut self, toast_id: u64, generation: u64) {
+        let now = self.toasts.now();
+        self.toasts.queue.expire(ToastId(toast_id), generation, now);
+    }
+
+    pub(super) fn dismiss_toast(&mut self, toast_id: u64) {
+        self.toasts.queue.dismiss(ToastId(toast_id));
+    }
+
+    pub(super) fn hover_toast(&mut self, toast_id: u64, hovered: bool) {
+        let now = self.toasts.now();
+        self.toasts
+            .queue
+            .set_hovered(ToastId(toast_id), hovered, now);
+    }
+
+    /// Run a toast's button. A refused link shows a warning toast instead of opening.
+    pub(super) fn toast_action(&mut self, toast_id: u64, action_id: u8) -> Vec<Effect> {
+        let id = ToastId(toast_id);
+        let Some(button) = self
+            .toasts
+            .queue
+            .action(id, ToastActionId(action_id))
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        let mut dismiss = button.dismiss_on_run;
+        let effects = match button.action {
+            ToastAction::Copy { text } => copy_text_effects(text, "to clipboard"),
+            ToastAction::OpenUrl { url } if ot_markdown::is_safe_link(&url) => {
+                vec![Effect::OpenUrl { url }]
+            }
+            ToastAction::OpenUrl { .. } => vec![Effect::Toast(
+                Toast::warning("Link not opened")
+                    .with_body("Only web and mail links open from a notification.")
+                    .with_key("link-refused"),
+            )],
+            ToastAction::Navigate(link) => self.intent(link.intent()),
+            ToastAction::Retry { intent, target } => {
+                if self.retry_target_open(&target) {
+                    self.intent(*intent)
+                } else {
+                    // Another screen is on top: resending would act on the wrong entity. The
+                    // toast stays, so Retry works once the failed screen is open again.
+                    dismiss = false;
+                    vec![Effect::Toast(
+                        Toast::info(format!("Open {} to retry", target.noun()))
+                            .with_key("retry-refused"),
+                    )]
+                }
+            }
+        };
+        if dismiss {
+            self.toasts.queue.dismiss(id);
+        }
+        effects
+    }
+
+    /// Whether the screen a Retry belongs to is the one on top.
+    fn retry_target_open(&self, target: &RetryTarget) -> bool {
+        let top = self.stack.last();
+        match *target {
+            RetryTarget::Plan(id) => matches!(top, Some(Route::Detail(on)) if *on == id),
+            RetryTarget::Run(id) => {
+                matches!(top, Some(Route::Run { plan_id, .. }) if *plan_id == id)
+            }
+            RetryTarget::Repository(id) => matches!(top, Some(Route::Repository(on)) if *on == id),
+            RetryTarget::Project(id) => matches!(top, Some(Route::Project(on)) if *on == id),
+            RetryTarget::Schedule(id) => matches!(top, Some(Route::Schedule(on)) if *on == id),
+            RetryTarget::ScheduledList => {
+                matches!(top, Some(Route::Scheduled | Route::Schedule(_)))
+            }
+            RetryTarget::ProjectEditor(token) => {
+                matches!(top, Some(Route::ProjectEditor))
+                    && self.editor.as_ref().is_some_and(|e| e.token() == token)
+            }
+            RetryTarget::ScheduleEditor(token) => {
+                matches!(top, Some(Route::ScheduleEditor))
+                    && self
+                        .schedule_editor
+                        .as_ref()
+                        .is_some_and(|e| e.token() == token)
+            }
+        }
+    }
+
+    /// The visible toasts, drawn, and how many wait behind them.
+    pub(super) fn toast_views(&self) -> (Vec<ToastView>, u32) {
+        let views = self
+            .toasts
+            .queue
+            .visible()
+            .map(|toast| {
+                let spec = toast.spec();
+                ToastView {
+                    id: toast.id().0,
+                    tone: spec.tone,
+                    title: spec.title.clone(),
+                    body: spec.body.clone(),
+                    copy_text: spec.copy_text.clone(),
+                    actions: spec
+                        .actions
+                        .iter()
+                        .enumerate()
+                        .map(|(index, action)| ToastActionView {
+                            id: u8::try_from(index).unwrap_or(u8::MAX),
+                            label: action.label.clone(),
+                        })
+                        .collect(),
+                    dismissible: spec.dismissible,
+                    // Fixed for the life of the timer generation, so a view built while time
+                    // passes is equal to the last one and the UIs do not restart the bar.
+                    remaining_ms: toast.remaining_at_generation_start().map(millis),
+                    timer_generation: toast.generation(),
+                    total_ms: toast.total().map(millis),
+                    hovered: toast.is_hovered(),
+                }
+            })
+            .collect();
+        let overflow = u32::try_from(self.toasts.queue.overflow()).unwrap_or(u32::MAX);
+        (views, overflow)
+    }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}

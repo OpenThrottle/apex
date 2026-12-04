@@ -6,6 +6,11 @@
 
 import Foundation
 import UserNotifications
+#if canImport(AppKit)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
 
 final class ScheduleNotifier: NSObject, Notifier, UNUserNotificationCenterDelegate, @unchecked Sendable {
     private static let chatKey = "chatId"
@@ -63,11 +68,23 @@ final class ScheduleNotifier: NSObject, Notifier, UNUserNotificationCenterDelega
 
     // MARK: UNUserNotificationCenterDelegate
 
-    /// Show a banner even while the app is in front: a run finishing is news in any window.
+    /// While the app is frontmost app-core shows the same news as an in-app toast (it raises one
+    /// with every notification), so the system banner is suppressed rather than doubled. In the
+    /// background (or on another Space) a macOS app still receives this call, so check the state:
+    /// then the banner shows as before.
     func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        let active = await MainActor.run { Self.appIsActive }
+        return active ? [] : [.banner, .list, .sound]
+    }
+
+    @MainActor private static var appIsActive: Bool {
+        #if canImport(AppKit)
+        NSApplication.shared.isActive
+        #else
+        UIApplication.shared.applicationState == .active
+        #endif
     }
 
     func userNotificationCenter(

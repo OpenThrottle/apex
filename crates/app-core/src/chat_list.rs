@@ -37,6 +37,7 @@ use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 use crate::search::DEBOUNCE as FILTER_DEBOUNCE;
+use crate::toasts::Toast;
 
 /// How long a deleted chat can be brought back.
 pub const UNDO_WINDOW: Duration = Duration::from_secs(5);
@@ -1385,8 +1386,12 @@ impl ChatListScreen {
                 if let Some(rollback) = self.rollbacks.remove(&token) {
                     self.rollback(rollback);
                 }
-                self.error = message;
-                Vec::new()
+                message
+                    .map(|message| {
+                        Effect::Toast(Toast::error("Could not update the group", message))
+                    })
+                    .into_iter()
+                    .collect()
             }
             event => self.handle_chat(event),
         }
@@ -1629,8 +1634,10 @@ impl ChatListScreen {
                     return Vec::new();
                 }
                 if row.running {
-                    self.error = Some("Stop the thread before deleting it".to_owned());
-                    return Vec::new();
+                    return vec![Effect::Toast(Toast::error(
+                        "Could not delete the chat",
+                        "Stop the thread before deleting it",
+                    ))];
                 }
                 vec![Effect::DeleteChat { chat_id }]
             }
@@ -1688,8 +1695,12 @@ impl ChatListScreen {
                 if let Some(undo) = &mut self.undo {
                     undo.restoring = false;
                 }
-                self.error = message;
-                Vec::new()
+                message
+                    .map(|message| {
+                        Effect::Toast(Toast::error("Could not update the chat", message))
+                    })
+                    .into_iter()
+                    .collect()
             }
             Event::SetUtcOffset(seconds) => {
                 self.utc_offset_secs = seconds;
@@ -2346,12 +2357,15 @@ pub(crate) mod tests {
         let busy = item("busy", NOW - HOUR, false, true);
         let id = busy.chat.id;
         load(&mut screen, vec![busy], None);
-        assert_eq!(screen.update(Event::DeleteTapped { chat_id: id }), []);
-        let view = screen.view(None);
         assert_eq!(
-            view.banner.as_deref(),
-            Some("Stop the thread before deleting it")
+            screen.update(Event::DeleteTapped { chat_id: id }),
+            [Effect::Toast(Toast::error(
+                "Could not delete the chat",
+                "Stop the thread before deleting it"
+            ))]
         );
+        let view = screen.view(None);
+        assert_eq!(view.banner, None);
         assert!(!view.sections[0].rows[0].can_delete);
 
         screen.set_online(false);
@@ -3137,17 +3151,24 @@ pub(crate) mod tests {
         let [Effect::SetChatGroup { token, .. }] = effects[..] else {
             panic!("{effects:?}");
         };
-        screen.update(Event::GroupFailed {
+        let failed = screen.update(Event::GroupFailed {
             token,
             message: Some("nope".to_owned()),
         });
+        assert_eq!(
+            failed,
+            [Effect::Toast(Toast::error(
+                "Could not update the group",
+                "nope"
+            ))]
+        );
         let view = screen.view(None);
         assert_eq!(
             titles(&view)[0],
             ("Pinned".to_owned(), vec!["p".to_owned()])
         );
         assert!(view.sections[0].rows[0].pinned);
-        assert_eq!(view.banner.as_deref(), Some("nope"));
+        assert_eq!(view.banner, None);
     }
 
     #[test]

@@ -118,6 +118,15 @@ fn PairingCode(pairing: PairingView) -> Element {
             }
             div { class: "caption", "The phone must be on this network or on Tailscale." }
             div { class: "actions",
+                button {
+                    class: "btn",
+                    r#type: "button",
+                    onclick: {
+                        let payload = pairing.payload.clone();
+                        move |_| super::common::copy(&payload, "pairing code")
+                    },
+                    "Copy code"
+                }
                 ActionButton {
                     label: "Done".to_owned(),
                     enabled: true,

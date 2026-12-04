@@ -30,6 +30,8 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-markdown", &[]),
     // Chart geometry (plan ed3dae8b): a leaf like ot-markdown; app-core builds, both UIs draw.
     ("ot-charts", &[]),
+    // The toast queue with injected time (plan f0d67eeb): a leaf; app-core builds, both UIs draw.
+    ("ot-toast", &[]),
     // The command palette's catalogue, scoring and ranking (plan e563d222): pure client-side logic.
     ("ot-commander", &["ot-domain"]),
     // Schedule rules (plan 9be2c046): the next fire of a schedule spec and its validation. Pure.
@@ -106,6 +108,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-commander",
             "ot-markdown",
             "ot-charts",
+            "ot-toast",
             // The sandboxed HTML surface injects the tokens as CSS (plan 01a2344c).
             "ot-design-tokens",
         ],

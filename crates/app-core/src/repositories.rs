@@ -8,6 +8,7 @@ use ot_client::domain::{Checkout, CheckoutKind, Repository, RepositoryId, Reposi
 
 use crate::actions::{self, ActionsSettingsView};
 use crate::add_repository::{AddActionView, AddRepositoryView, add_actions};
+use crate::app::Intent;
 use crate::badge::{ProjectBadge, ProjectRefView, badge_of};
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
@@ -15,6 +16,7 @@ use crate::common::{OFFLINE_REASON, Tone, count_of};
 use crate::effect::Effect;
 use crate::mcp_settings::McpRepositoryView;
 use crate::publish::{self, Publish, PublishInput, PublishView};
+use crate::toasts::{RetryTarget, Toast};
 
 /// One write to a repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,7 +249,8 @@ pub struct RepositoryDetailScreen {
     publish: Publish,
     checkouts: Option<Vec<Checkout>>,
     loading: bool,
-    working: bool,
+    /// The write in flight.
+    writing: Option<RepositoryWrite>,
     online: bool,
     error: Option<String>,
 }
@@ -260,7 +263,7 @@ impl RepositoryDetailScreen {
             publish: Publish::new(repository_id),
             checkouts: None,
             loading: false,
-            working: false,
+            writing: None,
             online: false,
             error: None,
         }
@@ -276,7 +279,7 @@ impl RepositoryDetailScreen {
         self.publish.set_online(online);
         if !online {
             self.loading = false;
-            self.working = false;
+            self.writing = None;
         }
     }
 
@@ -323,8 +326,7 @@ impl RepositoryDetailScreen {
             RepositoryWrite::Rename(name) => RepositoryWrite::Rename(name.trim().to_owned()),
             other => other,
         };
-        self.working = true;
-        self.error = None;
+        self.writing = Some(write.clone());
         vec![Effect::WriteRepository {
             repository_id: self.repository_id,
             write,
@@ -357,13 +359,36 @@ impl RepositoryDetailScreen {
             Event::UnarchiveTapped => self.write(repository, RepositoryWrite::Unarchive),
             Event::DeleteTapped => self.write(repository, RepositoryWrite::Delete),
             Event::WriteFailed { failure } => {
-                self.working = false;
-                self.error = failure.display();
-                Vec::new()
+                let Some(write) = self.writing.take() else {
+                    return Vec::new();
+                };
+                let (title, retry) = match write {
+                    RepositoryWrite::Rename(name) => (
+                        "Could not rename the repository",
+                        Some(Intent::RenameRepository { name }),
+                    ),
+                    RepositoryWrite::Archive => (
+                        "Could not archive the repository",
+                        Some(Intent::ArchiveRepository),
+                    ),
+                    RepositoryWrite::Unarchive => (
+                        "Could not restore the repository",
+                        Some(Intent::UnarchiveRepository),
+                    ),
+                    RepositoryWrite::Delete => ("Could not delete the repository", None),
+                };
+                match retry {
+                    Some(intent) => Toast::action_failed_retry(
+                        title,
+                        &failure,
+                        intent,
+                        RetryTarget::Repository(self.repository_id),
+                    ),
+                    None => Toast::action_failed(title, &failure),
+                }
             }
             Event::Written => {
-                self.working = false;
-                self.error = None;
+                self.writing = None;
                 // Archiving or renaming changes what the checkouts' list says too.
                 self.load()
             }
@@ -376,7 +401,7 @@ impl RepositoryDetailScreen {
             Some(OFFLINE_REASON.to_owned())
         } else if repository.is_none() {
             Some("The repository has not loaded".to_owned())
-        } else if self.working {
+        } else if self.writing.is_some() {
             Some("Saving…".to_owned())
         } else {
             None
@@ -488,7 +513,7 @@ impl RepositoryDetailScreen {
             unarchive_disabled_reason: unarchive,
             can_delete: delete.is_none(),
             delete_disabled_reason: delete,
-            working: self.working,
+            working: self.writing.is_some(),
             loading: self.loading,
             stale: catalog.is_stale() || !self.online,
             banner_tone: if self.error.is_some() || not_found {
@@ -658,15 +683,24 @@ mod tests {
                 write: RepositoryWrite::Rename("rocket".to_owned())
             }]
         );
-        screen.update(
+        let effects = screen.update(
             Event::WriteFailed {
                 failure: ClientFailure::new(crate::client::FailureKind::Conflict, "nope"),
             },
             Some(&r),
         );
+        assert_eq!(screen.view(&catalog(vec![r.clone()])).banner, None);
         assert_eq!(
-            screen.view(&catalog(vec![r.clone()])).banner.as_deref(),
-            Some("nope")
+            effects,
+            [Effect::Toast(
+                Toast::error("Could not rename the repository", "nope").with_retry(
+                    "Retry",
+                    Intent::RenameRepository {
+                        name: "rocket".to_owned()
+                    },
+                    RetryTarget::Repository(screen.repository_id())
+                )
+            )]
         );
 
         assert_eq!(screen.update(Event::UnarchiveTapped, Some(&r)), []);

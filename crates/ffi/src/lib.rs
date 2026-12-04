@@ -56,14 +56,14 @@ use ot_app_core::{
     SourceKind, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
     TaskDetailView, TaskRowView, TerminalBytes, TerminalPanelView, TerminalTabView, TerminalView,
     TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,
-    TextScale, TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView,
-    UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
-    UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
-    UsageTileView, UsageView, WakeView, WeekdayChipView, WidthClass, WorktreeAdvancedView,
-    WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField, WorktreeFieldInfo, WorktreeGroup,
-    WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView, WorktreePreviewView,
-    WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView, WorktreeSourceKind,
-    WorktreeTextView, WorktreeToggleView,
+    TextScale, ToastActionView, ToastTone, ToastView, TokenRow, Tone, ToolCallView, ToolCategory,
+    TurnItemView, TurnView, UndoView, UsageBreakdown, UsageBreakdownChoiceView,
+    UsageBreakdownRowView, UsageMetric, UsageMetricChoiceView, UsageProviderRowView,
+    UsageRangeChoiceView, UsageScreenView, UsageTileView, UsageView, WakeView, WeekdayChipView,
+    WidthClass, WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
+    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
+    WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };
 use ot_app_core::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, DockView, FontChoice,
@@ -99,7 +99,10 @@ use ot_app_core::{
     mcp_name_problem as core_mcp_name_problem,
 };
 use ot_app_core::{McpImportInput, McpImportRenameView, McpImportRowView, McpImportView};
-use ot_app_core::{Notification as CoreNotification, NotificationsView, Notifier as CoreNotifier};
+use ot_app_core::{
+    Notification as CoreNotification, NotificationsView, Notifier as CoreNotifier,
+    Platform as CorePlatform,
+};
 
 uniffi::setup_scaffolding!();
 
@@ -280,6 +283,7 @@ pub struct ChatRefView {
 pub struct CopyActionView {
     pub label: String,
     pub text: String,
+    pub toast_label: String,
 }
 
 /// What pasting `pasted` over the selection does: a chat link becomes a chip titled from `chats`
@@ -843,6 +847,22 @@ pub enum Intent {
         row_id: String,
     },
     ActivateCommanderSelection,
+    ToastAction {
+        toast_id: u64,
+        action_id: u8,
+    },
+    DismissToast {
+        toast_id: u64,
+    },
+    SetToastHovered {
+        toast_id: u64,
+        hovered: bool,
+    },
+    CopyText {
+        text: String,
+        label: String,
+    },
+    ShowSampleToasts,
     OpenSchedule {
         schedule_id: String,
     },
@@ -1963,8 +1983,6 @@ pub struct ActionsSettingsView {
     pub working: bool,
     pub loading: bool,
     pub stale: bool,
-    pub banner: Option<String>,
-    pub banner_tone: Tone,
 }
 
 #[uniffi::remote(Record)]
@@ -2358,8 +2376,6 @@ pub struct ProjectEditorView {
     pub save_disabled_reason: Option<String>,
     pub saving: bool,
     pub stale: bool,
-    pub banner: Option<String>,
-    pub banner_tone: Tone,
 }
 
 #[uniffi::remote(Record)]
@@ -4041,6 +4057,40 @@ pub struct AppView {
     pub window_title: String,
     pub terminal_panel: TerminalPanelView,
     pub action_chords: Vec<String>,
+    pub toasts: Vec<ToastView>,
+    pub toast_overflow: u32,
+}
+
+/// What a toast is about: see `ot_app_core::ToastTone`.
+#[uniffi::remote(Enum)]
+pub enum ToastTone {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+/// A toast's button: see `ot_app_core::ToastActionView`.
+#[uniffi::remote(Record)]
+pub struct ToastActionView {
+    pub id: u8,
+    pub label: String,
+}
+
+/// One toast to draw, newest first: see `ot_app_core::ToastView`.
+#[uniffi::remote(Record)]
+pub struct ToastView {
+    pub id: u64,
+    pub tone: ToastTone,
+    pub title: String,
+    pub body: Option<String>,
+    pub copy_text: Option<String>,
+    pub actions: Vec<ToastActionView>,
+    pub dismissible: bool,
+    pub remaining_ms: Option<u64>,
+    pub timer_generation: u64,
+    pub total_ms: Option<u64>,
+    pub hovered: bool,
 }
 
 /// Where a dictation is: see `ot_app_core::DictationPhase`.
@@ -4251,6 +4301,29 @@ pub trait Notifier: Send + Sync {
     fn prepare(&self);
 }
 
+/// Implemented in Swift: what only the platform can do for a toast (`Effect::CopyText` and
+/// `Effect::OpenUrl`). Every call must return quickly; `open_url` is only asked for a safe link.
+#[uniffi::export(with_foreign)]
+pub trait Platform: Send + Sync {
+    /// Put `text` on the system clipboard.
+    fn copy_text(&self, text: String);
+    /// Open `url` in the default browser.
+    fn open_url(&self, url: String);
+}
+
+/// Adapts the Swift platform to app-core's.
+struct PlatformAdapter(Arc<dyn Platform>);
+
+impl CorePlatform for PlatformAdapter {
+    fn copy_text(&self, text: &str) {
+        self.0.copy_text(text.to_owned());
+    }
+
+    fn open_url(&self, url: &str) {
+        self.0.open_url(url.to_owned());
+    }
+}
+
 /// Adapts the Swift notifier to app-core's.
 struct NotifierAdapter(Arc<dyn Notifier>);
 
@@ -4307,6 +4380,7 @@ impl AppHandle {
         listener: Arc<dyn AppViewListener>,
         dictation: Option<Arc<dyn DictationEngine>>,
         notifier: Option<Arc<dyn Notifier>>,
+        platform: Option<Arc<dyn Platform>>,
     ) -> Arc<Self> {
         let _guard = runtime().enter();
         let options = Options {
@@ -4315,6 +4389,8 @@ impl AppHandle {
                 .map(|engine| Arc::new(EngineAdapter(engine)) as Arc<dyn CoreDictationEngine>),
             notifier: notifier
                 .map(|notifier| Arc::new(NotifierAdapter(notifier)) as Arc<dyn CoreNotifier>),
+            platform: platform
+                .map(|platform| Arc::new(PlatformAdapter(platform)) as Arc<dyn CorePlatform>),
             ..Options::default()
         };
         let controller = driver::spawn(source, options, Arc::new(ListenerSink(listener)));
@@ -4327,14 +4403,15 @@ impl AppHandle {
     /// The whole app over a real daemon's Unix socket. `cache_dir` is where the offline cache
     /// lives (created if missing); pass nil to run without one. `dictation` is the engine behind
     /// the composer's microphone; nil hides it. `notifier` shows scheduled-run notifications; nil
-    /// writes them to the log.
-    #[uniffi::constructor(default(dictation = None, notifier = None))]
+    /// writes them to the log. `platform` copies text and opens links for toasts; nil logs them.
+    #[uniffi::constructor(default(dictation = None, notifier = None, platform = None))]
     pub fn daemon(
         listener: Arc<dyn AppViewListener>,
         socket: String,
         cache_dir: Option<String>,
         dictation: Option<Arc<dyn DictationEngine>>,
         notifier: Option<Arc<dyn Notifier>>,
+        platform: Option<Arc<dyn Platform>>,
     ) -> Arc<Self> {
         Self::spawn(
             Source::Daemon {
@@ -4344,13 +4421,18 @@ impl AppHandle {
             listener,
             dictation,
             notifier,
+            platform,
         )
     }
 
     /// The whole app as a paired phone, over TCP+TLS: pinned to the daemon's certificate
     /// (`fingerprint`, 64 hex digits) and authenticated with `token` from the Keychain.
     /// `addresses` (`host:port`) are tried in order. `dictation` as for `daemon`.
-    #[uniffi::constructor(default(dictation = None, notifier = None))]
+    #[uniffi::constructor(default(dictation = None, notifier = None, platform = None))]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a uniffi constructor takes each Swift argument separately"
+    )]
     pub fn remote(
         listener: Arc<dyn AppViewListener>,
         addresses: Vec<String>,
@@ -4359,6 +4441,7 @@ impl AppHandle {
         cache_dir: Option<String>,
         dictation: Option<Arc<dyn DictationEngine>>,
         notifier: Option<Arc<dyn Notifier>>,
+        platform: Option<Arc<dyn Platform>>,
     ) -> Arc<Self> {
         Self::spawn(
             Source::Remote {
@@ -4370,6 +4453,7 @@ impl AppHandle {
             listener,
             dictation,
             notifier,
+            platform,
         )
     }
 
@@ -4379,7 +4463,7 @@ impl AppHandle {
     /// `dictation` as for `daemon`. `onboarding` stages the onboarding screens for screenshots: a
     /// comma-separated list of `host-browser`, `no-repositories`, `local-repository`,
     /// `publish-fails`, `clone-stalls` (`OT_DEMO_ONBOARDING`).
-    #[uniffi::constructor(default(dictation = None, notifier = None, onboarding = None))]
+    #[uniffi::constructor(default(dictation = None, notifier = None, platform = None, onboarding = None))]
     #[allow(
         clippy::too_many_arguments,
         reason = "a uniffi constructor takes each Swift argument separately"
@@ -4392,6 +4476,7 @@ impl AppHandle {
         cache_dir: Option<String>,
         dictation: Option<Arc<dyn DictationEngine>>,
         notifier: Option<Arc<dyn Notifier>>,
+        platform: Option<Arc<dyn Platform>>,
         onboarding: Option<String>,
     ) -> Arc<Self> {
         Self::spawn(
@@ -4409,6 +4494,7 @@ impl AppHandle {
             listener,
             dictation,
             notifier,
+            platform,
         )
     }
 

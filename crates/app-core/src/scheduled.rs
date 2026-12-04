@@ -6,7 +6,7 @@
 //! screens share: relative times and the run status labels.
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ot_client::domain::{
@@ -15,10 +15,12 @@ use ot_client::domain::{
 };
 use ot_client::{ScheduleListChanged, ScheduleListItem};
 
+use crate::app::Intent;
 use crate::client::ClientFailure;
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
-use crate::notifications::{self, NotifyPrefs};
+use crate::notifications::{self, NoticeTone, NotifyPrefs};
+use crate::toasts::{RetryTarget, Toast, ToastLink};
 
 /// What the schedule screens need beyond the schedule itself: the drivers' capabilities (models,
 /// efforts, access) and every registered checkout, loaded once by the app (`chat.capabilities` and
@@ -171,7 +173,7 @@ pub struct ScheduledScreen {
     counting: bool,
     online: bool,
     error: Option<String>,
-    toggling: HashSet<ScheduleId>,
+    toggling: HashMap<ScheduleId, bool>,
     clock: Clock,
     /// Whether the app tells the user when a run settles, and which runs (see
     /// [`crate::notifications`]); `None` when this app has no notifications.
@@ -204,7 +206,7 @@ impl ScheduledScreen {
             counting: false,
             online: false,
             error: None,
-            toggling: HashSet::new(),
+            toggling: HashMap::new(),
             clock,
             notify: None,
             seen: HashSet::new(),
@@ -247,23 +249,44 @@ impl ScheduledScreen {
             .flatten()
     }
 
-    /// The notification a change calls for, if any, and note that its run has been seen.
-    fn observe(&mut self, item: &ScheduleListItem) -> Option<Effect> {
-        let notify = self.notify?;
+    /// The notification a change calls for, if any, and note that its run has been seen. The same
+    /// news is also an in-app toast (`Effect::Toast`): a shell that is frontmost shows that and
+    /// holds back the system banner, and a shell that is not shows the banner only.
+    fn observe(&mut self, item: &ScheduleListItem) -> Vec<Effect> {
+        let Some(notify) = self.notify else {
+            return Vec::new();
+        };
         if !self.baselined || item.schedule.deleted_at.is_some() {
-            return None;
+            return Vec::new();
         }
-        let run = item.last_run.as_ref()?;
+        let Some(run) = item.last_run.as_ref() else {
+            return Vec::new();
+        };
         if !notifications::is_decided(run) || !self.seen.insert(run.id) {
-            return None;
+            return Vec::new();
         }
-        let notice = notifications::notice(&notify, &item.schedule, run)?;
-        Some(Effect::Notify {
-            run_id: notice.run_id,
-            title: notice.title,
-            body: notice.body,
-            chat_id: notice.chat_id,
-        })
+        let Some(notice) = notifications::notice(&notify, &item.schedule, run) else {
+            return Vec::new();
+        };
+        let toast = match notice.tone {
+            NoticeTone::Success => Toast::success(notice.title.clone()).with_body(&notice.body),
+            NoticeTone::Warning => Toast::warning(notice.title.clone()).with_body(&notice.body),
+            NoticeTone::Failure => Toast::error(notice.title.clone(), notice.body.clone()),
+        };
+        let toast = toast.with_key(format!("schedule-run-{}", notice.run_id));
+        let toast = match notice.chat_id {
+            Some(chat_id) => toast.with_link("Open chat", ToastLink::Chat(chat_id)),
+            None => toast,
+        };
+        vec![
+            Effect::Notify {
+                run_id: notice.run_id,
+                title: notice.title,
+                body: notice.body,
+                chat_id: notice.chat_id,
+            },
+            Effect::Toast(toast),
+        ]
     }
 
     pub(crate) fn set_online(&mut self, online: bool) {
@@ -401,7 +424,7 @@ impl ScheduledScreen {
                 }
                 let notify = self.observe(&change.item);
                 self.upsert(change.item);
-                notify.into_iter().collect()
+                notify
             }
             Event::StreamEnded { generation } => {
                 if generation == self.sub_generation
@@ -423,13 +446,12 @@ impl ScheduledScreen {
                     .is_some_and(|item| item.schedule.approval_state == ApprovalState::Pending);
                 if !self.online
                     || self.item(schedule_id).is_none()
-                    || self.toggling.contains(&schedule_id)
+                    || self.toggling.contains_key(&schedule_id)
                     || (pending && enabled)
                 {
                     return Vec::new();
                 }
-                self.toggling.insert(schedule_id);
-                self.error = None;
+                self.toggling.insert(schedule_id, enabled);
                 vec![Effect::WriteSchedule {
                     schedule_id,
                     write: ScheduleWrite::SetEnabled(enabled),
@@ -437,19 +459,24 @@ impl ScheduledScreen {
             }
             Event::Written { item } => {
                 self.toggling.remove(&item.schedule.id);
-                self.error = None;
                 self.upsert(item);
                 Vec::new()
             }
             Event::WriteFailed {
                 schedule_id,
                 failure,
-            } => {
-                if self.toggling.remove(&schedule_id) {
-                    self.error = failure.display();
-                }
-                Vec::new()
-            }
+            } => match self.toggling.remove(&schedule_id) {
+                Some(enabled) => Toast::action_failed_retry(
+                    "Could not update the schedule",
+                    &failure,
+                    Intent::SetScheduleEnabled {
+                        schedule_id: schedule_id.to_string(),
+                        enabled,
+                    },
+                    RetryTarget::ScheduledList,
+                ),
+                None => Vec::new(),
+            },
         }
     }
 
@@ -461,7 +488,7 @@ impl ScheduledScreen {
             .rows
             .iter()
             .map(|item| {
-                let toggling = self.toggling.contains(&item.schedule.id);
+                let toggling = self.toggling.contains_key(&item.schedule.id);
                 let reason = if !self.online {
                     Some(OFFLINE_REASON.to_owned())
                 } else if toggling {
@@ -952,7 +979,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_failed_toggle_shows_the_daemons_message() {
+    fn a_failed_toggle_is_an_error_toast_with_the_daemons_message_and_a_retry() {
         let mut screen = screen();
         screen.update(Event::Opened);
         let one = item("One", NOW - HOUR, false);
@@ -965,12 +992,25 @@ pub(crate) mod tests {
             schedule_id: id,
             enabled: true,
         });
-        screen.update(Event::WriteFailed {
+        let effects = screen.update(Event::WriteFailed {
             schedule_id: id,
             failure: ClientFailure::new(FailureKind::Other, "checkout is gone"),
         });
         let view = screen.view();
-        assert_eq!(view.banner.as_deref(), Some("checkout is gone"));
+        assert_eq!(view.banner, None);
+        assert_eq!(
+            effects,
+            [Effect::Toast(
+                Toast::error("Could not update the schedule", "checkout is gone").with_retry(
+                    "Retry",
+                    Intent::SetScheduleEnabled {
+                        schedule_id: id.to_string(),
+                        enabled: true,
+                    },
+                    RetryTarget::ScheduledList
+                )
+            )]
+        );
         assert!(view.rows[0].can_toggle);
     }
 
@@ -1086,15 +1126,21 @@ pub(crate) mod tests {
             run.status = ScheduleRunStatus::Failed;
         }
         let run_id = failed.last_run.as_ref().map(|r| r.id).expect("run");
+        let effects = changed(&mut screen, failed.clone());
         assert_eq!(
-            changed(&mut screen, failed.clone()),
-            [Effect::Notify {
+            effects[0],
+            Effect::Notify {
                 run_id,
                 title: "Nightly failed".to_owned(),
                 body: "exit code 2".to_owned(),
                 chat_id: Some(chat),
-            }]
+            }
         );
+        // The same news is a sticky error toast that opens the chat.
+        let expected = Toast::error("Nightly failed", "exit code 2")
+            .with_key(format!("schedule-run-{run_id}"))
+            .with_link("Open chat", ToastLink::Chat(chat));
+        assert_eq!(effects[1..], [Effect::Toast(expected)]);
         assert_eq!(
             changed(&mut screen, failed),
             [],
@@ -1154,7 +1200,7 @@ pub(crate) mod tests {
         );
         assert!(matches!(
             effects.as_slice(),
-            [Effect::Notify { title, .. }] if title == "Loud finished"
+            [Effect::Notify { title, .. }, Effect::Toast(_)] if title == "Loud finished"
         ));
 
         let mut limited = with_run(
@@ -1172,7 +1218,7 @@ pub(crate) mod tests {
         }
         assert!(matches!(
             changed(&mut screen, limited).as_slice(),
-            [Effect::Notify { title, body, .. }]
+            [Effect::Notify { title, body, .. }, Effect::Toast(_)]
                 if title == "Limited hit a usage limit" && body.contains("a day away")
         ));
     }

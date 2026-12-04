@@ -63,6 +63,7 @@ use crate::settings::{self, SettingsPage, SettingsPageEntry, SettingsScreen, Set
 use crate::source_control::{self, SourceControlInput};
 use crate::task::{self, StepDirection, TaskDetailView};
 use crate::terminal::{self, TerminalBuffers, TerminalPanelView, Terminals};
+use crate::toasts::ToastView;
 use crate::usage::{self, UsageBreakdown, UsageMetric, UsageScreen, UsageScreenView};
 use crate::worktree_settings::{self, WorktreeInput};
 
@@ -70,6 +71,9 @@ mod actions_wiring;
 mod dock;
 mod issues_wiring;
 mod schedules;
+mod toasts;
+mod watch;
+use toasts::{copy_text_effects, sample_toasts};
 
 /// The top-level destinations. The tab stays highlighted while a plan or run opened from it is
 /// on screen.
@@ -736,6 +740,31 @@ pub enum Intent {
     /// Activate the selected row (the return key).
     ActivateCommanderSelection,
 
+    // ----- toasts (plan f0d67eeb) -----
+    /// A toast's button, by the `ToastView` and `ToastActionView` ids.
+    ToastAction {
+        toast_id: u64,
+        action_id: u8,
+    },
+    /// The toast's close button, or a swipe.
+    DismissToast {
+        toast_id: u64,
+    },
+    /// The pointer entered or left the toast: a hovered toast's timer is paused.
+    SetToastHovered {
+        toast_id: u64,
+        hovered: bool,
+    },
+    /// Copy `text` and confirm with a "Copied <label>" toast that lasts two seconds; copying again
+    /// replaces it.
+    CopyText {
+        text: String,
+        label: String,
+    },
+    /// Raise a fixed set of sample toasts, one of each kind plus one waiting behind them
+    /// (`OT_APP_TOASTS=sample`, for screenshots of both apps).
+    ShowSampleToasts,
+
     // ----- scheduled runs (plan 9be2c046) -----
     /// Push a schedule's detail.
     OpenSchedule {
@@ -877,6 +906,11 @@ pub enum ConnectionEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Intent(Intent),
+    /// A toast timer ran out (`Effect::ToastTimer`); `generation` makes a stale one a no-op.
+    ToastExpired {
+        toast_id: u64,
+        generation: u64,
+    },
     Plans(plans::Event),
     Detail(detail::Event),
     Run(run_screen::Event),
@@ -1257,6 +1291,10 @@ pub struct AppView {
     /// only a key press that runs one (`Intent::RunActionShortcut`) and leaves every other chord
     /// alone (plan 69db36ec).
     pub action_chords: Vec<String>,
+    /// The toasts to draw, newest first, at most three (plan f0d67eeb).
+    pub toasts: Vec<ToastView>,
+    /// How many more are waiting behind them: "+N more".
+    pub toast_overflow: u32,
 }
 
 /// The app model.
@@ -1334,6 +1372,11 @@ pub struct App {
     /// The newest event id seen, status or entity (one log): where the streams resume.
     cursor: Option<i64>,
     cache: CacheData,
+    /// The toasts, with their timers and the clock they run on (see `app/toasts.rs`).
+    toasts: toasts::Toasts,
+    /// What the daemon's events have shown so far, for the "pull request opened" and "run
+    /// settled" toasts (see `app/watch.rs`).
+    watch: watch::Watch,
 }
 
 /// The settings line for dictation usage: the summary, or "No sessions yet" when dictation is
@@ -1455,6 +1498,8 @@ impl App {
             actions: Actions::default(),
             actions_settings: None,
             terminals: Terminals::new(std::sync::Arc::clone(&config.terminal_buffers)),
+            toasts: toasts::Toasts::new(&config.clock),
+            watch: watch::Watch::default(),
             config,
             link: Link::Connecting,
             stack: vec![Route::Plans],
@@ -1578,6 +1623,7 @@ impl App {
         let deleted = deleted_route(&event);
         self.history.moved = false;
         let mut effects = self.apply(event);
+        self.resolve_toasts(&mut effects);
         self.dock_after_event();
         effects.extend(self.actions_sync());
         if !self.history.moved && self.stack != before {
@@ -1595,8 +1641,16 @@ impl App {
     }
 
     fn apply(&mut self, event: Event) -> Vec<Effect> {
+        let watched = self.watch_event(&event);
         let mut effects = match event {
             Event::Intent(intent) => self.intent(intent),
+            Event::ToastExpired {
+                toast_id,
+                generation,
+            } => {
+                self.toast_expired(toast_id, generation);
+                Vec::new()
+            }
             Event::Plans(event) => self.plans.update(event),
             Event::Detail(event) => {
                 let mut effects = self
@@ -1810,6 +1864,8 @@ impl App {
                 }
             }
         };
+        effects.extend(watched);
+        effects.extend(self.arm_run_polls());
         self.resolve_reload_plans(&mut effects);
         effects.extend(self.chat_list.set_open_chat(self.open_chat_id()));
         self.add.set_root(self.settings.repositories_root());
@@ -2548,6 +2604,20 @@ impl App {
                 }];
                 self.enter()
             }
+            Intent::ToastAction {
+                toast_id,
+                action_id,
+            } => self.toast_action(toast_id, action_id),
+            Intent::DismissToast { toast_id } => {
+                self.dismiss_toast(toast_id);
+                Vec::new()
+            }
+            Intent::SetToastHovered { toast_id, hovered } => {
+                self.hover_toast(toast_id, hovered);
+                Vec::new()
+            }
+            Intent::CopyText { text, label } => copy_text_effects(text, &label),
+            Intent::ShowSampleToasts => sample_toasts(),
             Intent::OpenIssues { repository_id } => self.open_issues(repository_id.as_deref()),
             Intent::Issues { input } => self.issues_intent(input),
             Intent::LinkPastedIssue { url } => {
@@ -3861,7 +3931,10 @@ impl App {
                 .view(&self.commands_for(&screen, &connection))
         });
         let tab = self.stack.first().map_or(Tab::Plans, Route::tab);
+        let (toasts, toast_overflow) = self.toast_views();
         AppView {
+            toasts,
+            toast_overflow,
             settings_pages: if tab == Tab::Settings {
                 SettingsPage::entries(self.settings.page())
             } else {
@@ -4694,6 +4767,89 @@ mod tests {
     }
 
     #[test]
+    fn a_toggle_refused_for_a_past_time_is_an_error_toast_with_copy_and_retry() {
+        let (mut app, _, schedules) = followed_app();
+        let once = scheduled::tests::item("once", 1, false);
+        let id = once.schedule.id;
+        app.update(Event::Scheduled(scheduled::Event::Loaded {
+            generation: schedules,
+            items: vec![once],
+        }));
+        intent(
+            &mut app,
+            Intent::OpenTab {
+                tab: Tab::Scheduled,
+            },
+        );
+        let switch_on = Intent::SetScheduleEnabled {
+            schedule_id: id.to_string(),
+            enabled: true,
+        };
+        let sent = intent(&mut app, switch_on.clone());
+        assert!(
+            matches!(sent.as_slice(), [Effect::WriteSchedule { .. }]),
+            "{sent:?}"
+        );
+
+        // The daemon refuses with the schedule crate's own message (`ScheduleError::OnceInPast`).
+        app.update(Event::Scheduled(scheduled::Event::WriteFailed {
+            schedule_id: id,
+            failure: ClientFailure::new(FailureKind::Other, "that time has already passed"),
+        }));
+        let view = app.view();
+        let ScreenView::Scheduled { view: list } = &view.screen else {
+            panic!("the list stays: {:?}", view.screen);
+        };
+        assert_eq!(
+            list.banner, None,
+            "a refused toggle is a toast, not a banner"
+        );
+        let [toast] = view.toasts.as_slice() else {
+            panic!("one toast: {:?}", view.toasts);
+        };
+        assert_eq!(toast.tone, crate::ToastTone::Error);
+        assert_eq!(toast.title, "Could not update the schedule");
+        assert_eq!(
+            toast.copy_text.as_deref(),
+            Some("that time has already passed")
+        );
+        let labels: Vec<_> = toast.actions.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(labels, ["Retry", "Copy"]);
+
+        // Copy puts the full text on the clipboard.
+        let copy = toast
+            .actions
+            .iter()
+            .find(|a| a.label == "Copy")
+            .expect("copy");
+        let effects = intent(
+            &mut app,
+            Intent::ToastAction {
+                toast_id: toast.id,
+                action_id: copy.id,
+            },
+        );
+        assert!(effects.contains(&Effect::CopyText {
+            text: "that time has already passed".to_owned()
+        }));
+
+        // Retry sends the same toggle again.
+        let retry = toast
+            .actions
+            .iter()
+            .find(|a| a.label == "Retry")
+            .expect("retry");
+        let effects = intent(
+            &mut app,
+            Intent::ToastAction {
+                toast_id: toast.id,
+                action_id: retry.id,
+            },
+        );
+        assert!(matches!(effects.as_slice(), [Effect::WriteSchedule { .. }]));
+    }
+
+    #[test]
     fn a_paged_thread_list_takes_its_count_from_the_daemon() {
         let (mut app, chats, _) = followed_app();
         let items: Vec<_> = (1..=3)
@@ -4822,6 +4978,59 @@ mod tests {
         let on = intent(&mut app, Intent::SetNotificationsEnabled { enabled: true });
         assert!(on.contains(&Effect::PrepareNotifications));
         assert!(on.iter().any(|e| matches!(e, Effect::LoadSchedules { .. })));
+    }
+
+    #[test]
+    fn a_scheduled_run_settling_while_watching_is_a_toast_and_one_replayed_at_connect_is_not() {
+        use crate::scheduled::tests::{NOW, item, run};
+        use ot_client::ScheduleListChanged;
+        use ot_client::domain::ScheduleRunStatus;
+
+        let config = AppConfig {
+            notifications_available: true,
+            ..AppConfig::default()
+        };
+        let mut app = App::new(config, None, 0);
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        app.update(Event::StatusSubscribed);
+        let row = item("Nightly", NOW, true);
+        let chat = ChatId::new_v7();
+        let settled = |status| {
+            let mut row = row.clone();
+            let mut last = run(row.schedule.id, status, Some("exit code 2"));
+            last.chat_id = Some(chat);
+            row.last_run = Some(last);
+            row
+        };
+        // What had settled when the list loaded is not news.
+        let old = settled(ScheduleRunStatus::Failed);
+        app.update(Event::Scheduled(scheduled::Event::Loaded {
+            generation: 1,
+            items: vec![old.clone()],
+        }));
+        app.update(Event::Scheduled(scheduled::Event::Changed {
+            generation: 1,
+            change: ScheduleListChanged {
+                event_id: 1,
+                item: old,
+            },
+        }));
+        assert!(app.view().toasts.is_empty());
+
+        // A new run settling while watching is.
+        let fresh = settled(ScheduleRunStatus::Failed);
+        app.update(Event::Scheduled(scheduled::Event::Changed {
+            generation: 1,
+            change: ScheduleListChanged {
+                event_id: 2,
+                item: fresh,
+            },
+        }));
+        let toasts = app.view().toasts;
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].title, "Nightly failed");
+        assert_eq!(toasts[0].copy_text.as_deref(), Some("exit code 2"));
+        assert!(toasts[0].actions.iter().any(|a| a.label == "Open chat"));
     }
 
     #[test]
@@ -6621,5 +6830,190 @@ mod tests {
         assert_eq!(screen_name(&app), "run");
         intent(&mut app, Intent::HistoryBack);
         assert_eq!(screen_name(&app), "detail");
+    }
+
+    // ----- a toast's Retry acts on the entity that failed -----
+
+    /// The one error toast on screen, and its Retry button's action id.
+    fn retry_toast(app: &App) -> (u64, u8) {
+        let view = app.view();
+        let toast = view
+            .toasts
+            .iter()
+            .find(|t| t.tone == crate::ToastTone::Error)
+            .expect("an error toast");
+        let retry = toast
+            .actions
+            .iter()
+            .find(|a| a.label == "Retry")
+            .expect("a Retry button");
+        (toast.id, retry.id)
+    }
+
+    fn press_retry(app: &mut App) -> Vec<Effect> {
+        let (toast_id, action_id) = retry_toast(app);
+        intent(
+            app,
+            Intent::ToastAction {
+                toast_id,
+                action_id,
+            },
+        )
+    }
+
+    /// `effects` without the toast timers a refusal's hint starts.
+    fn untimed(effects: Vec<Effect>) -> Vec<Effect> {
+        effects
+            .into_iter()
+            .filter(|e| !matches!(e, Effect::ToastTimer { .. }))
+            .collect()
+    }
+
+    fn load_detail(app: &mut App, p: &ot_client::domain::Plan) {
+        open_plan(app, p.id);
+        app.update(Event::Detail(detail::Event::Loaded {
+            plan_id: p.id,
+            plan: Some(p.clone()),
+            tasks: vec![task(p.id, 1, WorkStatus::Pending)],
+            runs: Vec::new(),
+        }));
+    }
+
+    fn fail_start(app: &mut App) {
+        assert!(matches!(
+            intent(app, Intent::StartRun).as_slice(),
+            [Effect::StartRun { .. }]
+        ));
+        app.update(Event::Detail(detail::Event::StartFailed {
+            failure: ClientFailure::new(FailureKind::Other, "daemon refused"),
+        }));
+    }
+
+    #[test]
+    fn a_start_run_retry_after_opening_another_plan_starts_nothing() {
+        let mut app = app();
+        let a = plan("A", WorkStatus::Pending, 1);
+        let b = plan("B", WorkStatus::Pending, 2);
+        load_detail(&mut app, &a);
+        fail_start(&mut app);
+        let (toast_id, _) = retry_toast(&app);
+
+        intent(&mut app, Intent::Back);
+        load_detail(&mut app, &b);
+        let effects = press_retry(&mut app);
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::StartRun { .. })),
+            "plan B must not start: {effects:?}"
+        );
+        // The refusal leaves the failed toast up, with a hint beside it.
+        let view = app.view();
+        assert!(view.toasts.iter().any(|t| t.id == toast_id));
+        assert!(
+            view.toasts
+                .iter()
+                .any(|t| t.title == "Open the plan to retry")
+        );
+    }
+
+    #[test]
+    fn a_start_run_retry_on_the_same_plan_runs_and_dismisses() {
+        let mut app = app();
+        let a = plan("A", WorkStatus::Pending, 1);
+        let b = plan("B", WorkStatus::Pending, 2);
+        load_detail(&mut app, &a);
+        fail_start(&mut app);
+        let (toast_id, _) = retry_toast(&app);
+
+        // Away and back to the same plan.
+        intent(&mut app, Intent::Back);
+        load_detail(&mut app, &b);
+        intent(&mut app, Intent::Back);
+        load_detail(&mut app, &a);
+        let effects = press_retry(&mut app);
+        assert_eq!(effects, [Effect::StartRun { plan_id: a.id }]);
+        assert!(app.view().toasts.iter().all(|t| t.id != toast_id));
+    }
+
+    #[test]
+    fn a_repository_retry_after_switching_repositories_does_nothing() {
+        let mut app = app();
+        let apex = repository("apex", false);
+        let site = repository("site", false);
+        app.update(Event::Catalog(catalog::Event::Loaded {
+            projects: Vec::new(),
+            repositories: vec![apex.clone(), site.clone()],
+        }));
+        let open = |app: &mut App, r: &Repository| {
+            intent(
+                app,
+                Intent::OpenRepository {
+                    repository_id: r.id.to_string(),
+                },
+            );
+        };
+        open(&mut app, &apex);
+        assert!(matches!(
+            intent(
+                &mut app,
+                Intent::RenameRepository {
+                    name: "rocket".to_owned()
+                }
+            )
+            .as_slice(),
+            [Effect::WriteRepository { .. }]
+        ));
+        app.update(Event::Repository(repositories::Event::WriteFailed {
+            failure: ClientFailure::new(FailureKind::Other, "nope"),
+        }));
+        let (toast_id, _) = retry_toast(&app);
+
+        intent(&mut app, Intent::Back);
+        open(&mut app, &site);
+        assert_eq!(untimed(press_retry(&mut app)), []);
+        assert!(app.view().toasts.iter().any(|t| t.id == toast_id));
+
+        // Back on the failed repository the same Retry resends the rename.
+        intent(&mut app, Intent::Back);
+        open(&mut app, &apex);
+        let effects = press_retry(&mut app);
+        assert!(
+            matches!(effects.as_slice(), [Effect::WriteRepository { repository_id, .. }] if *repository_id == apex.id),
+            "{effects:?}"
+        );
+        assert!(app.view().toasts.iter().all(|t| t.id != toast_id));
+    }
+
+    #[test]
+    fn a_run_now_retry_after_switching_schedules_does_nothing() {
+        let mut app = app();
+        let one = scheduled::tests::item("one", 1, true);
+        let two = scheduled::tests::item("two", 2, true);
+        let open = |app: &mut App, item: &ScheduleListItem| {
+            let id = item.schedule.id;
+            intent(
+                app,
+                Intent::OpenSchedule {
+                    schedule_id: id.to_string(),
+                },
+            );
+            app.update(Event::ScheduleLoaded {
+                schedule_id: id,
+                outcome: Ok(Some(item.clone())),
+            });
+        };
+        open(&mut app, &one);
+        assert!(matches!(
+            intent(&mut app, Intent::RunScheduleNow).as_slice(),
+            [Effect::WriteSchedule { .. }]
+        ));
+        app.update(Event::ScheduleDetail(schedule_detail::Event::WriteFailed {
+            failure: ClientFailure::new(FailureKind::Other, "no"),
+        }));
+        let (toast_id, _) = retry_toast(&app);
+
+        intent(&mut app, Intent::Back);
+        open(&mut app, &two);
+        assert_eq!(untimed(press_retry(&mut app)), []);
+        assert!(app.view().toasts.iter().any(|t| t.id == toast_id));
     }
 }

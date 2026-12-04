@@ -21,6 +21,19 @@ pub const CHAT_LINK_PREFIX: &str = "openthrottle://chat/";
 /// The label a chip gets when the chat's title is not known.
 const UNTITLED_CHIP: &str = "Chat";
 
+/// A pull request as `owner/repo#123`, from its URL; the URL itself when it is not a GitHub one.
+#[must_use]
+pub fn pr_label(url: &str) -> String {
+    let parts: Vec<&str> = url
+        .strip_prefix("https://github.com/")
+        .map(|path| path.trim_end_matches('/').split('/').collect())
+        .unwrap_or_default();
+    match parts.as_slice() {
+        [owner, repo, "pull", number] if !number.is_empty() => format!("{owner}/{repo}#{number}"),
+        _ => url.to_owned(),
+    }
+}
+
 /// The link to a chat.
 #[must_use]
 pub fn chat_link(id: &ChatId) -> String {
@@ -49,22 +62,25 @@ pub struct CopyActionView {
     /// "Copy PR Link", "Copy Link", "Copy ID".
     pub label: String,
     pub text: String,
+    /// What follows "Copied " in the confirmation toast: "PR link", "chat link", "chat id".
+    pub toast_label: String,
 }
 
 /// A chat's copy actions, in menu order: the PR link (when the chat has one), the chat link, the
 /// raw id.
 #[must_use]
 pub fn copy_actions(id: &ChatId, pr_url: Option<&str>) -> Vec<CopyActionView> {
-    let action = |label: &str, text: String| CopyActionView {
+    let action = |label: &str, toast_label: &str, text: String| CopyActionView {
         label: label.to_owned(),
         text,
+        toast_label: toast_label.to_owned(),
     };
     pr_url
-        .map(|url| action("Copy PR Link", url.to_owned()))
+        .map(|url| action("Copy PR Link", "PR link", url.to_owned()))
         .into_iter()
         .chain([
-            action("Copy Link", chat_link(id)),
-            action("Copy ID", id.to_string()),
+            action("Copy Link", "chat link", chat_link(id)),
+            action("Copy ID", "chat id", id.to_string()),
         ])
         .collect()
 }
@@ -269,6 +285,8 @@ mod tests {
         assert_eq!(with_pr[0].text, "https://github.com/o/r/pull/7");
         assert_eq!(with_pr[1].text, chat_link(&id()));
         assert_eq!(with_pr[2].text, ID);
+        let confirm: Vec<_> = with_pr.iter().map(|a| a.toast_label.as_str()).collect();
+        assert_eq!(confirm, ["PR link", "chat link", "chat id"]);
     }
 
     #[test]

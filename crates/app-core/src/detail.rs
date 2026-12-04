@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::agents::{self, DriverChoiceView};
+use crate::app::Intent;
 use crate::badge::ProjectRefView;
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
@@ -19,6 +20,7 @@ use crate::composer::ChoiceView;
 use crate::effect::Effect;
 use crate::projects::RepositoryChoiceView;
 use crate::run_config::{self, RunSettings};
+use crate::toasts::{RetryTarget, Toast};
 
 /// What the offline cache keeps of a plan's detail.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -573,7 +575,6 @@ impl PlanDetailScreen {
                     return Vec::new();
                 }
                 self.starting = true;
-                self.error = None;
                 vec![Effect::StartRun { plan_id }]
             }
             Event::RunStarted { run } if run.plan_id == plan_id => {
@@ -584,8 +585,12 @@ impl PlanDetailScreen {
             }
             Event::StartFailed { failure } => {
                 self.starting = false;
-                self.error = failure.display();
-                Vec::new()
+                Toast::action_failed_retry(
+                    "Could not start the run",
+                    &failure,
+                    Intent::StartRun,
+                    RetryTarget::Plan(plan_id),
+                )
             }
             Event::CancelTapped => {
                 if self.cancel_block().is_some() {
@@ -606,8 +611,12 @@ impl PlanDetailScreen {
             }
             Event::CancelFailed { failure } => {
                 self.cancelling = false;
-                self.error = failure.display();
-                Vec::new()
+                Toast::action_failed_retry(
+                    "Could not cancel the run",
+                    &failure,
+                    Intent::CancelRun,
+                    RetryTarget::Plan(plan_id),
+                )
             }
             Event::ChangeProjectTapped => {
                 if self.project_block().is_none() {
@@ -616,7 +625,6 @@ impl PlanDetailScreen {
                         repository: self.current_repository(),
                         saving: false,
                     });
-                    self.error = None;
                 }
                 Vec::new()
             }
@@ -642,7 +650,6 @@ impl PlanDetailScreen {
                     if let Some(edit) = &mut self.project_edit {
                         edit.saving = true;
                     }
-                    self.error = None;
                     vec![Effect::UpdatePlanProject {
                         plan_id,
                         project_id: edit.project,
@@ -658,18 +665,27 @@ impl PlanDetailScreen {
             Event::PlanUpdated { plan } if plan.id == plan_id => {
                 self.project_edit = None;
                 self.run_saving = false;
-                self.error = None;
                 self.set_plan(plan);
                 // The plans list and the project's counts follow.
                 vec![Effect::Persist, Effect::ReloadPlans, Effect::LoadCatalog]
             }
             Event::PlanUpdateFailed { failure } => {
                 self.run_saving = false;
+                // The project sheet stays open, so its save can be sent again as it was.
+                let retry = self.project_edit.is_some();
                 if let Some(edit) = &mut self.project_edit {
                     edit.saving = false;
                 }
-                self.error = failure.display();
-                Vec::new()
+                if retry {
+                    Toast::action_failed_retry(
+                        "Could not update the plan",
+                        &failure,
+                        Intent::SavePlanProject,
+                        RetryTarget::Plan(plan_id),
+                    )
+                } else {
+                    Toast::action_failed("Could not update the plan", &failure)
+                }
             }
             Event::AgentsLoaded {
                 agents,
@@ -747,7 +763,6 @@ impl PlanDetailScreen {
             return Vec::new();
         }
         self.run_saving = true;
-        self.error = None;
         vec![Effect::SavePlanRunConfig {
             plan_id: self.plan_id,
             settings,

@@ -15,6 +15,7 @@ use ot_client::domain::{
 };
 use ot_client::{Cursor, Page, ScheduleListItem};
 
+use crate::app::Intent;
 use crate::catalog::Catalog;
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::{Clock, OFFLINE_REASON, Tone};
@@ -25,6 +26,7 @@ use crate::scheduled::{
     APPROVE_FIRST, AWAITING_APPROVAL, ScheduleSetup, ScheduleWrite, last_run_view, next_run_label,
     relative_time, run_reason, run_status_label, run_tone, trigger_label,
 };
+use crate::toasts::{RetryTarget, Toast};
 
 /// How many of the newest settled runs have their cost read from their chat.
 const COST_LOOKUPS: usize = 20;
@@ -289,7 +291,6 @@ impl ScheduleDetailScreen {
             return Vec::new();
         }
         self.working = Some(write);
-        self.error = None;
         vec![Effect::WriteSchedule {
             schedule_id: self.schedule_id,
             write,
@@ -420,7 +421,6 @@ impl ScheduleDetailScreen {
             }
             Event::Written { item } => {
                 let wrote = self.working.take();
-                self.error = None;
                 if let Some(item) = item {
                     self.item = Some(item);
                 }
@@ -431,12 +431,45 @@ impl ScheduleDetailScreen {
                 Vec::new()
             }
             Event::WriteFailed { failure } => {
-                self.working = None;
-                self.error = failure.display();
+                let wrote = self.working.take();
+                // A schedule that is gone is the screen's not-found state, not a toast.
                 if failure.kind == FailureKind::NotFound {
                     self.not_found = true;
+                    return Vec::new();
                 }
-                Vec::new()
+                let Some(write) = wrote else {
+                    return Vec::new();
+                };
+                let (title, retry) = match write {
+                    ScheduleWrite::SetEnabled(enabled) => (
+                        "Could not update the schedule",
+                        Some(Intent::SetScheduleEnabled {
+                            schedule_id: self.schedule_id.to_string(),
+                            enabled,
+                        }),
+                    ),
+                    ScheduleWrite::Approve => (
+                        "Could not approve the schedule",
+                        Some(Intent::ApproveSchedule),
+                    ),
+                    ScheduleWrite::Duplicate => (
+                        "Could not duplicate the schedule",
+                        Some(Intent::DuplicateSchedule),
+                    ),
+                    ScheduleWrite::Delete => ("Could not delete the schedule", None),
+                    ScheduleWrite::RunNow => {
+                        ("Could not start the run", Some(Intent::RunScheduleNow))
+                    }
+                };
+                match retry {
+                    Some(intent) => Toast::action_failed_retry(
+                        title,
+                        &failure,
+                        intent,
+                        RetryTarget::Schedule(self.schedule_id),
+                    ),
+                    None => Toast::action_failed(title, &failure),
+                }
             }
         }
     }
@@ -847,10 +880,20 @@ mod tests {
                 write: ScheduleWrite::Duplicate
             }]
         );
-        screen.update(Event::WriteFailed {
+        let failed = screen.update(Event::WriteFailed {
             failure: ClientFailure::new(FailureKind::Other, "no"),
         });
-        assert_eq!(view(&screen).banner.as_deref(), Some("no"));
+        assert_eq!(view(&screen).banner, None);
+        assert_eq!(
+            failed,
+            [Effect::Toast(
+                Toast::error("Could not duplicate the schedule", "no").with_retry(
+                    "Retry",
+                    Intent::DuplicateSchedule,
+                    RetryTarget::Schedule(screen.schedule_id())
+                )
+            )]
+        );
         assert_eq!(
             screen.update(Event::RunNowTapped),
             [Effect::WriteSchedule {

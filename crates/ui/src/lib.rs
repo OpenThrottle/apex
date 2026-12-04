@@ -44,6 +44,7 @@ mod target_picker;
 mod task;
 mod terminal;
 mod text_scale;
+mod toasts;
 mod usage;
 
 use std::sync::{Arc, OnceLock};
@@ -159,6 +160,26 @@ impl std::fmt::Debug for Dictation {
     }
 }
 
+/// What the driver asked of the page: `Effect::CopyText` and `Effect::OpenUrl`.
+enum PlatformRequest {
+    Copy(String),
+    Open(String),
+}
+
+/// Hands the driver's clipboard and link requests to the UI thread.
+struct ChannelPlatform(mpsc::UnboundedSender<PlatformRequest>);
+
+impl ot_app_core::Platform for ChannelPlatform {
+    fn copy_text(&self, text: &str) {
+        // The page is gone when the receiver is: nothing left to copy to.
+        let _ = self.0.send(PlatformRequest::Copy(text.to_owned()));
+    }
+
+    fn open_url(&self, url: &str) {
+        let _ = self.0.send(PlatformRequest::Open(url.to_owned()));
+    }
+}
+
 /// The root component.
 #[component]
 pub fn App(launch: Launch) -> Element {
@@ -167,12 +188,14 @@ pub fn App(launch: Launch) -> Element {
     let history = try_use_context::<Signal<history::HistoryState>>();
     let controller: Controller = use_hook(|| {
         let (tx, mut rx) = mpsc::unbounded_channel();
+        let (platform_tx, mut platform_rx) = mpsc::unbounded_channel::<PlatformRequest>();
         let _guard = runtime().enter();
         let controller = driver::spawn(
             launch.source.clone(),
             Options {
                 cache_dir: launch.options.cache_dir.clone(),
                 dictation: launch.options.dictation.as_ref().map(|d| Arc::clone(&d.0)),
+                platform: Some(Arc::new(ChannelPlatform(platform_tx))),
                 ..Options::default()
             },
             Arc::new(ChannelSink(tx)),
@@ -197,6 +220,16 @@ pub fn App(launch: Launch) -> Element {
             let mut offset = document::eval("dioxus.send(-new Date().getTimezoneOffset() * 60);");
             if let Ok(seconds) = offset.recv::<i32>().await {
                 for_offset.intent(Intent::SetUtcOffset { seconds });
+            }
+        });
+        // The clipboard and the browser are reached through the page, which only this thread can
+        // talk to: the driver's calls arrive here.
+        spawn(async move {
+            while let Some(request) = platform_rx.recv().await {
+                match request {
+                    PlatformRequest::Copy(text) => common::copy_text(&text),
+                    PlatformRequest::Open(url) => common::open_url(&url),
+                }
             }
         });
         spawn(async move {

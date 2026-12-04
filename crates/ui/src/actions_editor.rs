@@ -29,9 +29,6 @@ pub fn ActionsBlock(view: ActionsSettingsView) -> Element {
             "Actions"
             span { class: "tag", "{view.count_label}" }
         }
-        if let Some(banner) = &view.banner {
-            Banner { text: banner.clone(), tone: view.banner_tone }
-        }
         if view.loading {
             Empty { text: "Loading actions…" }
         } else if view.rows.is_empty() && view.form.is_none() {

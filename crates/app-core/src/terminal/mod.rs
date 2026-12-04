@@ -27,6 +27,7 @@ pub use view_model::{TerminalView, TerminalViewModel, exit_label, status_text};
 use crate::client::ClientFailure;
 use crate::common::Tone;
 use crate::effect::Effect;
+use crate::toasts::Toast;
 
 /// How long before the terminal list resubscribes after its stream ended on its own.
 pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
@@ -114,7 +115,7 @@ pub struct TerminalPanelView {
     pub terminal: Option<TerminalView>,
     /// How many terminals run, for a badge on the panel's toggle.
     pub running_count: u32,
-    /// The last run, stop or restart that failed.
+    /// The terminal list could not be read.
     pub banner: Option<String>,
     /// The terminal list is from the cache or the daemon is unreachable.
     pub stale: bool,
@@ -272,36 +273,40 @@ impl Terminals {
                     Vec::new()
                 }
             }
-            Event::Ran(outcome) => {
-                self.shown(outcome);
-                Vec::new()
-            }
+            Event::Ran(outcome) => self.shown(outcome, "Could not run the action"),
             Event::Restarted { old, outcome } => {
                 let replaced = outcome.is_ok();
-                self.shown(outcome);
+                let effects = self.shown(outcome, "Could not restart the terminal");
                 // The replaced one is dismissed by the daemon's own event too.
                 if replaced {
                     self.drop_model(&old);
                 }
-                Vec::new()
+                effects
             }
-            Event::Stopped(outcome) => {
-                match outcome {
-                    Ok(summary) => self.upsert(summary),
-                    Err(failure) => self.banner = failure.display(),
+            Event::Stopped(outcome) => match outcome {
+                Ok(summary) => {
+                    self.upsert(summary);
+                    Vec::new()
                 }
-                Vec::new()
-            }
-            Event::Dismissed { id, outcome } => {
-                match outcome {
-                    Ok(()) => self.drop_model(&id),
-                    Err(failure) => self.banner = failure.display(),
+                Err(failure) => Toast::action_failed("Could not stop the terminal", &failure),
+            },
+            Event::Dismissed { id, outcome } => match outcome {
+                Ok(()) => {
+                    self.drop_model(&id);
+                    Vec::new()
                 }
-                Vec::new()
-            }
+                Err(failure) => Toast::action_failed("Could not close the terminal", &failure),
+            },
+            // Typing or resizing again would fail the same way: one toast, replaced in place.
             Event::WriteFailed(failure) => {
-                self.banner = failure.display();
-                Vec::new()
+                if failure.is_unreachable() {
+                    Vec::new()
+                } else {
+                    vec![Effect::Toast(
+                        Toast::error_from("Could not write to the terminal", &failure)
+                            .with_key("terminal-write"),
+                    )]
+                }
             }
             Event::Output {
                 terminal_id,
@@ -393,7 +398,11 @@ impl Terminals {
     }
 
     /// A run or restart answered: show that terminal.
-    fn shown(&mut self, outcome: Result<TerminalSummary, ClientFailure>) {
+    fn shown(
+        &mut self,
+        outcome: Result<TerminalSummary, ClientFailure>,
+        failed: &str,
+    ) -> Vec<Effect> {
         match outcome {
             Ok(summary) => {
                 let id = summary.id.clone();
@@ -404,8 +413,9 @@ impl Terminals {
                 self.banner = None;
                 self.focused = Some(id);
                 self.open = true;
+                Vec::new()
             }
-            Err(failure) => self.banner = failure.display(),
+            Err(failure) => Toast::action_failed(failed, &failure),
         }
     }
 
@@ -514,9 +524,13 @@ impl Terminals {
 
     /// A run could not start: say why, with the panel open.
     pub(crate) fn refuse(&mut self, message: String) -> Vec<Effect> {
-        self.banner = Some(message);
         self.open = true;
-        self.follow()
+        let mut effects = vec![Effect::Toast(Toast::error(
+            "Could not run the action",
+            message,
+        ))];
+        effects.extend(self.follow());
+        effects
     }
 
     // ----- the view -----

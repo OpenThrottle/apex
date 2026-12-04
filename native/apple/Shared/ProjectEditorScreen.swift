@@ -37,7 +37,6 @@ struct ProjectEditorScreen: View {
     var body: some View {
         ScrollView {
             OTVStack(alignment: .leading, spacing: .lg) {
-                if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 previewRow
                 field("Name") {
                     TextField("Name", text: $name).otField()

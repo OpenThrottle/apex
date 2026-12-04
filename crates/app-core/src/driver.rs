@@ -37,6 +37,7 @@ use crate::notifications::{self, LogNotifier, Notification, Notifier};
 use crate::scheduled;
 use crate::search;
 use crate::terminal::{self, TerminalBuffers, TerminalBytes};
+use crate::toasts::Platform;
 
 /// The longest a new state waits before the UI sees it.
 pub const FRAME: Duration = Duration::from_millis(16);
@@ -106,6 +107,9 @@ pub struct Options {
     /// Posts scheduled-run notifications to the platform. With none the driver writes them to the
     /// log (`ot::notify`) and Settings says so; the rules are the same either way.
     pub notifier: Option<Arc<dyn Notifier>>,
+    /// Copies to the clipboard and opens links for `Effect::CopyText` and `Effect::OpenUrl`. With
+    /// none the driver logs and drops them.
+    pub platform: Option<Arc<dyn Platform>>,
 }
 
 // Not derived: an engine is not `Debug`.
@@ -117,6 +121,7 @@ impl std::fmt::Debug for Options {
             .field("persist_interval", &self.persist_interval)
             .field("dictation", &self.dictation.is_some())
             .field("notifier", &self.notifier.is_some())
+            .field("platform", &self.platform.is_some())
             .finish()
     }
 }
@@ -129,6 +134,7 @@ impl Default for Options {
             persist_interval: Duration::from_secs(1),
             dictation: None,
             notifier: None,
+            platform: None,
         }
     }
 }
@@ -798,6 +804,32 @@ impl<K: Connector> Shared<K> {
                     None => LogNotifier.notify(notification),
                 }
             }
+            Effect::ToastTimer {
+                toast_id,
+                generation,
+                after,
+            } => {
+                let out = self.out.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(after).await;
+                    out.send(Event::ToastExpired {
+                        toast_id,
+                        generation,
+                    });
+                });
+            }
+            // Never reaches the driver: `App` takes toasts into its queue.
+            Effect::Toast(_) => {}
+            Effect::CopyText { text } => match &self.options.platform {
+                Some(platform) => platform.copy_text(&text),
+                None => tracing::info!(target: "ot::platform", "no clipboard to copy to"),
+            },
+            Effect::OpenUrl { url } => match &self.options.platform {
+                Some(platform) => platform.open_url(&url),
+                None => {
+                    tracing::info!(target: "ot::platform", %url, "no browser to open a link in")
+                }
+            },
             Effect::PrepareNotifications => {
                 if let Some(notifier) = &self.options.notifier {
                     notifier.prepare();

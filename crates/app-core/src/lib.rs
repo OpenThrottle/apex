@@ -130,6 +130,7 @@ pub mod terminal;
 mod testing;
 pub mod text_scale;
 pub mod textgen_settings;
+pub mod toasts;
 pub mod usage;
 pub mod window_title;
 pub mod worktree_settings;
@@ -266,6 +267,9 @@ pub use terminal::{TerminalBytes, TerminalPanelView, TerminalTabView, TerminalVi
 pub use text_scale::{TEXT_SCALE_STEPS, TextScale};
 pub use textgen_settings::{
     TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,
+};
+pub use toasts::{
+    Platform, RetryTarget, Toast, ToastAction, ToastActionView, ToastLink, ToastTone, ToastView,
 };
 pub use usage::{
     UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
