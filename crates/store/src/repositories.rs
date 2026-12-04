@@ -1,5 +1,7 @@
 //! The `repositories` and `repository_checkouts` tables.
 
+use std::path::Path;
+
 use ot_api::domain::{
     Checkout, CheckoutId, CheckoutKind, NewCheckout, NewRepository, Repository, RepositoryId,
     RepositoryPatch, ResolvedCheckout, UnixMillis, normalize_path, normalize_remote_url,
@@ -199,6 +201,27 @@ async fn upsert_repository_in(
     Repository::try_from(row)
 }
 
+/// Why `path` cannot be a second primary checkout of `repository_id`: naming the one it has.
+async fn second_primary_in(
+    tx: &mut SqliteConnection,
+    repository_id: &str,
+    path: &str,
+) -> StoreError {
+    let primary = match list_checkouts_in(tx, Some(repository_id), None).await {
+        Ok(checkouts) => checkouts
+            .into_iter()
+            .find(|checkout| checkout.kind == CheckoutKind::Primary),
+        Err(err) => return err,
+    };
+    StoreError::Invalid(match primary {
+        Some(primary) => format!(
+            "{path} cannot be a primary checkout: its repository's primary checkout is {}",
+            primary.path
+        ),
+        None => format!("{path} cannot be a second primary checkout of its repository"),
+    })
+}
+
 /// The upsert behind [`Store::register_checkout`], inside the caller's transaction.
 async fn upsert_checkout_in(
     tx: &mut SqliteConnection,
@@ -237,8 +260,15 @@ async fn upsert_checkout_in(
         now,
     )
     .execute(&mut *tx)
-    .await
-    .map_err(|err| StoreError::or_missing(err, "repository"))?;
+    .await;
+    let done = match done {
+        // `path` is the upsert's own conflict, so a unique violation here is the one-primary
+        // index (migration 0046): the repository has a primary checkout elsewhere.
+        Err(sqlx::Error::Database(db)) if db.is_unique_violation() => {
+            return Err(second_primary_in(tx, &repository_id, &path).await);
+        }
+        done => done.map_err(|err| StoreError::or_missing(err, "repository"))?,
+    };
     if done.rows_affected() == 0 {
         return Err(StoreError::Invalid(format!(
             "{path} is already registered to another repository"
@@ -258,6 +288,50 @@ pub struct RemoteSet {
     pub repository: Repository,
     /// The repository that was folded into it and archived, when another already had the remote.
     pub merged_from: Option<Repository>,
+    /// The primary checkout taken out of the registry by the merge (its folder untouched), when
+    /// both repositories had one: a repository keeps exactly one primary.
+    pub dropped_checkout: Option<Checkout>,
+}
+
+/// Before `merged`'s checkouts move to `survivor`, when both repositories have a primary
+/// checkout, deregister one of them so the survivor keeps exactly one. The survivor's own wins,
+/// unless its folder is gone from disk and the merged one's is not. The loser's row is deleted and
+/// its folder left untouched, as [`Store::deregister_checkout`] does; runs that settled there keep
+/// their path and lose the link (`ON DELETE SET NULL`). A loser an unsettled run is working in is
+/// refused, naming both folders, so a live run never loses its checkout.
+async fn drop_extra_primary_in(
+    tx: &mut SqliteConnection,
+    survivor: &str,
+    merged: &str,
+) -> Result<Option<Checkout>, StoreError> {
+    let primary = |checkouts: Vec<Checkout>| {
+        checkouts
+            .into_iter()
+            .find(|checkout| checkout.kind == CheckoutKind::Primary)
+    };
+    let survivors = primary(list_checkouts_in(tx, Some(survivor), None).await?);
+    let moved = primary(list_checkouts_in(tx, Some(merged), None).await?);
+    let (Some(survivors), Some(moved)) = (survivors, moved) else {
+        return Ok(None);
+    };
+    let on_disk = |checkout: &Checkout| Path::new(&checkout.path).exists();
+    let (kept, dropped) = if !on_disk(&survivors) && on_disk(&moved) {
+        (moved, survivors)
+    } else {
+        (survivors, moved)
+    };
+    if dropped.busy {
+        return Err(StoreError::Invalid(format!(
+            "SKIPPED_ACTIVE_RUN: a run that has not settled is working in {}, which would stop \
+             being a checkout so that {} stays the one primary checkout",
+            dropped.path, kept.path
+        )));
+    }
+    let id = dropped.id.to_string();
+    sqlx::query!("DELETE FROM repository_checkouts WHERE id = ?1", id)
+        .execute(&mut *tx)
+        .await?;
+    Ok(Some(dropped))
 }
 
 impl Store {
@@ -280,7 +354,8 @@ impl Store {
     /// remotes differ (the path then belongs to another repository: refused). Otherwise the
     /// repository is upserted on its normalized remote and the folder registered as its
     /// [`CheckoutKind::Primary`] checkout; a folder with no remote is its own local-only
-    /// repository, deduplicated by the checkout path.
+    /// repository, deduplicated by the checkout path. A repository has one primary checkout, so a
+    /// second clone of a registered remote is refused, naming the first.
     pub async fn register_folder(
         &self,
         repository: NewRepository,
@@ -633,7 +708,8 @@ impl Store {
     /// remote was registered another way, say a clone of it), that repository is the one remote
     /// the unique index and the register upsert allow: it survives, `id`'s checkouts move to it
     /// (keeping their kinds and ids, so runs and settings stay attached), and `id` is archived,
-    /// keeping its plans, ledger and links. The survivor is unarchived and keeps its own default
+    /// keeping its plans, ledger and links. When both had a primary checkout one is deregistered
+    /// first (`dropped_checkout` on the answer; see `drop_extra_primary_in`). The survivor is unarchived and keeps its own default
     /// branch, taking `default_branch` only when it has none. A repository that already has
     /// exactly `remote` is returned unchanged apart from a missing default branch (a retry); one
     /// with a different remote is refused.
@@ -667,7 +743,8 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?;
         let mut events = Vec::new();
-        let (survivor, merged_from) = if let Some(other) = other {
+        let (survivor, merged_from, dropped_checkout) = if let Some(other) = other {
+            let dropped = drop_extra_primary_in(&mut tx, &other, &id_text).await?;
             sqlx::query!(
                 "UPDATE repository_checkouts SET repository_id = ?1, updated_at = ?3
                  WHERE repository_id = ?2",
@@ -705,7 +782,7 @@ impl Store {
                 .ok_or(StoreError::NotFound("repository"))?;
             events
                 .push(record_change(&mut tx, Change::RepositoryChanged(merged.id), now_at).await?);
-            (survivor, Some(merged))
+            (survivor, Some(merged), dropped)
         } else {
             sqlx::query!(
                 "UPDATE repositories SET
@@ -723,7 +800,7 @@ impl Store {
             let survivor = get_repository_in(&mut tx, &id_text)
                 .await?
                 .ok_or(StoreError::NotFound("repository"))?;
-            (survivor, None)
+            (survivor, None, None)
         };
         events.push(record_change(&mut tx, Change::RepositoryChanged(survivor.id), now_at).await?);
         tx.commit().await?;
@@ -731,6 +808,7 @@ impl Store {
         Ok(RemoteSet {
             repository: survivor,
             merged_from,
+            dropped_checkout,
         })
     }
 

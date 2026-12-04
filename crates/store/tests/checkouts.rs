@@ -349,3 +349,178 @@ async fn run_skills_are_recorded_once_per_slug_and_need_a_run() -> anyhow::Resul
     ));
     Ok(())
 }
+
+const REMOTE: &str = "https://github.com/acme/app.git";
+
+/// A folder under `dir`, made on disk when `exists`, as a registrable path.
+fn folder(dir: &tempfile::TempDir, name: &str, exists: bool) -> anyhow::Result<String> {
+    let path = dir.path().join(name);
+    if exists {
+        std::fs::create_dir_all(&path)?;
+    }
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("non-UTF-8 temp path"))
+}
+
+/// The paths of a repository's primary checkouts.
+async fn primaries(store: &Store, repository: &Repository) -> anyhow::Result<Vec<String>> {
+    Ok(store
+        .list_checkouts(Some(repository.id))
+        .await?
+        .into_iter()
+        .filter(|c| c.kind == CheckoutKind::Primary)
+        .map(|c| c.path)
+        .collect())
+}
+
+#[tokio::test]
+async fn a_merge_with_one_primary_keeps_every_checkout() -> anyhow::Result<()> {
+    let (dir, store) = store().await?;
+    let survivor = repository(&store, "app", Some(REMOTE)).await?;
+    let clone_wt = folder(&dir, "clone-wt", true)?;
+    checkout(&store, &survivor, CheckoutKind::Worktree, &clone_wt).await?;
+    let local = repository(&store, "app", None).await?;
+    let local_path = folder(&dir, "local", true)?;
+    checkout(&store, &local, CheckoutKind::Primary, &local_path).await?;
+
+    let set = store.set_repository_remote(local.id, REMOTE, None).await?;
+    assert_eq!(set.repository.id, survivor.id);
+    assert_eq!(set.dropped_checkout, None);
+    assert_eq!(primaries(&store, &survivor).await?, [local_path]);
+    assert_eq!(store.list_checkouts(Some(survivor.id)).await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_merge_keeps_the_survivors_primary_when_both_are_on_disk() -> anyhow::Result<()> {
+    let (dir, store) = store().await?;
+    let survivor = repository(&store, "app", Some(REMOTE)).await?;
+    let clone = folder(&dir, "clone", true)?;
+    checkout(&store, &survivor, CheckoutKind::Primary, &clone).await?;
+    let local = repository(&store, "app", None).await?;
+    let local_path = folder(&dir, "local", true)?;
+    let moved = checkout(&store, &local, CheckoutKind::Primary, &local_path).await?;
+    let local_wt = folder(&dir, "local-wt", true)?;
+    checkout(&store, &local, CheckoutKind::Worktree, &local_wt).await?;
+    // A run that settled in the dropped folder keeps its path and loses the link.
+    let plan = plan(&store).await?;
+    let run = store
+        .register_run(plan, "claude".to_owned(), "opus".to_owned(), "x".to_owned())
+        .await?;
+    store.set_run_checkout(run.id, &local_path).await?;
+    store
+        .settle_run(run.id, RunStatus::Completed, None, None, None)
+        .await?;
+
+    let set = store.set_repository_remote(local.id, REMOTE, None).await?;
+    assert_eq!(set.dropped_checkout.map(|c| c.id), Some(moved.id));
+    assert_eq!(primaries(&store, &survivor).await?, [clone]);
+    assert_eq!(
+        store.list_checkouts(Some(survivor.id)).await?.len(),
+        2,
+        "the worktree moved over"
+    );
+    assert!(
+        std::path::Path::new(&local_path).is_dir(),
+        "folder untouched"
+    );
+    let kept = store
+        .get_run(run.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("run gone"))?;
+    assert_eq!(
+        (kept.checkout_id, kept.checkout.as_deref()),
+        (None, Some(local_path.as_str()))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_merge_keeps_the_moved_primary_when_the_survivors_folder_is_gone() -> anyhow::Result<()> {
+    let (dir, store) = store().await?;
+    let survivor = repository(&store, "app", Some(REMOTE)).await?;
+    let gone = folder(&dir, "gone", false)?;
+    let stale = checkout(&store, &survivor, CheckoutKind::Primary, &gone).await?;
+    let local = repository(&store, "app", None).await?;
+    let local_path = folder(&dir, "local", true)?;
+    checkout(&store, &local, CheckoutKind::Primary, &local_path).await?;
+
+    let set = store.set_repository_remote(local.id, REMOTE, None).await?;
+    assert_eq!(set.dropped_checkout.map(|c| c.id), Some(stale.id));
+    assert_eq!(primaries(&store, &survivor).await?, [local_path]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_merge_that_would_drop_a_busy_primary_is_refused() -> anyhow::Result<()> {
+    let (dir, store) = store().await?;
+    let survivor = repository(&store, "app", Some(REMOTE)).await?;
+    let clone = folder(&dir, "clone", true)?;
+    checkout(&store, &survivor, CheckoutKind::Primary, &clone).await?;
+    let local = repository(&store, "app", None).await?;
+    let local_path = folder(&dir, "local", true)?;
+    checkout(&store, &local, CheckoutKind::Primary, &local_path).await?;
+    let plan = plan(&store).await?;
+    let run = store
+        .register_run(plan, "claude".to_owned(), "opus".to_owned(), "x".to_owned())
+        .await?;
+    store.set_run_checkout(run.id, &local_path).await?;
+
+    let refused = store.set_repository_remote(local.id, REMOTE, None).await;
+    assert!(is_invalid(&refused, "SKIPPED_ACTIVE_RUN"), "{refused:?}");
+    assert!(
+        is_invalid(&refused, &clone),
+        "names the kept folder: {refused:?}"
+    );
+    assert_eq!(
+        primaries(&store, &local).await?,
+        [local_path],
+        "nothing moved"
+    );
+    assert_eq!(primaries(&store, &survivor).await?, [clone]);
+    Ok(())
+}
+
+/// Register `path` as `repository`'s primary checkout, keeping the store's own error.
+async fn primary_at(
+    store: &Store,
+    repository: &Repository,
+    path: &str,
+) -> Result<Checkout, StoreError> {
+    store
+        .register_checkout(NewCheckout {
+            repository_id: repository.id,
+            kind: CheckoutKind::Primary,
+            path: path.to_owned(),
+            branch: None,
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await
+}
+
+#[tokio::test]
+async fn a_second_primary_checkout_is_refused() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let repo = repository(&store, "app", None).await?;
+    primary_at(&store, &repo, "/w/app").await?;
+    checkout(&store, &repo, CheckoutKind::Worktree, "/w/app-wt").await?;
+
+    let second = primary_at(&store, &repo, "/w/app-2").await;
+    assert!(
+        is_invalid(&second, "primary checkout is /w/app"),
+        "{second:?}"
+    );
+    // A worktree turned into a primary is the same second primary.
+    let promoted = primary_at(&store, &repo, "/w/app-wt").await;
+    assert!(
+        is_invalid(&promoted, "primary checkout is /w/app"),
+        "{promoted:?}"
+    );
+    assert_eq!(primaries(&store, &repo).await?, ["/w/app"]);
+    // Re-registering the primary itself is still an upsert.
+    primary_at(&store, &repo, "/w/app").await?;
+    Ok(())
+}
