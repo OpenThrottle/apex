@@ -54,14 +54,30 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-agents", &["ot-api"]),
     // A folder's paths for `@` mentions: walked with .gitignore, fuzzy-matched, kept live by a watcher.
     ("ot-file-index", &["ot-api"]),
+    // Background text generation (plan 01a23a7f): titles, branch names, commit and PR text.
+    ("ot-textgen", &["ot-agents", "ot-git", "ot-oauth"]),
     (
         "ot-loop",
-        &["ot-store", "ot-jobs", "ot-search", "ot-agents", "ot-git"],
+        &[
+            "ot-store",
+            "ot-jobs",
+            "ot-search",
+            "ot-agents",
+            "ot-git",
+            "ot-textgen",
+        ],
     ),
     // Chat turns (ADR-24): a sibling of ot-loop, never on it.
     (
         "ot-chat",
-        &["ot-store", "ot-jobs", "ot-agents", "ot-git", "ot-schedule"],
+        &[
+            "ot-store",
+            "ot-jobs",
+            "ot-agents",
+            "ot-git",
+            "ot-schedule",
+            "ot-textgen",
+        ],
     ),
     // Issue trackers (plan 01a2344c): the forges' issues through ot-loop's forge registry and CLIs,
     // and Linear and Jira Cloud over HTTP.

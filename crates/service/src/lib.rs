@@ -27,6 +27,7 @@ mod scheduler;
 mod scheduling;
 mod serve;
 mod settings_file;
+mod textgen;
 mod tls;
 mod usage;
 
@@ -61,6 +62,7 @@ pub use folders::{add_folder, register_folder};
 pub use ot_agents::mcp::BuiltinMcp;
 use ot_agents::mcp::McpContext;
 pub use ot_agents::secrets::{MemorySecretStore, SecretStore};
+pub use ot_api::TextGenMode;
 pub use ot_loop::{Drivers, HookConfig};
 pub use publish::PublishRequest;
 pub use scheduler::{Clock, ManualClock, SystemClock, TickReport};
@@ -173,6 +175,9 @@ pub struct Config {
     pub power: Arc<dyn ot_power::Power>,
     /// How `files.search` builds and evicts its per-folder indexes. Tests shorten it.
     pub file_index: ot_file_index::RegistryConfig,
+    /// The text-generation choice used until one is saved (plan 01a23a7f). `Off` here, so tests
+    /// and embedders never run an agent for a title; `otd` passes `Automatic`.
+    pub textgen_default: ot_api::TextGenMode,
 }
 
 /// Which transcripts the usage scan reads.
@@ -243,6 +248,7 @@ impl Default for Config {
             path: None,
             power: ot_power::system(),
             file_index: ot_file_index::RegistryConfig::default(),
+            textgen_default: ot_api::TextGenMode::Off,
         }
     }
 }
@@ -316,6 +322,8 @@ pub struct Service {
     path: Arc<path_env::PathState>,
     /// The "wake this Mac for scheduled runs" setting and the wake and hold in force.
     power_state: Arc<PowerState>,
+    /// Background text generation: the saved choice and the service the runners share.
+    textgen_settings: Arc<textgen::TextGenSettings>,
     /// Told the id of each device as it is revoked, so its open connections can close.
     revoked: broadcast::Sender<DeviceId>,
     /// Notified after every schedule write, so the scheduler (which sleeps until the next fire)
@@ -352,6 +360,7 @@ impl Service {
         let usage = config.usage.scanner(store.clone());
         let usage_queue = UsageQueue::new(jobs.clone());
         let config_ttl = config.pairing_ttl;
+        let textgen_default = config.textgen_default;
         let config_path = config.path.clone();
         let secrets = config
             .secrets
@@ -437,6 +446,10 @@ impl Service {
                 config_path,
             )),
             power_state: Arc::new(PowerState::load(path.with_file_name(power::FILE))),
+            textgen_settings: Arc::new(textgen::TextGenSettings::load(
+                path.with_file_name(textgen::FILE),
+                textgen_default,
+            )),
             revoked: broadcast::channel(64).0,
             schedule_changed: Arc::new(Notify::new()),
             scheduler: Arc::new(Mutex::new(SchedulerState::default())),
@@ -630,6 +643,10 @@ impl Service {
         &self,
         shutdown: watch::Receiver<bool>,
     ) -> Result<tokio::task::JoinHandle<()>, JobsError> {
+        // Probing the agent CLIs takes a moment: text generation comes on in the background, and
+        // until then every generation keeps today's text.
+        let service = self.clone();
+        tokio::spawn(async move { service.apply_textgen().await });
         let forges = Arc::clone(&self.forges);
         // Shutdown stops a usage scan between files, so quitting never waits out a long first one.
         let usage_stop = CancellationToken::new();
@@ -639,6 +656,7 @@ impl Service {
             hooks: self.config.hooks.clone(),
             stub_step: self.config.stub_step,
             worktree_defaults: self.worktree_defaults(),
+            textgen: self.textgen(),
             ..RunnerConfig::new(self.config.worktrees_root.clone())
         };
         let handler = Arc::new(Dispatch {
@@ -654,6 +672,7 @@ impl Service {
                 ChatConfig {
                     worktrees_root: self.config.worktrees_root.clone(),
                     mcp,
+                    textgen: self.textgen(),
                     ..ChatConfig::default()
                 },
             )

@@ -37,6 +37,7 @@ use crate::mcp_settings::{self, McpSettings, McpSettingsView};
 use crate::notifications::{NotifyPrefs, NotifyScope};
 use crate::scheduled_worktrees::{self, ScheduledWorktrees, ScheduledWorktreesView};
 use crate::source_control::{self, SourceControl, SourceControlInput, SourceControlView};
+use crate::textgen_settings::{self, TextGenSettings, TextGenSettingsView};
 use crate::worktree_settings::{self, WorktreeSettingsView, WorktreesSettings};
 
 /// One page of Settings. The order of [`SettingsPage::ALL`] is the order both UIs list them in.
@@ -203,6 +204,8 @@ pub enum Event {
     ScheduledWorktrees(scheduled_worktrees::Event),
     /// Something in the MCP servers section.
     Mcp(mcp_settings::Event),
+    /// Something in the Agents page's background text section (plan 01a23a7f).
+    TextGen(textgen_settings::Event),
     /// Something in the Source control section.
     SourceControl(source_control::Event),
     /// Something in the Issues section.
@@ -402,6 +405,8 @@ pub struct SettingsView {
     pub agents_path_note: Option<AgentPathNoteView>,
     /// The `extra_path` folders and the PATH agents run with. `None` until `path.get` has answered.
     pub extra_path: Option<ExtraPathView>,
+    /// Which generator writes chat titles, branch names and commit and PR text (Agents page).
+    pub textgen: TextGenSettingsView,
     /// Whether "Pair a phone" works now.
     pub can_pair: bool,
     pub pair_disabled_reason: Option<String>,
@@ -490,6 +495,7 @@ pub struct SettingsScreen {
     issues: IssueSettings,
     scheduled_worktrees: ScheduledWorktrees,
     mcp: McpSettings,
+    textgen: TextGenSettings,
     /// The devices there were when the code was made: a new one means the code was used.
     baseline: BTreeSet<DeviceId>,
     busy: bool,
@@ -545,6 +551,7 @@ impl SettingsScreen {
             issues: IssueSettings::new(),
             scheduled_worktrees: ScheduledWorktrees::new(),
             mcp: McpSettings::new(),
+            textgen: TextGenSettings::new(),
             baseline: BTreeSet::new(),
             busy: false,
             poll_generation: 0,
@@ -673,6 +680,7 @@ impl SettingsScreen {
         self.source_control.set_online(online);
         self.issues.set_online(online);
         self.scheduled_worktrees.set_online(online);
+        self.textgen.set_online(online);
         self.mcp.set_online(online);
         self.online = online;
         if !online {
@@ -919,6 +927,7 @@ impl SettingsScreen {
             Event::SourceControl(event) => self.source_control.update(event),
             Event::Issues(event) => self.issues.update(event),
             Event::ScheduledWorktrees(event) => self.scheduled_worktrees.update(event),
+            Event::TextGen(event) => self.textgen.update(event),
             Event::Mcp(event) => self.mcp.update(event),
             Event::AgentsLoaded(agents) => {
                 self.agents = Some(agents);
@@ -1010,7 +1019,11 @@ impl SettingsScreen {
             }
             // Held on the device: nothing to load.
             SettingsPage::Appearance => Vec::new(),
-            SettingsPage::Agents => vec![Effect::LoadAgents],
+            SettingsPage::Agents => {
+                let mut effects = vec![Effect::LoadAgents];
+                effects.extend(self.textgen.update(textgen_settings::Event::Opened));
+                effects
+            }
             SettingsPage::Worktrees => {
                 let mut effects = self.worktrees.update(worktree_settings::Event::Opened);
                 effects.extend(
@@ -1283,6 +1296,9 @@ impl SettingsScreen {
             agents_error: self.agents_error.clone(),
             agents_path_note: self.path.as_ref().and_then(agents::path_note),
             extra_path: self.extra_path_view(),
+            textgen: self
+                .textgen
+                .view(self.agents.as_deref().unwrap_or_default()),
             can_pair: self.can_pair() && !self.busy,
             pair_disabled_reason: self
                 .pairing_unavailable
@@ -1339,7 +1355,7 @@ mod tests {
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Agents),
-            [Effect::LoadAgents]
+            [Effect::LoadAgents, Effect::LoadTextGen]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Worktrees),
@@ -1383,7 +1399,10 @@ mod tests {
             open(&mut screen, SettingsPage::Devices)
         );
         open(&mut screen, SettingsPage::Agents);
-        assert_eq!(screen.update(Event::Refresh), [Effect::LoadAgents]);
+        assert_eq!(
+            screen.update(Event::Refresh),
+            [Effect::LoadAgents, Effect::LoadTextGen]
+        );
     }
 
     fn wake(enabled: bool, next: Option<i64>, error: Option<&str>) -> WakeSetting {

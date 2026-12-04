@@ -212,7 +212,7 @@ private struct SettingsPageForm: View {
         #endif
     }
 
-    /// Each agent CLI: version, login and the billed account.
+    /// Each agent CLI: version, login and the billed account; then the background text generator.
     @ViewBuilder private var agents: some View {
         SettingsFormSection("Agents") {
             if !view.agentsLoaded {
@@ -234,6 +234,7 @@ private struct SettingsPageForm: View {
         if let extra = view.extraPath {
             SettingsFormSection(extra.title) { ExtraPathSection(extra: extra, send: send) }
         }
+        TextGenSettingsSection(view: view.textgen, send: send)
     }
 
     /// Phone access (the Mac only: a phone cannot change it), pairing and the paired devices.

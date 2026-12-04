@@ -1,0 +1,364 @@
+//! What can be generated: each [`TextKind`]'s instructions to the model, and the clean-up that
+//! turns a model's answer into text the caller can use as is (or rejects it).
+
+use serde::{Deserialize, Serialize};
+
+/// The longest chat title kept, in characters.
+pub const MAX_TITLE: usize = 60;
+/// The longest generated branch slug, in characters (the caller adds its prefix and suffix).
+pub const MAX_BRANCH: usize = 40;
+/// The longest commit or pull request header kept, in characters (commitlint's limit here).
+pub const MAX_HEADER: usize = 100;
+
+/// A kind of text the service writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextKind {
+    /// A chat's title, from its first exchange.
+    Title,
+    /// A branch name's slug, from what the work is about.
+    BranchName,
+    /// A conventional commit message: header, blank line, body.
+    CommitMessage,
+    /// A pull request: the title on the first line, then the body.
+    PullRequest,
+    /// A GitHub issue reporting a problem with OpenThrottle (`ot triage`): the title on the first
+    /// line, then the body.
+    Issue,
+}
+
+impl TextKind {
+    /// Every kind, in the order settings lists them.
+    pub const ALL: [Self; 5] = [
+        Self::Title,
+        Self::BranchName,
+        Self::CommitMessage,
+        Self::PullRequest,
+        Self::Issue,
+    ];
+
+    /// The wire and log name (`branch_name`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::BranchName => "branch_name",
+            Self::CommitMessage => "commit_message",
+            Self::PullRequest => "pull_request",
+            Self::Issue => "issue",
+        }
+    }
+
+    /// The kind named `name` ([`Self::as_str`]).
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+
+    /// The system instructions for this kind.
+    #[must_use]
+    pub const fn instructions(self) -> &'static str {
+        match self {
+            Self::Title => {
+                "You name conversations. Reply with a short title (at most six words) for the \
+                 conversation below: plain text, no quotes, no trailing punctuation, no preamble."
+            }
+            Self::BranchName => {
+                "You name git branches. Reply with a short branch name (two to five words) for the \
+                 work below: lower-case words joined by dashes, no prefix such as feat/, no quotes, \
+                 no preamble."
+            }
+            Self::CommitMessage => {
+                "You write git commit messages. Reply with a conventional commit message for the \
+                 change below: a header `type(scope): subject` (scope optional, subject lower-case, \
+                 imperative, at most 72 characters), then a blank line and a short body of plain \
+                 sentences or `- ` bullets. No code fences, no preamble. Never add attribution \
+                 lines."
+            }
+            Self::PullRequest => {
+                "You write pull request descriptions. Reply with the pull request's title on the \
+                 first line (a conventional commit header, at most 72 characters), a blank line, \
+                 then a Markdown body: a `## Summary` of what changed and why, and a `## Testing` \
+                 section if the input says how it was tested. No code fences around the whole \
+                 reply, no preamble. Never add attribution lines."
+            }
+            Self::Issue => {
+                "You triage problems with OpenThrottle, a local daemon (otd) with macOS and iOS \
+                 apps and a CLI (ot). From the user's summary and the diagnostic report below \
+                 (`ot doctor` output and the end of otd's log), draft a GitHub issue. Reply with \
+                 a short, specific title on the first line (no prefix, at most 72 characters), a \
+                 blank line, then a Markdown body with these sections: `## What happened` (the \
+                 user's words, then what the report shows), `## Evidence` (the few doctor \
+                 findings and log lines that matter, quoted exactly in a code block), \
+                 `## Environment` (versions and platform from the report) and `## Likely cause` \
+                 (a hypothesis, marked as one). Only state what the report supports; say so when \
+                 it shows nothing wrong. No preamble. Never add attribution lines."
+            }
+        }
+    }
+}
+
+/// What a generation is about. `subject` is the one thing every kind needs (a prompt, a plan
+/// title, a change's summary); `details` is optional supporting text (a reply, task titles, a
+/// diff stat), trimmed to [`TextContext::MAX_DETAILS`] before it is sent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextContext {
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
+}
+
+impl TextContext {
+    /// The most characters of `details` sent to a model.
+    pub const MAX_DETAILS: usize = 8_000;
+    /// The most characters of `subject` sent to a model.
+    pub const MAX_SUBJECT: usize = 2_000;
+
+    #[must_use]
+    pub fn new(subject: impl Into<String>) -> Self {
+        Self {
+            subject: subject.into(),
+            details: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_details(mut self, details: impl Into<String>) -> Self {
+        let details = details.into();
+        self.details = (!details.trim().is_empty()).then_some(details);
+        self
+    }
+
+    /// The user message sent to the model.
+    #[must_use]
+    pub fn prompt(&self) -> String {
+        let mut prompt = cut_chars(self.subject.trim(), Self::MAX_SUBJECT).to_owned();
+        if let Some(details) = &self.details {
+            prompt.push_str("\n\n");
+            prompt.push_str(cut_chars(details.trim(), Self::MAX_DETAILS));
+        }
+        prompt
+    }
+}
+
+/// A complete request to a generator: the kind's instructions as the system prompt, the context
+/// as the user message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    pub kind: TextKind,
+    pub system: String,
+    pub user: String,
+}
+
+impl Prompt {
+    #[must_use]
+    pub fn new(kind: TextKind, context: &TextContext) -> Self {
+        Self {
+            kind,
+            system: kind.instructions().to_owned(),
+            user: context.prompt(),
+        }
+    }
+}
+
+/// `text` cut to at most `max` characters, on a character boundary.
+fn cut_chars(text: &str, max: usize) -> &str {
+    text.char_indices()
+        .nth(max)
+        .map_or(text, |(at, _)| &text[..at])
+}
+
+/// `text` without a code fence around it and without matching quotes.
+fn unwrap(text: &str) -> &str {
+    let mut text = text.trim();
+    if let Some(inner) = text.strip_prefix("```") {
+        // Drop the fence's info string, if any, and the closing fence.
+        let inner = inner.split_once('\n').map_or("", |(_, rest)| rest);
+        text = inner.trim_end().strip_suffix("```").unwrap_or(inner).trim();
+    }
+    for (open, close) in [('"', '"'), ('\'', '\''), ('`', '`'), ('“', '”')] {
+        if let Some(inner) = text.strip_prefix(open).and_then(|t| t.strip_suffix(close)) {
+            text = inner.trim();
+        }
+    }
+    text
+}
+
+/// Strip a leading label a model adds despite being told not to (`Title: …`).
+fn strip_label<'a>(text: &'a str, labels: &[&str]) -> &'a str {
+    for label in labels {
+        if let Some(rest) = text
+            .get(..label.len())
+            .filter(|head| head.eq_ignore_ascii_case(label))
+            .map(|_| &text[label.len()..])
+        {
+            return rest.trim_start();
+        }
+    }
+    text
+}
+
+/// `text` cut to at most `max` characters at a word boundary where there is one.
+fn cut_words(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let cut = cut_chars(text, max);
+    match cut.rfind(' ') {
+        Some(at) if at > max / 2 => cut[..at].trim_end().to_owned(),
+        _ => cut.trim_end().to_owned(),
+    }
+}
+
+/// Lines that attribute a commit to a tool or a model, which this repo never allows.
+fn is_attribution(line: &str) -> bool {
+    let lower = line.trim().to_ascii_lowercase();
+    lower.starts_with("co-authored-by:") || lower.contains("generated with") || line.contains('🤖')
+}
+
+/// The model's answer as usable text of `kind`, or `None` when nothing usable is left.
+#[must_use]
+pub fn clean(kind: TextKind, raw: &str) -> Option<String> {
+    let text = unwrap(raw);
+    let cleaned = match kind {
+        TextKind::Title => {
+            let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+            let line = unwrap(strip_label(line, &["title:"]));
+            let line = line.trim_end_matches(['.', '!', '?', ':', ';', ',']).trim();
+            cut_words(line, MAX_TITLE)
+        }
+        TextKind::BranchName => {
+            let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+            let line = unwrap(strip_label(line, &["branch name:", "branch:"]));
+            // A prefix such as `feat/` is the caller's to add.
+            let line = line.rsplit('/').next().unwrap_or(line);
+            ot_git::slug(line, MAX_BRANCH)
+        }
+        TextKind::CommitMessage | TextKind::PullRequest | TextKind::Issue => {
+            let lines: Vec<&str> = text
+                .lines()
+                .map(str::trim_end)
+                .skip_while(|l| l.trim().is_empty())
+                .filter(|l| !is_attribution(l))
+                .collect();
+            let (header, body) = lines.split_first()?;
+            let header = strip_label(header.trim(), &["title:", "subject:"]);
+            let header = cut_words(unwrap(header), MAX_HEADER);
+            let body = body.join("\n");
+            let body = body.trim();
+            if body.is_empty() {
+                header
+            } else {
+                format!("{header}\n\n{body}")
+            }
+        }
+    };
+    (!cleaned.trim().is_empty()).then_some(cleaned)
+}
+
+/// A pull request draft split into its title and body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestText {
+    pub title: String,
+    pub body: String,
+}
+
+impl PullRequestText {
+    /// Split cleaned [`TextKind::PullRequest`] or [`TextKind::Issue`] text at its first line.
+    #[must_use]
+    pub fn split(text: &str) -> Self {
+        let (title, body) = text.split_once('\n').unwrap_or((text, ""));
+        Self {
+            title: title.trim().to_owned(),
+            body: body.trim().to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_round_trip_their_names() {
+        for kind in TextKind::ALL {
+            assert_eq!(TextKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(TextKind::parse("poem"), None);
+    }
+
+    #[test]
+    fn a_title_loses_quotes_labels_and_trailing_punctuation() {
+        assert_eq!(
+            clean(TextKind::Title, "\"Fix the login bug.\"").as_deref(),
+            Some("Fix the login bug")
+        );
+        assert_eq!(
+            clean(TextKind::Title, "Title: Daemon start-up\n\nmore").as_deref(),
+            Some("Daemon start-up")
+        );
+        assert_eq!(clean(TextKind::Title, "  \n  "), None);
+        let long = "word ".repeat(40);
+        let title = clean(TextKind::Title, &long).unwrap_or_default();
+        assert!(title.chars().count() <= MAX_TITLE);
+        assert!(!title.ends_with(' '));
+    }
+
+    #[test]
+    fn a_branch_name_is_a_bare_slug() {
+        assert_eq!(
+            clean(TextKind::BranchName, "`feat/Add Text Generation!`").as_deref(),
+            Some("add-text-generation")
+        );
+        assert_eq!(clean(TextKind::BranchName, "!!!"), None);
+    }
+
+    #[test]
+    fn a_commit_message_keeps_its_body_and_drops_attribution() {
+        let raw = "```\nfeat(textgen): add the service\n\nIt writes titles.\nCo-authored-by: Bot <b@x>\n```";
+        assert_eq!(
+            clean(TextKind::CommitMessage, raw).as_deref(),
+            Some("feat(textgen): add the service\n\nIt writes titles.")
+        );
+        assert_eq!(
+            clean(TextKind::CommitMessage, "fix: one line").as_deref(),
+            Some("fix: one line")
+        );
+    }
+
+    #[test]
+    fn a_pull_request_splits_into_title_and_body() {
+        let text = clean(
+            TextKind::PullRequest,
+            "Title: feat: background titles\n\n## Summary\n\nTitles.",
+        )
+        .unwrap_or_default();
+        let pr = PullRequestText::split(&text);
+        assert_eq!(pr.title, "feat: background titles");
+        assert_eq!(pr.body, "## Summary\n\nTitles.");
+    }
+
+    #[test]
+    fn an_issue_splits_like_a_pull_request_and_drops_attribution() {
+        let text = clean(
+            TextKind::Issue,
+            "otd exits at start-up on a locked database\n\n## What happened\n\nIt quits.\n\nGenerated with a tool",
+        )
+        .unwrap_or_default();
+        let issue = PullRequestText::split(&text);
+        assert_eq!(issue.title, "otd exits at start-up on a locked database");
+        assert_eq!(issue.body, "## What happened\n\nIt quits.");
+    }
+
+    #[test]
+    fn the_prompt_is_cut_to_size() {
+        let context = TextContext::new("subject").with_details("x".repeat(20_000));
+        let prompt = context.prompt();
+        assert!(prompt.starts_with("subject\n\n"));
+        assert_eq!(
+            prompt.chars().count(),
+            "subject\n\n".len() + TextContext::MAX_DETAILS
+        );
+        assert_eq!(TextContext::new("s").with_details("  ").details, None);
+    }
+}

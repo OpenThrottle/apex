@@ -55,6 +55,7 @@ use ot_app_core::{
     SessionView, SettingsPage, SettingsPageEntry, SettingsReveal, SettingsView, SlashCommandView,
     SourceKind, SwatchView, Tab, TabEntry, TargetChoiceView, TargetGroupView, TaskDetailRowView,
     TaskDetailView, TaskRowView, TerminalBytes, TerminalPanelView, TerminalTabView, TerminalView,
+    TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,
     TextScale, TokenRow, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView, UndoView,
     UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
     UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
@@ -609,6 +610,9 @@ pub enum Intent {
     },
     ScheduledWorktrees {
         input: ScheduledWorktreeInput,
+    },
+    TextGen {
+        input: TextGenInput,
     },
     Mcp {
         input: McpInput,
@@ -3055,6 +3059,7 @@ pub struct SettingsView {
     pub agents_error: Option<String>,
     pub agents_path_note: Option<AgentPathNoteView>,
     pub extra_path: Option<ExtraPathView>,
+    pub textgen: TextGenSettingsView,
     pub can_pair: bool,
     pub pair_disabled_reason: Option<String>,
     pub pair_needs_phone_access: bool,
@@ -3667,6 +3672,80 @@ pub struct WorktreeAdvancedView {
     pub group: WorktreeGroup,
     pub title: String,
     pub expanded: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum TextGenInput {
+    Refresh,
+    SetMode { mode: String },
+    SetDriver { driver: String },
+    SetProvider { provider: String },
+    SetBaseUrl { text: String },
+    SetModel { text: String },
+    SetKey { text: String },
+    Save,
+    Revert,
+    SaveKey,
+    ClearKey,
+    Test,
+}
+
+#[uniffi::remote(Record)]
+pub struct TextGenChoiceView {
+    pub id: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct TextGenRowView {
+    pub kind_label: String,
+    pub generator: String,
+    pub at_ms: i64,
+    pub elapsed: String,
+    pub text: String,
+    pub ok: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct TextGenTestView {
+    pub ok: bool,
+    pub text: String,
+    pub detail: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct TextGenSettingsView {
+    pub title: String,
+    pub explanation: String,
+    pub loaded: bool,
+    pub modes: Vec<TextGenChoiceView>,
+    pub show_driver: bool,
+    pub drivers: Vec<TextGenChoiceView>,
+    pub show_provider: bool,
+    pub providers: Vec<TextGenChoiceView>,
+    pub base_url: String,
+    pub base_url_placeholder: String,
+    pub show_model: bool,
+    pub model: String,
+    pub model_placeholder: String,
+    pub key: String,
+    pub key_status: String,
+    pub can_save_key: bool,
+    pub can_clear_key: bool,
+    pub status: String,
+    pub tone: Tone,
+    pub dirty: bool,
+    pub can_save: bool,
+    pub can_test: bool,
+    pub disabled_reason: Option<String>,
+    pub busy: bool,
+    pub testing: bool,
+    pub test: Option<TextGenTestView>,
+    pub recent_title: String,
+    pub recent: Vec<TextGenRowView>,
+    pub recent_empty: String,
+    pub error: Option<String>,
 }
 
 #[uniffi::remote(Enum)]

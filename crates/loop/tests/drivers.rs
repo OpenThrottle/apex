@@ -13,14 +13,16 @@ use ot_agents::{
 };
 use ot_jobs::{Handler, Jobs};
 use ot_loop::{
-    BoxFuture, DriverCheck, Drivers, ForgeRegistry, PlanRunner, PlanRuns, RunnerConfig,
+    BoxFuture, DriverCheck, Drivers, FakeForge, ForgeRegistry, PlanRunner, PlanRuns, RunnerConfig,
     StartOptions,
 };
+
 use ot_store::Store;
 use ot_store::domain::{
     AgentAccount, CheckoutKind, NewCheckout, NewPlan, NewRepository, NewTask, PlanId, RunStatus,
     UnattributedReason, WorkSession,
 };
+use ot_textgen::{FakeGenerator, TextGen};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -401,5 +403,91 @@ async fn an_unknown_driver_fails_the_run_before_any_worktree_is_made() -> anyhow
         Some("no agent driver named \"ghost\"")
     );
     assert!(!fx.worktrees().exists());
+    Ok(())
+}
+
+/// With a text generator, the run's branch, squash commit and pull request are written by it,
+/// and the task commits' footers survive; with one that fails, the plan's own text is kept.
+#[tokio::test]
+async fn generated_text_names_the_branch_the_squash_and_the_pull_request() -> anyhow::Result<()> {
+    for generate in [true, false] {
+        let fx = Fixture::new().await?;
+        let plan = fx.plan("chore", None).await?;
+        let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+            .start(
+                plan,
+                StartOptions {
+                    driver: Some("codex".to_owned()),
+                    ..StartOptions::default()
+                },
+            )
+            .await?;
+        let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+        let fake = if generate {
+            FakeGenerator::new([
+                Ok("route-requests".to_owned()),
+                Ok(
+                    "chore(app): route every request\n\nAdds the routes.\nTask-Id: bogus"
+                        .to_owned(),
+                ),
+                Ok("chore(app): route every request\n\n## Summary\n\nRoutes.".to_owned()),
+            ])
+        } else {
+            FakeGenerator::new([])
+        };
+        let forge = Arc::new(FakeForge::new(None));
+        let config = RunnerConfig {
+            textgen: TextGen::new(Arc::new(fake)),
+            ..RunnerConfig::new(fx.worktrees())
+        };
+        let runner = PlanRunner::new(
+            fx.store.clone(),
+            config,
+            Drivers::default().with("codex", Fake::new("codex", None)),
+            Arc::new(ForgeRegistry::fake_with(fx.store.clone(), forge.clone())),
+        )
+        .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+            UnattributedReason::Unsupported,
+        )));
+        runner
+            .handle(lease.job, CancellationToken::new())
+            .await
+            .map_err(|err| anyhow::anyhow!("{err:?}"))?;
+        let run = fx.store.get_run(run.id).await?.context("run gone")?;
+        assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+        let id8 = plan.to_string()[..8].to_owned();
+        let branch = run.branch.clone().unwrap_or_default();
+        let opened = forge.opened();
+        let [pr] = opened.as_slice() else {
+            anyhow::bail!("expected one pull request: {opened:?}");
+        };
+        let worktree = pr.request.worktree.clone();
+        let out = Command::new("git")
+            .args(["log", "-1", "--format=%B"])
+            .current_dir(&worktree)
+            .output()?;
+        let message = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(message.contains(&format!("Plan-Id: {plan}")), "{message}");
+        assert!(message.contains("Task-Id: "), "{message}");
+        assert!(!message.contains("Task-Id: bogus"), "{message}");
+        if generate {
+            assert_eq!(branch, format!("ot/route-requests-{id8}"));
+            assert!(
+                message.starts_with("chore(app): route every request\n\nAdds the routes."),
+                "{message}"
+            );
+            assert_eq!(pr.request.title, "chore(app): route every request");
+            assert!(
+                pr.request.body.starts_with("## Summary\n\nRoutes."),
+                "{}",
+                pr.request.body
+            );
+        } else {
+            assert_eq!(branch, format!("ot/route-{id8}"));
+            assert!(message.starts_with("chore: route\n"), "{message}");
+            assert_eq!(pr.request.title, "chore: route");
+        }
+        assert!(pr.request.body.contains("Opened by the OT Loop"));
+    }
     Ok(())
 }

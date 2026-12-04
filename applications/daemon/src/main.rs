@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::Parser;
+use ot_service::TextGenMode;
 use ot_service::path_env;
 use ot_service::{
     BuiltinMcp, Config, ForgeChoice, HookConfig, Listeners, MemorySecretStore, SecretStore,
@@ -105,6 +106,10 @@ struct Args {
     /// not be found.
     #[arg(long)]
     resolve_path: bool,
+    /// Which generator writes chat titles, branch names and commit and PR text until one is chosen
+    /// in Settings: `automatic` (the first signed-in agent CLI) or `off`.
+    #[arg(long, env = "OTD_TEXTGEN", default_value = "automatic", value_parser = ["automatic", "off"])]
+    textgen: String,
 }
 
 /// The `name` binary beside this one, if there is one; else `name` from PATH. The running binary
@@ -368,6 +373,11 @@ async fn run(
         secrets: (args.secrets == "memory")
             .then(|| Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>),
         path,
+        textgen_default: if args.textgen == "off" {
+            TextGenMode::Off
+        } else {
+            TextGenMode::Automatic
+        },
         ..Config::default()
     };
     let config = match args.model_dir {

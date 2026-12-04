@@ -93,6 +93,16 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
 - `git`: running git (`Git`, a typed argv, never a shell) and creating a worktree (`slug`, `valid_branch`,
   `base_ref`, `prepare`). Shared by `loop` and `chat` (`git ← {loop, chat}`); loop-only git steps (commit footers,
   squash, stash, harvest) stay in `loop`.
+- `textgen`: background text generation (plan 01a23a7f): `TextGen::generate(kind, context)` for a chat title,
+  a branch slug, a commit message or a pull request's title and body, from whichever `Generator` settings
+  chose. It fails soft: no generator, an error, a timeout or an unusable answer is `None`, and the caller
+  keeps the text it writes today. `kind::clean` turns a model's answer into usable text (no quotes,
+  labels, fences or attribution lines); `recent()` keeps the last 20 generations in memory for settings.
+  The default generator is `CliGenerator`: one headless run of the signed-in agent CLI (first of `cli::PREFERENCE`
+  installed and not logged out) on its `fast_model` (Claude's `haiku`) at its lowest effort, with no MCP servers,
+  in a scratch directory. Dedicated generators are `HttpGenerator`s (`http::Provider`: OpenAI, Anthropic, OpenRouter, or
+  any OpenAI-compatible base URL such as Ollama), keyed by `key_ref(provider)` (`textgen/<provider>/api-key`) in the
+  secret store; errors carry the status and the provider's message, never the key.
 - `schedule`: scheduled runs' rules (plan 9be2c046): `next_fire` (a schedule spec's next instant in its IANA time
   zone, with `jiff`), `validate` and `validate_draft` (the save-time checks), and the run title and worktree
   branch names. Pure and synchronous; depends on `domain` only, and `store` uses it to advance `next_fire_at`.

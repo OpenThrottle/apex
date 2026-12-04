@@ -119,6 +119,8 @@ struct State {
     /// The wake setting, as the daemon would report it, and what refuses a wake (no admin rights).
     wake: WakeSetting,
     wake_refusal: Option<String>,
+    /// Background text generation, as the daemon would report it (no generator runs here).
+    textgen: ot_client::TextGenState,
     /// The PATH the daemon reports, with the `extra_path` the demo lets the user edit.
     path: ot_client::PathInfo,
     pairing_codes: u32,
@@ -387,6 +389,7 @@ impl MemoryDaemon {
                         ..WakeSetting::default()
                     },
                     wake_refusal: None,
+                    textgen: demo_textgen(),
                     path: ot_client::PathInfo {
                         effective: "/usr/bin:/bin".to_owned(),
                         ..ot_client::PathInfo::default()
@@ -1807,6 +1810,55 @@ impl AppClient for MemoryDaemon {
         Ok(state.phone.clone())
     }
 
+    async fn textgen(&self) -> Fallible<ot_client::TextGenState> {
+        self.reach()?;
+        Ok(self.state().textgen.clone())
+    }
+
+    async fn set_textgen(
+        &self,
+        update: ot_client::TextGenUpdate,
+    ) -> Fallible<ot_client::TextGenState> {
+        self.reach()?;
+        let mut state = self.state();
+        if let Some(key) = update.key
+            && let Some(provider) = state
+                .textgen
+                .providers
+                .iter_mut()
+                .find(|p| p.id == key.provider)
+        {
+            provider.has_key = key.key.is_some_and(|k| !k.trim().is_empty());
+        }
+        if let Some(config) = update.config {
+            state.textgen.active = match config.mode {
+                ot_client::TextGenMode::Off => None,
+                _ => Some("demo · fast".to_owned()),
+            };
+            state.textgen.config = config;
+        }
+        Ok(state.textgen.clone())
+    }
+
+    async fn test_textgen(
+        &self,
+        config: ot_client::TextGenConfig,
+    ) -> Fallible<ot_client::TextGenTest> {
+        self.reach()?;
+        Ok(match config.mode {
+            ot_client::TextGenMode::Off => ot_client::TextGenTest {
+                error: Some("text generation is off".to_owned()),
+                ..ot_client::TextGenTest::default()
+            },
+            _ => ot_client::TextGenTest {
+                generator: "demo · fast".to_owned(),
+                output: Some("Moved data folder".to_owned()),
+                error: None,
+                elapsed_ms: 400,
+            },
+        })
+    }
+
     async fn wake_setting(&self) -> Fallible<WakeSetting> {
         self.reach()?;
         Ok(self.state().wake.clone())
@@ -3112,4 +3164,46 @@ fn worktree_row(state: &mut State, id: RepositoryId) -> &mut WorktreeOverrides {
 /// The demo plays canned replies: it has no agent to compact.
 fn demo_has_no_agent() -> ClientFailure {
     ClientFailure::new(FailureKind::Invalid, "the demo cannot compact a session")
+}
+
+/// The demo daemon's text generation: automatic, on a made-up fast model, with one generation.
+fn demo_textgen() -> ot_client::TextGenState {
+    let provider =
+        |id: &str, name: &str, needs_key: bool, url: Option<&str>| ot_client::TextGenProvider {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            has_key: false,
+            needs_key,
+            default_base_url: url.map(str::to_owned),
+            default_model: None,
+        };
+    ot_client::TextGenState {
+        config: ot_client::TextGenConfig::default(),
+        active: Some("demo · fast".to_owned()),
+        error: None,
+        providers: vec![
+            provider("open_ai", "OpenAI", true, Some("https://api.openai.com/v1")),
+            provider(
+                "anthropic",
+                "Anthropic",
+                true,
+                Some("https://api.anthropic.com/v1"),
+            ),
+            provider(
+                "open_router",
+                "OpenRouter",
+                true,
+                Some("https://openrouter.ai/api/v1"),
+            ),
+            provider("compatible", "OpenAI-compatible", false, None),
+        ],
+        recent: vec![ot_client::TextGeneration {
+            kind: "title".to_owned(),
+            generator: "demo · fast".to_owned(),
+            at: 1_764_000_000_000,
+            elapsed_ms: 820,
+            output: Some("Greeting the world".to_owned()),
+            error: None,
+        }],
+    }
 }

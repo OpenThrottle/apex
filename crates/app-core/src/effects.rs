@@ -44,6 +44,7 @@ use crate::search;
 use crate::session_commands::SessionCommand;
 use crate::settings;
 use crate::source_control;
+use crate::textgen_settings;
 use crate::usage;
 use crate::worktree_settings::{self as worktrees, WorktreeField};
 
@@ -468,6 +469,36 @@ pub(crate) async fn perform<C: AppClient>(
                 }
             };
             out.send(Event::Settings(event));
+        }
+        Effect::LoadTextGen => {
+            let event = match client.textgen().await {
+                Ok(state) => textgen_settings::Event::Loaded(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    textgen_settings::Event::LoadFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::TextGen(event)));
+        }
+        Effect::SaveTextGen { update } => {
+            let event = match client.set_textgen(update).await {
+                Ok(state) => textgen_settings::Event::Saved(state),
+                Err(failure) => {
+                    out.failed(&failure);
+                    textgen_settings::Event::SaveFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::TextGen(event)));
+        }
+        Effect::TestTextGen { config } => {
+            let event = match client.test_textgen(config).await {
+                Ok(test) => textgen_settings::Event::Tested(test),
+                Err(failure) => {
+                    out.failed(&failure);
+                    textgen_settings::Event::TestFailed(failure)
+                }
+            };
+            out.send(Event::Settings(settings::Event::TextGen(event)));
         }
         Effect::LoadWake => {
             let event = match client.wake_setting().await {

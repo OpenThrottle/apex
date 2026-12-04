@@ -52,12 +52,13 @@ pub use ot_api::{
     ScheduledWorktreeState, ScheduledWorktreeSummary, SessionActivity, SessionContext, SessionCost,
     SessionSettings, SessionTarget, SessionToolCall, SettingEntry, ShadowKind, ShellFailure,
     ShellShadow, SourceControlStatus, TaskStatusChanged, TerminalEvent, TerminalExit, TerminalId,
-    TerminalOutput, TerminalStatus, TerminalSummary, TurnSettings, UsageCostByType, UsageSummary,
-    VcsRow, VcsState, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
-    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, check_advertise,
-    codes, domain, feed_page_limit, fingerprint_of, id_resolve_limit, item_resolve_ids,
-    normalize_fingerprint, parse_bind, plan_page_limit, schedule_runs_limit,
-    summarize_scheduled_worktrees,
+    TerminalOutput, TerminalStatus, TerminalSummary, TextGenConfig, TextGenKey, TextGenMode,
+    TextGenProvider, TextGenState, TextGenTest, TextGenUpdate, TextGeneration, TurnSettings,
+    UsageCostByType, UsageSummary, VcsRow, VcsState, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
+    chat_page_limit, chat_turns_limit, check_advertise, codes, domain, feed_page_limit,
+    fingerprint_of, id_resolve_limit, item_resolve_ids, normalize_fingerprint, parse_bind,
+    plan_page_limit, schedule_runs_limit, summarize_scheduled_worktrees,
 };
 pub use wait::{ChatWait, PendingInput, WaitError, pending_input, reply_text, wait_for_chat};
 

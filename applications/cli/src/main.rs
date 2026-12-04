@@ -1,7 +1,7 @@
 //! `ot`: the command-line tool.
 //!
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
-//! `ot thread` drives chats from a shell (plan 01a23a7f). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18).
+//! `ot thread` drives chats from a shell (plan 01a23a7f). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
 
 mod cli_tools;
 mod daemon;
@@ -13,6 +13,7 @@ mod path;
 mod phone_access;
 mod repo;
 mod thread;
+mod triage;
 mod uninstall;
 mod worktree_settings;
 
@@ -51,6 +52,10 @@ enum Command {
     /// CLIs (claude, codex, antigravity, cursor, opencode, copilot) with the login each would bill.
     /// Exits non-zero when something is unhealthy.
     Doctor(doctor::Args),
+    /// Gather `ot doctor` and the end of otd's log (home paths and secrets masked), and have the
+    /// background text generator draft a GitHub issue for you to review. Files nothing: it prints
+    /// the `gh issue create` command for the draft.
+    Triage(triage::Args),
     /// Start, stop or inspect the `otd` daemon (headless and CI use; the macOS app runs it as a
     /// login item instead).
     Daemon {
@@ -167,6 +172,7 @@ fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Hook { event } => hook(&event),
         Command::Doctor(args) => doctor::run(&args),
+        Command::Triage(args) => triage::run(&args),
         Command::Daemon { action } => daemon::run(action),
         Command::Pair(args) => pair::pair(&args),
         Command::Devices { action } => pair::devices(action),

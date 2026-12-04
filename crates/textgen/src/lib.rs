@@ -1,0 +1,424 @@
+//! Background text generation for `otd` (plan 01a23a7f): chat titles, branch names, commit
+//! messages and pull request text, written by a small model off the main agent's path.
+//!
+//! ```text
+//! caller ── TextGen::generate(kind, context) ──▶ generator? ── none ──▶ None (caller keeps today's text)
+//!                                                   │
+//!                                                   ▼
+//!                       Prompt (kind's instructions + context) ── Generator::complete ── timeout
+//!                                                   │ error / timeout / unusable ──▶ None, logged
+//!                                                   ▼
+//!                                  kind::clean ──▶ Some(text), recorded in recent()
+//! ```
+//!
+//! It **fails soft**: every path that does not produce usable text returns `None`, and the caller
+//! keeps the text it would have written without this crate. A generator is anything implementing
+//! [`Generator`]; the service holds at most one at a time and settings can swap it while `otd` runs.
+
+pub mod cli;
+pub mod http;
+mod kind;
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+pub use cli::CliGenerator;
+pub use http::{HttpGenerator, Provider, key_ref};
+pub use kind::{
+    MAX_BRANCH, MAX_HEADER, MAX_TITLE, Prompt, PullRequestText, TextContext, TextKind, clean,
+};
+
+/// How long one generation may take before it is given up on.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How many generations [`TextGen::recent`] keeps.
+pub const RECENT_KEEP: usize = 20;
+/// The most characters of a generation's output kept in [`Generation::output`].
+const RECENT_OUTPUT: usize = 2_000;
+
+/// A future a [`Generator`] returns: boxed, so the trait stays object safe.
+pub type GenFuture<'a> = Pin<Box<dyn Future<Output = Result<String, GenError>> + Send + 'a>>;
+
+/// Why a generator produced no text. The message is for people (settings' test button, logs),
+/// never for matching, and never carries a secret.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum GenError {
+    /// The generator cannot run at all (its CLI is missing, its key is not set).
+    #[error("{0}")]
+    Unavailable(String),
+    /// It ran and failed (a non-zero exit, an HTTP error, a refused request).
+    #[error("{0}")]
+    Failed(String),
+    #[error("timed out after {0:?}")]
+    TimedOut(Duration),
+    /// It answered, but nothing usable was left after clean-up.
+    #[error("the answer was empty or unusable")]
+    Unusable,
+}
+
+/// Something that turns a [`Prompt`] into raw text: an agent CLI, an HTTP API, a test fake.
+pub trait Generator: Send + Sync + fmt::Debug {
+    /// What generated the text, for settings and the recent list (`claude · haiku`,
+    /// `openai · gpt-5-mini`). Never contains a secret.
+    fn label(&self) -> String;
+
+    /// The model's raw answer to `prompt`.
+    fn complete<'a>(&'a self, prompt: &'a Prompt) -> GenFuture<'a>;
+}
+
+/// One finished generation, for settings' "recent generations".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Generation {
+    pub kind: TextKind,
+    /// [`Generator::label`] of the generator that ran.
+    pub generator: String,
+    /// When it finished, Unix milliseconds.
+    pub at: i64,
+    pub elapsed_ms: u64,
+    /// The cleaned text, cut to a couple of thousand characters; `None` on failure.
+    pub output: Option<String>,
+    /// Why it failed; `None` on success.
+    pub error: Option<String>,
+}
+
+/// The text-generation service. Cheap to clone; every clone shares the generator and the log.
+#[derive(Clone)]
+pub struct TextGen {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    generator: RwLock<Option<Arc<dyn Generator>>>,
+    recent: Mutex<VecDeque<Generation>>,
+    timeout: Duration,
+}
+
+impl fmt::Debug for TextGen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextGen")
+            .field("generator", &self.generator().map(|g| g.label()))
+            .field("timeout", &self.inner.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for TextGen {
+    fn default() -> Self {
+        Self::disabled()
+    }
+}
+
+impl TextGen {
+    /// A service with no generator: every [`Self::generate`] is `None`.
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self::with_timeout(None, DEFAULT_TIMEOUT)
+    }
+
+    #[must_use]
+    pub fn new(generator: Arc<dyn Generator>) -> Self {
+        Self::with_timeout(Some(generator), DEFAULT_TIMEOUT)
+    }
+
+    #[must_use]
+    pub fn with_timeout(generator: Option<Arc<dyn Generator>>, timeout: Duration) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                generator: RwLock::new(generator),
+                recent: Mutex::new(VecDeque::with_capacity(RECENT_KEEP)),
+                timeout,
+            }),
+        }
+    }
+
+    /// The generator in use, if any.
+    #[must_use]
+    pub fn generator(&self) -> Option<Arc<dyn Generator>> {
+        self.inner
+            .generator
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Use `generator` from now on (`None` turns generation off). Generations already running
+    /// finish on the one they started with.
+    pub fn set_generator(&self, generator: Option<Arc<dyn Generator>>) {
+        *self
+            .inner
+            .generator
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = generator;
+    }
+
+    /// Text of `kind` about `context`, or `None` when there is no generator or it failed: the
+    /// caller then keeps the text it would have written anyway. Never errors, never panics.
+    pub async fn generate(&self, kind: TextKind, context: &TextContext) -> Option<String> {
+        let generator = self.generator()?;
+        match self.run(generator.as_ref(), kind, context).await {
+            Ok(text) => Some(text),
+            Err(error) => {
+                tracing::debug!(kind = kind.as_str(), %error, "text generation fell back");
+                None
+            }
+        }
+    }
+
+    /// Like [`Self::generate`], but with `generator` rather than the service's own, and the
+    /// failure reported: settings' "test" button. Recorded in [`Self::recent`] like any other.
+    ///
+    /// # Errors
+    /// Why `generator` produced no usable text.
+    pub async fn test(
+        &self,
+        generator: &dyn Generator,
+        kind: TextKind,
+        context: &TextContext,
+    ) -> Result<String, GenError> {
+        self.run(generator, kind, context).await
+    }
+
+    async fn run(
+        &self,
+        generator: &dyn Generator,
+        kind: TextKind,
+        context: &TextContext,
+    ) -> Result<String, GenError> {
+        let prompt = Prompt::new(kind, context);
+        let started = Instant::now();
+        let result =
+            match tokio::time::timeout(self.inner.timeout, generator.complete(&prompt)).await {
+                Ok(Ok(raw)) => clean(kind, &raw).ok_or(GenError::Unusable),
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err(GenError::TimedOut(self.inner.timeout)),
+            };
+        self.record(Generation {
+            kind,
+            generator: generator.label(),
+            at: now_millis(),
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            output: result
+                .as_ref()
+                .ok()
+                .map(|text| text.chars().take(RECENT_OUTPUT).collect()),
+            error: result.as_ref().err().map(ToString::to_string),
+        });
+        result
+    }
+
+    fn record(&self, generation: Generation) {
+        let mut recent = self
+            .inner
+            .recent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if recent.len() == RECENT_KEEP {
+            recent.pop_back();
+        }
+        recent.push_front(generation);
+    }
+
+    /// The last [`RECENT_KEEP`] generations, newest first. Kept in memory only: they go with `otd`.
+    #[must_use]
+    pub fn recent(&self) -> Vec<Generation> {
+        self.inner
+            .recent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect()
+    }
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// A generator that answers from a script, for tests here and in the crates that use the service.
+#[derive(Debug, Default)]
+pub struct FakeGenerator {
+    answers: Mutex<VecDeque<Result<String, GenError>>>,
+    prompts: Mutex<Vec<Prompt>>,
+    delay: Option<Duration>,
+}
+
+impl FakeGenerator {
+    /// A fake that answers `answers` in order, then fails with [`GenError::Unavailable`].
+    #[must_use]
+    pub fn new(answers: impl IntoIterator<Item = Result<String, GenError>>) -> Self {
+        Self {
+            answers: Mutex::new(answers.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// A fake that answers `text` once.
+    #[must_use]
+    pub fn answering(text: impl Into<String>) -> Self {
+        Self::new([Ok(text.into())])
+    }
+
+    /// Wait `delay` before each answer (to test the timeout).
+    #[must_use]
+    pub fn delayed(mut self, delay: Duration) -> Self {
+        self.delay = Some(delay);
+        self
+    }
+
+    /// Every prompt it was asked, oldest first.
+    #[must_use]
+    pub fn prompts(&self) -> Vec<Prompt> {
+        self.prompts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Generator for FakeGenerator {
+    fn label(&self) -> String {
+        "fake".to_owned()
+    }
+
+    fn complete<'a>(&'a self, prompt: &'a Prompt) -> GenFuture<'a> {
+        Box::pin(async move {
+            self.prompts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(prompt.clone());
+            if let Some(delay) = self.delay {
+                tokio::time::sleep(delay).await;
+            }
+            self.answers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop_front()
+                .unwrap_or_else(|| Err(GenError::Unavailable("no answer scripted".to_owned())))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn no_generator_means_no_text() {
+        let textgen = TextGen::disabled();
+        assert_eq!(
+            textgen
+                .generate(TextKind::Title, &TextContext::new("hi"))
+                .await,
+            None
+        );
+        assert!(textgen.recent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_generation_is_cleaned_and_recorded() {
+        let fake = Arc::new(FakeGenerator::answering("\"Daemon start-up.\""));
+        let textgen = TextGen::new(fake.clone());
+        let text = textgen
+            .generate(
+                TextKind::Title,
+                &TextContext::new("why won't otd start").with_details("It crashed."),
+            )
+            .await;
+        assert_eq!(text.as_deref(), Some("Daemon start-up"));
+        let prompts = fake.prompts();
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].system, TextKind::Title.instructions());
+        assert_eq!(prompts[0].user, "why won't otd start\n\nIt crashed.");
+        let recent = textgen.recent();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].generator, "fake");
+        assert_eq!(recent[0].output.as_deref(), Some("Daemon start-up"));
+        assert_eq!(recent[0].error, None);
+    }
+
+    #[tokio::test]
+    async fn a_failure_falls_back_and_is_recorded() {
+        let textgen = TextGen::new(Arc::new(FakeGenerator::new([Err(GenError::Failed(
+            "exit 1".to_owned(),
+        ))])));
+        assert_eq!(
+            textgen
+                .generate(TextKind::BranchName, &TextContext::new("x"))
+                .await,
+            None
+        );
+        assert_eq!(textgen.recent()[0].error.as_deref(), Some("exit 1"));
+    }
+
+    #[tokio::test]
+    async fn an_unusable_answer_falls_back() {
+        let textgen = TextGen::new(Arc::new(FakeGenerator::answering("  ")));
+        assert_eq!(
+            textgen
+                .generate(TextKind::Title, &TextContext::new("x"))
+                .await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_slow_generator_times_out() {
+        let fake = Arc::new(FakeGenerator::answering("late").delayed(Duration::from_secs(3600)));
+        let textgen = TextGen::with_timeout(Some(fake), Duration::from_millis(50));
+        assert_eq!(
+            textgen
+                .generate(TextKind::Title, &TextContext::new("x"))
+                .await,
+            None
+        );
+        assert!(
+            textgen.recent()[0]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.starts_with("timed out"))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_generator_can_be_swapped_and_the_log_is_bounded() {
+        let textgen = TextGen::disabled();
+        textgen.set_generator(Some(Arc::new(FakeGenerator::new(
+            (0..RECENT_KEEP + 5).map(|i| Ok(format!("title {i}"))),
+        ))));
+        for _ in 0..RECENT_KEEP + 5 {
+            let _ = textgen
+                .generate(TextKind::Title, &TextContext::new("x"))
+                .await;
+        }
+        let recent = textgen.recent();
+        assert_eq!(recent.len(), RECENT_KEEP);
+        assert_eq!(
+            recent[0].output.as_deref(),
+            Some(format!("title {}", RECENT_KEEP + 4).as_str())
+        );
+        textgen.set_generator(None);
+        assert!(textgen.generator().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_reports_the_failure() {
+        let textgen = TextGen::disabled();
+        let fake = FakeGenerator::new([Err(GenError::Unavailable("no key".to_owned()))]);
+        assert_eq!(
+            textgen
+                .test(&fake, TextKind::Title, &TextContext::new("x"))
+                .await,
+            Err(GenError::Unavailable("no key".to_owned()))
+        );
+        assert_eq!(textgen.recent().len(), 1);
+    }
+}

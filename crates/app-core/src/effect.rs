@@ -239,6 +239,16 @@ pub enum Effect {
     SetPhoneAccess {
         update: PhoneAccessUpdate,
     },
+    /// Read the background text generation setting (plan 01a23a7f).
+    LoadTextGen,
+    /// Save the text generation choice and/or a provider's key.
+    SaveTextGen {
+        update: ot_client::TextGenUpdate,
+    },
+    /// Generate one title with `config`, to test it.
+    TestTextGen {
+        config: ot_client::TextGenConfig,
+    },
     /// Read the "wake this Mac for scheduled runs" setting.
     LoadWake,
     /// Turn that setting on or off.

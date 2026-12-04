@@ -129,6 +129,7 @@ pub mod terminal;
 #[cfg(test)]
 mod testing;
 pub mod text_scale;
+pub mod textgen_settings;
 pub mod usage;
 pub mod window_title;
 pub mod worktree_settings;
@@ -263,6 +264,9 @@ pub use source_control::{
 pub use task::{StepDirection, TaskDetailView};
 pub use terminal::{TerminalBytes, TerminalPanelView, TerminalTabView, TerminalView};
 pub use text_scale::{TEXT_SCALE_STEPS, TextScale};
+pub use textgen_settings::{
+    TextGenChoiceView, TextGenInput, TextGenRowView, TextGenSettingsView, TextGenTestView,
+};
 pub use usage::{
     UsageBreakdown, UsageBreakdownChoiceView, UsageBreakdownRowView, UsageMetric,
     UsageMetricChoiceView, UsageProviderRowView, UsageRangeChoiceView, UsageScreenView,
