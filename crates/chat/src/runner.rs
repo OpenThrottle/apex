@@ -18,6 +18,7 @@ use ot_store::domain::{
 };
 use ot_store::{CHAT_TURN_JOB, Refusal, Store, StoreError};
 
+use crate::linked_issues::{IssueReader, linked_issue_block, with_linked_issues};
 use crate::worktrees::{WorktreeError, create_turn_worktree};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -67,6 +68,8 @@ pub struct ChatRunner {
     config: ChatConfig,
     /// Which account a turn bills, resolved in the background as it starts.
     accounts: AccountResolver,
+    /// Reads a linked issue afresh for the turn that sends it.
+    issues: IssueReader,
 }
 
 /// How the agent process stopped being watched.
@@ -104,7 +107,16 @@ impl ChatRunner {
             git: Git::new(config.git.clone()),
             config,
             accounts,
+            issues: IssueReader::default(),
         }
+    }
+
+    /// Read linked issues through `issues` (the daemon's trackers; a stub in tests). Without one,
+    /// a linked issue goes as its stored title and URL.
+    #[must_use]
+    pub fn with_issue_reader(mut self, issues: IssueReader) -> Self {
+        self.issues = issues;
+        self
     }
 
     /// Resolve the account a turn bills through `accounts` instead of the drivers' own probes
@@ -306,6 +318,12 @@ impl ChatRunner {
         }
         let mcp = self.mcp(&started).await;
         request.mcp = Some(mcp.resolution.clone());
+        // A compaction turn's prompt is the compaction itself: linked issues wait for the next.
+        let linked = if compacting {
+            Vec::new()
+        } else {
+            self.linked_issues(&started, &mut request).await
+        };
         let mut spec = match driver.command(&request) {
             Ok(spec) => spec,
             Err(message) => {
@@ -314,6 +332,14 @@ impl ChatRunner {
                 return Ok(());
             }
         };
+        // The turn has started and its prompt carries them: they are sent.
+        if let Err(err) = self
+            .store
+            .mark_chat_issue_links_sent(started.chat_id, &linked)
+            .await
+        {
+            tracing::warn!(turn = %started.id, error = %err, "could not mark linked issues sent");
+        }
         spec.env.extend(mcp.env_extras());
         spec.env.push((
             crate::CHAT_ID_ENV.into(),
@@ -550,6 +576,32 @@ impl ChatRunner {
             // Set by the caller, from the turn, once the driver is known.
             allowed_commands: Vec::new(),
         })
+    }
+
+    /// Put the chat's unsent linked issues, each read afresh, ahead of the prompt the driver
+    /// receives (the stored turn keeps the prompt as typed). Returns the links it sent.
+    async fn linked_issues(
+        &self,
+        turn: &ChatTurn,
+        request: &mut RunRequest,
+    ) -> Vec<(ot_store::domain::RepositoryId, String)> {
+        let links = match self.store.unsent_chat_issue_links(turn.chat_id).await {
+            Ok(links) => links,
+            Err(err) => {
+                tracing::warn!(turn = %turn.id, error = %err, "could not read the linked issues");
+                return Vec::new();
+            }
+        };
+        let mut blocks = Vec::with_capacity(links.len());
+        for link in &links {
+            let read = self.issues.read(link.repository_id, &link.key).await;
+            blocks.push(linked_issue_block(link, &read));
+        }
+        request.prompt = with_linked_issues(&blocks, &request.prompt);
+        links
+            .into_iter()
+            .map(|link| (link.repository_id, link.key))
+            .collect()
     }
 
     /// What the turn is about, told to the agent: the plan and, on a task screen, the task, read

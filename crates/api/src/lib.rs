@@ -11,6 +11,7 @@ mod event;
 mod files;
 mod fs;
 mod id;
+mod issues;
 mod mcp;
 mod page;
 mod pairing;
@@ -31,18 +32,19 @@ use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
     Activity, AddedFolder, AgentStatus, ArtifactKind, Chat, ChatAccess, ChatChild, ChatGroup,
-    ChatGroupId, ChatId, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent,
-    CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DriverCapabilities, ForgeKind,
-    JobId, LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewCheckout, NewNote,
-    NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
-    Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage,
-    PlanPatch, PlanRun, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectId,
-    ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository,
-    RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer,
-    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task, TaskDraft, TaskId,
-    TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
-    WorktreeSettingsPatch,
+    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
+    CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId, DriverCapabilities,
+    ForgeKind, Issue, IssueComment, IssueFilter, IssueSummary, IssueTrackerKind, IssueTransition,
+    JiraProject, JobId, LastActivity, LinearTeam, McpField, McpScope, MessageKind, MessageStatus,
+    NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
+    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice,
+    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectId, ProjectPatch, PublishedRepository,
+    QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
+    ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId,
+    SettingKey, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis,
+    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorktreeSettingsPatch,
 };
 
 pub use actions::{
@@ -67,6 +69,7 @@ pub use id::{
     ID_RESOLVE_DEFAULT, ID_RESOLVE_MAX, ITEM_RESOLVE_MAX, IdMatch, ResolvedItem, ResolvedKind,
     id_resolve_limit, item_resolve_ids,
 };
+pub use issues::{IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus};
 pub use mcp::{
     McpCatalogEntry, McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan,
     McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
@@ -1087,6 +1090,32 @@ pub trait OtApi {
     #[method(name = "chat.queue.sendNow", param_kind = map)]
     async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> RpcResult<ChatTurn>;
 
+    /// Link an issue to a chat; returns the chat's links, oldest first. `reference` is an issue key
+    /// (`42`, `#42`, `ENG-42`) or an issue's URL on its tracker. The issue is read from the tracker
+    /// of the repository behind the chat's first target; a chat with no target is `INVALID`, an
+    /// issue the tracker does not have is `NOT_FOUND`. Linking it again refreshes its title and
+    /// URL. The chat's next turn sends each linked issue not yet sent to the agent, read afresh,
+    /// ahead of the prompt; the stored prompt stays as typed.
+    #[method(name = "chat.linkIssue", param_kind = map)]
+    async fn chat_link_issue(
+        &self,
+        chat_id: ChatId,
+        reference: String,
+    ) -> RpcResult<Vec<ChatIssueLink>>;
+
+    /// Unlink an issue from a chat (a no-op when it is not linked); returns the chat's links.
+    #[method(name = "chat.unlinkIssue", param_kind = map)]
+    async fn chat_unlink_issue(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> RpcResult<Vec<ChatIssueLink>>;
+
+    /// A chat's linked issues, oldest first, each with whether a turn has sent it to the agent.
+    #[method(name = "chat.issueLinks", param_kind = map)]
+    async fn chat_issue_links(&self, chat_id: ChatId) -> RpcResult<Vec<ChatIssueLink>>;
+
     /// Agent usage over `range` (plan ed3dae8b): totals, per provider, per model and per bucket
     /// (hourly for one day, daily otherwise, in the daemon's time zone), aggregated from the
     /// Claude Code and Codex transcripts on the daemon's machine. With `provider`, everything but
@@ -1273,6 +1302,106 @@ pub trait OtApi {
         kind: ForgeKind,
         host: Option<String>,
     ) -> RpcResult<Vec<RemoteOwner>>;
+
+    /// A repository's issues, from the tracker it is bound to (`issues.tracker`, else its
+    /// forge's), most recently updated first: by state (open by default), assignee (`@me` is the
+    /// signed-in account), labels (all of them) and text, at most `filter.limit` (≤ 100). A
+    /// tracker that cannot be asked (its CLI missing or signed out, no login saved, no team or
+    /// project bound) is `INVALID` with what to do. A read, so a phone may call it.
+    #[method(name = "issues.list", param_kind = map)]
+    async fn issues_list(
+        &self,
+        repository_id: RepositoryId,
+        filter: Option<IssueFilter>,
+    ) -> RpcResult<IssueList>;
+
+    /// One issue with its body and comments (oldest first). `key` is the tracker's own (`42` or
+    /// `#42` on a forge, `ENG-42` on Linear or Jira); an unknown one is `NOT_FOUND`. A read.
+    #[method(name = "issues.get", param_kind = map)]
+    async fn issues_get(&self, repository_id: RepositoryId, key: String) -> RpcResult<Issue>;
+
+    /// Add a comment to an issue, as the signed-in account. An empty body is `INVALID`.
+    #[method(name = "issues.comment", param_kind = map)]
+    async fn issues_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        body: String,
+    ) -> RpcResult<IssueComment>;
+
+    /// The moves an issue can make from its current state, asked of the tracker: close or reopen
+    /// on a forge, the workflow's states or transitions on Azure DevOps, Linear and Jira.
+    #[method(name = "issues.transitions", param_kind = map)]
+    async fn issues_transitions(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> RpcResult<Vec<IssueTransition>>;
+
+    /// Make one of `issues.transitions`' moves (by its `id`); returns the issue afterwards. A
+    /// move that is not on offer is `INVALID`.
+    #[method(name = "issues.transition", param_kind = map)]
+    async fn issues_transition(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        transition: String,
+    ) -> RpcResult<IssueSummary>;
+
+    /// File an issue in the repository's tracker; returns it as filed. An empty title, an unknown
+    /// label or assignee is `INVALID`.
+    #[method(name = "issues.create", param_kind = map)]
+    async fn issues_create(
+        &self,
+        repository_id: RepositoryId,
+        issue: NewIssue,
+    ) -> RpcResult<IssueSummary>;
+
+    /// The issue settings resolved for a scope (`issues.tracker`, `issues.linear.team`), whether
+    /// the scope's tracker logins are saved (masked), and at a repository's scope the tracker its
+    /// issues come from, or why they cannot be read. Omit `repositoryId` for All repositories. A
+    /// read, so a phone may call it.
+    #[method(name = "issues.status", param_kind = map)]
+    async fn issues_status(&self, repository_id: Option<RepositoryId>) -> RpcResult<IssuesStatus>;
+
+    /// Save a tracker login in the daemon's secret store: Linear's API key, or Jira's email and
+    /// API token for a site. With `repositoryId`, that repository's own; else the account's (the
+    /// site's for Jira). A forge's tracker signs in through its CLI and is `INVALID`, as are an
+    /// empty secret, a Jira login without a site or email, and a platform with no secure store.
+    /// Write-only: the reply carries a masked hint. Local clients only.
+    #[method(name = "issues.setCredential", param_kind = map)]
+    async fn issues_set_credential(
+        &self,
+        update: IssueCredentialUpdate,
+    ) -> RpcResult<IssueCredentialStatus>;
+
+    /// Delete a tracker login. Deleting one that is not there is not an error. Local clients
+    /// only.
+    #[method(name = "issues.clearCredential", param_kind = map)]
+    async fn issues_clear_credential(
+        &self,
+        kind: IssueTrackerKind,
+        site: Option<String>,
+        repository_id: Option<RepositoryId>,
+    ) -> RpcResult<IssueCredentialStatus>;
+
+    /// The Linear teams the saved API key (the repository's own, else the account's) can see,
+    /// by name, for binding one to a repository with `issues.linear.team`. No key, a refused key
+    /// or Linear unreachable is `INVALID` with the reason. A read, so a phone may call it.
+    #[method(name = "issues.linearTeams", param_kind = map)]
+    async fn issues_linear_teams(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> RpcResult<Vec<LinearTeam>>;
+
+    /// The Jira projects the saved login for the resolved `issues.jira.site` can see, by name,
+    /// for binding one to a repository with `issues.jira.project`. No site, no login, a refused
+    /// login or Jira unreachable is `INVALID` with the reason. A read, so a phone may call it.
+    #[method(name = "issues.jiraProjects", param_kind = map)]
+    async fn issues_jira_projects(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> RpcResult<Vec<JiraProject>>;
 
     /// The effective value of a key and where it came from: the repository's override, else the
     /// global one, else the default. Omit `repositoryId` for the global view.

@@ -23,6 +23,7 @@
 //! touches it, so a name the user chose stays.
 
 pub mod apps;
+mod linked_issues;
 mod runner;
 pub mod scheduled_worktrees;
 pub mod worktrees;
@@ -34,4 +35,5 @@ pub use ot_store::CHAT_TURN_JOB;
 pub const CHAT_ID_ENV: &str = "OT_CHAT_ID";
 /// The variable every chat turn's agent process gets with the turn's id.
 pub const CHAT_TURN_ID_ENV: &str = "OT_CHAT_TURN_ID";
+pub use linked_issues::{IssueReader, linked_issue_block, with_linked_issues};
 pub use runner::{ChatConfig, ChatRunner, ChatTurnPayload, SUMMARY_PROMPT};

@@ -1,6 +1,7 @@
 //! Performing the effects that need a daemon client, and reporting back as events.
 
 mod actions;
+mod issues;
 
 use std::time::Instant;
 
@@ -1774,6 +1775,23 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::StopTerminal { .. }
         | Effect::RestartTerminal { .. }
         | Effect::DismissTerminal { .. }) => actions::perform(client, effect, out).await,
+        effect @ (Effect::LoadIssues { .. }
+        | Effect::LoadIssue { .. }
+        | Effect::LoadIssueTransitions { .. }
+        | Effect::CommentOnIssue { .. }
+        | Effect::TransitionIssue { .. }
+        | Effect::CreateIssue { .. }
+        | Effect::LoadIssueSettings { .. }
+        | Effect::WriteIssueSetting { .. }
+        | Effect::SaveIssueCredential { .. }
+        | Effect::ClearIssueCredential { .. }
+        | Effect::LoadLinearTeams { .. }
+        | Effect::LoadJiraProjects { .. }
+        | Effect::LoadChatIssueLinks { .. }
+        | Effect::LinkChatIssue { .. }
+        | Effect::UnlinkChatIssue { .. }
+        | Effect::LinkIssueToChat { .. }
+        | Effect::LinkIssueToNewChat { .. }) => issues::perform(client, effect, out).await,
         Effect::Persist
         | Effect::RepositoryDebounce { .. }
         | Effect::SubscribeClone { .. }

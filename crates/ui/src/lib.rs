@@ -20,6 +20,8 @@ mod dock;
 mod drawer;
 mod history;
 mod inspector;
+mod issue_settings;
+mod issues;
 mod markdown;
 mod mcp;
 mod pairing;

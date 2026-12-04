@@ -23,7 +23,9 @@
 //! - **Backspace** at a chip's end and **Delete** at its start remove the whole chip; elsewhere they
 //!   are the platform's.
 //!
-//! Pasting a chat link inserts a titled chip instead ([`paste`]).
+//! Pasting a chat link inserts a titled chip instead ([`paste`]). In a chat that has started and
+//! works in a repository, pasting an issue's URL links the issue to the chat instead of inserting
+//! anything ([`paste_action`]).
 //!
 //! The `@` file menu ([`mention_token`], [`mention_insert`]): a token is an `@` at the start of the
 //! draft or after whitespace, up to the caret, outside a code fence and an inline code span.
@@ -142,6 +144,46 @@ pub fn paste(
         KeyOutcome::Edit(edit) => Some(edit),
         KeyOutcome::Send | KeyOutcome::Ignore => None,
     }
+}
+
+/// What a paste into the composer does ([`paste_action`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PasteAction {
+    /// Replace the draft and the selection with these (a chat link became a chip).
+    Edit(EditorEdit),
+    /// Insert nothing: link the issue at `url` to the chat (send `Intent::LinkPastedIssue`).
+    LinkIssue { url: String },
+    /// Not the editor's: paste the text as the platform would.
+    Insert,
+}
+
+/// The issue URL `pasted` is, alone (trimmed): one a tracker names an issue by
+/// (`ot_client::domain::issue_key_from_url`).
+#[must_use]
+pub fn pasted_issue_url(pasted: &str) -> Option<String> {
+    let url = pasted.trim();
+    (!url.contains(char::is_whitespace) && ot_client::domain::issue_key_from_url(url).is_some())
+        .then(|| url.to_owned())
+}
+
+/// What pasting `pasted` over the selection does. An issue URL links the issue when
+/// `can_link_issues` (the composer view's `can_link_pasted_issues`: the chat has started and has
+/// a working repository); otherwise it pastes as text. A chat link becomes a titled chip, as
+/// [`paste`]. Anything else pastes as usual.
+#[must_use]
+pub fn paste_action(
+    text: &str,
+    selection_start: u32,
+    selection_end: u32,
+    pasted: &str,
+    chats: &[ChatRefView],
+    can_link_issues: bool,
+) -> PasteAction {
+    if can_link_issues && let Some(url) = pasted_issue_url(pasted) {
+        return PasteAction::LinkIssue { url };
+    }
+    paste(text, selection_start, selection_end, pasted, chats)
+        .map_or(PasteAction::Insert, PasteAction::Edit)
 }
 
 /// A key the editor may take over.
@@ -632,6 +674,36 @@ fn byte_offset(text: &str, utf16: u32) -> usize {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_pasted_issue_url_links_only_where_the_chat_can_link() {
+        let url = " https://github.com/o/r/issues/42\n";
+        assert_eq!(
+            paste_action("ab", 1, 1, url, &[], true),
+            PasteAction::LinkIssue {
+                url: "https://github.com/o/r/issues/42".to_owned()
+            }
+        );
+        assert_eq!(
+            paste_action("ab", 1, 1, url, &[], false),
+            PasteAction::Insert
+        );
+        assert_eq!(
+            paste_action("ab", 1, 1, "https://github.com/o/r/pull/42", &[], true),
+            PasteAction::Insert
+        );
+        assert_eq!(
+            paste_action(
+                "ab",
+                1,
+                1,
+                "see https://github.com/o/r/issues/42",
+                &[],
+                true
+            ),
+            PasteAction::Insert
+        );
+    }
     use super::*;
 
     /// Runs `key` on `text`, whose caret (or selection, two of them) is marked with `|`, and

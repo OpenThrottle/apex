@@ -6,37 +6,39 @@ use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
     Activity, AddedFolder, AgentSessionEnd, AgentStatus, ArtifactKind, Chat, ChatAccess,
-    ChatAgentEvent, ChatAttention, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatListItem,
-    ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart, CloneStatus,
-    CreatedRepository, Device, DeviceId, DriverCapabilities, ForgeKind, IdQuery, JobId,
-    LastActivity, McpField, McpScope, MessageKind, MessageStatus, NewArtifact, NewChat,
-    NewChatTurn, NewCheckout, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
-    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer,
-    PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch,
-    PlanRun, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectId, ProjectPatch,
-    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task, TaskDraft, TaskId,
-    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
-    WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
+    ChatAgentEvent, ChatAttention, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
+    ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart,
+    CloneStatus, CreatedRepository, Device, DeviceId, DriverCapabilities, ForgeKind, IdQuery,
+    Issue, IssueComment, IssueFilter, IssueSummary, IssueTrackerKind, IssueTransition, JiraProject,
+    JobId, LastActivity, LinearTeam, McpField, McpScope, MessageKind, MessageStatus, NewArtifact,
+    NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction,
+    NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk,
+    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage,
+    PlanPatch, PlanRun, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectId,
+    ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository,
+    RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer,
+    RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger,
+    ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task,
+    TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact,
+    WorkSession, WorkStatus, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
+    describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
     ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, Conflict,
     Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage, FileSearchParams,
-    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, McpCatalogEntry,
-    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, NewMcpInstance, NewWorktree,
-    OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
-    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
-    ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
-    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext,
-    SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
-    SourceControlStatus, TerminalId, TerminalSummary, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState,
-    chat_page_limit, chat_turns_limit, feed_page_limit, id_resolve_limit, item_resolve_ids,
-    plan_page_limit, schedule_runs_limit,
+    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
+    IssueCredentialUpdate, IssueList, IssuesStatus, McpCatalogEntry, McpImportPick, McpImportScan,
+    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved,
+    McpSecretSaved, ModelCacheInfo, NewMcpInstance, NewWorktree, OtApiServer, Page, PairedDevice,
+    PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage,
+    ProjectAvatar, ProjectSummary, PrunedBranch, ResolvedItem, RpcResult, RunTarget,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
+    SessionTarget, SessionToolCall, SettingEntry, SourceControlStatus, TerminalId, TerminalSummary,
+    TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
+    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, feed_page_limit,
+    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -684,7 +686,7 @@ impl Service {
         }
     }
 
-    async fn require_chat(&self, id: ChatId) -> RpcResult<Chat> {
+    pub(crate) async fn require_chat(&self, id: ChatId) -> RpcResult<Chat> {
         self.store
             .get_chat(id)
             .await
@@ -2539,6 +2541,27 @@ impl OtApiServer for Service {
         Ok(())
     }
 
+    async fn chat_link_issue(
+        &self,
+        chat_id: ChatId,
+        reference: String,
+    ) -> RpcResult<Vec<ChatIssueLink>> {
+        Self::chat_link_issue(self, chat_id, &reference).await
+    }
+
+    async fn chat_unlink_issue(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> RpcResult<Vec<ChatIssueLink>> {
+        Self::chat_unlink_issue(self, chat_id, repository_id, &key).await
+    }
+
+    async fn chat_issue_links(&self, chat_id: ChatId) -> RpcResult<Vec<ChatIssueLink>> {
+        Self::chat_issue_links(self, chat_id).await
+    }
+
     async fn chat_queue_send_now(&self, turn_id: ChatTurnId) -> RpcResult<ChatTurn> {
         let turn = self.editable_turn(turn_id, "sent now").await?;
         // Stop what is in flight, then give this turn its job: it is the chat's next turn. The
@@ -2790,6 +2813,86 @@ impl OtApiServer for Service {
         update: ForgeCredentialUpdate,
     ) -> RpcResult<ForgeCredentialStatus> {
         Self::forge_set_credential(self, update).await
+    }
+
+    async fn issues_list(
+        &self,
+        repository_id: RepositoryId,
+        filter: Option<IssueFilter>,
+    ) -> RpcResult<IssueList> {
+        Self::issues_list(self, repository_id, filter).await
+    }
+
+    async fn issues_get(&self, repository_id: RepositoryId, key: String) -> RpcResult<Issue> {
+        Self::issues_get(self, repository_id, &key).await
+    }
+
+    async fn issues_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        body: String,
+    ) -> RpcResult<IssueComment> {
+        Self::issues_comment(self, repository_id, &key, &body).await
+    }
+
+    async fn issues_transitions(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> RpcResult<Vec<IssueTransition>> {
+        Self::issues_transitions(self, repository_id, &key).await
+    }
+
+    async fn issues_transition(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        transition: String,
+    ) -> RpcResult<IssueSummary> {
+        Self::issues_transition(self, repository_id, &key, &transition).await
+    }
+
+    async fn issues_create(
+        &self,
+        repository_id: RepositoryId,
+        issue: NewIssue,
+    ) -> RpcResult<IssueSummary> {
+        Self::issues_create(self, repository_id, &issue).await
+    }
+
+    async fn issues_status(&self, repository_id: Option<RepositoryId>) -> RpcResult<IssuesStatus> {
+        Self::issues_status(self, repository_id).await
+    }
+
+    async fn issues_set_credential(
+        &self,
+        update: IssueCredentialUpdate,
+    ) -> RpcResult<IssueCredentialStatus> {
+        Self::issues_set_credential(self, update).await
+    }
+
+    async fn issues_clear_credential(
+        &self,
+        kind: IssueTrackerKind,
+        site: Option<String>,
+        repository_id: Option<RepositoryId>,
+    ) -> RpcResult<IssueCredentialStatus> {
+        Self::issues_clear_credential(self, kind, site, repository_id).await
+    }
+
+    async fn issues_jira_projects(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> RpcResult<Vec<JiraProject>> {
+        Self::issues_jira_projects(self, repository_id).await
+    }
+
+    async fn issues_linear_teams(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> RpcResult<Vec<LinearTeam>> {
+        Self::issues_linear_teams(self, repository_id).await
     }
 
     async fn forge_clear_credential(

@@ -1,0 +1,1067 @@
+//! The demo daemon's issue trackers (OT plan 01a2344c): a repository's tracker resolved from the
+//! same typed settings Source control writes (`issues.tracker`, else the repository's forge), a
+//! seeded board of issues per repository and tracker, workflow transitions, comments, filing, and
+//! the Linear and Jira logins, kept as a masked hint only.
+
+use ot_client::domain::{
+    ChatId, ChatIssueLink, ForgeKind, Issue, IssueComment, IssueFilter, IssueState,
+    IssueStateCategory, IssueSummary, IssueTrackerKind, IssueTransition, JiraProject, LinearTeam,
+    NewIssue, Repository, RepositoryId, SettingKey, SettingsScope, UnixMillis, clone_url_host,
+    forge_kind_for_host, host_mappings, issue_key_from_url, jira_site_host, mask_secret,
+};
+use ot_client::{IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, Resolved};
+
+use super::{MemoryDaemon, State};
+use crate::client::{ClientFailure, FailureKind, Fallible};
+
+/// Who the demo's trackers say is signed in: what `@me` means.
+pub const DEMO_ISSUE_LOGIN: &str = "octo";
+
+/// A saved tracker login. The secret itself is dropped once its hint is made.
+#[derive(Debug, Clone)]
+struct Login {
+    kind: IssueTrackerKind,
+    /// Jira's site; empty for Linear.
+    site: String,
+    repository: Option<RepositoryId>,
+    username: String,
+    hint: String,
+}
+
+/// One repository's issues on one tracker (and team or project).
+#[derive(Debug)]
+struct Board {
+    repository: RepositoryId,
+    tracker: IssueTrackerKind,
+    /// The Linear team's or the Jira project's key; empty on a forge.
+    prefix: String,
+    /// Newest change last.
+    issues: Vec<Issue>,
+    next: u32,
+}
+
+/// What the demo daemon holds of issues.
+#[derive(Debug, Default)]
+pub(super) struct IssuesState {
+    boards: Vec<Board>,
+    logins: Vec<Login>,
+    /// `issues.list` calls answered, for tests that count round trips.
+    lists: usize,
+    /// Each chat's linked issues, in the order they were linked.
+    links: Vec<(ChatId, ChatIssueLink)>,
+}
+
+fn invalid(message: impl Into<String>) -> ClientFailure {
+    ClientFailure::new(FailureKind::Invalid, message)
+}
+
+/// The states a tracker's workflow moves an issue through.
+fn workflow(kind: IssueTrackerKind) -> Vec<IssueState> {
+    let state = |name: &str, category| IssueState {
+        name: name.to_owned(),
+        category,
+    };
+    match kind {
+        IssueTrackerKind::Linear => vec![
+            state("Todo", IssueStateCategory::Open),
+            state("In Progress", IssueStateCategory::Started),
+            state("Done", IssueStateCategory::Done),
+            state("Canceled", IssueStateCategory::Cancelled),
+        ],
+        IssueTrackerKind::Jira => vec![
+            state("To Do", IssueStateCategory::Open),
+            state("In Progress", IssueStateCategory::Started),
+            state("Done", IssueStateCategory::Done),
+        ],
+        _ => vec![IssueState::open(), IssueState::closed()],
+    }
+}
+
+/// The state of `kind`'s workflow closest to `category`.
+fn state_for(kind: IssueTrackerKind, category: IssueStateCategory) -> IssueState {
+    let states = workflow(kind);
+    states
+        .iter()
+        .find(|s| s.category == category)
+        .or_else(|| {
+            states
+                .iter()
+                .find(|s| s.category.is_open() == category.is_open())
+        })
+        .cloned()
+        .unwrap_or_else(IssueState::open)
+}
+
+fn slug(name: &str) -> String {
+    name.to_lowercase().replace(' ', "-")
+}
+
+/// The moves out of `state`: close or reopen on a forge, every other workflow state elsewhere.
+fn transitions_from(kind: IssueTrackerKind, state: &IssueState) -> Vec<IssueTransition> {
+    if kind.forge().is_some() {
+        return IssueTransition::forge_transitions(state);
+    }
+    workflow(kind)
+        .into_iter()
+        .filter(|to| to.name != state.name)
+        .map(|to| IssueTransition {
+            id: slug(&to.name),
+            name: format!("Move to {}", to.name),
+            to,
+        })
+        .collect()
+}
+
+struct Seed {
+    title: &'static str,
+    body: &'static str,
+    category: IssueStateCategory,
+    assignees: &'static [&'static str],
+    labels: &'static [&'static str],
+    comments: &'static [(&'static str, &'static str)],
+    /// How long ago it last changed, in hours.
+    hours: i64,
+}
+
+const SEEDS: &[Seed] = &[
+    Seed {
+        title: "Crash when opening a repository with no remote",
+        body: "Opening a repository that has **no remote** crashes the app.\n\n\
+               Steps:\n\n1. Add a local folder with `git init`\n2. Open it from Repositories\n\n\
+               ```\nthread 'main' panicked at 'remote_url'\n```",
+        category: IssueStateCategory::Open,
+        assignees: &[DEMO_ISSUE_LOGIN],
+        labels: &["bug"],
+        comments: &[
+            ("mona", "I can reproduce this on the latest build."),
+            (
+                DEMO_ISSUE_LOGIN,
+                "Looking into it: the remote is unwrapped too early.",
+            ),
+        ],
+        hours: 2,
+    },
+    Seed {
+        title: "Speed up the plan list on large workspaces",
+        body: "The plans list takes a second to appear with a few thousand plans. Page it \
+               and keep the first page cached.",
+        category: IssueStateCategory::Started,
+        assignees: &[DEMO_ISSUE_LOGIN, "mona"],
+        labels: &["performance"],
+        comments: &[],
+        hours: 20,
+    },
+    Seed {
+        title: "Add a dark app icon",
+        body: "macOS can tint icons now; ship a dark variant of the app icon.",
+        category: IssueStateCategory::Open,
+        assignees: &[],
+        labels: &["design", "good first issue"],
+        comments: &[("hubot", "The asset catalog already has a slot for it.")],
+        hours: 50,
+    },
+    Seed {
+        title: "Support Jujutsu repositories",
+        body: "Read `jj` repositories the way git ones are read: status, branches and worktrees.",
+        category: IssueStateCategory::Open,
+        assignees: &[],
+        labels: &["enhancement"],
+        comments: &[],
+        hours: 120,
+    },
+    Seed {
+        title: "Document the pairing flow",
+        body: "Explain how a phone pairs with the Mac, with screenshots.",
+        category: IssueStateCategory::Done,
+        assignees: &["mona"],
+        labels: &["docs"],
+        comments: &[("mona", "Done in the README.")],
+        hours: 300,
+    },
+    Seed {
+        title: "Flaky clone test on CI",
+        body: "The clone progress test times out now and then.",
+        category: IssueStateCategory::Cancelled,
+        assignees: &[],
+        labels: &["bug", "ci"],
+        comments: &[],
+        hours: 700,
+    },
+];
+
+impl Board {
+    fn key(&self, n: u32) -> String {
+        if self.prefix.is_empty() {
+            n.to_string()
+        } else {
+            format!("{}-{n}", self.prefix)
+        }
+    }
+
+    fn url(&self, repository: &Repository, key: &str) -> String {
+        match self.tracker {
+            IssueTrackerKind::Linear => format!("https://linear.app/demo/issue/{key}"),
+            IssueTrackerKind::Jira => format!("https://demo.atlassian.net/browse/{key}"),
+            _ => {
+                let base = repository
+                    .remote_url
+                    .as_deref()
+                    .unwrap_or("https://example.com/demo")
+                    .trim_end_matches(".git")
+                    .to_owned();
+                format!("{base}/issues/{key}")
+            }
+        }
+    }
+
+    fn seeded(
+        repository: &Repository,
+        tracker: IssueTrackerKind,
+        prefix: String,
+        now: i64,
+    ) -> Self {
+        let mut board = Self {
+            repository: repository.id,
+            tracker,
+            prefix,
+            issues: Vec::new(),
+            next: if tracker.forge().is_some() { 101 } else { 1 },
+        };
+        for seed in SEEDS.iter().rev() {
+            let key = board.key(board.next);
+            board.next += 1;
+            let at = UnixMillis(now - seed.hours * 3_600_000).to_iso();
+            board.issues.push(Issue {
+                summary: IssueSummary {
+                    tracker,
+                    key: key.clone(),
+                    title: seed.title.to_owned(),
+                    state: state_for(tracker, seed.category),
+                    assignees: seed.assignees.iter().map(|&a| a.to_owned()).collect(),
+                    labels: seed.labels.iter().map(|&l| l.to_owned()).collect(),
+                    url: board.url(repository, &key),
+                    updated_at: Some(at.clone()),
+                },
+                body: seed.body.to_owned(),
+                author: Some("mona".to_owned()),
+                created_at: Some(at.clone()),
+                comments: seed
+                    .comments
+                    .iter()
+                    .map(|&(author, body)| IssueComment {
+                        author: Some(author.to_owned()),
+                        body: body.to_owned(),
+                        created_at: Some(at.clone()),
+                    })
+                    .collect(),
+            });
+        }
+        board
+    }
+
+    fn find(&mut self, key: &str) -> Fallible<&mut Issue> {
+        let key = key.trim().trim_start_matches('#');
+        self.issues
+            .iter_mut()
+            .find(|issue| issue.summary.key.eq_ignore_ascii_case(key))
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, format!("issue {key}")))
+    }
+
+    /// Move `key` to the end: it changed last.
+    fn touch(&mut self, key: &str, now: i64) -> Option<IssueSummary> {
+        let at = self.issues.iter().position(|i| i.summary.key == key)?;
+        let mut issue = self.issues.remove(at);
+        issue.summary.updated_at = Some(UnixMillis(now).to_iso());
+        let summary = issue.summary.clone();
+        self.issues.push(issue);
+        Some(summary)
+    }
+}
+
+/// A setting's text as `repository` resolves it.
+fn text(state: &State, key: SettingKey, repository: RepositoryId) -> Option<String> {
+    let (value, _) = state.source_control.resolve(key, Some(repository));
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+}
+
+impl IssuesState {
+    /// The login `repository` uses: its own, else the account's (the site's for Jira).
+    fn login_for(
+        &self,
+        kind: IssueTrackerKind,
+        site: &str,
+        repository: Option<RepositoryId>,
+    ) -> Option<&Login> {
+        let matches = |l: &&Login, r: Option<RepositoryId>| {
+            l.kind == kind && l.site == site && l.repository == r
+        };
+        repository
+            .and_then(|id| self.logins.iter().find(|l| matches(l, Some(id))))
+            .or_else(|| self.logins.iter().find(|l| matches(l, None)))
+    }
+
+    fn exact_status(
+        &self,
+        kind: IssueTrackerKind,
+        site: &str,
+        repository: Option<RepositoryId>,
+    ) -> IssueCredentialStatus {
+        let saved = self
+            .logins
+            .iter()
+            .find(|l| l.kind == kind && l.site == site && l.repository == repository);
+        IssueCredentialStatus {
+            kind,
+            site: (!site.is_empty()).then(|| site.to_owned()),
+            repository_id: repository,
+            is_set: saved.is_some(),
+            username: saved
+                .map(|l| l.username.clone())
+                .filter(|name| !name.is_empty()),
+            hint: saved.map(|l| l.hint.clone()),
+        }
+    }
+}
+
+/// The tracker kind `repository`'s issues live in: its `issues.tracker`, else its forge's.
+fn kind_of(state: &State, repository: &Repository) -> Fallible<IssueTrackerKind> {
+    if let Some(chosen) = text(state, SettingKey::IssuesTracker, repository.id) {
+        return chosen.parse().map_err(|_| {
+            invalid(format!(
+                "The issue tracker {chosen:?} is not one apex knows: fix it in Issues settings"
+            ))
+        });
+    }
+    let forced = text(state, SettingKey::ForgeKind, repository.id)
+        .and_then(|kind| kind.parse::<ForgeKind>().ok());
+    let forge = forced.or_else(|| {
+        let (hosts, _) = state
+            .source_control
+            .resolve(SettingKey::ForgeHostMappings, Some(repository.id));
+        let host = repository.remote_url.as_deref().and_then(clone_url_host)?;
+        forge_kind_for_host(&host, &host_mappings(&hosts))
+    });
+    let Some(forge) = forge else {
+        return Err(invalid(format!(
+            "Repository {} has no remote apex can tell the forge of: add a remote, or bind \
+             Linear or Jira in Issues settings",
+            repository.name
+        )));
+    };
+    IssueTrackerKind::for_forge(forge).ok_or_else(|| {
+        invalid(format!(
+            "{} has no issue tracker apex reads: bind Linear or Jira to this repository in \
+             Issues settings",
+            forge.display_name()
+        ))
+    })
+}
+
+/// The tracker and its team or project for `repository`, or why its issues cannot be read.
+fn resolve(state: &State, repository: &Repository) -> Fallible<(IssueTrackerKind, String)> {
+    let kind = kind_of(state, repository)?;
+    match kind {
+        IssueTrackerKind::Linear => {
+            let team =
+                text(state, SettingKey::IssuesLinearTeam, repository.id).ok_or_else(|| {
+                    invalid(format!(
+                        "Choose the Linear team for {} in Issues settings",
+                        repository.name
+                    ))
+                })?;
+            if state
+                .issues
+                .login_for(kind, "", Some(repository.id))
+                .is_none()
+            {
+                return Err(invalid(
+                    "Linear is not connected: add an API key in Issues settings",
+                ));
+            }
+            Ok((kind, team.to_uppercase()))
+        }
+        IssueTrackerKind::Jira => {
+            let site = text(state, SettingKey::IssuesJiraSite, repository.id)
+                .and_then(|s| jira_site_host(&s));
+            let project = text(state, SettingKey::IssuesJiraProject, repository.id);
+            let (Some(site), Some(project)) = (site, project) else {
+                return Err(invalid(format!(
+                    "Choose the Jira site and project for {} in Issues settings",
+                    repository.name
+                )));
+            };
+            if state
+                .issues
+                .login_for(kind, &site, Some(repository.id))
+                .is_none()
+            {
+                return Err(invalid(
+                    "Jira is not connected: add your email and API token in Issues settings",
+                ));
+            }
+            Ok((kind, project.to_uppercase()))
+        }
+        forge_backed => {
+            if let Some(forge) = forge_backed.forge()
+                && let Some(problem) = state.source_control.forge_problem(forge)
+            {
+                return Err(invalid(problem));
+            }
+            Ok((forge_backed, String::new()))
+        }
+    }
+}
+
+fn repository(state: &State, id: RepositoryId) -> Fallible<Repository> {
+    state
+        .repositories
+        .iter()
+        .find(|r| r.id == id)
+        .cloned()
+        .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, format!("repository {id}")))
+}
+
+fn check_repository(state: &State, id: Option<RepositoryId>) -> Fallible<()> {
+    match id {
+        Some(id) => repository(state, id).map(|_| ()),
+        None => Ok(()),
+    }
+}
+
+/// A chat's links, oldest first.
+fn links_of(state: &State, chat_id: ChatId) -> Vec<ChatIssueLink> {
+    state
+        .issues
+        .links
+        .iter()
+        .filter(|(chat, _)| *chat == chat_id)
+        .map(|(_, link)| link.clone())
+        .collect()
+}
+
+impl MemoryDaemon {
+    /// The board `repository_id`'s issues are on, seeded the first time it is read.
+    fn with_board<T>(
+        &self,
+        repository_id: RepositoryId,
+        f: impl FnOnce(&mut Board, &Repository) -> Fallible<T>,
+    ) -> Fallible<T> {
+        let mut state = self.state();
+        let repository = repository(&state, repository_id)?;
+        let (tracker, prefix) = resolve(&state, &repository)?;
+        let boards = &mut state.issues.boards;
+        let at = match boards.iter().position(|b| {
+            b.repository == repository_id && b.tracker == tracker && b.prefix == prefix
+        }) {
+            Some(at) => at,
+            None => {
+                boards.push(Board::seeded(
+                    &repository,
+                    tracker,
+                    prefix,
+                    UnixMillis::now().0,
+                ));
+                boards.len() - 1
+            }
+        };
+        f(&mut boards[at], &repository)
+    }
+
+    /// `issues.list`, most recently changed first.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an unknown repository, `Invalid` with what to do when its tracker cannot
+    /// be read.
+    pub fn issues_list_now(
+        &self,
+        repository_id: RepositoryId,
+        filter: &IssueFilter,
+    ) -> Fallible<IssueList> {
+        let mut filter = filter.clone();
+        if filter.assignee() == Some("@me") {
+            filter.assignee = Some(DEMO_ISSUE_LOGIN.to_owned());
+        }
+        let list = self.with_board(repository_id, |board, _| {
+            Ok(IssueList {
+                tracker: board.tracker,
+                issues: board
+                    .issues
+                    .iter()
+                    .rev()
+                    .map(|i| &i.summary)
+                    .filter(|s| filter.admits(s))
+                    .take(filter.capped_limit())
+                    .cloned()
+                    .collect(),
+            })
+        })?;
+        self.state().issues.lists += 1;
+        Ok(list)
+    }
+
+    /// `issues.get`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_list_now`], or `NotFound` for an unknown key.
+    pub fn issues_get_now(&self, repository_id: RepositoryId, key: &str) -> Fallible<Issue> {
+        self.with_board(repository_id, |board, _| board.find(key).map(|i| i.clone()))
+    }
+
+    /// `chat.linkIssue`: read the issue from the tracker of the repository behind the chat's
+    /// first target, and link it (again: its title and URL are refreshed).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an unknown chat or issue, `Invalid` for a chat with no target or a URL that
+    /// names no issue.
+    pub fn chat_link_issue_now(
+        &self,
+        chat_id: ChatId,
+        reference: &str,
+    ) -> Fallible<Vec<ChatIssueLink>> {
+        let reference = reference.trim();
+        let key = match issue_key_from_url(reference) {
+            Some(key) => key,
+            None if reference.contains("://") => {
+                return Err(invalid(format!("{reference} is not an issue's URL")));
+            }
+            None if reference.is_empty() => {
+                return Err(invalid(
+                    "name an issue: its key (42, #42, ENG-42) or its URL",
+                ));
+            }
+            None => reference.to_owned(),
+        };
+        let repository_id = {
+            let state = self.state();
+            let chat = state
+                .chat
+                .chats()
+                .iter()
+                .find(|c| c.id == chat_id)
+                .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "chat not found"))?;
+            let first = chat.targets.first().ok_or_else(|| {
+                invalid(
+                    "this chat has no working folder, so it has no repository to read issues \
+                     from; pick a folder first",
+                )
+            })?;
+            state
+                .chat
+                .checkouts()
+                .iter()
+                .chain(&state.checkouts)
+                .find(|c| c.id == *first)
+                .map(|c| c.repository_id)
+                .ok_or_else(|| invalid(format!("the chat's checkout {first} is gone")))?
+        };
+        let issue = self.issues_get_now(repository_id, &key)?;
+        let summary = issue.summary;
+        let mut state = self.state();
+        let links = &mut state.issues.links;
+        match links.iter_mut().find(|(chat, link)| {
+            *chat == chat_id && link.repository_id == repository_id && link.key == summary.key
+        }) {
+            Some((_, link)) => {
+                link.display_key = summary.display_key();
+                link.title.clone_from(&summary.title);
+                link.url.clone_from(&summary.url);
+            }
+            None => links.push((
+                chat_id,
+                ChatIssueLink {
+                    repository_id,
+                    display_key: summary.display_key(),
+                    key: summary.key,
+                    title: summary.title,
+                    url: summary.url,
+                    tracker: summary.tracker,
+                    linked_at: UnixMillis::now(),
+                    sent: false,
+                },
+            )),
+        }
+        state.chat.touch(chat_id);
+        Ok(links_of(&state, chat_id))
+    }
+
+    /// `chat.unlinkIssue` (a no-op when it is not linked).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an unknown chat.
+    pub fn chat_unlink_issue_now(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+        key: &str,
+    ) -> Fallible<Vec<ChatIssueLink>> {
+        let mut state = self.state();
+        if !state.chat.chats().iter().any(|c| c.id == chat_id) {
+            return Err(ClientFailure::new(FailureKind::NotFound, "chat not found"));
+        }
+        state.issues.links.retain(|(chat, link)| {
+            !(*chat == chat_id && link.repository_id == repository_id && link.key == key)
+        });
+        state.chat.touch(chat_id);
+        Ok(links_of(&state, chat_id))
+    }
+
+    /// `chat.issueLinks`.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an unknown chat.
+    pub fn chat_issue_links_now(&self, chat_id: ChatId) -> Fallible<Vec<ChatIssueLink>> {
+        let state = self.state();
+        if !state.chat.chats().iter().any(|c| c.id == chat_id) {
+            return Err(ClientFailure::new(FailureKind::NotFound, "chat not found"));
+        }
+        Ok(links_of(&state, chat_id))
+    }
+
+    /// The demo's turn carried a chat's linked issues to the agent: mark them sent.
+    pub fn mark_chat_issue_links_sent(&self, chat_id: ChatId) {
+        let mut state = self.state();
+        for (_, link) in state.issues.links.iter_mut().filter(|(c, _)| *c == chat_id) {
+            link.sent = true;
+        }
+        state.chat.touch(chat_id);
+    }
+
+    /// `issues.comment`, as the signed-in account.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`], or `Invalid` for an empty body.
+    pub fn issues_comment_now(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+        body: &str,
+    ) -> Fallible<IssueComment> {
+        let body = body.trim();
+        if body.is_empty() {
+            return Err(invalid("a comment needs some text"));
+        }
+        self.with_board(repository_id, |board, _| {
+            let now = UnixMillis::now().0;
+            let issue = board.find(key)?;
+            let comment = IssueComment {
+                author: Some(DEMO_ISSUE_LOGIN.to_owned()),
+                body: body.to_owned(),
+                created_at: Some(UnixMillis(now).to_iso()),
+            };
+            issue.comments.push(comment.clone());
+            let key = issue.summary.key.clone();
+            board.touch(&key, now);
+            Ok(comment)
+        })
+    }
+
+    /// `issues.transitions`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`].
+    pub fn issues_transitions_now(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+    ) -> Fallible<Vec<IssueTransition>> {
+        self.with_board(repository_id, |board, _| {
+            let tracker = board.tracker;
+            let issue = board.find(key)?;
+            Ok(transitions_from(tracker, &issue.summary.state))
+        })
+    }
+
+    /// `issues.transition`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_get_now`], or `Invalid` for a move that is not on offer.
+    pub fn issues_transition_now(
+        &self,
+        repository_id: RepositoryId,
+        key: &str,
+        transition: &str,
+    ) -> Fallible<IssueSummary> {
+        self.with_board(repository_id, |board, _| {
+            let tracker = board.tracker;
+            let issue = board.find(key)?;
+            let Some(to) = transitions_from(tracker, &issue.summary.state)
+                .into_iter()
+                .find(|t| t.id == transition)
+                .map(|t| t.to)
+            else {
+                return Err(invalid(format!(
+                    "{transition:?} is not a move issue {} can make now",
+                    issue.summary.key
+                )));
+            };
+            issue.summary.state = to;
+            let key = issue.summary.key.clone();
+            board
+                .touch(&key, UnixMillis::now().0)
+                .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, format!("issue {key}")))
+        })
+    }
+
+    /// `issues.create`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_list_now`], or `Invalid` for an empty title.
+    pub fn issues_create_now(
+        &self,
+        repository_id: RepositoryId,
+        new: NewIssue,
+    ) -> Fallible<IssueSummary> {
+        let title = new.title.trim().to_owned();
+        if title.is_empty() {
+            return Err(invalid("an issue needs a title"));
+        }
+        self.with_board(repository_id, |board, repository| {
+            let key = board.key(board.next);
+            board.next += 1;
+            let at = UnixMillis::now().to_iso();
+            let summary = IssueSummary {
+                tracker: board.tracker,
+                key: key.clone(),
+                title,
+                state: state_for(board.tracker, IssueStateCategory::Open),
+                assignees: new.assignees,
+                labels: new
+                    .labels
+                    .into_iter()
+                    .map(|l| l.trim().to_owned())
+                    .filter(|l| !l.is_empty())
+                    .collect(),
+                url: board.url(repository, &key),
+                updated_at: Some(at.clone()),
+            };
+            board.issues.push(Issue {
+                summary: summary.clone(),
+                body: new.body,
+                author: Some(DEMO_ISSUE_LOGIN.to_owned()),
+                created_at: Some(at),
+                comments: Vec::new(),
+            });
+            Ok(summary)
+        })
+    }
+
+    /// `issues.status`: the settings resolved for a scope, and at a repository's scope the
+    /// tracker its issues come from or why they cannot be read.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for an unknown repository.
+    pub fn issues_status_now(&self, repository_id: Option<RepositoryId>) -> Fallible<IssuesStatus> {
+        let state = self.state();
+        check_repository(&state, repository_id)?;
+        let scope = repository_id.map_or(SettingsScope::Global, SettingsScope::Repository);
+        let resolved = |key: SettingKey| {
+            let (value, source) = state.source_control.resolve(key, repository_id);
+            Resolved {
+                value: value.as_str().map(str::to_owned),
+                source,
+            }
+        };
+        let tracker = resolved(SettingKey::IssuesTracker);
+        let jira_site = resolved(SettingKey::IssuesJiraSite);
+        let site = jira_site.value.as_deref().and_then(jira_site_host);
+        let (mut resolved_kind, mut reason) = (None, None);
+        if let Some(id) = repository_id {
+            let repository = repository(&state, id)?;
+            match resolve(&state, &repository) {
+                Ok((kind, _)) => resolved_kind = Some(kind),
+                Err(failure) => {
+                    resolved_kind = kind_of(&state, &repository).ok();
+                    reason = Some(failure.message);
+                }
+            }
+        }
+        Ok(IssuesStatus {
+            scope,
+            tracker: Resolved {
+                value: tracker.value.as_deref().and_then(|t| t.parse().ok()),
+                source: tracker.source,
+            },
+            resolved_kind,
+            reason,
+            linear_team: resolved(SettingKey::IssuesLinearTeam),
+            linear_credential: state.issues.exact_status(
+                IssueTrackerKind::Linear,
+                "",
+                repository_id,
+            ),
+            jira_site,
+            jira_project: resolved(SettingKey::IssuesJiraProject),
+            jira_credential: site.map(|site| {
+                state
+                    .issues
+                    .exact_status(IssueTrackerKind::Jira, &site, repository_id)
+            }),
+        })
+    }
+
+    /// `issues.setCredential`: the secret is dropped once a hint is made of it.
+    ///
+    /// # Errors
+    ///
+    /// `Invalid` for a forge's tracker, an empty secret, a Jira login without a site or email;
+    /// `NotFound` for an unknown repository.
+    pub fn issues_set_credential_now(
+        &self,
+        update: IssueCredentialUpdate,
+    ) -> Fallible<IssueCredentialStatus> {
+        let mut state = self.state();
+        let IssueCredentialUpdate {
+            kind,
+            site,
+            repository_id,
+            username,
+            secret,
+        } = update;
+        let site = credential_site(kind, site.as_deref())?;
+        check_repository(&state, repository_id)?;
+        let secret = secret.trim();
+        if secret.is_empty() {
+            return Err(invalid(format!(
+                "a {} login needs an API token",
+                kind.display_name()
+            )));
+        }
+        let username = username.unwrap_or_default().trim().to_owned();
+        if kind == IssueTrackerKind::Jira && username.is_empty() {
+            return Err(invalid(
+                "a Jira login needs the email its API token belongs to",
+            ));
+        }
+        let logins = &mut state.issues.logins;
+        logins.retain(|l| !(l.kind == kind && l.site == site && l.repository == repository_id));
+        logins.push(Login {
+            kind,
+            site: site.clone(),
+            repository: repository_id,
+            username,
+            hint: mask_secret(secret),
+        });
+        Ok(state.issues.exact_status(kind, &site, repository_id))
+    }
+
+    /// `issues.clearCredential`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::issues_set_credential_now`] for the kind and site.
+    pub fn issues_clear_credential_now(
+        &self,
+        kind: IssueTrackerKind,
+        site: Option<&str>,
+        repository_id: Option<RepositoryId>,
+    ) -> Fallible<IssueCredentialStatus> {
+        let mut state = self.state();
+        let site = credential_site(kind, site)?;
+        check_repository(&state, repository_id)?;
+        state
+            .issues
+            .logins
+            .retain(|l| !(l.kind == kind && l.site == site && l.repository == repository_id));
+        Ok(state.issues.exact_status(kind, &site, repository_id))
+    }
+
+    /// `issues.linearTeams`.
+    ///
+    /// # Errors
+    ///
+    /// `Invalid` while no API key is saved for the scope or the account.
+    pub fn issues_linear_teams_now(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> Fallible<Vec<LinearTeam>> {
+        let state = self.state();
+        check_repository(&state, repository_id)?;
+        if state
+            .issues
+            .login_for(IssueTrackerKind::Linear, "", repository_id)
+            .is_none()
+        {
+            return Err(invalid(
+                "Linear is not connected: add an API key in Issues settings",
+            ));
+        }
+        Ok([
+            ("t-des", "DES", "Design"),
+            ("t-eng", "ENG", "Engineering"),
+            ("t-ops", "OPS", "Operations"),
+        ]
+        .into_iter()
+        .map(|(id, key, name)| LinearTeam {
+            id: id.to_owned(),
+            key: key.to_owned(),
+            name: name.to_owned(),
+        })
+        .collect())
+    }
+
+    /// `issues.jiraProjects`.
+    ///
+    /// # Errors
+    ///
+    /// `Invalid` while no site is set, or no login is saved for it.
+    pub fn issues_jira_projects_now(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> Fallible<Vec<JiraProject>> {
+        let state = self.state();
+        check_repository(&state, repository_id)?;
+        let (site, _) = state
+            .source_control
+            .resolve(SettingKey::IssuesJiraSite, repository_id);
+        let Some(site) = site.as_str().and_then(jira_site_host) else {
+            return Err(invalid("Set the Jira site in Issues settings first"));
+        };
+        if state
+            .issues
+            .login_for(IssueTrackerKind::Jira, &site, repository_id)
+            .is_none()
+        {
+            return Err(invalid(
+                "Jira is not connected: add your email and API token in Issues settings",
+            ));
+        }
+        Ok(
+            [("10001", "OPS", "Operations"), ("10002", "WEB", "Website")]
+                .into_iter()
+                .map(|(id, key, name)| JiraProject {
+                    id: id.to_owned(),
+                    key: key.to_owned(),
+                    name: name.to_owned(),
+                })
+                .collect(),
+        )
+    }
+
+    /// How many `issues.list` calls the demo daemon has answered.
+    #[must_use]
+    pub fn issue_lists(&self) -> usize {
+        self.state().issues.lists
+    }
+}
+
+/// The site a login is filed under: Jira's normalized site, nothing for Linear.
+fn credential_site(kind: IssueTrackerKind, site: Option<&str>) -> Fallible<String> {
+    match kind {
+        IssueTrackerKind::Linear => Ok(String::new()),
+        IssueTrackerKind::Jira => site
+            .and_then(jira_site_host)
+            .ok_or_else(|| invalid("a Jira login needs its site (acme.atlassian.net)")),
+        other => Err(invalid(format!(
+            "{} does not take a saved login: it signs in through its CLI",
+            other.display_name()
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn daemon() -> (MemoryDaemon, RepositoryId) {
+        let daemon = MemoryDaemon::empty();
+        let id = daemon.add_repository("apex", Some("git@github.com:OpenThrottle/apex.git"));
+        (daemon, id)
+    }
+
+    #[test]
+    fn a_github_repository_lists_seeded_issues_newest_first() -> Result<(), ClientFailure> {
+        let (daemon, id) = daemon();
+        let list = daemon.issues_list_now(id, &IssueFilter::default())?;
+        assert_eq!(list.tracker, IssueTrackerKind::GitHub);
+        assert_eq!(list.issues.len(), 4, "open and started only");
+        assert_eq!(
+            list.issues[0].title,
+            "Crash when opening a repository with no remote"
+        );
+        assert_eq!(list.issues[0].key, "106");
+        let mine = IssueFilter {
+            assignee: Some("@me".to_owned()),
+            state: ot_client::domain::IssueStateFilter::All,
+            ..IssueFilter::default()
+        };
+        assert_eq!(daemon.issues_list_now(id, &mine)?.issues.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn transitions_comments_and_new_issues_change_the_board() -> Result<(), ClientFailure> {
+        let (daemon, id) = daemon();
+        let moves = daemon.issues_transitions_now(id, "#106")?;
+        assert_eq!(moves, vec![IssueTransition::close()]);
+        let closed = daemon.issues_transition_now(id, "106", "close")?;
+        assert_eq!(closed.state, IssueState::closed());
+        assert!(daemon.issues_transition_now(id, "106", "close").is_err());
+        assert!(daemon.issues_comment_now(id, "106", "  ").is_err());
+        daemon.issues_comment_now(id, "106", "Fixed")?;
+        assert_eq!(daemon.issues_get_now(id, "106")?.comments.len(), 3);
+        let filed = daemon.issues_create_now(
+            id,
+            NewIssue {
+                title: "New one".to_owned(),
+                ..NewIssue::default()
+            },
+        )?;
+        assert_eq!(filed.key, "107");
+        let list = daemon.issues_list_now(id, &IssueFilter::default())?;
+        assert_eq!(list.issues[0].key, "107");
+        Ok(())
+    }
+
+    #[test]
+    fn linear_needs_a_team_and_a_key() -> Result<(), ClientFailure> {
+        let (daemon, id) = daemon();
+        let scope = SettingsScope::Repository(id);
+        daemon.set_setting_now(scope, SettingKey::IssuesTracker, &json!("linear"))?;
+        let why = daemon
+            .issues_list_now(id, &IssueFilter::default())
+            .err()
+            .map(|f| f.message);
+        assert_eq!(
+            why.as_deref(),
+            Some("Choose the Linear team for apex in Issues settings")
+        );
+        daemon.set_setting_now(scope, SettingKey::IssuesLinearTeam, &json!("ENG"))?;
+        let status = daemon.issues_status_now(Some(id))?;
+        assert_eq!(status.resolved_kind, Some(IssueTrackerKind::Linear));
+        assert!(
+            status
+                .reason
+                .is_some_and(|r| r.starts_with("Linear is not connected"))
+        );
+        assert!(daemon.issues_linear_teams_now(Some(id)).is_err());
+        let saved = daemon.issues_set_credential_now(IssueCredentialUpdate {
+            kind: IssueTrackerKind::Linear,
+            site: None,
+            repository_id: None,
+            username: None,
+            secret: "lin_api_0123456789abcdef".to_owned(),
+        })?;
+        assert_eq!(saved.hint.as_deref(), Some("lin_…cdef"));
+        assert_eq!(daemon.issues_linear_teams_now(Some(id))?.len(), 3);
+        let list = daemon.issues_list_now(id, &IssueFilter::default())?;
+        assert_eq!(list.tracker, IssueTrackerKind::Linear);
+        assert!(list.issues.iter().all(|i| i.key.starts_with("ENG-")));
+        Ok(())
+    }
+}

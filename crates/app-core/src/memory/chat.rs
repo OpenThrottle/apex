@@ -72,6 +72,11 @@ impl ChatState {
         &self.checkouts
     }
 
+    /// Tell the chat list's followers `chat_id` changed (its linked issues, say).
+    pub(super) fn touch(&mut self, chat_id: ChatId) {
+        self.publish_chat(chat_id);
+    }
+
     pub(super) fn chats(&self) -> &[Chat] {
         &self.chats
     }
@@ -1186,6 +1191,54 @@ impl MemoryDaemon {
         change(chat, running)?;
         let chat = chat.clone();
         state.chat.publish_chat(chat_id);
+        Ok(chat)
+    }
+
+    /// `chat.create`: a chat with no turn on `targets`, called "New thread" until its first
+    /// prompt names it unless `title` is given.
+    pub(super) fn chat_create_now(
+        &self,
+        title: Option<String>,
+        targets: Vec<CheckoutId>,
+    ) -> Fallible<Chat> {
+        let caps = capabilities();
+        let mut state = self.state();
+        let chat_state = &mut state.chat;
+        if targets.len() > caps.max_targets as usize {
+            return Err(ClientFailure::new(FailureKind::Invalid, "too many targets"));
+        }
+        if targets
+            .iter()
+            .any(|t| chat_state.checkouts.iter().all(|c| c.id != *t))
+        {
+            return Err(ClientFailure::new(FailureKind::Invalid, "unknown checkout"));
+        }
+        let now = UnixMillis::now();
+        let chat = Chat {
+            id: ChatId::new_v7(),
+            title_set_by_user: title.is_some(),
+            title: title.unwrap_or_else(|| "New thread".to_owned()),
+            pinned: false,
+            driver: caps.id.clone(),
+            model: None,
+            effort: None,
+            access: ChatAccess::Supervised,
+            targets,
+            resume_session_id: None,
+            schedule_id: None,
+            deleted_at: None,
+            archived_at: None,
+            unread: false,
+            forked_from_chat_id: None,
+            parent_chat_id: None,
+            plan_id: None,
+            pr_url: None,
+            group_id: None,
+            created_at: now,
+            updated_at: now,
+        };
+        chat_state.chats.push(chat.clone());
+        chat_state.publish_chat(chat.id);
         Ok(chat)
     }
 

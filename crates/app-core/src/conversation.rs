@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AgentAccountRecord, AgentSession, CHILD_REQUEST_EVENT, Chat, ChatAgentEvent, ChatChild,
-    ChatEvent, ChatId, ChatListItem, ChatRunOutcome, ChatTurn, ChatTurnId, ChildRequest,
-    PermissionAnswer, PermissionChoice, PermissionResolvedBy, Question, QuestionAnswers,
-    TurnStatus, Visual, is_visual_tool, mcp_tool_parts,
+    ChatEvent, ChatId, ChatIssueLink, ChatListItem, ChatRunOutcome, ChatTurn, ChatTurnId,
+    ChildRequest, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Question,
+    QuestionAnswers, RepositoryId, TurnStatus, Visual, is_visual_tool, mcp_tool_parts,
 };
 use ot_client::{
     AgentSessionChange, CHILD_STARTED_EVENT, ChatAppResource, ChatSent, ChatSession,
@@ -283,6 +283,24 @@ pub enum Event {
         request_id: String,
         choice: PermissionChoice,
     },
+    /// `chat.issueLinks` (or a link or unlink) answered with the chat's linked issues.
+    IssueLinksLoaded {
+        chat_id: ChatId,
+        links: Vec<ChatIssueLink>,
+    },
+    /// The daemon said chat `chat_id` changed (the chat list's stream): its links may have.
+    ChatChanged {
+        chat_id: ChatId,
+    },
+    /// An issue URL was pasted into the composer of a chat that can link it: link it.
+    LinkIssue {
+        reference: String,
+    },
+    /// A linked issue's chip's remove button.
+    UnlinkIssueTapped {
+        repository_id: RepositoryId,
+        key: String,
+    },
     /// A chat menu entry or `/` command: clear, compact or restart the agent session.
     SessionCommandTapped(SessionCommand),
     /// The command went through: clear and restart answer with the session change (compact with
@@ -536,6 +554,26 @@ pub struct QueuedTurnView {
     pub disabled_reason: Option<String>,
 }
 
+/// An issue linked to the chat, drawn as a chip above the composer. Its text goes to the agent
+/// ahead of the next turn's prompt, once (`sent` after that).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedIssueChipView {
+    /// With `key`, what `UnlinkChatIssue` and `OpenLinkedIssue` take.
+    pub repository_id: String,
+    /// The tracker's key (`42`, `ENG-42`).
+    pub key: String,
+    /// `#42` on a forge, `ENG-42` otherwise: the chip's label.
+    pub display_key: String,
+    /// The title when it was linked (a tooltip, or beside the key where there is room).
+    pub title: String,
+    /// The issue's page on the tracker.
+    pub url: String,
+    /// A turn has carried it to the agent; until then it goes with the next one.
+    pub sent: bool,
+    /// The remove button's accessible label: "Unlink #42".
+    pub remove_label: String,
+}
+
 /// The conversation with its composer, ready to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatView {
@@ -579,6 +617,12 @@ pub struct ChatView {
     /// A link a sandboxed surface asked to open (plan 01a2344c): open it in the browser each time
     /// its token changes.
     pub open_link: Option<OpenLinkView>,
+    /// The issues linked to the chat, oldest first: chips above the composer. A chip opens the
+    /// issue (`OpenLinkedIssue`, or its `url` in the browser) and its remove button sends
+    /// `UnlinkChatIssue`. Empty for a chat not started yet.
+    pub linked_issues: Vec<LinkedIssueChipView>,
+    /// Shown with the chips while any of them is not sent yet: the next message carries it.
+    pub linked_issues_hint: Option<String>,
 }
 
 /// A tool call's details, owned, so the apps can change while they are read.
@@ -1106,6 +1150,8 @@ pub struct ConversationScreen {
     children: Vec<ChatChild>,
     /// A child was delegated or asked something since `children` was read: read them again.
     children_stale: bool,
+    /// The chat's linked issues, as last read.
+    issue_links: Vec<ChatIssueLink>,
 }
 
 /// Put `session` in its place by `seq`, replacing an older copy.
@@ -1160,6 +1206,7 @@ impl ConversationScreen {
             session_command: None,
             children: Vec::new(),
             children_stale: false,
+            issue_links: Vec::new(),
         }
     }
 
@@ -1648,6 +1695,7 @@ impl ConversationScreen {
                     .into_iter()
                     .collect();
                 effects.extend(self.load_children());
+                effects.extend(self.load_issue_links());
                 effects
             }
             Event::SessionLoaded {
@@ -1943,6 +1991,36 @@ impl ConversationScreen {
                 self.error = message;
                 Vec::new()
             }
+            Event::IssueLinksLoaded { chat_id, links } => {
+                if Some(chat_id) == self.chat_id {
+                    self.issue_links = links;
+                }
+                Vec::new()
+            }
+            Event::ChatChanged { chat_id } => {
+                if Some(chat_id) == self.chat_id {
+                    self.load_issue_links()
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::LinkIssue { reference } => match self.chat_id {
+                Some(chat_id) if self.online && self.can_link_issues() => {
+                    vec![Effect::LinkChatIssue { chat_id, reference }]
+                }
+                _ => Vec::new(),
+            },
+            Event::UnlinkIssueTapped { repository_id, key } => match self.chat_id {
+                Some(chat_id) if self.online => {
+                    self.error = None;
+                    vec![Effect::UnlinkChatIssue {
+                        chat_id,
+                        repository_id,
+                        key,
+                    }]
+                }
+                _ => Vec::new(),
+            },
             Event::SessionCommandTapped(command) => {
                 let enabled = self
                     .session_actions()
@@ -2032,6 +2110,36 @@ impl ConversationScreen {
             }],
             None => Vec::new(),
         }
+    }
+
+    /// Read the chat's linked issues again (online, once it has started).
+    fn load_issue_links(&self) -> Vec<Effect> {
+        match self.chat_id.filter(|_| self.online) {
+            Some(chat_id) => vec![Effect::LoadChatIssueLinks { chat_id }],
+            None => Vec::new(),
+        }
+    }
+
+    /// The chat has started and works in a folder, whose repository an issue is read from.
+    #[must_use]
+    pub fn can_link_issues(&self) -> bool {
+        self.chat_id.is_some() && self.chat.as_ref().is_some_and(|c| !c.targets.is_empty())
+    }
+
+    /// The chips of the chat's linked issues.
+    fn linked_issue_chips(&self) -> Vec<LinkedIssueChipView> {
+        self.issue_links
+            .iter()
+            .map(|link| LinkedIssueChipView {
+                repository_id: link.repository_id.to_string(),
+                key: link.key.clone(),
+                display_key: link.display_key.clone(),
+                title: link.title.clone(),
+                url: link.url.clone(),
+                sent: link.sent,
+                remove_label: format!("Unlink {}", link.display_key),
+            })
+            .collect()
     }
 
     /// Ask for a refresh in a second while a tool call runs, or a delegated chat works, so
@@ -2528,6 +2636,7 @@ impl ConversationScreen {
                 "Loading…".to_owned()
             }
         });
+        let linked_issues = self.linked_issue_chips();
         ChatView {
             chat_id: self.chat_id.map(|id| id.to_string()),
             title,
@@ -2561,6 +2670,8 @@ impl ConversationScreen {
             open_link: self.apps.link(),
             trailing_divider,
             session_actions: self.session_actions(),
+            linked_issues_hint: linked_issues_hint(&linked_issues),
+            linked_issues,
         }
     }
 }
@@ -2745,6 +2856,14 @@ fn tool_summary(category: ToolCategory, input: &Value) -> String {
     };
     let text = named.or_else(any).unwrap_or_default();
     clip(text.lines().next().unwrap_or_default(), SUMMARY_MAX)
+}
+
+/// The caption under the linked-issue chips while any of them waits for the next message.
+fn linked_issues_hint(chips: &[LinkedIssueChipView]) -> Option<String> {
+    chips
+        .iter()
+        .any(|chip| !chip.sent)
+        .then(|| "Will be sent with your next message".to_owned())
 }
 
 #[cfg(test)]
@@ -4854,6 +4973,84 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn linked_issues_link_on_paste_show_as_chips_and_unlink() {
+        let mut with_target = chat("c", 1, false);
+        with_target.targets = vec![ot_client::domain::CheckoutId::new_v7()];
+        let item = ChatListItem {
+            chat: with_target.clone(),
+            running: false,
+            attention: ot_client::domain::ChatAttention::default(),
+        };
+        let mut screen = ConversationScreen::new(Some(with_target.id), Some(&item));
+        screen.set_online(true);
+        open(&mut screen, page(Vec::new(), None, 4));
+        assert_eq!(
+            screen.update(Event::LinkIssue {
+                reference: "https://github.com/o/r/issues/42".to_owned()
+            }),
+            [Effect::LinkChatIssue {
+                chat_id: with_target.id,
+                reference: "https://github.com/o/r/issues/42".to_owned()
+            }]
+        );
+        let repository_id = RepositoryId::new_v7();
+        let link = ChatIssueLink {
+            repository_id,
+            key: "42".to_owned(),
+            display_key: "#42".to_owned(),
+            title: "Crash".to_owned(),
+            url: "https://github.com/o/r/issues/42".to_owned(),
+            tracker: ot_client::domain::IssueTrackerKind::GitHub,
+            linked_at: ot_client::domain::UnixMillis(1),
+            sent: false,
+        };
+        screen.update(Event::IssueLinksLoaded {
+            chat_id: with_target.id,
+            links: vec![link.clone()],
+        });
+        // Another chat's links never land here.
+        screen.update(Event::IssueLinksLoaded {
+            chat_id: ChatId::new_v7(),
+            links: Vec::new(),
+        });
+        let chips = view(&screen).linked_issues;
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].display_key, "#42");
+        assert_eq!(chips[0].remove_label, "Unlink #42");
+        assert_eq!(chips[0].repository_id, repository_id.to_string());
+        assert_eq!(
+            screen.update(Event::ChatChanged {
+                chat_id: with_target.id
+            }),
+            [Effect::LoadChatIssueLinks {
+                chat_id: with_target.id
+            }]
+        );
+        assert_eq!(
+            screen.update(Event::UnlinkIssueTapped {
+                repository_id,
+                key: "42".to_owned()
+            }),
+            [Effect::UnlinkChatIssue {
+                chat_id: with_target.id,
+                repository_id,
+                key: "42".to_owned()
+            }]
+        );
+
+        // A chat with no working folder has no repository to read issues from.
+        let bare = chat("b", 1, false);
+        let mut screen = online(&bare);
+        assert!(!screen.can_link_issues());
+        assert_eq!(
+            screen.update(Event::LinkIssue {
+                reference: "42".to_owned()
+            }),
+            []
+        );
+    }
+
+    #[test]
     fn the_session_is_read_once_the_stream_is_accepted_and_every_resubscribe() {
         let chat = chat("c", 1, false);
         let mut screen = with_clock(online(&chat), 131_000);
@@ -4870,7 +5067,8 @@ pub(crate) mod tests {
                 Effect::LoadChildren {
                     chat_id: chat.id,
                     generation
-                }
+                },
+                Effect::LoadChatIssueLinks { chat_id: chat.id }
             ]
         );
         // A stale stream's start asks for nothing.
@@ -4901,7 +5099,8 @@ pub(crate) mod tests {
                 Effect::LoadChildren {
                     chat_id: chat.id,
                     generation
-                }
+                },
+                Effect::LoadChatIssueLinks { chat_id: chat.id }
             ]
         );
     }

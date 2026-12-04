@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_issue_links SET sent_at = COALESCE(sent_at, ?4)\n                 WHERE chat_id = ?1 AND repository_id = ?2 AND issue_key = ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "dfb5d09d0f556c7c38c380a89f893c8971efda7b72251d17ab89bd7dda84f226"
+}

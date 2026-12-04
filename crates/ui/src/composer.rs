@@ -12,7 +12,7 @@
 use dioxus::prelude::*;
 use ot_app_core::HighlightRange;
 use ot_app_core::composer_editor::{
-    self, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
+    self, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, PasteAction,
 };
 use ot_app_core::{
     ChoiceView, ComposerView, DictationModelStatus, DictationPhase, DictationView,
@@ -73,7 +73,7 @@ if (el) {
   el.addEventListener('paste', (event) => {
     if (el.dataset.live !== 'true') return;
     const text = event.clipboardData ? event.clipboardData.getData('text/plain') : '';
-    if (/^\s*openthrottle:\/\/chat\//i.test(text)) {
+    if (/^\s*openthrottle:\/\/chat\//i.test(text) || (el.dataset.issues === 'true' && /^\s*https?:\/\/\S+\s*$/i.test(text))) {
       event.preventDefault();
       dioxus.send(['paste', el.selectionStart, el.selectionEnd, text]);
     }
@@ -342,6 +342,12 @@ pub fn Composer(
             text.set(pick_draft);
         }
     }));
+    let can_link_issues = online && composer.can_link_pasted_issues;
+    // The page script's loop outlives a render: it reads the current value from a signal.
+    let mut link_issues = use_signal(|| can_link_issues);
+    if *link_issues.peek() != can_link_issues {
+        link_issues.set(can_link_issues);
+    }
     let mentions_open = online && !composer.file_mentions.is_empty();
     let selected_mention = composer.file_mentions.iter().position(|m| m.selected);
     use_effect(use_reactive!(|selected_mention| {
@@ -425,6 +431,7 @@ pub fn Composer(
                     id: "composer-input",
                     class: if live { "field composer-input live" } else { "field composer-input" },
                     "data-live": "{live}",
+                    "data-issues": "{can_link_issues}",
                     "data-mentions": "{mentions_open}",
                     rows: "{rows}",
                     onmounted: move |event| {
@@ -484,15 +491,19 @@ pub fn Composer(
                                             .and_then(serde_json::Value::as_str)
                                             .unwrap_or_default();
                                         let current = text.peek().clone();
-                                        match composer_editor::paste(
+                                        match composer_editor::paste_action(
                                             &current,
                                             number(1),
                                             number(2),
                                             pasted,
                                             &refs.peek(),
+                                            *link_issues.peek(),
                                         ) {
-                                            Some(edit) => apply(edit),
-                                            None => insert_in_field(pasted),
+                                            PasteAction::Edit(edit) => apply(edit),
+                                            PasteAction::LinkIssue { url } => {
+                                                send(Intent::LinkPastedIssue { url });
+                                            }
+                                            PasteAction::Insert => insert_in_field(pasted),
                                         }
                                     }
                                     _ => {}

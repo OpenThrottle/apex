@@ -17,13 +17,14 @@ use ot_agents::{
     DriverTraits, Drivers, Outcome, PermissionDecision, PermissionMode, RunRequest, Session,
     SessionIds,
 };
-use ot_chat::{ChatConfig, ChatRunner};
+use ot_chat::{ChatConfig, ChatRunner, IssueReader};
 use ot_jobs::{Jobs, Worker, WorkerConfig};
 use ot_store::domain::{
     AgentAccount, AgentAccountIdentity, AgentSessionEnd, Chat, ChatAccess, ChatId, ChatSubject,
-    ChatTurn, ChatTurnId, CheckoutKind, CredentialKind, NewChat, NewChatTurn, NewCheckout, NewPlan,
-    NewRepository, NewTask, PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers,
-    QuestionOption, TurnStatus, UnattributedReason,
+    ChatTurn, ChatTurnId, CheckoutKind, CredentialKind, Issue, IssueState, IssueSummary,
+    IssueTrackerKind, NewChat, NewChatTurn, NewCheckout, NewPlan, NewRepository, NewTask,
+    PermissionAnswer, PermissionResolvedBy, Question, QuestionAnswers, QuestionOption, TurnStatus,
+    UnattributedReason,
 };
 use ot_store::{QUESTION_DECLINED, Store, StoreError};
 use tokio::sync::watch;
@@ -457,6 +458,8 @@ struct Harness {
     shutdown: watch::Sender<bool>,
     /// Stands in for the drivers' account probes when set.
     accounts: Option<AccountResolver>,
+    /// Stands in for the issue trackers when set.
+    issues: Option<IssueReader>,
 }
 
 impl Harness {
@@ -474,6 +477,7 @@ impl Harness {
             prompt: PromptDriver::new(1),
             shutdown: watch::channel(false).0,
             accounts: None,
+            issues: None,
         })
     }
 
@@ -492,6 +496,9 @@ impl Harness {
         );
         if let Some(accounts) = &self.accounts {
             runner = runner.with_account_resolver(accounts.clone());
+        }
+        if let Some(issues) = &self.issues {
+            runner = runner.with_issue_reader(issues.clone());
         }
         let worker = Worker::new(
             self.jobs.clone(),
@@ -1955,5 +1962,94 @@ async fn a_delegated_turn_runs_under_its_parents_access() -> anyhow::Result<()> 
         requests[0].permission,
         PermissionMode::from(ChatAccess::Supervised)
     );
+    h.stop(worker).await
+}
+
+fn tracker_issue(key: &str, title: &str, body: &str) -> Issue {
+    Issue {
+        summary: IssueSummary {
+            tracker: IssueTrackerKind::GitHub,
+            key: key.to_owned(),
+            title: title.to_owned(),
+            state: IssueState::open(),
+            assignees: Vec::new(),
+            labels: Vec::new(),
+            url: format!("https://github.com/o/r/issues/{key}"),
+            updated_at: None,
+        },
+        body: body.to_owned(),
+        author: None,
+        created_at: None,
+        comments: Vec::new(),
+    }
+}
+
+/// Linked issues go ahead of the next turn's prompt, read afresh, and only once; the stored
+/// prompt stays as typed. One the tracker cannot read goes as its stored title and URL.
+#[tokio::test]
+async fn linked_issues_go_to_the_agent_once_ahead_of_the_prompt() -> anyhow::Result<()> {
+    let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
+    h.issues = Some(IssueReader::new(|_, key: String| async move {
+        if key == "42" {
+            Ok(tracker_issue(
+                "42",
+                "Crash on launch",
+                "Fresh body from the tracker.",
+            ))
+        } else {
+            Err("the tracker is signed out".to_owned())
+        }
+    }));
+    let worker = h.start_worker();
+    let repo = h
+        .store
+        .register_repository(NewRepository {
+            name: "app".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let chat = h.stub_chat().await?;
+    h.store
+        .link_chat_issue(
+            chat.id,
+            repo.id,
+            &tracker_issue("42", "Old title", "").summary,
+        )
+        .await?;
+    h.store
+        .link_chat_issue(chat.id, repo.id, &tracker_issue("7", "Docs", "").summary)
+        .await?;
+
+    let one = h.send(&chat, "Fix them").await?;
+    let one = h.wait_status(one.id, TurnStatus::Completed).await?;
+    assert_eq!(one.prompt, "Fix them", "the stored prompt stays as typed");
+    let two = h.send(&chat, "Thanks").await?;
+    h.wait_status(two.id, TurnStatus::Completed).await?;
+
+    let requests = h.stub.requests.lock().expect("requests").clone();
+    assert_eq!(requests.len(), 2);
+    let first = &requests[0].prompt;
+    assert!(
+        first.starts_with("<linked-issues>\nLinked issue #42:\nGitHub #42"),
+        "{first}"
+    );
+    assert!(first.contains("Fresh body from the tracker."), "{first}");
+    assert!(
+        first.contains(
+            "Linked issue #7:\nDocs\nhttps://github.com/o/r/issues/7\n\
+             (could not read it from the tracker: the tracker is signed out)"
+        ),
+        "{first}"
+    );
+    assert!(first.ends_with("</linked-issues>\n\nFix them"), "{first}");
+    assert_eq!(
+        requests[1].prompt, "Thanks",
+        "a second send carries no preamble"
+    );
+    let links = h.store.chat_issue_links(chat.id).await?;
+    assert!(links.iter().all(|link| link.sent));
+    let stored = h.store.get_chat_turn(one.id).await?.context("turn gone")?;
+    assert!(!stored.prompt.contains("linked-issues"));
+
     h.stop(worker).await
 }

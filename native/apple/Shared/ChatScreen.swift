@@ -41,6 +41,9 @@ struct ChatScreen: View {
                     QueueStrip(view: view, send: send)
                 }
                 Divider()
+                if !view.linkedIssues.isEmpty {
+                    LinkedIssueChips(chips: view.linkedIssues, hint: view.linkedIssuesHint, send: send)
+                }
                 ChatComposer(composer: view.composer, send: send, focusRequest: view.focusComposer)
                     .id(view.chatId ?? "new")
             }
@@ -1050,5 +1053,71 @@ private struct QueuedRow: View {
         if !prompt.isEmpty, prompt != turn.prompt {
             send(.editQueuedTurn(turnId: turn.id, prompt: prompt))
         }
+    }
+}
+
+
+// MARK: - Linked issues
+
+/// The issues linked to this chat, as a row of chips above the composer. A chip not yet sent is
+/// accented (the next message carries it); a sent one is muted. Tapping opens the issue; the x unlinks.
+struct LinkedIssueChips: View {
+    let chips: [LinkedIssueChipView]
+    let hint: String?
+    let send: (Intent) -> Void
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .xs) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                OTHStack(spacing: .sm) {
+                    ForEach(chips, id: \.self) { chip in
+                        LinkedIssueChip(chip: chip, send: send)
+                    }
+                }
+            }
+            if let hint {
+                Text(hint)
+                    .otFont(.caption)
+                    .foregroundStyle(Tokens.Colors.textMuted)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .otPadding(.horizontal, .md)
+        .otPadding(.top, .sm)
+    }
+}
+
+private struct LinkedIssueChip: View {
+    let chip: LinkedIssueChipView
+    let send: (Intent) -> Void
+
+    private var tint: Color { chip.sent ? Tokens.Colors.textMuted : Tokens.Colors.toneActive }
+
+    var body: some View {
+        OTHStack(spacing: .xs) {
+            Button {
+                send(.openLinkedIssue(repositoryId: chip.repositoryId, key: chip.key))
+            } label: {
+                OTHStack(spacing: .xs) {
+                    Text(chip.displayKey).otFont(.caption, design: .monospaced)
+                    Text(chip.title).otFont(.caption).lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: 220, alignment: .leading)
+                }
+            }
+            .buttonStyle(.plain)
+            .help(chip.title)
+            Button {
+                send(.unlinkChatIssue(repositoryId: chip.repositoryId, key: chip.key))
+            } label: {
+                Image(systemName: "xmark").font(.caption2)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(chip.removeLabel)
+            .help(chip.removeLabel)
+        }
+        .foregroundStyle(tint)
+        .otPadding(.vertical, .xs)
+        .otPadding(.horizontal, .sm)
+        .background(tint.opacity(chip.sent ? 0.08 : 0.14), in: Capsule())
     }
 }

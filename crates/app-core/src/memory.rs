@@ -41,6 +41,8 @@ use crate::client::{
 
 mod actions;
 mod chat;
+mod issues;
+pub use issues::DEMO_ISSUE_LOGIN;
 mod mcp;
 mod onboarding;
 pub use onboarding::DemoOnboarding;
@@ -135,6 +137,8 @@ struct State {
     mcp: mcp::McpState,
     /// Source control settings and forge logins.
     source_control: source_control::SourceControlState,
+    /// Issue trackers: seeded boards per repository and the Linear and Jira logins.
+    issues: issues::IssuesState,
     /// The host folder browser, forge pickers, clone jobs and publishing.
     onboarding: onboarding::OnboardingState,
     /// Agent usage, one entry per model call (plan ed3dae8b).
@@ -397,6 +401,7 @@ impl MemoryDaemon {
                     actions_state: actions::ActionState::default(),
                     mcp: mcp::McpState::default(),
                     source_control: source_control::SourceControlState::default(),
+                    issues: issues::IssuesState::default(),
                     onboarding: onboarding::OnboardingState::default(),
                     usage: Vec::new(),
                     usage_scanned_at: None,
@@ -1525,6 +1530,104 @@ impl AppClient for MemoryDaemon {
         Ok(state.cleanup_preview.clone())
     }
 
+    async fn issues_list(
+        &self,
+        repository_id: RepositoryId,
+        filter: ot_client::domain::IssueFilter,
+    ) -> Fallible<ot_client::IssueList> {
+        self.reach()?;
+        self.issues_list_now(repository_id, &filter)
+    }
+
+    async fn issues_get(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> Fallible<ot_client::domain::Issue> {
+        self.reach()?;
+        self.issues_get_now(repository_id, &key)
+    }
+
+    async fn issues_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        body: String,
+    ) -> Fallible<ot_client::domain::IssueComment> {
+        self.reach()?;
+        self.issues_comment_now(repository_id, &key, &body)
+    }
+
+    async fn issues_transitions(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> Fallible<Vec<ot_client::domain::IssueTransition>> {
+        self.reach()?;
+        self.issues_transitions_now(repository_id, &key)
+    }
+
+    async fn issues_transition(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        transition: String,
+    ) -> Fallible<ot_client::domain::IssueSummary> {
+        self.reach()?;
+        self.issues_transition_now(repository_id, &key, &transition)
+    }
+
+    async fn issues_create(
+        &self,
+        repository_id: RepositoryId,
+        issue: ot_client::domain::NewIssue,
+    ) -> Fallible<ot_client::domain::IssueSummary> {
+        self.reach()?;
+        self.issues_create_now(repository_id, issue)
+    }
+
+    async fn issues_status(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> Fallible<ot_client::IssuesStatus> {
+        self.reach()?;
+        self.issues_status_now(repository_id)
+    }
+
+    async fn issues_set_credential(
+        &self,
+        update: ot_client::IssueCredentialUpdate,
+    ) -> Fallible<ot_client::IssueCredentialStatus> {
+        self.reach()?;
+        self.issues_set_credential_now(update)
+    }
+
+    async fn issues_clear_credential(
+        &self,
+        kind: ot_client::domain::IssueTrackerKind,
+        site: Option<String>,
+        repository_id: Option<RepositoryId>,
+    ) -> Fallible<ot_client::IssueCredentialStatus> {
+        self.reach()?;
+        self.issues_clear_credential_now(kind, site.as_deref(), repository_id)
+    }
+
+    async fn issues_linear_teams(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> Fallible<Vec<ot_client::domain::LinearTeam>> {
+        self.reach()?;
+        self.issues_linear_teams_now(repository_id)
+    }
+
+    async fn issues_jira_projects(
+        &self,
+        repository_id: Option<RepositoryId>,
+    ) -> Fallible<Vec<ot_client::domain::JiraProject>> {
+        self.reach()?;
+        self.issues_jira_projects_now(repository_id)
+    }
+
     async fn source_control_status(
         &self,
         repository_id: Option<RepositoryId>,
@@ -2366,6 +2469,38 @@ impl AppClient for MemoryDaemon {
         Ok(self.chat_children_now(chat_id))
     }
 
+    async fn chat_create(&self, title: Option<String>, targets: Vec<CheckoutId>) -> Fallible<Chat> {
+        self.reach()?;
+        self.chat_create_now(title, targets)
+    }
+
+    async fn chat_link_issue(
+        &self,
+        chat_id: ChatId,
+        reference: String,
+    ) -> Fallible<Vec<ot_client::domain::ChatIssueLink>> {
+        self.reach()?;
+        self.chat_link_issue_now(chat_id, &reference)
+    }
+
+    async fn chat_unlink_issue(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> Fallible<Vec<ot_client::domain::ChatIssueLink>> {
+        self.reach()?;
+        self.chat_unlink_issue_now(chat_id, repository_id, &key)
+    }
+
+    async fn chat_issue_links(
+        &self,
+        chat_id: ChatId,
+    ) -> Fallible<Vec<ot_client::domain::ChatIssueLink>> {
+        self.reach()?;
+        self.chat_issue_links_now(chat_id)
+    }
+
     async fn chat_rename(&self, id: ChatId, title: String) -> Fallible<Chat> {
         self.reach()?;
         self.chat_rename_now(id, title)
@@ -2474,7 +2609,12 @@ impl AppClient for MemoryDaemon {
         settings: Option<TurnSettings>,
     ) -> Fallible<ChatSent> {
         self.reach()?;
-        self.chat_send_now(chat_id, &prompt, settings)
+        let sent = self.chat_send_now(chat_id, &prompt, settings)?;
+        // The demo's turn starts at once and carries the chat's linked issues with it.
+        if !sent.queued {
+            self.mark_chat_issue_links_sent(sent.chat.id);
+        }
+        Ok(sent)
     }
 
     async fn chat_cancel(&self, chat_id: ChatId) -> Fallible<Option<ChatTurn>> {

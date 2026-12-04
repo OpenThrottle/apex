@@ -99,6 +99,10 @@ struct RepositoryDetailScreen: View {
                 if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
                 header
                 if let publish = view.publish { PublishButton(view: publish, send: send) }
+                Button { send(.openIssues(repositoryId: view.repositoryId)) } label: {
+                    Label("Issues", systemImage: "exclamationmark.circle")
+                }
+                .buttonStyle(.bordered)
                 McpRepositoryBlock(view: view.mcp, send: send)
                 #if os(macOS)
                 ActionsBlock(view: view.actions, send: send)

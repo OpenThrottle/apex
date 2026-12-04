@@ -81,7 +81,11 @@ impl SourceControlState {
         &mut self.repositories[index].1
     }
 
-    fn resolve(&self, key: SettingKey, repository: Option<RepositoryId>) -> (Value, SettingSource) {
+    pub(super) fn resolve(
+        &self,
+        key: SettingKey,
+        repository: Option<RepositoryId>,
+    ) -> (Value, SettingSource) {
         let own = repository.and_then(|id| {
             self.repositories
                 .iter()

@@ -27,6 +27,7 @@ extension SettingsPage {
         case .agents: "cpu"
         case .worktrees: "arrow.triangle.branch"
         case .sourceControl: "arrow.triangle.pull"
+        case .issues: "exclamationmark.circle"
         case .mcp: "puzzlepiece.extension"
         case .devices: "iphone"
         }
@@ -121,6 +122,7 @@ private struct SettingsPageForm: View {
                 ScheduledWorktreesSettingsSection(view: view.scheduledWorktrees, send: send)
             }
         case .sourceControl: cardPage { SourceControlSettingsSection(view: view.sourceControl, send: send) }
+        case .issues: cardPage { IssuesSettingsSection(view: view.issues, send: send) }
         case .mcp: cardPage { McpServersSettingsSection(view: view.mcp, send: send) }
         }
     }

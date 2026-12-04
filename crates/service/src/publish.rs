@@ -197,7 +197,7 @@ impl Service {
     }
 
     /// The repository's primary checkout, which must exist on disk.
-    async fn primary_checkout(&self, repository: &Repository) -> RpcResult<Checkout> {
+    pub(crate) async fn primary_checkout(&self, repository: &Repository) -> RpcResult<Checkout> {
         let checkouts = self
             .store
             .list_checkouts(Some(repository.id))

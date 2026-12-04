@@ -18,7 +18,8 @@ use ot_app_core::charts::{
     BarSegment, ChartPoint, PathCommand, ProportionBar, SeriesPath, Tick, TimeSeriesChart, XLabel,
 };
 use ot_app_core::domain::{
-    ChatAccess, Destination, IntervalUnit, MisfirePolicy, PermissionChoice, UsageRange, Weekday,
+    ChatAccess, Destination, IntervalUnit, IssueStateFilter, MisfirePolicy, PermissionChoice,
+    UsageRange, Weekday,
 };
 use ot_app_core::driver::{self, Controller, Demo, Options, Source, ViewSink};
 use ot_app_core::markdown::{
@@ -69,6 +70,7 @@ use ot_app_core::{
 };
 use ot_app_core::{
     ChatRefView, CopyActionView, EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome,
+    LinkChatChoiceView, LinkedIssueChipView, PasteAction,
 };
 use ot_app_core::{
     DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink,
@@ -79,6 +81,13 @@ use ot_app_core::{
     HostMappingsView, SourceControlCredential, SourceControlInput, SourceControlRowInfo,
     SourceControlSourceKind, SourceControlTextView, SourceControlToggleView, SourceControlView,
     VcsRowView,
+};
+use ot_app_core::{
+    IssueAssigneeChoiceView, IssueAssigneeMode, IssueCommentView, IssueCredentialInput,
+    IssueCredentialView, IssueDetailView, IssuePickerOptionView, IssuePickerView, IssueRowView,
+    IssueSettingsInput, IssueSettingsView, IssueStateChoiceView, IssueTrackerChoiceView,
+    IssueTrackerPickerView, IssueTransitionView, IssuesInput, IssuesUnavailableView, IssuesView,
+    JiraSettingsView, LinearSettingsView, NewIssueSheetView,
 };
 use ot_app_core::{
     McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm, McpInput,
@@ -282,6 +291,35 @@ pub fn composer_paste(
     ot_app_core::composer_editor::paste(&text, selection_start, selection_end, &pasted, &chats)
 }
 
+#[uniffi::remote(Enum)]
+pub enum PasteAction {
+    Edit(EditorEdit),
+    LinkIssue { url: String },
+    Insert,
+}
+
+/// What pasting `pasted` over the selection does: an issue URL links the issue when
+/// `can_link_issues` (the composer view's `can_link_pasted_issues`; send `LinkPastedIssue` with
+/// the URL), a chat link becomes a chip titled from `chats`, anything else is inserted as usual.
+#[uniffi::export]
+pub fn composer_paste_action(
+    text: String,
+    selection_start: u32,
+    selection_end: u32,
+    pasted: String,
+    chats: Vec<ChatRefView>,
+    can_link_issues: bool,
+) -> PasteAction {
+    ot_app_core::composer_editor::paste_action(
+        &text,
+        selection_start,
+        selection_end,
+        &pasted,
+        &chats,
+        can_link_issues,
+    )
+}
+
 /// The composer draft cut into styled runs (UTF-16 ranges), for drawing it while it is typed.
 #[uniffi::export]
 pub fn composer_highlight(text: String) -> Vec<EditorRun> {
@@ -343,6 +381,7 @@ pub enum Tab {
     Scheduled,
     Projects,
     Repositories,
+    Issues,
     Search,
     Usage,
     Settings,
@@ -392,6 +431,26 @@ pub enum ConnectionStatus {
 pub enum Intent {
     OpenTab {
         tab: Tab,
+    },
+    OpenIssues {
+        repository_id: Option<String>,
+    },
+    Issues {
+        input: IssuesInput,
+    },
+    IssueSettings {
+        input: IssueSettingsInput,
+    },
+    LinkPastedIssue {
+        url: String,
+    },
+    UnlinkChatIssue {
+        repository_id: String,
+        key: String,
+    },
+    OpenLinkedIssue {
+        repository_id: String,
+        key: String,
     },
     OpenPlan {
         plan_id: String,
@@ -1682,6 +1741,7 @@ pub struct ComposerView {
     pub draft_caret: u32,
     pub chat_refs: Vec<ChatRefView>,
     pub live_markdown: bool,
+    pub can_link_pasted_issues: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -1711,6 +1771,19 @@ pub struct ChatView {
     pub trailing_divider: Option<SessionDividerView>,
     pub session_actions: Vec<SessionActionView>,
     pub open_link: Option<OpenLinkView>,
+    pub linked_issues: Vec<LinkedIssueChipView>,
+    pub linked_issues_hint: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct LinkedIssueChipView {
+    pub repository_id: String,
+    pub key: String,
+    pub display_key: String,
+    pub title: String,
+    pub url: String,
+    pub sent: bool,
+    pub remove_label: String,
 }
 
 #[uniffi::remote(Record)]
@@ -2899,6 +2972,7 @@ pub enum SettingsPage {
     Agents,
     Worktrees,
     SourceControl,
+    Issues,
     Mcp,
     Devices,
 }
@@ -2947,6 +3021,7 @@ pub struct SettingsView {
     pub devices_notice: Option<String>,
     pub worktrees: WorktreeSettingsView,
     pub source_control: SourceControlView,
+    pub issues: IssueSettingsView,
     pub scheduled_worktrees: ScheduledWorktreesView,
     pub mcp: McpSettingsView,
     pub dictation: DictationSettingsView,
@@ -3111,6 +3186,338 @@ pub struct SourceControlView {
     pub remote: SourceControlTextView,
     pub draft: SourceControlToggleView,
     pub base_branch: SourceControlTextView,
+}
+
+// ----- Issues (OT plan 01a2344c): the browser and Settings > Issues -----
+
+/// Which issues a listing wants by state: see `ot_app_core::domain::IssueStateFilter`.
+#[uniffi::remote(Enum)]
+pub enum IssueStateFilter {
+    Open,
+    Closed,
+    All,
+}
+
+#[uniffi::remote(Enum)]
+pub enum IssueAssigneeMode {
+    Anyone,
+    Me,
+    Someone,
+}
+
+#[uniffi::remote(Enum)]
+pub enum IssuesInput {
+    SelectRepository { repository_id: String },
+    SetState { state: IssueStateFilter },
+    SetAssigneeMode { mode: IssueAssigneeMode },
+    AssigneeCommitted { text: String },
+    LabelCommitted { text: String },
+    QueryCommitted { text: String },
+    ClearFilters,
+    Refresh,
+    OpenIssue { key: String },
+    SetCommentDraft { text: String },
+    SubmitComment,
+    Transition { transition_id: String },
+    StartNewIssue,
+    SetNewIssueTitle { text: String },
+    SetNewIssueBody { text: String },
+    SetNewIssueLabels { text: String },
+    SubmitNewIssue,
+    CancelNewIssue,
+    OpenSettings,
+    LinkToChat { chat_id: String },
+    LinkToNewChat,
+}
+
+#[uniffi::remote(Record)]
+pub struct LinkChatChoiceView {
+    pub chat_id: String,
+    pub title: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueStateChoiceView {
+    pub state: IssueStateFilter,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueAssigneeChoiceView {
+    pub mode: IssueAssigneeMode,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueRowView {
+    pub key: String,
+    pub display_key: String,
+    pub title: String,
+    pub state_label: String,
+    pub state_tone: Tone,
+    pub assignees: Vec<String>,
+    pub assignees_label: Option<String>,
+    pub labels: Vec<String>,
+    pub updated_label: Option<String>,
+    pub url: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueTransitionView {
+    pub id: String,
+    pub label: String,
+    pub to_label: String,
+    pub to_tone: Tone,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueCommentView {
+    pub author: String,
+    pub body: Document,
+    pub body_text: String,
+    pub created_label: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueDetailView {
+    pub key: String,
+    pub display_key: String,
+    pub title: String,
+    pub state_label: String,
+    pub state_tone: Tone,
+    pub assignees: Vec<String>,
+    pub assignees_label: String,
+    pub labels: Vec<String>,
+    pub url: String,
+    pub open_label: String,
+    pub byline: Option<String>,
+    pub body: Option<Document>,
+    pub body_text: String,
+    pub body_empty_message: Option<String>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub comments_heading: String,
+    pub comments: Vec<IssueCommentView>,
+    pub comments_empty_message: Option<String>,
+    pub transitions_label: String,
+    pub transitions: Vec<IssueTransitionView>,
+    pub transitions_loading: bool,
+    pub can_transition: bool,
+    pub transition_disabled_reason: Option<String>,
+    pub transitioning: Option<String>,
+    pub transition_error: Option<String>,
+    pub comment_draft: String,
+    pub comment_placeholder: String,
+    pub comment_label: String,
+    pub can_comment: bool,
+    pub comment_disabled_reason: Option<String>,
+    pub comment_sending: bool,
+    pub comment_error: Option<String>,
+    pub link_chat_label: String,
+    pub link_chat_choices: Vec<LinkChatChoiceView>,
+    pub link_new_chat_label: String,
+    pub can_link_chat: bool,
+    pub link_chat_disabled_reason: Option<String>,
+    pub can_link_new_chat: bool,
+    pub link_new_chat_disabled_reason: Option<String>,
+    pub linking_chat: bool,
+    pub link_chat_status: Option<String>,
+    pub link_chat_error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct NewIssueSheetView {
+    pub heading: String,
+    pub title_label: String,
+    pub title: String,
+    pub title_placeholder: String,
+    pub body_label: String,
+    pub body: String,
+    pub body_placeholder: String,
+    pub labels_label: String,
+    pub labels: String,
+    pub labels_placeholder: String,
+    pub submit_label: String,
+    pub cancel_label: String,
+    pub can_submit: bool,
+    pub submitting: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssuesUnavailableView {
+    pub message: String,
+    pub action_label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssuesView {
+    pub title: String,
+    pub repository_label: String,
+    pub repository_groups: Vec<WorktreeScopeGroupView>,
+    pub repository_id: Option<String>,
+    pub repository_name: String,
+    pub can_pick_repository: bool,
+    pub tracker_label: Option<String>,
+    pub state_choices: Vec<IssueStateChoiceView>,
+    pub assignee_choices: Vec<IssueAssigneeChoiceView>,
+    pub show_assignee_text: bool,
+    pub assignee_text: String,
+    pub assignee_placeholder: String,
+    pub label_text: String,
+    pub label_placeholder: String,
+    pub query: String,
+    pub query_placeholder: String,
+    pub can_clear_filters: bool,
+    pub clear_filters_label: String,
+    pub rows: Vec<IssueRowView>,
+    pub loading: bool,
+    pub loaded: bool,
+    pub empty_message: Option<String>,
+    pub unavailable: Option<IssuesUnavailableView>,
+    pub error: Option<String>,
+    pub stale: bool,
+    pub refresh_label: String,
+    pub can_refresh: bool,
+    pub new_issue_label: String,
+    pub can_create: bool,
+    pub create_disabled_reason: Option<String>,
+    pub new_issue: Option<NewIssueSheetView>,
+    pub detail: Option<IssueDetailView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueCredentialInput {
+    pub username: String,
+    pub secret: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum IssueSettingsInput {
+    Open,
+    Refresh,
+    ScopeChanged {
+        repository_id: Option<String>,
+    },
+    TrackerChosen {
+        tracker: String,
+    },
+    CredentialSubmitted {
+        tracker: String,
+        credential: IssueCredentialInput,
+    },
+    CredentialCleared {
+        tracker: String,
+    },
+    LinearTeamChosen {
+        team: Option<String>,
+    },
+    JiraSiteCommitted {
+        text: String,
+    },
+    JiraProjectChosen {
+        project: Option<String>,
+    },
+    Reset {
+        key: String,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueTrackerChoiceView {
+    pub id: String,
+    pub label: String,
+    pub detail: String,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueTrackerPickerView {
+    pub info: SourceControlRowInfo,
+    pub options: Vec<IssueTrackerChoiceView>,
+    pub selected: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueCredentialView {
+    pub tracker: String,
+    pub title: String,
+    pub help: String,
+    pub username_label: Option<String>,
+    pub secret_label: String,
+    pub secret_placeholder: String,
+    pub save_label: String,
+    pub clear_label: String,
+    pub is_set: bool,
+    pub username: Option<String>,
+    pub hint: Option<String>,
+    pub status_label: String,
+    pub status_tone: Tone,
+    pub can_edit: bool,
+    pub can_clear: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssuePickerOptionView {
+    pub id: String,
+    pub label: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssuePickerView {
+    pub info: SourceControlRowInfo,
+    pub options: Vec<IssuePickerOptionView>,
+    pub selected: Option<String>,
+    pub none_label: String,
+    pub loading: bool,
+    pub reason: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct LinearSettingsView {
+    pub heading: String,
+    pub api_key: IssueCredentialView,
+    pub team: IssuePickerView,
+}
+
+#[uniffi::remote(Record)]
+pub struct JiraSettingsView {
+    pub heading: String,
+    pub site: SourceControlTextView,
+    pub login: Option<IssueCredentialView>,
+    pub login_note: Option<String>,
+    pub project: IssuePickerView,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssueSettingsView {
+    pub scope_label: String,
+    pub scope_groups: Vec<WorktreeScopeGroupView>,
+    pub scope_selected_label: String,
+    pub scope_repository_id: Option<String>,
+    pub scope_enabled: bool,
+    pub loaded: bool,
+    pub stale: bool,
+    pub can_change: bool,
+    pub disabled_reason: Option<String>,
+    pub read_only: bool,
+    pub empty_message: Option<String>,
+    pub busy: bool,
+    pub refresh_label: String,
+    pub can_refresh: bool,
+    pub error: Option<String>,
+    pub tracker_heading: String,
+    pub tracker: IssueTrackerPickerView,
+    pub resolved_label: Option<String>,
+    pub status_reason: Option<String>,
+    pub status_tone: Tone,
+    pub linear: Option<LinearSettingsView>,
+    pub jira: Option<JiraSettingsView>,
 }
 
 #[uniffi::remote(Enum)]
@@ -3404,6 +3811,9 @@ pub enum ScreenView {
     },
     RepositoryDetail {
         view: RepositoryDetailView,
+    },
+    Issues {
+        view: IssuesView,
     },
     Search {
         view: SearchView,

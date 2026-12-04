@@ -90,7 +90,7 @@ struct SourceControlSettingsSection: View {
 // MARK: - Rows
 
 /// A row's title, description, error and source line with its control to the right.
-private struct SourceControlRow<Control: View>: View {
+struct SourceControlRow<Control: View>: View {
     let info: SourceControlRowInfo
     let locked: Bool
     var onReset: (() -> Void)?
@@ -124,7 +124,7 @@ private struct SourceControlRow<Control: View>: View {
 }
 
 /// "Inherited from All repositories" and its Reset button.
-private struct SourceLine: View {
+struct SourceLine: View {
     let info: SourceControlRowInfo
     var onReset: (() -> Void)?
 
@@ -160,7 +160,7 @@ private struct SourceControlToggleRow: View {
 }
 
 /// A text field that edits a local draft and commits on submit or when focus leaves.
-private struct SourceControlTextRow: View {
+struct SourceControlTextRow: View {
     let view: SourceControlTextView
     let locked: Bool
     let onCommit: (String) -> Void

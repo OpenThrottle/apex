@@ -14,7 +14,8 @@
 //! search was answered.
 //!
 //! Settings is split into pages (OT plan a276701b), [`SettingsPage`]: General (connection, search,
-//! offline cache and dictation), Appearance (see [`crate::appearance`]), Agents, Worktrees, Source control, MCP Servers and Devices (phone access and
+//! offline cache and dictation), Appearance (see [`crate::appearance`]), Agents, Worktrees, Source control, Issues, MCP
+//! Servers and Devices (phone access and
 //! pairing). The page is part of the route; this screen keeps the one on show so that opening or
 //! refreshing a page loads only what that page shows, and so the pairing poll runs only while
 //! Devices is showing. The Worktrees (OT plan 4ae66d2c) and MCP servers sections are sub-models of
@@ -31,6 +32,7 @@ use crate::common::{OFFLINE_REASON, Tone};
 use crate::dictation_model::DictationModelView;
 use crate::dictation_settings::{self, DictationSettingsView};
 use crate::effect::Effect;
+use crate::issue_settings::{self, IssueSettings, IssueSettingsInput, IssueSettingsView};
 use crate::mcp_settings::{self, McpSettings, McpSettingsView};
 use crate::notifications::{NotifyPrefs, NotifyScope};
 use crate::scheduled_worktrees::{self, ScheduledWorktrees, ScheduledWorktreesView};
@@ -51,6 +53,8 @@ pub enum SettingsPage {
     Worktrees,
     /// The version control systems, forges and pull request defaults.
     SourceControl,
+    /// Which issue tracker a repository's issues come from, and the Linear and Jira logins.
+    Issues,
     /// The MCP servers agent runs can use.
     Mcp,
     /// Phone access, pairing and the paired devices.
@@ -59,12 +63,13 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Every page, in the order they are listed.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::General,
         Self::Appearance,
         Self::Agents,
         Self::Worktrees,
         Self::SourceControl,
+        Self::Issues,
         Self::Mcp,
         Self::Devices,
     ];
@@ -78,6 +83,7 @@ impl SettingsPage {
             Self::Agents => "Agents",
             Self::Worktrees => "Worktrees",
             Self::SourceControl => "Source control",
+            Self::Issues => "Issues",
             Self::Mcp => "MCP Servers",
             Self::Devices => "Devices",
         }
@@ -199,6 +205,8 @@ pub enum Event {
     Mcp(mcp_settings::Event),
     /// Something in the Source control section.
     SourceControl(source_control::Event),
+    /// Something in the Issues section.
+    Issues(issue_settings::Event),
     /// The agent CLIs arrived.
     AgentsLoaded(Vec<AgentStatus>),
     /// `path.get` arrived with the agents: why they may be missing.
@@ -410,6 +418,8 @@ pub struct SettingsView {
     pub worktrees: WorktreeSettingsView,
     /// The version control systems and forges, and the pull request defaults.
     pub source_control: SourceControlView,
+    /// Which tracker issues come from, and the Linear and Jira logins and bindings.
+    pub issues: IssueSettingsView,
     /// The worktrees scheduled runs left behind: size, run, dirty or unpushed, and removing them.
     pub scheduled_worktrees: ScheduledWorktreesView,
     /// The MCP servers agent runs can use: what is on, where, and how to add and manage them.
@@ -477,6 +487,7 @@ pub struct SettingsScreen {
     notify_log_only: bool,
     worktrees: WorktreesSettings,
     source_control: SourceControl,
+    issues: IssueSettings,
     scheduled_worktrees: ScheduledWorktrees,
     mcp: McpSettings,
     /// The devices there were when the code was made: a new one means the code was used.
@@ -531,6 +542,7 @@ impl SettingsScreen {
             notify_log_only: false,
             worktrees: WorktreesSettings::new(),
             source_control: SourceControl::new(),
+            issues: IssueSettings::new(),
             scheduled_worktrees: ScheduledWorktrees::new(),
             mcp: McpSettings::new(),
             baseline: BTreeSet::new(),
@@ -599,6 +611,7 @@ impl SettingsScreen {
     pub(crate) fn set_pairing_unavailable(&mut self, reason: Option<String>) {
         self.mcp.set_read_only(reason.clone());
         self.source_control.set_read_only(reason.clone());
+        self.issues.set_read_only(reason.clone());
         self.pairing_unavailable = reason;
     }
 
@@ -627,6 +640,7 @@ impl SettingsScreen {
     pub(crate) fn set_catalog(&mut self, catalog: &crate::catalog::Catalog) -> Vec<Effect> {
         self.mcp.set_catalog(catalog);
         let mut effects = self.source_control.set_catalog(catalog);
+        effects.extend(self.issues.set_catalog(catalog));
         effects.extend(self.worktrees.set_catalog(catalog));
         effects
     }
@@ -634,6 +648,11 @@ impl SettingsScreen {
     /// Where new clones and projects go, once read (`Effect::LoadWorktreeSettings`).
     pub(crate) fn repositories_root(&self) -> Option<String> {
         self.worktrees.repositories_root()
+    }
+
+    /// Settings > Issues will show `scope` when it next opens (the Issues screen's banner).
+    pub(crate) fn show_issue_scope(&mut self, scope: ot_client::domain::SettingsScope) {
+        self.issues.show_scope(scope);
     }
 
     /// A repository's screen opened: it shows its MCP servers, so read them.
@@ -652,6 +671,7 @@ impl SettingsScreen {
     pub(crate) fn set_online(&mut self, online: bool) {
         self.worktrees.set_online(online);
         self.source_control.set_online(online);
+        self.issues.set_online(online);
         self.scheduled_worktrees.set_online(online);
         self.mcp.set_online(online);
         self.online = online;
@@ -897,6 +917,7 @@ impl SettingsScreen {
             }
             Event::Worktrees(event) => self.worktrees.update(event),
             Event::SourceControl(event) => self.source_control.update(event),
+            Event::Issues(event) => self.issues.update(event),
             Event::ScheduledWorktrees(event) => self.scheduled_worktrees.update(event),
             Event::Mcp(event) => self.mcp.update(event),
             Event::AgentsLoaded(agents) => {
@@ -1002,6 +1023,9 @@ impl SettingsScreen {
             SettingsPage::SourceControl => self
                 .source_control
                 .update(source_control::Event::Input(SourceControlInput::Open)),
+            SettingsPage::Issues => self
+                .issues
+                .update(issue_settings::Event::Input(IssueSettingsInput::Open)),
             SettingsPage::Mcp => self.mcp.update(mcp_settings::Event::Opened),
             SettingsPage::Devices => {
                 // A code still on show from an earlier visit is watched again.
@@ -1277,6 +1301,7 @@ impl SettingsScreen {
             devices_notice: self.notice.clone(),
             worktrees: self.worktrees.view(),
             source_control: self.source_control.view(),
+            issues: self.issues.view(),
             scheduled_worktrees: self.scheduled_worktrees.view(),
             mcp: self.mcp.view(),
             dictation: dictation_settings::view(
@@ -1330,6 +1355,12 @@ mod tests {
             [Effect::LoadSourceControl {
                 scope: ot_client::domain::SettingsScope::Global,
                 refresh: false
+            }]
+        );
+        assert_eq!(
+            open(&mut screen, SettingsPage::Issues),
+            [Effect::LoadIssueSettings {
+                scope: ot_client::domain::SettingsScope::Global
             }]
         );
         assert_eq!(
@@ -1498,6 +1529,7 @@ mod tests {
                 "Agents",
                 "Worktrees",
                 "Source control",
+                "Issues",
                 "MCP Servers",
                 "Devices"
             ]

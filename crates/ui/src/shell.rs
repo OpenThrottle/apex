@@ -11,7 +11,7 @@ use crate::chat_list::{ChatListScreen, open_chat};
 use crate::common::{Banner, Dot, Icon, Wide, control_tooltip, send};
 use crate::drawer::{Drawer, DrawerSheet};
 use crate::scheduled::ScheduledLayout;
-use crate::{commander, detail, plans, projects, run, search, settings, task, usage};
+use crate::{commander, detail, issues, plans, projects, run, search, settings, task, usage};
 use ot_app_core::{ChatListView, ChatView};
 
 /// Tells the page's width class (the `700px` breakpoint of `app.css`) to Rust.
@@ -238,6 +238,7 @@ pub fn Shell(view: AppView) -> Element {
         ScreenView::ProjectEditor { view } => view.stale,
         ScreenView::Repositories { view } => view.stale,
         ScreenView::RepositoryDetail { view } => view.stale,
+        ScreenView::Issues { view } => view.stale,
         ScreenView::Search { view } => view.stale,
         ScreenView::Usage { view } => view.stale,
         ScreenView::Settings { .. } => false,
@@ -303,7 +304,8 @@ pub fn Shell(view: AppView) -> Element {
         ScreenView::TaskDetail { view } => Some(view.inspector_open),
         _ => None,
     };
-    let content_class = if on_chats || on_schedules || inspector.is_some() {
+    let on_issues = matches!(view.screen, ScreenView::Issues { .. });
+    let content_class = if on_chats || on_schedules || on_issues || inspector.is_some() {
         "content fill"
     } else {
         "content"
@@ -363,6 +365,7 @@ pub fn Shell(view: AppView) -> Element {
                         ScreenView::ProjectEditor { view } => rsx! { projects::ProjectEditorScreen { view } },
                         ScreenView::Repositories { view } => rsx! { projects::RepositoriesScreen { view } },
                         ScreenView::RepositoryDetail { view } => rsx! { projects::RepositoryDetailScreen { view } },
+                        ScreenView::Issues { view } => rsx! { issues::IssuesScreen { view } },
                         ScreenView::Search { view } => rsx! { search::SearchScreen { view } },
                         ScreenView::Usage { view } => rsx! { usage::UsageScreen { view } },
                         ScreenView::Settings { view } => rsx! { settings::SettingsScreen { view } },
@@ -542,6 +545,7 @@ const fn tab_label(tab: Tab) -> &'static str {
         Tab::Scheduled => "Scheduled",
         Tab::Projects => "Projects",
         Tab::Repositories => "Repositories",
+        Tab::Issues => "Issues",
         Tab::Search => "Search",
         Tab::Usage => "Usage",
         Tab::Settings => "Settings",
@@ -560,6 +564,8 @@ const fn tab_icon(tab: Tab) -> &'static str {
         Tab::Repositories => {
             "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9"
         }
+        // A circle holding an exclamation mark: an issue.
+        Tab::Issues => "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM12 8v5M12 16h.01",
         Tab::Search => "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM20 20l-4-4",
         Tab::Usage => "M4 20V10M10 20V4M16 20v-8M22 20H2",
         Tab::Settings => {

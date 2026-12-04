@@ -38,6 +38,10 @@ struct LiveMarkdownField: View {
     var caretRequest: CaretRequest?
     /// The selection's end moved, as a UTF-16 offset.
     var onCaret: (UInt32) -> Void = { _ in }
+    /// Whether a pasted issue URL may link to the chat (the composer's `canLinkPastedIssues`).
+    var canLinkIssues = false
+    /// A pasted issue URL to link instead of inserting it.
+    var linkIssue: (String) -> Void = { _ in }
     private let scale = OTScale()
 
     var body: some View {
@@ -51,7 +55,8 @@ struct LiveMarkdownField: View {
             LiveMarkdownTextView(
                 text: $text, chatRefs: chatRefs, enabled: enabled, focusRequest: focusRequest,
                 focused: $focused, textScale: scale.factor, submit: submit, mentionKey: mentionKey,
-                caretRequest: caretRequest, onCaret: onCaret
+                caretRequest: caretRequest, onCaret: onCaret,
+                canLinkIssues: canLinkIssues, linkIssue: linkIssue
             )
         }
     }
@@ -251,6 +256,8 @@ struct LiveMarkdownTextView: NSViewRepresentable {
     let mentionKey: ((MentionKey) -> Void)?
     let caretRequest: CaretRequest?
     let onCaret: (UInt32) -> Void
+    let canLinkIssues: Bool
+    let linkIssue: (String) -> Void
 
     private var styler: ComposerStyler { ComposerStyler(size: (Tokens.FontSize.body * textScale).rounded()) }
 
@@ -417,13 +424,20 @@ struct LiveMarkdownTextView: NSViewRepresentable {
 
         func paste(_ pasted: String, into textView: NSTextView) -> Bool {
             let range = textView.selectedRange()
-            guard let edit = composerPaste(
+            switch composerPasteAction(
                 text: textView.string, selectionStart: UInt32(range.location),
                 selectionEnd: UInt32(range.location + range.length), pasted: pasted,
-                chats: parent.chatRefs
-            ) else { return false }
-            apply(edit, to: textView)
-            return true
+                chats: parent.chatRefs, canLinkIssues: parent.canLinkIssues
+            ) {
+            case let .edit(edit):
+                apply(edit, to: textView)
+                return true
+            case let .linkIssue(url):
+                parent.linkIssue(url)
+                return true
+            case .insert:
+                return false
+            }
         }
 
         /// Replace the whole text through the text view, so it is one undoable change.
@@ -480,6 +494,8 @@ struct LiveMarkdownTextView: UIViewRepresentable {
     let mentionKey: ((MentionKey) -> Void)?
     let caretRequest: CaretRequest?
     let onCaret: (UInt32) -> Void
+    let canLinkIssues: Bool
+    let linkIssue: (String) -> Void
 
     /// Touch screens draw the body token one step larger, as `otFont` does.
     private var styler: ComposerStyler {
@@ -617,13 +633,20 @@ struct LiveMarkdownTextView: UIViewRepresentable {
 
         func paste(_ pasted: String, into textView: UITextView) -> Bool {
             let range = textView.selectedRange
-            guard let edit = composerPaste(
+            switch composerPasteAction(
                 text: textView.text, selectionStart: UInt32(range.location),
                 selectionEnd: UInt32(range.location + range.length), pasted: pasted,
-                chats: parent.chatRefs
-            ) else { return false }
-            apply(edit, to: textView)
-            return true
+                chats: parent.chatRefs, canLinkIssues: parent.canLinkIssues
+            ) {
+            case let .edit(edit):
+                apply(edit, to: textView)
+                return true
+            case let .linkIssue(url):
+                parent.linkIssue(url)
+                return true
+            case .insert:
+                return false
+            }
         }
 
         /// Replace the whole text through the text input, so it is one undoable change.

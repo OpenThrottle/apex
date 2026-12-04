@@ -1,0 +1,28 @@
+[package]
+name = "ot-issues"
+description = "Issue trackers: one IssueTracker trait over the forges' issues, Linear and Jira Cloud."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ot-agents.workspace = true
+ot-loop.workspace = true
+ot-store.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+tempfile.workspace = true

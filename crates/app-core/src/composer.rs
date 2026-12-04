@@ -116,6 +116,11 @@ pub enum Event {
     DictationToggle,
     /// What the dictation engine reported.
     Dictation(dictation::Event),
+    /// Linking a pasted issue failed (`Some`, shown as the composer's error) or went through
+    /// (`None`, which clears an earlier one).
+    IssueLinkFailed {
+        message: Option<String>,
+    },
 }
 
 /// A key the open `@` menu takes over; the UI sends it instead of the key's usual effect.
@@ -274,6 +279,10 @@ pub struct ComposerView {
     /// Draw the draft with the live Markdown editor (`composer_editor`); when false, a plain text
     /// field where Enter sends. The text sent is the same either way.
     pub live_markdown: bool,
+    /// A pasted issue URL links the issue to the chat instead of going into the draft: the chat
+    /// has started, works in a repository, and the daemon is reachable. Pass it to
+    /// `composer_editor::paste_action`, and send `LinkPastedIssue` when that says `LinkIssue`.
+    pub can_link_pasted_issues: bool,
 }
 
 /// Merge ascending character indices into half-open ranges: `[0, 1, 2, 7]` is `0..3` and `7..8`.
@@ -1201,6 +1210,10 @@ impl ComposerScreen {
                 }
                 Vec::new()
             }
+            Event::IssueLinkFailed { message } => {
+                self.error = message;
+                Vec::new()
+            }
             Event::DictationStart => {
                 let effects = self.dictation.start(self.online);
                 self.note_dictation_started(&effects);
@@ -1648,7 +1661,20 @@ impl ComposerScreen {
                 .min(u32::try_from(self.draft.encode_utf16().count()).unwrap_or(u32::MAX)),
             chat_refs: Vec::new(),
             live_markdown: !self.prefs.plain_composer,
+            can_link_pasted_issues: self.online
+                && self.chat_id.is_some()
+                && !self.targets.is_empty(),
         }
+    }
+
+    /// The registered checkouts, as last read with the setup.
+    pub(crate) fn checkouts(&self) -> &[Checkout] {
+        &self.checkouts
+    }
+
+    /// The capabilities and checkouts have been read.
+    pub(crate) const fn setup_loaded(&self) -> bool {
+        self.setup_loaded
     }
 
     /// The `@` menu's entries.

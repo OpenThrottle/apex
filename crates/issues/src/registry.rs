@@ -1,0 +1,399 @@
+//! Which tracker a repository's issues live in, and the adapter that reads them.
+//!
+//! `issues.tracker` decides: unset follows the repository's forge (its `forge.kind`, else its
+//! remote's host, through the forge registry), and a tracker kind forces one. Linear needs
+//! `issues.linear.team` too; each needs its login (a forge's CLI, or a saved API key).
+
+use std::path::Path;
+use std::sync::Arc;
+
+use ot_agents::secrets::SecretStore;
+use ot_loop::ForgeRegistry;
+use ot_store::Store;
+use ot_store::domain::{IssueTrackerKind, Repository, SettingKey, clone_url_host};
+
+use crate::forge::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker};
+use crate::jira::JiraTracker;
+use crate::linear::{LINEAR_API_URL, LinearTracker};
+use crate::{FakeTracker, IssueError, IssueTracker};
+
+/// Chooses and builds the tracker for a repository.
+#[derive(Debug)]
+pub struct TrackerRegistry {
+    store: Store,
+    secrets: Arc<dyn SecretStore>,
+    forges: Arc<ForgeRegistry>,
+    /// The test override: every repository's issues are this fake's.
+    fake: Option<Arc<FakeTracker>>,
+    linear_endpoint: String,
+    /// Where Jira is asked instead of the bound site (tests point it at a local server).
+    jira_base_url: Option<String>,
+}
+
+/// A trimmed, non-empty string setting.
+fn text_setting(value: &serde_json::Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+impl TrackerRegistry {
+    /// The real registry, asking `forges` which forge a repository is on.
+    #[must_use]
+    pub fn new(store: Store, secrets: Arc<dyn SecretStore>, forges: Arc<ForgeRegistry>) -> Self {
+        Self {
+            store,
+            secrets,
+            forges,
+            fake: None,
+            linear_endpoint: LINEAR_API_URL.to_owned(),
+            jira_base_url: None,
+        }
+    }
+
+    /// Every repository's issues are `fake`'s, whatever its settings say. For tests and local
+    /// checks.
+    #[must_use]
+    pub fn fake(
+        store: Store,
+        secrets: Arc<dyn SecretStore>,
+        forges: Arc<ForgeRegistry>,
+        fake: Arc<FakeTracker>,
+    ) -> Self {
+        Self {
+            fake: Some(fake),
+            ..Self::new(store, secrets, forges)
+        }
+    }
+
+    /// Talk to Linear at `endpoint` (tests point it at a local server).
+    #[must_use]
+    pub fn with_linear_endpoint(mut self, endpoint: &str) -> Self {
+        endpoint.clone_into(&mut self.linear_endpoint);
+        self
+    }
+
+    /// Talk to Jira at `base_url` whatever site is bound (tests point it at a local server).
+    #[must_use]
+    pub fn with_jira_base_url(mut self, base_url: &str) -> Self {
+        self.jira_base_url = Some(base_url.to_owned());
+        self
+    }
+
+    /// The fake every repository maps to, when this registry is the test override.
+    #[must_use]
+    pub fn fake_tracker(&self) -> Option<&Arc<FakeTracker>> {
+        self.fake.as_ref()
+    }
+
+    /// The secret store tracker logins are kept in.
+    #[must_use]
+    pub fn secrets(&self) -> &Arc<dyn SecretStore> {
+        &self.secrets
+    }
+
+    /// The tracker `repository`'s issues live in: its `issues.tracker`, else its forge's.
+    ///
+    /// # Errors
+    /// The setting cannot be read, the forge cannot be told (no remote, an unmapped host), or
+    /// the forge has no tracker apex reads (Bitbucket).
+    pub async fn kind_of(&self, repository: &Repository) -> Result<IssueTrackerKind, IssueError> {
+        if let Some(fake) = &self.fake {
+            return Ok(fake.kind());
+        }
+        let chosen = self
+            .store
+            .resolve_setting(SettingKey::IssuesTracker, Some(repository.id))
+            .await
+            .map_err(|err| IssueError::Failed(format!("could not read issues.tracker: {err}")))?
+            .value;
+        if let Some(text) = text_setting(&chosen) {
+            return text.parse().map_err(|_| {
+                IssueError::Unavailable(format!(
+                    "The issue tracker {text:?} is not one apex knows: fix it in Issues settings"
+                ))
+            });
+        }
+        let forge = self
+            .forges
+            .kind_of(repository)
+            .await
+            .map_err(|err| IssueError::Unavailable(err.0))?;
+        IssueTrackerKind::for_forge(forge).ok_or_else(|| {
+            IssueError::Unavailable(format!(
+                "{} has no issue tracker apex reads: bind Linear or Jira to this repository in \
+                 Issues settings",
+                forge.display_name()
+            ))
+        })
+    }
+
+    /// The adapter for `repository`'s issues. A forge's CLI runs in `checkout` (the repository's
+    /// primary checkout), where it reads the repository from the remote.
+    ///
+    /// # Errors
+    /// As [`Self::kind_of`], or a binding that is missing (no Linear team, no remote for a
+    /// forge that needs one).
+    pub async fn resolve(
+        &self,
+        repository: &Repository,
+        checkout: &Path,
+    ) -> Result<Arc<dyn IssueTracker>, IssueError> {
+        if let Some(fake) = &self.fake {
+            return Ok(Arc::clone(fake) as Arc<dyn IssueTracker>);
+        }
+        let kind = self.kind_of(repository).await?;
+        let remote = repository.remote_url.as_deref();
+        let host = remote.and_then(clone_url_host);
+        let no_remote = || {
+            IssueError::Unavailable(format!(
+                "Repository {} has no remote {} can be read from: add a remote, or bind another \
+                 tracker in Issues settings",
+                repository.name,
+                kind.display_name()
+            ))
+        };
+        let dir = checkout.to_path_buf();
+        Ok(match kind {
+            IssueTrackerKind::GitHub => Arc::new(GhTracker::new(dir, host.as_deref())),
+            IssueTrackerKind::GitLab => Arc::new(GlabTracker::new(dir, host.as_deref())),
+            IssueTrackerKind::AzureDevOps => Arc::new(
+                AzureTracker::for_remote(dir, remote.ok_or_else(no_remote)?)
+                    .ok_or_else(no_remote)?,
+            ),
+            IssueTrackerKind::Forgejo => Arc::new(
+                ForgejoTracker::for_remote(dir, remote.ok_or_else(no_remote)?)
+                    .ok_or_else(no_remote)?,
+            ),
+            IssueTrackerKind::Linear => {
+                let team = self
+                    .text(SettingKey::IssuesLinearTeam, repository)
+                    .await?
+                    .ok_or_else(|| {
+                        IssueError::Unavailable(format!(
+                            "Choose the Linear team for {} in Issues settings",
+                            repository.name
+                        ))
+                    })?;
+                Arc::new(
+                    LinearTracker::new(Arc::clone(&self.secrets), Some(repository.id), &team)
+                        .with_endpoint(&self.linear_endpoint),
+                )
+            }
+            IssueTrackerKind::Jira => {
+                let site = self.text(SettingKey::IssuesJiraSite, repository).await?;
+                let project = self.text(SettingKey::IssuesJiraProject, repository).await?;
+                let (Some(site), Some(project)) = (site, project) else {
+                    return Err(IssueError::Unavailable(format!(
+                        "Choose the Jira site and project for {} in Issues settings",
+                        repository.name
+                    )));
+                };
+                let mut jira = JiraTracker::new(
+                    Arc::clone(&self.secrets),
+                    Some(repository.id),
+                    &site,
+                    &project,
+                );
+                if let Some(base) = &self.jira_base_url {
+                    jira = jira.with_base_url(base);
+                }
+                Arc::new(jira)
+            }
+        })
+    }
+
+    /// A Jira adapter for `site`, signed in with the saved login (`repository`'s own, else the
+    /// site's), for work about the account rather than a project: listing the projects to bind.
+    #[must_use]
+    pub fn jira_account(
+        &self,
+        site: &str,
+        repository: Option<ot_store::domain::RepositoryId>,
+    ) -> JiraTracker {
+        let jira = JiraTracker::new(Arc::clone(&self.secrets), repository, site, "");
+        match &self.jira_base_url {
+            Some(base) => jira.with_base_url(base),
+            None => jira,
+        }
+    }
+
+    /// A string setting for `repository`, trimmed; `None` when unset or blank.
+    async fn text(
+        &self,
+        key: SettingKey,
+        repository: &Repository,
+    ) -> Result<Option<String>, IssueError> {
+        let value = self
+            .store
+            .resolve_setting(key, Some(repository.id))
+            .await
+            .map_err(|err| IssueError::Failed(format!("could not read {}: {err}", key.as_str())))?
+            .value;
+        Ok(text_setting(&value))
+    }
+
+    /// A Linear adapter signed in with the saved key (`repository`'s own, else the account's),
+    /// for work that is about the account rather than a team: listing the teams to bind.
+    #[must_use]
+    pub fn linear_account(
+        &self,
+        repository: Option<ot_store::domain::RepositoryId>,
+    ) -> LinearTracker {
+        LinearTracker::new(Arc::clone(&self.secrets), repository, "")
+            .with_endpoint(&self.linear_endpoint)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ot_agents::secrets::MemorySecretStore;
+    use ot_store::domain::{NewRepository, SettingsScope};
+    use serde_json::json;
+
+    use super::*;
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        store: Store,
+    }
+
+    impl Fixture {
+        async fn new() -> anyhow::Result<Self> {
+            let dir = tempfile::tempdir()?;
+            let store = Store::open(&dir.path().join("ot.db")).await?;
+            Ok(Self { _dir: dir, store })
+        }
+
+        async fn repo(&self, remote_url: Option<&str>) -> anyhow::Result<Repository> {
+            Ok(self
+                .store
+                .register_repository(NewRepository {
+                    name: remote_url.unwrap_or("local").to_owned(),
+                    remote_url: remote_url.map(str::to_owned),
+                    ..NewRepository::default()
+                })
+                .await?)
+        }
+
+        fn registry(&self) -> TrackerRegistry {
+            let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+            let forges = Arc::new(ForgeRegistry::new(self.store.clone(), Arc::clone(&secrets)));
+            TrackerRegistry::new(self.store.clone(), secrets, forges)
+        }
+
+        async fn set(
+            &self,
+            repo: &Repository,
+            key: SettingKey,
+            value: serde_json::Value,
+        ) -> anyhow::Result<()> {
+            self.store
+                .set_setting(SettingsScope::Repository(repo.id), key, &value)
+                .await?;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_repository_follows_its_forge() -> anyhow::Result<()> {
+        let fx = Fixture::new().await?;
+        let registry = fx.registry();
+        for (remote, want) in [
+            ("git@github.com:acme/app.git", IssueTrackerKind::GitHub),
+            ("https://gitlab.com/acme/app.git", IssueTrackerKind::GitLab),
+            (
+                "https://codeberg.org/acme/app.git",
+                IssueTrackerKind::Forgejo,
+            ),
+            (
+                "https://dev.azure.com/acme/proj/_git/app",
+                IssueTrackerKind::AzureDevOps,
+            ),
+        ] {
+            let repo = fx.repo(Some(remote)).await?;
+            assert_eq!(registry.kind_of(&repo).await?, want, "{remote}");
+            let tracker = registry.resolve(&repo, Path::new("/tmp")).await?;
+            assert_eq!(tracker.kind(), want);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bitbucket_and_no_remote_say_what_to_do() -> anyhow::Result<()> {
+        let fx = Fixture::new().await?;
+        let registry = fx.registry();
+        let bitbucket = fx.repo(Some("git@bitbucket.org:acme/app.git")).await?;
+        assert!(matches!(
+            registry.kind_of(&bitbucket).await,
+            Err(IssueError::Unavailable(why)) if why.contains("bind Linear or Jira")
+        ));
+        let local = fx.repo(None).await?;
+        assert!(matches!(
+            registry.kind_of(&local).await,
+            Err(IssueError::Unavailable(_))
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn linear_needs_a_team() -> anyhow::Result<()> {
+        let fx = Fixture::new().await?;
+        let registry = fx.registry();
+        let repo = fx.repo(Some("git@bitbucket.org:acme/app.git")).await?;
+        fx.set(&repo, SettingKey::IssuesTracker, json!("linear"))
+            .await?;
+        assert_eq!(registry.kind_of(&repo).await?, IssueTrackerKind::Linear);
+        assert!(matches!(
+            registry.resolve(&repo, Path::new("/tmp")).await,
+            Err(IssueError::Unavailable(why)) if why.contains("Linear team")
+        ));
+        fx.set(&repo, SettingKey::IssuesLinearTeam, json!("ENG"))
+            .await?;
+        let tracker = registry.resolve(&repo, Path::new("/tmp")).await?;
+        assert_eq!(tracker.kind(), IssueTrackerKind::Linear);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn jira_needs_a_site_and_a_project() -> anyhow::Result<()> {
+        let fx = Fixture::new().await?;
+        let registry = fx.registry();
+        let repo = fx.repo(Some("git@github.com:acme/app.git")).await?;
+        fx.set(&repo, SettingKey::IssuesTracker, json!("jira"))
+            .await?;
+        fx.set(
+            &repo,
+            SettingKey::IssuesJiraSite,
+            json!("acme.atlassian.net"),
+        )
+        .await?;
+        assert!(matches!(
+            registry.resolve(&repo, Path::new("/tmp")).await,
+            Err(IssueError::Unavailable(why)) if why.contains("Jira site and project")
+        ));
+        fx.set(&repo, SettingKey::IssuesJiraProject, json!("OPS"))
+            .await?;
+        let tracker = registry.resolve(&repo, Path::new("/tmp")).await?;
+        assert_eq!(tracker.kind(), IssueTrackerKind::Jira);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_fake_serves_every_repository() -> anyhow::Result<()> {
+        let fx = Fixture::new().await?;
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+        let forges = Arc::new(ForgeRegistry::new(fx.store.clone(), Arc::clone(&secrets)));
+        let fake = Arc::new(FakeTracker::new(IssueTrackerKind::GitHub));
+        let registry = TrackerRegistry::fake(fx.store.clone(), secrets, forges, Arc::clone(&fake));
+        let repo = fx.repo(None).await?;
+        assert_eq!(
+            registry.resolve(&repo, Path::new("/tmp")).await?.kind(),
+            IssueTrackerKind::GitHub
+        );
+        assert!(registry.fake_tracker().is_some());
+        Ok(())
+    }
+}
