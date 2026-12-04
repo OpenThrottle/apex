@@ -173,21 +173,20 @@ struct SoftPill: View {
     }
 }
 
-/// The tone dot of a row; an active row pulses.
+/// The tone dot of a row; an active row pulses, unless Reduce Motion is on.
 struct StatusDot: View {
     let tone: Tone
     var active = false
-    @State private var dim = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Circle()
-            .fill(tone.color)
-            .frame(width: 8, height: 8)
-            .opacity(active && dim ? 0.35 : 1)
-            .onAppear {
-                guard active else { return }
-                withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dim = true }
-            }
+        // The pulse runs on Core Animation (PulsingDot): a SwiftUI repeating animation re-lays out
+        // the whole window every frame.
+        if active && !reduceMotion {
+            PulsingDot(color: tone.color).frame(width: 8, height: 8)
+        } else {
+            Circle().fill(tone.color).frame(width: 8, height: 8)
+        }
     }
 }
 
@@ -360,4 +359,24 @@ struct WrapLayout: Layout {
         }
         return (CGSize(width: maxX, height: y + rowHeight), origins)
     }
+}
+
+/// Holds a large view value (a whole chat, its transcript included) by reference. SwiftUI compares
+/// a view's stored properties each time its parent redraws, and for an `Equatable` value that is a
+/// deep `==`: with a chat in four nested views, that compared the whole transcript four times on
+/// every push of a streaming reply. Through this wrapper it compares one pointer, so the view simply
+/// redraws whenever its parent hands it a value; views below it skip their own unchanged parts
+/// (`TurnBlock`, `ComposerSlot`).
+@propertyWrapper
+struct ByReference<Value> {
+    private final class Box {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
+    private let box: Box
+
+    init(wrappedValue: Value) { box = Box(wrappedValue) }
+
+    var wrappedValue: Value { box.value }
 }

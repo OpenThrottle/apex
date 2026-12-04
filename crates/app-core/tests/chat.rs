@@ -672,3 +672,87 @@ async fn the_plan_dock_creates_the_plans_chat_and_the_chats_tab_marks_it() -> an
         .await?;
     Ok(())
 }
+
+/// Records when each frame arrived, to check how often streamed output is shown.
+#[derive(Default)]
+struct Timed(std::sync::Mutex<Vec<(std::time::Instant, AppView)>>);
+
+impl ViewSink for Timed {
+    fn render(&self, view: AppView) {
+        if let Ok(mut frames) = self.0.lock() {
+            frames.push((std::time::Instant::now(), view));
+        }
+    }
+}
+
+#[tokio::test]
+async fn streamed_output_is_shown_at_most_once_per_stream_frame() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(Demo::default());
+    // A piece of the reply every 20 ms: about a dozen pieces over ~240 ms, five a stream frame.
+    daemon.set_chat_step(Duration::from_millis(20));
+    let timed = Arc::new(Timed::default());
+    let sink: Arc<dyn ViewSink> = timed.clone();
+    let config = AppConfig {
+        socket_label: "memory".to_owned(),
+        ..AppConfig::default()
+    };
+    let controller = driver::spawn_with(daemon.clone(), config, Options::default(), sink, None);
+    let last = || {
+        timed
+            .0
+            .lock()
+            .ok()
+            .and_then(|f| f.last().map(|(_, v)| v.clone()))
+    };
+    controller.intent(Intent::OpenTab { tab: Tab::Chats });
+    let started = std::time::Instant::now();
+    let id = loop {
+        if let Some(id) = last()
+            .as_ref()
+            .and_then(|v| row_id(v, "Why does keyset paging need a tie-break?").ok())
+        {
+            break id;
+        }
+        anyhow::ensure!(started.elapsed() < Duration::from_secs(5), "no chat list");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    controller.intent(Intent::SelectChat { chat_id: Some(id) });
+    loop {
+        let done = last().is_some_and(|v| {
+            open_chat(&v).is_some_and(|c| c.phase == ChatPhase::Idle && c.turns.len() == 2)
+        });
+        if done {
+            break;
+        }
+        anyhow::ensure!(
+            started.elapsed() < Duration::from_secs(10),
+            "the stream never finished"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    // The times at which the shown stream text changed, while a turn was streaming.
+    let frames = timed.0.lock().map_err(|_| anyhow::anyhow!("poisoned"))?;
+    let mut changes = Vec::new();
+    let mut previous = None;
+    for (at, view) in frames.iter() {
+        let text = open_chat(view).and_then(|c| c.turns.iter().find_map(|t| t.streaming.clone()));
+        if text.is_some() && text != previous {
+            changes.push(*at);
+        }
+        previous = text;
+    }
+    anyhow::ensure!(
+        changes.len() > 2,
+        "{} stream frames: nothing streamed",
+        changes.len()
+    );
+    let span = changes[changes.len() - 1] - changes[0];
+    let most = span.as_millis() / driver::STREAM_FRAME.as_millis() + 2;
+    assert!(
+        changes.len() as u128 <= most,
+        "{} stream frames in {span:?}: streamed output must wait out STREAM_FRAME",
+        changes.len()
+    );
+    Ok(())
+}

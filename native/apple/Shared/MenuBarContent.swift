@@ -6,13 +6,13 @@ import AppKit
 import SwiftUI
 
 struct MenuBarContent: View {
-    @ObservedObject var model: AppModel
+    @ObservedObject var chrome: AppChrome
     @ObservedObject var daemon: DaemonService
     @ObservedObject var claudeCode: ClaudeCodeWatch
     let openApp: () -> Void
 
     var health: DaemonHealth {
-        .resolve(registration: daemon.registration, connection: model.view?.connection.status)
+        .resolve(registration: daemon.registration, connection: chrome.state.connection)
     }
 
     var body: some View {

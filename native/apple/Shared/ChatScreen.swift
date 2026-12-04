@@ -6,7 +6,7 @@
 import SwiftUI
 
 struct ChatScreen: View {
-    let view: ChatView
+    @ByReference var view: ChatView
     let send: (Intent) -> Void
     /// Whether the daemon is reachable. A phone offline shows cached chats read-only (ADR-16).
     var online = true
@@ -44,7 +44,8 @@ struct ChatScreen: View {
                 if !view.linkedIssues.isEmpty {
                     LinkedIssueChips(chips: view.linkedIssues, hint: view.linkedIssuesHint, send: send)
                 }
-                ChatComposer(composer: view.composer, send: send, focusRequest: view.focusComposer)
+                ComposerSlot(composer: view.composer, focusRequest: view.focusComposer, send: send)
+                    .equatable()
                     .id(view.chatId ?? "new")
             }
         }
@@ -100,6 +101,22 @@ struct ChatScreen: View {
             }
         }
         #endif
+    }
+}
+
+/// The composer, redrawn only when its own value changes: a streamed transcript chunk leaves it
+/// (and its pop-up menus) alone.
+private struct ComposerSlot: View, Equatable {
+    let composer: ComposerView
+    let focusRequest: UInt64
+    let send: (Intent) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.composer == rhs.composer && lhs.focusRequest == rhs.focusRequest
+    }
+
+    var body: some View {
+        ChatComposer(composer: composer, send: send, focusRequest: focusRequest)
     }
 }
 
@@ -186,7 +203,7 @@ private struct SessionDividerRow: View {
 // MARK: - Thread
 
 struct ChatThread: View {
-    let view: ChatView
+    @ByReference var view: ChatView
     let send: (Intent) -> Void
 
     var body: some View {
@@ -216,7 +233,8 @@ struct ChatThread: View {
                     }
                     ForEach(view.turns, id: \.id) { turn in
                         if let divider = turn.divider { SessionDividerRow(divider: divider) }
-                        TurnBlock(turn: turn, send: send).id(turn.id)
+                        // Equatable: while a reply streams, only the turn whose value changed redraws.
+                        TurnBlock(turn: turn, send: send).equatable().id(turn.id)
                     }
                     if let divider = view.trailingDivider { SessionDividerRow(divider: divider) }
                     Color.clear.frame(height: 1).id("bottom")
@@ -226,19 +244,30 @@ struct ChatThread: View {
                 .frame(maxWidth: .infinity)
             }
             .defaultScrollAnchor(.bottom)
-            .onChange(of: view.turns) { _, _ in
+            // Pinned to the bottom while a reply streams. Only the last turn grows, so it alone is
+            // compared (not the whole transcript), and nothing scrolls animated mid-stream: an
+            // animation would run frames of its own on top of every push.
+            .onChange(of: view.turns.last) { _, _ in
                 if view.phase != .idle { proxy.scrollTo("bottom", anchor: .bottom) }
             }
             .onChange(of: view.turns.count) { _, _ in
-                withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                if view.phase == .idle {
+                    withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                } else {
+                    proxy.scrollTo("bottom", anchor: .bottom)
+                }
             }
         }
     }
 }
 
-private struct TurnBlock: View {
+/// One turn. Equatable on its value alone (`send` always does the same thing), so a finished turn's
+/// body is skipped while another turn streams.
+private struct TurnBlock: View, Equatable {
     let turn: TurnView
     let send: (Intent) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.turn == rhs.turn }
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .md) {
@@ -255,8 +284,9 @@ private struct TurnBlock: View {
                         in: RoundedRectangle(cornerRadius: Tokens.Radius.md)
                     )
             }
+            // Items only ever append to a turn, so an item's offset names it for the turn's life.
             ForEach(Array(turn.items.enumerated()), id: \.offset) { _, item in
-                ItemView(item: item, turnId: turn.id, send: send)
+                ItemView(item: item, turnId: turn.id, send: send).equatable()
             }
             if let streaming = turn.streaming {
                 MarkdownView(doc: streaming)
@@ -302,12 +332,15 @@ private struct TurnBlock: View {
     }
 }
 
-private struct ItemView: View {
+/// Equatable on its value, like `TurnBlock`: the running turn's finished items skip a redraw.
+private struct ItemView: View, Equatable {
     let item: TurnItemView
     /// The turn the item belongs to; a permission answer names it.
     let turnId: String
     let send: (Intent) -> Void
     @Environment(\.colorScheme) private var colorScheme
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.turnId == rhs.turnId }
 
     var body: some View {
         switch item {
@@ -956,7 +989,7 @@ private struct CodeBlock: View {
 // MARK: - Run phase and queue
 
 struct PhaseStrip: View {
-    let view: ChatView
+    @ByReference var view: ChatView
     let send: (Intent) -> Void
     /// Whether Esc stops the turn. The chat dock sets it false: there Esc collapses the dock.
     var escapeStops = true
@@ -981,7 +1014,7 @@ struct PhaseStrip: View {
 }
 
 private struct QueueStrip: View {
-    let view: ChatView
+    @ByReference var view: ChatView
     let send: (Intent) -> Void
 
     var body: some View {

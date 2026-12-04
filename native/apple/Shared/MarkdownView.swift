@@ -21,19 +21,30 @@ struct MarkdownView: View {
             blocks: doc.blocks,
             style: MarkdownStyle(textScale: textScale * dynamicType, references: refs), depth: 0
         )
-        .environment(\.openURL, OpenURLAction { url in
+        // Selectable per message, not per block: one modifier here rather than one on every text.
+        .textSelection(.enabled)
+        .environment(\.openURL, onReference == nil ? Self.safeLinks : OpenURLAction { url in
             // A reference link never reaches the system: it opens inside the app or is dropped.
             if url.scheme == referenceScheme {
                 if let id = url.host(percentEncoded: false) ?? url.host { onReference?(id) }
                 return .handled
             }
-            return markdownIsSafeLink(url: url.absoluteString) ? .systemAction : .discarded
+            return Self.openSafeLink(url)
         })
     }
+
+    private static func openSafeLink(_ url: URL) -> OpenURLAction.Result {
+        markdownIsSafeLink(url: url.absoluteString) ? .systemAction : .discarded
+    }
+
+    /// The handler when no reference can be opened (no reference link is drawn then). One shared
+    /// value, so a document that redraws as it streams leaves its texts' environment unchanged: a
+    /// new closure here made every selectable text under it update on every push.
+    private static let safeLinks = OpenURLAction { openSafeLink($0) }
 }
 
 /// Sizes and colours for one rendering, from the generated tokens.
-private struct MarkdownStyle {
+private struct MarkdownStyle: Equatable {
     /// The user's text size times Dynamic Type: every size below follows it.
     var textScale: CGFloat = 1
     /// Inside a quote: text is muted, like the Dioxus blockquote.
@@ -77,14 +88,15 @@ private struct MarkdownBlocks: View {
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: style.blockSpacing) {
+            // Equatable: as a reply streams only its last block changes, so only that one redraws.
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                MarkdownBlock(block: block, style: style, depth: depth)
+                MarkdownBlock(block: block, style: style, depth: depth).equatable()
             }
         }
     }
 }
 
-private struct MarkdownBlock: View {
+private struct MarkdownBlock: View, Equatable {
     let block: Block
     let style: MarkdownStyle
     let depth: Int
@@ -95,7 +107,6 @@ private struct MarkdownBlock: View {
             Text(attributed(content, size: style.headingSize(level), weight: .semibold))
                 .foregroundStyle(level >= 6 ? Tokens.Colors.textMuted : style.color)
                 .otPadding(.top, .xs)
-                .textSelection(.enabled)
         case let .paragraph(content):
             paragraph(content)
         case let .list(start, tight, items):
@@ -112,8 +123,7 @@ private struct MarkdownBlock: View {
                     .font(.otMono(size: style.monoSize))
                     .foregroundStyle(style.color)
                     .fixedSize()
-                    .textSelection(.enabled)
-                    .otPadding(.vertical, .sm)
+                        .otPadding(.vertical, .sm)
                     .otPadding(.horizontal, .md)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -129,7 +139,6 @@ private struct MarkdownBlock: View {
         Text(attributed(content, size: style.size))
             .foregroundStyle(style.color)
             .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
     }
 
     private func attributed(_ content: [Inline], size: CGFloat, weight: Font.Weight = .regular) -> AttributedString {
@@ -197,7 +206,6 @@ private struct MarkdownTable: View {
         ForEach(Array(row.cells.enumerated()), id: \.offset) { column, cell in
             Text(markdownInlines(cell.content, style: InlineStyle(size: style.size, monoSize: style.monoSize, weight: weight, references: style.references)))
                 .foregroundStyle(style.color)
-                .textSelection(.enabled)
                 .otPadding(.vertical, .xs)
                 .otPadding(.horizontal, .sm)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(column))
