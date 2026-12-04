@@ -84,6 +84,7 @@ pub mod commander_prefs;
 pub mod common;
 pub mod composer;
 pub mod composer_editor;
+pub mod connection;
 pub mod control_tip;
 pub mod conversation;
 pub mod detail;
@@ -145,10 +146,7 @@ pub use add_repository::{
     InitialiseView, NewProjectView, RemoteRepositoryRowView,
 };
 pub use agents::{AgentInstallView, AgentPathNoteView, AgentRowView, DriverChoiceView};
-pub use app::{
-    App, AppConfig, AppView, ConnectionEvent, ConnectionStatus, ConnectionView, Event, Intent,
-    ScreenView, Tab, TabEntry,
-};
+pub use app::{App, AppConfig, AppView, Event, Intent, ScreenView, Tab, TabEntry};
 pub use appearance::{
     AppearancePageView, AppearancePrefs, AppearanceScheme, AppearanceView, FontChoice,
     FontChoiceView, FontDesign, FontRowView, PaletteSwatchView, SchemeChoiceView,
@@ -174,6 +172,10 @@ pub use composer::{
 pub use composer_editor::{
     EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken, PasteAction,
     PromptSegment, prompt_segments,
+};
+pub use connection::{
+    ConnectionAction, ConnectionBanner, ConnectionEvent, ConnectionStatus, ConnectionView,
+    DaemonLifecycle, STARTING_GRACE, STARTING_RETRY,
 };
 pub use control_tip::{Control, shortcut_text};
 pub use conversation::{

@@ -4,7 +4,7 @@ use std::fs::{File, TryLockError};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use clap::Parser;
@@ -276,6 +276,7 @@ fn set_process_path(path: &str) {
 ///
 /// Not `#[tokio::main]`: with `--resolve-path` the PATH is set before the runtime exists.
 fn main() -> anyhow::Result<()> {
+    let started = Instant::now();
     let mut args = Args::parse();
 
     let db = match args.db.take() {
@@ -299,7 +300,9 @@ fn main() -> anyhow::Result<()> {
     let home = path_env::home();
     let path = if args.resolve_path {
         let shell = path_env::login_shell(std::env::var_os("SHELL").as_deref());
-        let resolution = path_env::resolve(
+        // Without waiting for the shell when it answered before: the listeners come first, and
+        // it is asked in the background (`Service::spawn_path_retry`).
+        let resolution = path_env::quick(
             shell.as_deref(),
             &data_dir,
             home.as_deref(),
@@ -318,6 +321,7 @@ fn main() -> anyhow::Result<()> {
             path = %resolution.path,
             source = resolution.source.as_str(),
             extra_path = resolution.extra_path_applied,
+            asking_shell = resolution.pending,
             "resolved PATH"
         ),
         None => tracing::info!(
@@ -331,7 +335,12 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()
         .context("building the tokio runtime")?
-        .block_on(run(args, db, log_dir, path))
+        .block_on(run(args, db, log_dir, path, started))
+}
+
+/// Whole milliseconds since `since`, for the log.
+fn millis(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 async fn run(
@@ -339,7 +348,9 @@ async fn run(
     db: PathBuf,
     log_dir: PathBuf,
     path: Option<path_env::Resolution>,
+    started: Instant,
 ) -> anyhow::Result<()> {
+    let path_ms = millis(started);
     let socket = args.socket.unwrap_or_else(|| db.with_file_name("otd.sock"));
     let socket = std::path::absolute(&socket).unwrap_or(socket);
     let config = Config {
@@ -393,9 +404,12 @@ async fn run(
     let _lock = lock_data_dir(&db)?;
     secure_data_dir(&db)?;
 
+    let opening = Instant::now();
     let service = Service::open(&db, config)
         .await
         .with_context(|| format!("opening {}", db.display()))?;
+    let open_ms = millis(opening);
+    let starting_worker = Instant::now();
     let shutdown_requested = service.shutdown_requested();
     let (shutdown_tx, shutdown) = watch::channel(false);
     let worker = service
@@ -404,6 +418,8 @@ async fn run(
         .context("starting the job worker")?;
     service.spawn_path_retry();
     service.spawn_file_index_sweep(shutdown);
+    let worker_ms = millis(starting_worker);
+    let binding = Instant::now();
     let serving = ot_service::serve(
         service,
         Listeners {
@@ -425,6 +441,15 @@ async fn run(
         serving.fingerprint.as_deref().unwrap_or("-")
     );
 
+    // Where a start's time went, up to the listeners: a slow one is found here, not guessed at.
+    tracing::info!(
+        path_ms,
+        open_ms,
+        worker_ms,
+        listen_ms = millis(binding),
+        total_ms = millis(started),
+        "startup"
+    );
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         pid = std::process::id(),

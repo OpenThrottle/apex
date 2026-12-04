@@ -34,20 +34,21 @@ use ot_app_core::{
     AvatarState, ChatListView, ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView,
     CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView, CloneView,
     CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, ComposerView,
-    ConnectionStatus, ConnectionView, ContextView, CostView, Credentials, DeviceRowView,
-    DictationModelStatus, DictationModelView, DictationPhase, DictationSettingsView, DictationView,
-    DrawerView, DriverChoiceView, EnvironmentRow, ExtraPathView, FileMentionKind, FileMentionView,
-    FilterChipView, FolderBrowserView, FolderEntryView, ForgeTabView, GroupTargetKind,
-    GroupTargetView, HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView,
-    LastRunView, MentionKey, MisfireChoiceView, NewGroupView, NewProjectView, OpenLinkView,
-    OwnerChoiceView, PairView, PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView,
-    PlanFilter, PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge,
-    ProjectChoiceView, ProjectDetailView, ProjectEditorView, ProjectRefView,
-    ProjectRepositoryRowView, ProjectRowView, ProjectsView, PublishIncompleteView, PublishInput,
-    PublishView, QuestionOptionView, QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView,
-    ReferenceKind, ReferenceView, RemoteRepositoryRowView, RepositoriesView, RepositoryChoiceView,
-    RepositoryDetailView, RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView,
-    RunView, ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
+    ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionView, ContextView, CostView,
+    Credentials, DaemonLifecycle, DeviceRowView, DictationModelStatus, DictationModelView,
+    DictationPhase, DictationSettingsView, DictationView, DrawerView, DriverChoiceView,
+    EnvironmentRow, ExtraPathView, FileMentionKind, FileMentionView, FilterChipView,
+    FolderBrowserView, FolderEntryView, ForgeTabView, GroupTargetKind, GroupTargetView,
+    HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView, LastRunView,
+    MentionKey, MisfireChoiceView, NewGroupView, NewProjectView, OpenLinkView, OwnerChoiceView,
+    PairView, PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter,
+    PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge, ProjectChoiceView,
+    ProjectDetailView, ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
+    ProjectsView, PublishIncompleteView, PublishInput, PublishView, QuestionOptionView,
+    QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView, ReferenceKind, ReferenceView,
+    RemoteRepositoryRowView, RepositoriesView, RepositoryChoiceView, RepositoryDetailView,
+    RepositoryRowView, RowAction, RowActionView, RunConfigView, RunRowView, RunView,
+    ScheduleAccessChoiceView, ScheduleDestinationChoiceView, ScheduleDetailView,
     ScheduleEditorView, ScheduleKind, ScheduleKindChoiceView, ScheduleRowView, ScheduleRunRowView,
     ScheduleWorkspaceChoiceView, ScheduledView, ScheduledWorktreeGroupView, ScheduledWorktreeInput,
     ScheduledWorktreeRowView, ScheduledWorktreesView, ScreenView, SearchGroupView, SearchHitView,
@@ -431,8 +432,26 @@ pub enum SourceKind {
 #[uniffi::remote(Enum)]
 pub enum ConnectionStatus {
     Connecting,
+    Starting,
     Online,
     Offline,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ConnectionAction {
+    TryAgain,
+    OpenLoginItems,
+    CopyDiagnostics,
+}
+
+#[uniffi::remote(Enum)]
+pub enum DaemonLifecycle {
+    Registering,
+    Updating,
+    Starting,
+    NeedsApproval,
+    Failed { reason: String },
+    Running,
 }
 
 #[uniffi::remote(Enum)]
@@ -481,6 +500,7 @@ pub enum Intent {
     HistoryBack,
     HistoryForward,
     Refresh,
+    RetryConnection,
     SetPlanFilter {
         filter: PlanFilter,
     },
@@ -3984,12 +4004,22 @@ pub enum ScreenView {
 }
 
 #[uniffi::remote(Record)]
+pub struct ConnectionBanner {
+    pub text: String,
+    pub tone: Tone,
+    pub busy: bool,
+    pub actions: Vec<ConnectionAction>,
+}
+
+#[uniffi::remote(Record)]
 pub struct ConnectionView {
     pub status: ConnectionStatus,
     pub online: bool,
     pub label: String,
     pub tone: Tone,
     pub detail: Option<String>,
+    pub banner: Option<ConnectionBanner>,
+    pub diagnostics: String,
 }
 
 #[uniffi::remote(Record)]
@@ -4501,6 +4531,14 @@ impl AppHandle {
     /// Send what the user did. Ids are the strings the views carry.
     pub fn send(&self, intent: Intent) {
         self.controller.intent(intent);
+    }
+
+    /// Say what the host is doing about the daemon it manages (the macOS app's login item), so
+    /// the connection banner can tell a daemon that is starting from one that is down. A host
+    /// that manages none never calls it.
+    pub fn daemon_lifecycle(&self, lifecycle: DaemonLifecycle) {
+        self.controller
+            .send(ot_app_core::Event::DaemonLifecycle(lifecycle));
     }
 
     /// The cached image of a badge's avatar (`AvatarRef.projectId`, `.version`), or nil while it

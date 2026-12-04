@@ -49,6 +49,64 @@ fn start(daemon: &MemoryDaemon, opts: Options) -> (Controller, Arc<Frames>) {
     (controller, frames)
 }
 
+/// The start the banner is for (plan 1859ca43), through the real driver: a daemon that does not
+/// answer is "starting" for the grace period and only then unreachable, "Try again" starts over,
+/// and once it answers the fast retry finds it without waiting out a backoff.
+#[tokio::test]
+async fn a_daemon_that_is_slow_to_start_is_starting_then_offline_then_found() -> anyhow::Result<()>
+{
+    let daemon = MemoryDaemon::new(quick_demo());
+    daemon.set_reachable(false);
+    let frames = Frames::new();
+    let config = AppConfig {
+        socket_label: "memory".to_owned(),
+        starting_grace: Duration::from_millis(150),
+        ..AppConfig::default()
+    };
+    let opts = Options {
+        // Long, so only the starting pace can explain a quick connect below.
+        reconnect_delay: Duration::from_secs(20),
+        ..options(None)
+    };
+    let sink: Arc<dyn ViewSink> = frames.clone();
+    let controller = driver::spawn_with(daemon.clone(), config, opts, sink, None);
+
+    let view = frames
+        .until("starting", |v| {
+            v.connection.status == ConnectionStatus::Starting
+        })
+        .await?;
+    assert_eq!(view.connection.tone, ot_app_core::Tone::Active);
+
+    let view = frames
+        .until("offline after the grace period", |v| {
+            v.connection.status == ConnectionStatus::Offline
+        })
+        .await?;
+    let banner = view
+        .connection
+        .banner
+        .ok_or_else(|| anyhow::anyhow!("no banner"))?;
+    assert!(
+        banner
+            .actions
+            .contains(&ot_app_core::ConnectionAction::TryAgain),
+        "{banner:?}"
+    );
+
+    // The daemon comes up; "Try again" finds it at once, not after the 20 s backoff.
+    daemon.set_reachable(true);
+    controller.intent(Intent::RetryConnection);
+    let asked = std::time::Instant::now();
+    frames.until("online", |v| v.connection.online).await?;
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "found after {:?}",
+        asked.elapsed()
+    );
+    Ok(())
+}
+
 fn plan_id_titled(view: &ot_app_core::PlansView, title: &str) -> anyhow::Result<String> {
     view.rows
         .iter()
@@ -533,12 +591,18 @@ async fn the_offline_cache_shows_the_last_views_at_startup_with_the_daemon_down(
         plans(&view).is_some_and(|p| p.stale),
         "cached data is stale"
     );
+    // Not reached yet is "starting", not "down": the saved data shows under a calm banner.
     let view = frames
-        .until("offline", |v| {
-            v.connection.status == ConnectionStatus::Offline
+        .until("starting", |v| {
+            v.connection.status == ConnectionStatus::Starting
         })
         .await?;
     assert!(plans(&view).is_some_and(|p| p.stale && p.total >= 6));
+    let banner = view
+        .connection
+        .banner
+        .ok_or_else(|| anyhow::anyhow!("no banner"))?;
+    assert!(banner.busy && banner.actions.is_empty(), "{banner:?}");
 
     // The cached run screen, too, with its writes disabled.
     controller.intent(Intent::OpenRun {

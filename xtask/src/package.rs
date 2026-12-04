@@ -64,23 +64,35 @@ fn package_dir(root: &Path, name: &str) -> anyhow::Result<PathBuf> {
     Ok(dir)
 }
 
-fn launch_agent_plist() -> String {
+/// How soon launchd tries a failed start again, in seconds (its default is 10). It is what an
+/// update waits on: the first spawn after one fails against the old build's login-item record,
+/// and macOS only throws that record away when launchd tries the same job a second time (OT plan
+/// 1859ca43). `DaemonStartPlan` in the app registers again once that has had time to happen.
+const THROTTLE_SECONDS: u32 = 1;
+
+/// The agent's launchd plist. `extra_args` follow `--resolve-path`.
+pub(crate) fn launch_agent_plist(label: &str, extra_args: &[&str]) -> String {
     // The path is relative to the app bundle (SMAppService's BundleProgram). `KeepAlive` with
     // `SuccessfulExit = false` restarts the daemon after a crash but not after a clean exit
     // (`ot daemon stop`). launchd agents start with a bare PATH, so name where `claude`, `gh` and
     // `git` usually live. `--resolve-path` has `otd` ask the user's login shell for the real PATH at
     // start; the PATH below is the last fallback (`ot_api::STATIC_PATH`, kept equal by a test in
     // `ot-service`: xtask does not depend on the api crate).
+    let extra: String = extra_args
+        .iter()
+        .map(|arg| format!("<string>{arg}</string>"))
+        .collect();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key><string>{AGENT_LABEL}</string>
+    <key>Label</key><string>{label}</string>
     <key>BundleProgram</key><string>Contents/MacOS/otd</string>
-    <key>ProgramArguments</key><array><string>otd</string><string>--resolve-path</string></array>
+    <key>ProgramArguments</key><array><string>otd</string><string>--resolve-path</string>{extra}</array>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key><integer>{THROTTLE_SECONDS}</integer>
     <key>ProcessType</key><string>Standard</string>
     <key>EnvironmentVariables</key>
     <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
@@ -142,7 +154,13 @@ pub(crate) fn macos(root: &Path, version: Option<String>) -> anyhow::Result<()> 
     );
 
     let mut cargo = workspace::cargo();
-    cargo.current_dir(root).args(["build", "--release"]);
+    // The same floor `apple::compile` builds the app's library for. Without it the two release
+    // builds disagree on ring's C flags and each rebuilds what the other just built: minutes
+    // per package.
+    cargo
+        .current_dir(root)
+        .env("MACOSX_DEPLOYMENT_TARGET", "14.0")
+        .args(["build", "--release"]);
     for helper in HELPERS {
         cargo.args(["--package", helper]);
     }
@@ -163,7 +181,7 @@ pub(crate) fn macos(root: &Path, version: Option<String>) -> anyhow::Result<()> 
     fs::create_dir_all(&agents)?;
     fs::write(
         agents.join(format!("{AGENT_LABEL}.plist")),
-        launch_agent_plist(),
+        launch_agent_plist(AGENT_LABEL, &[]),
     )?;
 
     // Inside out: helpers first, then the bundle, which seals them.
@@ -378,7 +396,7 @@ mod tests {
 
     #[test]
     fn launch_agent_points_into_the_bundle_and_restarts_on_crash() {
-        let plist = launch_agent_plist();
+        let plist = launch_agent_plist(AGENT_LABEL, &[]);
         assert!(plist.contains("<key>BundleProgram</key><string>Contents/MacOS/otd</string>"));
         assert!(plist.contains("<key>SuccessfulExit</key><false/>"));
     }

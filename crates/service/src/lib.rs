@@ -597,10 +597,12 @@ impl Service {
         Ok(settled.len())
     }
 
-    /// When the PATH fell back at start (the login shell was too slow or failed), keep asking it
-    /// in the background ([`path_env::RETRY_AFTER`], [`path_env::BACKGROUND_TIMEOUT`] each) until it
-    /// answers; the answer is adopted live and the agents are looked up again, so they appear
-    /// without restarting `otd`. Does nothing when the PATH needs no retry.
+    /// Ask the login shell for the PATH in the background: at once when `otd` started from the
+    /// last good one without asking ([`path_env::quick`], [`path_env::SHELL_TIMEOUT`]), and, when
+    /// the shell was too slow or failed, again and again ([`path_env::RETRY_AFTER`],
+    /// [`path_env::BACKGROUND_TIMEOUT`] each) until it answers. The answer is adopted live and
+    /// the agents are looked up again, so they appear without restarting `otd`. Does nothing
+    /// when the PATH needs no asking.
     pub fn spawn_path_retry(&self) {
         if !self.path.wants_retry() {
             return;
@@ -609,6 +611,22 @@ impl Service {
         let drivers = self.drivers.clone();
         path.set_retrying(true);
         tokio::spawn(async move {
+            if path.pending() {
+                let state = Arc::clone(&path);
+                let asked =
+                    tokio::task::spawn_blocking(move || state.reresolve(path_env::SHELL_TIMEOUT))
+                        .await;
+                match asked {
+                    Ok(Some(_)) => drivers.forget(),
+                    Ok(None) => {}
+                    // The lookup died holding the PATH back: nothing else will let it go.
+                    Err(_) => ot_agents::search_path::release(),
+                }
+                if !path.wants_retry() {
+                    path.set_retrying(false);
+                    return;
+                }
+            }
             for delay in path_env::RETRY_AFTER {
                 tokio::time::sleep(delay).await;
                 if !path.wants_retry() {
@@ -631,6 +649,35 @@ impl Service {
             path.set_retrying(false);
             tracing::warn!("the login shell never answered; keeping the fallback PATH");
         });
+    }
+
+    /// Queue what a start owes: the ledger, the search index and the usage scan each catch up
+    /// with whatever happened while the daemon was down. In the background, after the workers
+    /// exist.
+    async fn catch_up(&self) {
+        let started = Instant::now();
+        // Catch the ledger up with whatever landed while the daemon was down.
+        match self.harvests.enqueue_all().await {
+            Ok(queued) => tracing::info!(queued, "queued a footer harvest per repository"),
+            Err(err) => tracing::warn!(%err, "could not queue the startup footer harvests"),
+        }
+        // Index whatever the index lacks (a database from before indexing, a lost index), then
+        // whatever was marked and not yet indexed when the last daemon stopped.
+        match self.search.backfill().await {
+            Ok(marked) => tracing::info!(marked, "marked entities missing from the search index"),
+            Err(err) => tracing::warn!(%err, "could not backfill the search index"),
+        }
+        if let Err(err) = self.search_queue.enqueue_if_dirty().await {
+            tracing::warn!(%err, "could not queue the startup search indexing");
+        }
+        // Read whatever the agents did while the daemon was down.
+        if let Err(err) = self.usage_queue.enqueue_if_idle().await {
+            tracing::warn!(%err, "could not queue the startup usage scan");
+        }
+        tracing::info!(
+            took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "caught up after the start"
+        );
     }
 
     /// Start the job worker and the stale-run sweep. Both stop, the worker after finishing any
@@ -733,24 +780,10 @@ impl Service {
         }
         // Released jobs with no attempts left will never be claimed again: settle them now.
         self.fail_exhausted_leases().await;
-        // Catch the ledger up with whatever landed while the daemon was down.
-        match self.harvests.enqueue_all().await {
-            Ok(queued) => tracing::info!(queued, "queued a footer harvest per repository"),
-            Err(err) => tracing::warn!(%err, "could not queue the startup footer harvests"),
-        }
-        // Index whatever the index lacks (a database from before indexing, a lost index), then
-        // whatever was marked and not yet indexed when the last daemon stopped.
-        match self.search.backfill().await {
-            Ok(marked) => tracing::info!(marked, "marked entities missing from the search index"),
-            Err(err) => tracing::warn!(%err, "could not backfill the search index"),
-        }
-        if let Err(err) = self.search_queue.enqueue_if_dirty().await {
-            tracing::warn!(%err, "could not queue the startup search indexing");
-        }
-        // Read whatever the agents did while the daemon was down.
-        if let Err(err) = self.usage_queue.enqueue_if_idle().await {
-            tracing::warn!(%err, "could not queue the startup usage scan");
-        }
+        // Catching up with what happened while the daemon was down only queues work, and on a
+        // cold disk it took seconds: it never holds up the listeners (plan 1859ca43).
+        let service = self.clone();
+        tokio::spawn(async move { service.catch_up().await });
         // After the orphan release, so a run whose job that release is about to resume is not
         // judged on a half-recovered queue.
         if let Err(err) = self.sweep_stale_runs().await {

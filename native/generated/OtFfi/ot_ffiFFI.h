@@ -385,6 +385,11 @@ uint64_t uniffi_ot_ffi_fn_constructor_apphandle_remote(uint64_t listener, RustBu
 RustBuffer uniffi_ot_ffi_fn_method_apphandle_avatar(uint64_t ptr, RustBuffer project_id, uint32_t version, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_DAEMON_LIFECYCLE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_DAEMON_LIFECYCLE
+void uniffi_ot_ffi_fn_method_apphandle_daemon_lifecycle(uint64_t ptr, RustBuffer lifecycle, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_SEND
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_SEND
 void uniffi_ot_ffi_fn_method_apphandle_send(uint64_t ptr, RustBuffer intent, RustCallStatus *_Nonnull out_status
@@ -1230,6 +1235,12 @@ uint16_t uniffi_ot_ffi_checksum_func_text_scale_increased(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_AVATAR
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_AVATAR
 uint16_t uniffi_ot_ffi_checksum_method_apphandle_avatar(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_DAEMON_LIFECYCLE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_DAEMON_LIFECYCLE
+uint16_t uniffi_ot_ffi_checksum_method_apphandle_daemon_lifecycle(void
     
 );
 #endif

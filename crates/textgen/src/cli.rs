@@ -67,6 +67,7 @@ impl CliGenerator {
     /// The first driver in [`PREFERENCE`] whose CLI is installed and not known to be logged out,
     /// as a generator; `None` when there is none.
     pub async fn automatic(drivers: &Drivers) -> Option<Self> {
+        ot_agents::search_path::settled().await;
         for id in PREFERENCE {
             if !drivers.available(id) {
                 continue;
@@ -103,6 +104,7 @@ impl CliGenerator {
     }
 
     async fn run(&self, prompt: &Prompt) -> Result<String, GenError> {
+        ot_agents::search_path::settled().await;
         let driver: Arc<dyn ot_agents::AgentDriver> =
             self.drivers.get(&self.driver).ok_or_else(|| {
                 GenError::Unavailable(format!("there is no agent named {}", self.driver))
