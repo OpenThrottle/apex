@@ -1,7 +1,8 @@
 //! The OAuth 2.1 client `otd` signs in to remote MCP servers with (OT plan c95247a4), following the
 //! MCP authorization spec: discover the server's protected-resource metadata (RFC 9728) and its
-//! authorization server's metadata (RFC 8414 / OpenID discovery), register a client dynamically
-//! (RFC 7591) when the server offers it, send the user to the authorize URL with PKCE S256 and a
+//! authorization server's metadata (RFC 8414 / OpenID discovery), name the client by its metadata
+//! document's URL when the server takes Client ID Metadata Documents ([`CLIENT_METADATA_URL`]) or
+//! else register one dynamically (RFC 7591) when the server offers it, send the user to the authorize URL with PKCE S256 and a
 //! `resource` (RFC 8707), take the code on a one-shot 127.0.0.1 listener, and exchange and refresh
 //! tokens.
 //!
@@ -31,6 +32,11 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The client name a dynamic registration gives.
 pub const CLIENT_NAME: &str = "OpenThrottle";
+
+/// apex's client ID where a server supports Client ID Metadata Documents (CIMD): the HTTPS URL of
+/// the client's metadata, whose canonical copy is `client-metadata.json` in this crate. It is
+/// published on openthrottle.ai and must never move (OT plan 01a23052).
+pub const CLIENT_METADATA_URL: &str = "https://openthrottle.ai/oauth/client-metadata.json";
 
 /// A secret value: a token, a code, a verifier or a client secret. Redacted in `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -643,6 +649,30 @@ pub fn redact_query(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The published document must say what otd sends: its URL as `client_id`, the loopback
+    /// redirect any port of which a sign-in uses, and a public client.
+    #[test]
+    fn the_client_metadata_document_agrees_with_the_client() -> anyhow::Result<()> {
+        let document: serde_json::Value =
+            serde_json::from_str(include_str!("../client-metadata.json"))?;
+        assert_eq!(document["client_id"], CLIENT_METADATA_URL);
+        assert_eq!(document["client_name"], CLIENT_NAME);
+        assert_eq!(
+            document["redirect_uris"],
+            serde_json::json!([format!("http://127.0.0.1{CALLBACK_PATH}")])
+        );
+        assert_eq!(
+            document["grant_types"],
+            serde_json::json!(["authorization_code", "refresh_token"])
+        );
+        assert_eq!(document["response_types"], serde_json::json!(["code"]));
+        assert_eq!(document["token_endpoint_auth_method"], "none");
+        let url = Url::parse(CLIENT_METADATA_URL)?;
+        assert_eq!(url.scheme(), "https");
+        assert!(url.path().len() > 1, "a CIMD client_id needs a path");
+        Ok(())
+    }
 
     fn request<'a>(extra: &'a [(String, String)]) -> AuthorizeRequest<'a> {
         AuthorizeRequest {

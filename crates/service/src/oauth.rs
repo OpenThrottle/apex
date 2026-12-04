@@ -18,8 +18,8 @@ use ot_api::domain::{
     McpTokenAuth, McpTransport, UnixMillis, oauth_needs_refresh, oauth_secret_ref,
 };
 use ot_oauth::{
-    AuthorizeRequest, ClientAuth, Loopback, OAuthClient, OAuthError, Pkce, Secret, Tokens,
-    authorize_url, random_state, secret_auth_method,
+    AuthorizeRequest, CLIENT_METADATA_URL, ClientAuth, Loopback, OAuthClient, OAuthError, Pkce,
+    Secret, Tokens, authorize_url, random_state, secret_auth_method,
 };
 use ot_store::{McpLookup, Store, StoreError};
 use tokio::task::AbortHandle;
@@ -124,8 +124,9 @@ impl McpOAuthFlows {
         }
     }
 
-    /// Start a sign-in: discover, pick or register the client, bind the loopback listener, and
-    /// spawn the wait for the browser. Returns the URL to open.
+    /// Start a sign-in: discover, pick the client (the user's own, else our client ID metadata
+    /// document when the server takes one, else a dynamic registration), bind the loopback
+    /// listener, and spawn the wait for the browser. Returns the URL to open.
     pub(crate) async fn start(
         self: &Arc<Self>,
         instance: &McpInstance,
@@ -162,12 +163,18 @@ impl McpOAuthFlows {
                 };
                 (own.client_id.clone(), secret, token_auth)
             }
+            // The server takes our metadata document's URL as the client id: nothing to
+            // register, a public client.
+            None if discovery.metadata.client_id_metadata_document_supported => {
+                self.forget(instance.id, &[McpOAuthSecret::ClientSecret]);
+                (CLIENT_METADATA_URL.to_owned(), None, McpTokenAuth::None)
+            }
             None => {
                 let Some(endpoint) = &discovery.metadata.registration_endpoint else {
                     return Err(StartError::Invalid(format!(
-                        "{} offers no dynamic client registration: register an OAuth client \
-                         with the provider (redirect URL http://127.0.0.1/callback) and save \
-                         its client ID first",
+                        "{} offers neither client ID metadata documents nor dynamic client \
+                         registration: register an OAuth client with the provider (redirect URL \
+                         http://127.0.0.1/callback) and save its client ID first",
                         instance.name
                     )));
                 };

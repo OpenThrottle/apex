@@ -1,6 +1,6 @@
 //! OAuth sign-in for an MCP server (OT plan c95247a4) through a real `otd` (secrets in memory,
 //! never the Keychain) against a fake authorization and resource server on 127.0.0.1: discovery
-//! from the server's 401, dynamic registration, the authorize redirect to otd's loopback
+//! from the server's 401, dynamic registration or a client ID metadata document, the authorize redirect to otd's loopback
 //! listener, the PKCE code exchange, the Bearer header a chat turn's agent gets, a refresh just
 //! before a turn, and a failed refresh that leaves the server out with "needs sign-in".
 
@@ -49,6 +49,22 @@ struct FakeState {
     refuse_refresh: bool,
     /// The query of the last authorize request.
     authorize: Vec<(String, String)>,
+    /// Advertise client ID metadata documents: the client id is then apex's document URL.
+    cimd: bool,
+}
+
+/// apex's client id where a server takes client ID metadata documents.
+const CLIENT_METADATA_URL: &str = "https://openthrottle.ai/oauth/client-metadata.json";
+
+impl FakeState {
+    /// The client id the authorize and token endpoints accept.
+    fn client_id(&self) -> &'static str {
+        if self.cimd {
+            CLIENT_METADATA_URL
+        } else {
+            "fake-client"
+        }
+    }
 }
 
 /// A fake MCP server (`/mcp`, 401 without a token) that is its own authorization server.
@@ -194,6 +210,7 @@ async fn serve(mut stream: TcpStream, base: &str, state: &Mutex<FakeState>) -> a
             reply(&mut stream, "200 OK", &[], &body.to_string()).await
         }
         ("GET", "/.well-known/oauth-authorization-server") => {
+            let cimd = lock().cimd;
             let body = json!({
                 "issuer": base,
                 "authorization_endpoint": format!("{base}/authorize"),
@@ -201,6 +218,7 @@ async fn serve(mut stream: TcpStream, base: &str, state: &Mutex<FakeState>) -> a
                 "registration_endpoint": format!("{base}/register"),
                 "code_challenge_methods_supported": ["S256"],
                 "response_types_supported": ["code"],
+                "client_id_metadata_document_supported": cimd,
             });
             reply(&mut stream, "200 OK", &[], &body.to_string()).await
         }
@@ -231,8 +249,9 @@ async fn serve(mut stream: TcpStream, base: &str, state: &Mutex<FakeState>) -> a
         ("GET", "/authorize") => {
             let params = form(query);
             let get = |key: &str| params.get(key).cloned().unwrap_or_default();
+            let client_id = lock().client_id();
             let ok = get("response_type") == "code"
-                && get("client_id") == "fake-client"
+                && get("client_id") == client_id
                 && get("code_challenge_method") == "S256"
                 && !get("code_challenge").is_empty()
                 && !get("state").is_empty();
@@ -271,7 +290,7 @@ async fn serve(mut stream: TcpStream, base: &str, state: &Mutex<FakeState>) -> a
                                 == challenge
                                 && redirect == get("redirect_uri")
                                 && resource == get("resource")
-                                && get("client_id") == "fake-client" =>
+                                && get("client_id") == state.client_id() =>
                         {
                             Ok(tokens(&mut state))
                         }
@@ -688,5 +707,37 @@ async fn a_server_without_registration_needs_the_users_own_client() -> anyhow::R
         )
         .await?;
     assert_eq!(back.instance.auth, McpAuth::Static);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_takes_client_metadata_documents_signs_in_without_registering()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start(dir.path(), FAST).await?;
+    let client = otd.unix().await?;
+    let fake = FakeServer::start().await?;
+    fake.with(|s| s.cimd = true);
+    client
+        .mcp_add(NewMcpInstance {
+            name: Some("linear".parse()?),
+            transport: Some(McpTransport::Http {
+                url: format!("{}/mcp", fake.base),
+                headers: Default::default(),
+            }),
+            oauth: true,
+            ..NewMcpInstance::default()
+        })
+        .await?;
+    // It also offers dynamic registration; the metadata document wins.
+    sign_in(&client, &fake).await?;
+    fake.with(|s| {
+        assert_eq!(s.registrations, 0);
+        assert!(
+            s.authorize
+                .iter()
+                .any(|(key, value)| key == "client_id" && value == CLIENT_METADATA_URL)
+        );
+    });
     Ok(())
 }

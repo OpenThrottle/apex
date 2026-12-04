@@ -27,6 +27,10 @@ pub struct ServerMetadata {
     pub token_endpoint: String,
     #[serde(default)]
     pub registration_endpoint: Option<String>,
+    /// The server takes an HTTPS URL of the client's metadata as its `client_id` (Client ID
+    /// Metadata Documents), so no registration is needed: [`crate::CLIENT_METADATA_URL`].
+    #[serde(default)]
+    pub client_id_metadata_document_supported: bool,
     #[serde(default)]
     pub code_challenge_methods_supported: Option<Vec<String>>,
     #[serde(default)]
@@ -285,6 +289,13 @@ mod tests {
             metadata.registration_endpoint.as_deref(),
             Some("https://auth.example.com/register")
         );
+        assert!(!metadata.client_id_metadata_document_supported);
+        let cimd: ServerMetadata = serde_json::from_str(
+            r#"{"authorization_endpoint":"https://auth.example.com/authorize",
+               "token_endpoint":"https://auth.example.com/token",
+               "client_id_metadata_document_supported":true}"#,
+        )?;
+        assert!(cimd.client_id_metadata_document_supported);
         let plain_only = ServerMetadata {
             code_challenge_methods_supported: Some(vec!["plain".to_owned()]),
             ..metadata.clone()
