@@ -35,12 +35,13 @@ enum DaemonHealth: Equatable {
         }
     }
 
-    var symbol: String {
+    /// The status item's image: the logo while all is well or on its way, and a distinct symbol
+    /// when something needs the user, so a problem shows at a glance.
+    var icon: MenuBarIcon {
         switch self {
-        case .connected: "gauge.with.dots.needle.67percent"
-        case .connecting, .starting: "arrow.triangle.2.circlepath"
-        case .offline, .notInstalled: "exclamationmark.triangle"
-        case .needsApproval: "hand.raised"
+        case .connected, .connecting, .starting: .logo
+        case .offline, .notInstalled: .symbol("exclamationmark.triangle")
+        case .needsApproval: .symbol("hand.raised")
         }
     }
 
@@ -61,6 +62,13 @@ enum DaemonHealth: Equatable {
             }
         }
     }
+}
+
+/// What the status item draws. The logo is `MenuBarIcon` in the asset catalog, a template image,
+/// so macOS tints it for a light or dark menu bar and for the highlighted item.
+enum MenuBarIcon: Equatable {
+    case logo
+    case symbol(String)
 }
 
 enum DaemonRegistration: Equatable {
