@@ -76,6 +76,7 @@ use ot_app_core::{
     DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink,
     ModelAvailability as CoreModelAvailability, ModelSink as CoreModelSink,
 };
+use ot_app_core::{FileIconKind, PromptSegment};
 use ot_app_core::{
     ForgeChoiceView, ForgeCredentialView, ForgeKindView, ForgeRowView, HostMappingView,
     HostMappingsView, SourceControlCredential, SourceControlInput, SourceControlRowInfo,
@@ -233,6 +234,8 @@ pub struct EditorStyle {
     pub list_marker: bool,
     pub syntax: bool,
     pub chip: bool,
+    pub mention: Option<FileIconKind>,
+    pub mention_at: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -1511,6 +1514,7 @@ pub struct TurnView {
     pub id: String,
     pub seq: i64,
     pub prompt: String,
+    pub prompt_segments: Vec<PromptSegment>,
     pub status_label: String,
     pub tone: Tone,
     pub is_running: bool,
@@ -1541,6 +1545,43 @@ pub enum MentionKey {
 }
 
 #[uniffi::remote(Enum)]
+pub enum FileIconKind {
+    Folder,
+    Rust,
+    TypeScript,
+    JavaScript,
+    Swift,
+    Markdown,
+    Json,
+    Config,
+    Css,
+    Html,
+    Sql,
+    Shell,
+    Image,
+    Lock,
+    File,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PromptSegment {
+    Text {
+        text: String,
+    },
+    FileMention {
+        path: String,
+        label: String,
+        icon: FileIconKind,
+    },
+}
+
+/// The icon a path draws with (`ot_app_core::file_icon`).
+#[uniffi::export]
+pub fn file_icon(path: String) -> FileIconKind {
+    ot_app_core::file_icon(&path)
+}
+
+#[uniffi::remote(Enum)]
 pub enum FileMentionKind {
     File,
     Dir,
@@ -1551,6 +1592,7 @@ pub struct FileMentionView {
     pub label: String,
     pub detail: String,
     pub kind: FileMentionKind,
+    pub icon: FileIconKind,
     pub highlights: Vec<HighlightRange>,
     pub selected: bool,
 }

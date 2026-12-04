@@ -97,6 +97,7 @@ pub mod drawer;
 pub mod driver;
 pub mod effect;
 mod effects;
+pub mod file_icon;
 pub mod forge_picker;
 pub mod issue_settings;
 pub mod issues;
@@ -170,6 +171,7 @@ pub use composer::{
 };
 pub use composer_editor::{
     EditorEdit, EditorKey, EditorRun, EditorStyle, KeyOutcome, MentionToken, PasteAction,
+    PromptSegment, prompt_segments,
 };
 pub use control_tip::{Control, shortcut_text};
 pub use conversation::{
@@ -193,6 +195,7 @@ pub use drawer::{
     InFlightView, SessionView, TokenRow,
 };
 pub use effect::Effect;
+pub use file_icon::{FileIconKind, file_icon, mention_label};
 pub use forge_picker::{ForgeTabView, OwnerChoiceView};
 pub use issue_settings::{
     IssueCredentialInput, IssueCredentialView, IssuePickerOptionView, IssuePickerView,

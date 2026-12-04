@@ -16,10 +16,11 @@ use ot_app_core::composer_editor::{
 };
 use ot_app_core::{
     ChoiceView, ComposerView, DictationModelStatus, DictationPhase, DictationView,
-    DriverChoiceView, FileMentionKind, FileMentionView, Intent, MentionKey,
+    DriverChoiceView, FileMentionView, Intent, MentionKey,
 };
 
 use crate::common::{Icon, send};
+use crate::file_icon::FileIcon;
 use crate::target_picker::Targets;
 
 const ICON_SEND: &str = "M12 19V5M5 12l7-7 7 7";
@@ -30,8 +31,6 @@ const ICON_MIC: &str =
 /// The mic with a plus: dictation needs its speech model first.
 const ICON_MIC_SETUP: &str = "M10 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM17 10v2a7 7 0 0 1-14 0v-2M10 19v3M20 2v6M17 5h6";
 const ICON_WAVE: &str = "M3 12h1M7 8v8M11 5v14M15 8v8M19 10v4";
-const ICON_FILE: &str = "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5";
-const ICON_DIR: &str = "M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z";
 const ICON_DISCARD: &str = "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18zM15 9l-6 6M9 9l6 6";
 
 /// Installed once per textarea: sends the editor's keys as `["key", name, start, end, value]` and
@@ -162,10 +161,7 @@ fn MentionMenu(
                     // Keep the textarea focused through the click.
                     onmousedown: move |event| event.prevent_default(),
                     onclick: move |_| onpick.call(u32::try_from(index).unwrap_or(u32::MAX)),
-                    Icon {
-                        d: if mention.kind == FileMentionKind::Dir { ICON_DIR } else { ICON_FILE },
-                        class: "mention-icon",
-                    }
+                    FileIcon { kind: mention.icon, class: "mention-icon" }
                     span { class: "slash-name mention-label",
                         for (segment , on) in highlight_segments(&mention.label, &mention.highlights) {
                             if on {
@@ -238,6 +234,8 @@ fn run_class(style: &EditorStyle) -> String {
         (style.list_marker, "md-list-marker"),
         (style.syntax, "md-syntax"),
         (style.chip, "md-chip"),
+        (style.mention.is_some(), "md-mention"),
+        (style.mention_at, "md-mention-at"),
     ] {
         if on {
             add(name);
@@ -249,15 +247,46 @@ fn run_class(style: &EditorStyle) -> String {
 /// The highlight layer behind the textarea: the draft's styled runs, drawn with the textarea's own
 /// metrics so every glyph sits under the real one. Hidden from assistive tech (the textarea is the
 /// control). The trailing space keeps a last empty line's height.
+///
+/// A file mention's runs draw as one pill. Its `@` keeps its glyph, made transparent, and the type
+/// icon sits over it absolutely, so no run changes width and the caret stays on the textarea's.
 #[component]
 fn Mirror(runs: Vec<EditorRun>) -> Element {
     rsx! {
         div { id: "composer-mirror", class: "composer-mirror", aria_hidden: "true",
-            for run in runs.iter() {
-                span { key: "{run.start}", class: run_class(&run.style), "{run.text}" }
+            for (index , run) in runs.iter().enumerate() {
+                if let (Some(kind), true) = (run.style.mention, run.style.mention_at) {
+                    span {
+                        key: "{run.start}",
+                        class: "{run_class(&run.style)}{mention_end(&runs, index)}",
+                        "{run.text}"
+                        FileIcon { kind, class: "md-mention-icon" }
+                    }
+                } else {
+                    span {
+                        key: "{run.start}",
+                        class: "{run_class(&run.style)}{mention_end(&runs, index)}",
+                        "{run.text}"
+                    }
+                }
             }
             " "
         }
+    }
+}
+
+/// ` md-mention-end` when run `index` is the last of a mention (the pill's right edge).
+fn mention_end(runs: &[EditorRun], index: usize) -> &'static str {
+    let in_mention = runs
+        .get(index)
+        .is_some_and(|run| run.style.mention.is_some());
+    let next_continues = runs
+        .get(index + 1)
+        .is_some_and(|next| next.style.mention.is_some() && !next.style.mention_at);
+    if in_mention && !next_continues {
+        " md-mention-end"
+    } else {
+        ""
     }
 }
 

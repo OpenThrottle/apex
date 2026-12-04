@@ -18,6 +18,7 @@ mod composer;
 mod detail;
 mod dock;
 mod drawer;
+mod file_icon;
 mod history;
 mod inspector;
 mod issue_settings;

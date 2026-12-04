@@ -638,6 +638,11 @@ RustBuffer uniffi_ot_ffi_fn_func_core_version(RustCallStatus *_Nonnull out_statu
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_FILE_ICON
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_FILE_ICON
+RustBuffer uniffi_ot_ffi_fn_func_file_icon(RustBuffer path, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_FONT_CHOICE_CUSTOM
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_FONT_CHOICE_CUSTOM
 RustBuffer uniffi_ot_ffi_fn_func_font_choice_custom(RustBuffer name, RustCallStatus *_Nonnull out_status
@@ -1074,6 +1079,12 @@ uint16_t uniffi_ot_ffi_checksum_func_control_tooltip(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CORE_VERSION
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_CORE_VERSION
 uint16_t uniffi_ot_ffi_checksum_func_core_version(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_FILE_ICON
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_FILE_ICON
+uint16_t uniffi_ot_ffi_checksum_func_file_icon(void
     
 );
 #endif

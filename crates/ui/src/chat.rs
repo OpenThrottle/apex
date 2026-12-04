@@ -9,10 +9,12 @@ use ot_app_core::{
     QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView, SessionActionView,
     SessionDividerView, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView,
 };
+use ot_app_core::{PromptSegment, composer_editor::mention_text};
 
 use crate::chat_list::open_chat;
 use crate::common::{Banner, Dot, Empty, Icon, Pill, Wide, send};
 use crate::composer::Composer;
+use crate::file_icon::FileIcon;
 use crate::markdown::Markdown;
 use crate::sandbox::{FrameMessage, SandboxFrame};
 
@@ -242,6 +244,40 @@ pub fn SessionMenu(actions: Vec<SessionActionView>) -> Element {
     }
 }
 
+/// The sent prompt: its text, with each `@path` mention drawn as a pill showing the type icon
+/// and the filename, the full path as its tooltip. Copying a selection yields the prompt as sent:
+/// the pill's label is not selectable and a visually hidden `@path` stands in for it.
+#[component]
+fn PromptBubble(segments: Vec<PromptSegment>) -> Element {
+    rsx! {
+        div { class: "bubble",
+            for (n , segment) in segments.into_iter().enumerate() {
+                match segment {
+                    PromptSegment::Text { text } => rsx! {
+                        span { key: "{n}", "{text}" }
+                    },
+                    PromptSegment::FileMention { path, label, icon } => {
+                        let written = mention_text(&path);
+                        let written = written.trim_end().to_owned();
+                        rsx! {
+                            span {
+                                key: "{n}",
+                                class: "file-pill",
+                                role: "img",
+                                title: "{path}",
+                                aria_label: "File {path}",
+                                FileIcon { kind: icon }
+                                span { class: "file-pill-label", aria_hidden: "true", "{label}" }
+                                span { class: "file-pill-copy", aria_hidden: "true", "{written}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn Turn(turn: TurnView) -> Element {
     let show_status = turn.is_running || matches!(turn.tone, Tone::Danger | Tone::Warning);
@@ -249,7 +285,7 @@ fn Turn(turn: TurnView) -> Element {
     rsx! {
         article { class: "turn",
             div { class: "bubble-row",
-                div { class: "bubble", "{turn.prompt}" }
+                PromptBubble { segments: turn.prompt_segments.clone() }
             }
             for (n, item) in turn.items.iter().enumerate() {
                 Item { key: "{n}", turn_id: id.clone(), item: item.clone() }

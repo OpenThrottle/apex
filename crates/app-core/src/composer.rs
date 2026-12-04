@@ -22,6 +22,7 @@ use crate::dictation::{self, DictationScreen, DictationView};
 use crate::dictation_usage::{DictationOutcome, DictationRecord, FIELD_CHAT_COMPOSER, count_words};
 use crate::drawer::{self, DrawerView};
 use crate::effect::Effect;
+use crate::file_icon::{FileIconKind, file_icon};
 use crate::session_commands::{SessionCommand, SlashCommandView};
 
 /// The driver a new chat uses when nothing says otherwise.
@@ -151,6 +152,8 @@ pub struct FileMentionView {
     /// The checkout it is in: its display name.
     pub detail: String,
     pub kind: FileMentionKind,
+    /// The icon the row draws ([`crate::file_icon()`]).
+    pub icon: FileIconKind,
     /// Half-open `char` ranges of `label` the query matched.
     pub highlights: Vec<HighlightRange>,
     pub selected: bool,
@@ -1693,6 +1696,7 @@ impl ComposerScreen {
                     label.push('/');
                 }
                 Some(FileMentionView {
+                    icon: file_icon(&label),
                     label,
                     detail: checkout.display_name.clone(),
                     kind: if dir {

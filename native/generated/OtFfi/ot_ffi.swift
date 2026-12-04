@@ -6368,10 +6368,12 @@ public struct EditorStyle: Equatable, Hashable {
     public var listMarker: Bool
     public var syntax: Bool
     public var chip: Bool
+    public var mention: FileIconKind?
+    public var mentionAt: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(heading: UInt8, strong: Bool, emphasis: Bool, strikethrough: Bool, code: Bool, codeBlock: Bool, link: Bool, quote: Bool, listMarker: Bool, syntax: Bool, chip: Bool) {
+    public init(heading: UInt8, strong: Bool, emphasis: Bool, strikethrough: Bool, code: Bool, codeBlock: Bool, link: Bool, quote: Bool, listMarker: Bool, syntax: Bool, chip: Bool, mention: FileIconKind?, mentionAt: Bool) {
         self.heading = heading
         self.strong = strong
         self.emphasis = emphasis
@@ -6383,6 +6385,8 @@ public struct EditorStyle: Equatable, Hashable {
         self.listMarker = listMarker
         self.syntax = syntax
         self.chip = chip
+        self.mention = mention
+        self.mentionAt = mentionAt
     }
 
     
@@ -6411,7 +6415,9 @@ public struct FfiConverterTypeEditorStyle: FfiConverterRustBuffer {
                 quote: FfiConverterBool.read(from: &buf), 
                 listMarker: FfiConverterBool.read(from: &buf), 
                 syntax: FfiConverterBool.read(from: &buf), 
-                chip: FfiConverterBool.read(from: &buf)
+                chip: FfiConverterBool.read(from: &buf), 
+                mention: FfiConverterOptionTypeFileIconKind.read(from: &buf), 
+                mentionAt: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -6427,6 +6433,8 @@ public struct FfiConverterTypeEditorStyle: FfiConverterRustBuffer {
         FfiConverterBool.write(value.listMarker, into: &buf)
         FfiConverterBool.write(value.syntax, into: &buf)
         FfiConverterBool.write(value.chip, into: &buf)
+        FfiConverterOptionTypeFileIconKind.write(value.mention, into: &buf)
+        FfiConverterBool.write(value.mentionAt, into: &buf)
     }
 }
 
@@ -6598,15 +6606,17 @@ public struct FileMentionView: Equatable, Hashable {
     public var label: String
     public var detail: String
     public var kind: FileMentionKind
+    public var icon: FileIconKind
     public var highlights: [HighlightRange]
     public var selected: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(label: String, detail: String, kind: FileMentionKind, highlights: [HighlightRange], selected: Bool) {
+    public init(label: String, detail: String, kind: FileMentionKind, icon: FileIconKind, highlights: [HighlightRange], selected: Bool) {
         self.label = label
         self.detail = detail
         self.kind = kind
+        self.icon = icon
         self.highlights = highlights
         self.selected = selected
     }
@@ -6630,6 +6640,7 @@ public struct FfiConverterTypeFileMentionView: FfiConverterRustBuffer {
                 label: FfiConverterString.read(from: &buf), 
                 detail: FfiConverterString.read(from: &buf), 
                 kind: FfiConverterTypeFileMentionKind.read(from: &buf), 
+                icon: FfiConverterTypeFileIconKind.read(from: &buf), 
                 highlights: FfiConverterSequenceTypeHighlightRange.read(from: &buf), 
                 selected: FfiConverterBool.read(from: &buf)
         )
@@ -6639,6 +6650,7 @@ public struct FfiConverterTypeFileMentionView: FfiConverterRustBuffer {
         FfiConverterString.write(value.label, into: &buf)
         FfiConverterString.write(value.detail, into: &buf)
         FfiConverterTypeFileMentionKind.write(value.kind, into: &buf)
+        FfiConverterTypeFileIconKind.write(value.icon, into: &buf)
         FfiConverterSequenceTypeHighlightRange.write(value.highlights, into: &buf)
         FfiConverterBool.write(value.selected, into: &buf)
     }
@@ -18739,6 +18751,7 @@ public struct TurnView: Equatable, Hashable {
     public var id: String
     public var seq: Int64
     public var prompt: String
+    public var promptSegments: [PromptSegment]
     public var statusLabel: String
     public var tone: Tone
     public var isRunning: Bool
@@ -18754,10 +18767,11 @@ public struct TurnView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, seq: Int64, prompt: String, statusLabel: String, tone: Tone, isRunning: Bool, items: [TurnItemView], streaming: Document?, usage: UsageView?, failure: String?, canRetry: Bool, retryDisabledReason: String?, createdAtMs: Int64, billedAccount: String?, divider: SessionDividerView?) {
+    public init(id: String, seq: Int64, prompt: String, promptSegments: [PromptSegment], statusLabel: String, tone: Tone, isRunning: Bool, items: [TurnItemView], streaming: Document?, usage: UsageView?, failure: String?, canRetry: Bool, retryDisabledReason: String?, createdAtMs: Int64, billedAccount: String?, divider: SessionDividerView?) {
         self.id = id
         self.seq = seq
         self.prompt = prompt
+        self.promptSegments = promptSegments
         self.statusLabel = statusLabel
         self.tone = tone
         self.isRunning = isRunning
@@ -18791,6 +18805,7 @@ public struct FfiConverterTypeTurnView: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf), 
                 seq: FfiConverterInt64.read(from: &buf), 
                 prompt: FfiConverterString.read(from: &buf), 
+                promptSegments: FfiConverterSequenceTypePromptSegment.read(from: &buf), 
                 statusLabel: FfiConverterString.read(from: &buf), 
                 tone: FfiConverterTypeTone.read(from: &buf), 
                 isRunning: FfiConverterBool.read(from: &buf), 
@@ -18810,6 +18825,7 @@ public struct FfiConverterTypeTurnView: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterInt64.write(value.seq, into: &buf)
         FfiConverterString.write(value.prompt, into: &buf)
+        FfiConverterSequenceTypePromptSegment.write(value.promptSegments, into: &buf)
         FfiConverterString.write(value.statusLabel, into: &buf)
         FfiConverterTypeTone.write(value.tone, into: &buf)
         FfiConverterBool.write(value.isRunning, into: &buf)
@@ -22548,6 +22564,163 @@ public func FfiConverterTypeEditorKey_lift(_ buf: RustBuffer) throws -> EditorKe
 #endif
 @Sendable public func FfiConverterTypeEditorKey_lower(_ value: EditorKey) -> RustBuffer {
     return FfiConverterTypeEditorKey.lower(value)
+}
+
+
+
+
+public enum FileIconKind: Equatable, Hashable {
+    
+    case folder
+    case rust
+    case typeScript
+    case javaScript
+    case swift
+    case markdown
+    case json
+    case config
+    case css
+    case html
+    case sql
+    case shell
+    case image
+    case lock
+    case file
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FileIconKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFileIconKind: FfiConverterRustBuffer {
+    typealias SwiftType = FileIconKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FileIconKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .folder
+        
+        case 2: return .rust
+        
+        case 3: return .typeScript
+        
+        case 4: return .javaScript
+        
+        case 5: return .swift
+        
+        case 6: return .markdown
+        
+        case 7: return .json
+        
+        case 8: return .config
+        
+        case 9: return .css
+        
+        case 10: return .html
+        
+        case 11: return .sql
+        
+        case 12: return .shell
+        
+        case 13: return .image
+        
+        case 14: return .lock
+        
+        case 15: return .file
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FileIconKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .folder:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .rust:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .typeScript:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .javaScript:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .swift:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .markdown:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .json:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .config:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .css:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .html:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .sql:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .shell:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .image:
+            writeInt(&buf, Int32(13))
+        
+        
+        case .lock:
+            writeInt(&buf, Int32(14))
+        
+        
+        case .file:
+            writeInt(&buf, Int32(15))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFileIconKind_lift(_ buf: RustBuffer) throws -> FileIconKind {
+    return try FfiConverterTypeFileIconKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFileIconKind_lower(_ value: FileIconKind) -> RustBuffer {
+    return FfiConverterTypeFileIconKind.lower(value)
 }
 
 
@@ -26583,6 +26756,80 @@ public func FfiConverterTypePlanFilter_lift(_ buf: RustBuffer) throws -> PlanFil
 #endif
 @Sendable public func FfiConverterTypePlanFilter_lower(_ value: PlanFilter) -> RustBuffer {
     return FfiConverterTypePlanFilter.lower(value)
+}
+
+
+
+
+public enum PromptSegment: Equatable, Hashable {
+    
+    case text(text: String
+    )
+    case fileMention(path: String, label: String, icon: FileIconKind
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PromptSegment: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePromptSegment: FfiConverterRustBuffer {
+    typealias SwiftType = PromptSegment
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PromptSegment {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .text(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .fileMention(path: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf), icon: try FfiConverterTypeFileIconKind.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PromptSegment, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .text(text):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .fileMention(path,label,icon):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(path, into: &buf)
+            FfiConverterString.write(label, into: &buf)
+            FfiConverterTypeFileIconKind.write(icon, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePromptSegment_lift(_ buf: RustBuffer) throws -> PromptSegment {
+    return try FfiConverterTypePromptSegment.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypePromptSegment_lower(_ value: PromptSegment) -> RustBuffer {
+    return FfiConverterTypePromptSegment.lower(value)
 }
 
 
@@ -31050,6 +31297,30 @@ fileprivate struct FfiConverterOptionTypeAddRepositoryView: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeFileIconKind: FfiConverterRustBuffer {
+    typealias SwiftType = FileIconKind?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFileIconKind.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFileIconKind.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeTone: FfiConverterRustBuffer {
     typealias SwiftType = Tone?
 
@@ -34120,6 +34391,31 @@ fileprivate struct FfiConverterSequenceTypePathCommand: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypePromptSegment: FfiConverterRustBuffer {
+    typealias SwiftType = [PromptSegment]
+
+    public static func write(_ value: [PromptSegment], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePromptSegment.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PromptSegment] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PromptSegment]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePromptSegment.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeTurnItemView: FfiConverterRustBuffer {
     typealias SwiftType = [TurnItemView]
 
@@ -34337,6 +34633,17 @@ public func coreVersion() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_ot_ffi_fn_func_core_version(uniffiCallStatus
+    )
+})
+}
+/**
+ * The icon a path draws with (`ot_app_core::file_icon`).
+ */
+public func fileIcon(path: String) -> FileIconKind  {
+    return try!  FfiConverterTypeFileIconKind_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_ot_ffi_fn_func_file_icon(
+        FfiConverterString.lower(path),uniffiCallStatus
     )
 })
 }
@@ -34575,6 +34882,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_func_core_version() != 44024) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_ot_ffi_checksum_func_file_icon() != 19948) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_ot_ffi_checksum_func_font_choice_custom() != 65065) {

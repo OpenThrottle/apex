@@ -319,6 +319,12 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .turn { display: flex; flex-direction: column; gap: var(--ot-space-md); min-width: 0; }
 .bubble-row { display: flex; justify-content: flex-end; padding-left: calc(var(--ot-space-xl) * 1.5); }
 .bubble { background: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-selection) * 100%), transparent); border-radius: var(--ot-radius-md); padding: var(--ot-space-sm) var(--ot-space-md); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+/* A sent file mention: the type icon and the filename, the full path as the tooltip. The label is
+   not selectable; the visually hidden `@path` beside it is what a copy picks up. */
+.file-pill { position: relative; white-space: nowrap; background: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-hover) * 100%), transparent); color: var(--ot-color-tone-active); border-radius: var(--ot-radius-sm); padding: 0 var(--ot-space-xs) 0 var(--ot-space-xxs); cursor: default; }
+.file-pill .file-icon { width: 1em; height: 1em; vertical-align: -0.15em; margin-right: var(--ot-space-xxs); }
+.file-pill-label { user-select: none; -webkit-user-select: none; }
+.file-pill-copy { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .turn-footer { display: flex; align-items: center; gap: var(--ot-space-sm); }
 .failure { display: flex; flex-direction: column; gap: var(--ot-space-sm); align-items: flex-start; }
 .failure .banner { align-self: stretch; }
@@ -342,7 +348,13 @@ details > summary::-webkit-details-marker { display: none; }
 .slash-menu button:hover { background: var(--ot-color-border); }
 .slash-menu.mention-menu { max-height: 40vh; overflow-y: auto; }
 .slash-menu button.selected { background: var(--ot-color-border); }
-.mention-icon { flex: none; align-self: center; width: 1em; height: 1em; color: var(--ot-color-text-muted); }
+.mention-icon { flex: none; align-self: center; width: 1em; height: 1em; }
+/* One tone per file kind, from the shared tones (app-core's FileIconKind decides the kind). */
+.file-icon { color: var(--ot-color-text-muted); }
+.file-icon--folder, .file-icon--typescript, .file-icon--css { color: var(--ot-color-tone-active); }
+.file-icon--rust, .file-icon--javascript, .file-icon--json { color: var(--ot-color-tone-warning); }
+.file-icon--swift, .file-icon--html { color: var(--ot-color-tone-danger); }
+.file-icon--sql, .file-icon--shell, .file-icon--image { color: var(--ot-color-tone-success); }
 .mention-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mention-match { font-weight: 700; }
 .mention-hint { padding: var(--ot-space-xs) var(--ot-space-md); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
@@ -423,6 +435,13 @@ details > summary::-webkit-details-marker { display: none; }
 .composer-mirror .md-syntax { color: var(--ot-color-text-muted); }
 .composer-mirror .md-chip { background: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-hover) * 100%), transparent); color: var(--ot-color-tone-active); border-radius: var(--ot-radius-sm); }
 .composer-mirror .md-chip.md-syntax { color: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-outline) * 100%), transparent); text-decoration: none; }
+/* A file mention: a pill drawn with background and box-shadow only, so no glyph's advance changes.
+   The `@` stays in the text flow, transparent, with the type icon laid over it. */
+.composer-mirror .md-mention { --mention-pill: color-mix(in srgb, var(--ot-color-tone-active) calc(var(--ot-opacity-hover) * 100%), transparent); background: var(--mention-pill); color: var(--ot-color-tone-active); }
+.composer-mirror .md-mention-at { position: relative; color: transparent; text-shadow: none; border-radius: var(--ot-radius-sm) 0 0 var(--ot-radius-sm); box-shadow: calc(-1 * var(--ot-space-xxs)) 0 0 0 var(--mention-pill); }
+.composer-mirror .md-mention-end { border-top-right-radius: var(--ot-radius-sm); border-bottom-right-radius: var(--ot-radius-sm); box-shadow: var(--ot-space-xxs) 0 0 0 var(--mention-pill); }
+.composer-mirror .md-mention-at.md-mention-end { box-shadow: calc(-1 * var(--ot-space-xxs)) 0 0 0 var(--mention-pill), var(--ot-space-xxs) 0 0 0 var(--mention-pill); border-radius: var(--ot-radius-sm); }
+.composer-mirror .md-mention-icon { position: absolute; left: 0; top: 50%; width: 100%; height: 0.9em; transform: translateY(-50%); }
 .composer-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ot-space-sm); }
 .select { border: 1px solid transparent; border-radius: var(--ot-radius-sm); background: none; color: var(--ot-color-text); font: inherit; padding: var(--ot-space-xs) 0; max-width: calc(150px * var(--ot-text-scale)); }
 .select:hover:not(:disabled) { background: var(--ot-color-surface-raised); border-color: var(--ot-color-border); }
