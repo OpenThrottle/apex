@@ -36,6 +36,9 @@ pub use kind::{
 
 /// How long one generation may take before it is given up on.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a branch name may take (OT plan f2995bf7): shorter than [`DEFAULT_TIMEOUT`], because
+/// it sits in front of a new worktree, and so in front of the run or turn that needs it.
+pub const BRANCH_NAME_TIMEOUT: Duration = Duration::from_secs(15);
 /// How many generations [`TextGen::recent`] keeps.
 pub const RECENT_KEEP: usize = 20;
 /// The most characters of a generation's output kept in [`Generation::output`].
@@ -160,8 +163,26 @@ impl TextGen {
     /// Text of `kind` about `context`, or `None` when there is no generator or it failed: the
     /// caller then keeps the text it would have written anyway. Never errors, never panics.
     pub async fn generate(&self, kind: TextKind, context: &TextContext) -> Option<String> {
+        self.generate_within(kind, context, self.inner.timeout)
+            .await
+    }
+
+    /// A branch slug about `context` (no prefix), within [`BRANCH_NAME_TIMEOUT`] or the service's
+    /// own timeout, whichever is shorter; `None` as for [`Self::generate`].
+    pub async fn generate_branch_name(&self, context: &TextContext) -> Option<String> {
+        let limit = BRANCH_NAME_TIMEOUT.min(self.inner.timeout);
+        self.generate_within(TextKind::BranchName, context, limit)
+            .await
+    }
+
+    async fn generate_within(
+        &self,
+        kind: TextKind,
+        context: &TextContext,
+        limit: Duration,
+    ) -> Option<String> {
         let generator = self.generator()?;
-        match self.run(generator.as_ref(), kind, context).await {
+        match self.run(generator.as_ref(), kind, context, limit).await {
             Ok(text) => Some(text),
             Err(error) => {
                 tracing::debug!(kind = kind.as_str(), %error, "text generation fell back");
@@ -181,7 +202,7 @@ impl TextGen {
         kind: TextKind,
         context: &TextContext,
     ) -> Result<String, GenError> {
-        self.run(generator, kind, context).await
+        self.run(generator, kind, context, self.inner.timeout).await
     }
 
     async fn run(
@@ -189,15 +210,15 @@ impl TextGen {
         generator: &dyn Generator,
         kind: TextKind,
         context: &TextContext,
+        limit: Duration,
     ) -> Result<String, GenError> {
         let prompt = Prompt::new(kind, context);
         let started = Instant::now();
-        let result =
-            match tokio::time::timeout(self.inner.timeout, generator.complete(&prompt)).await {
-                Ok(Ok(raw)) => clean(kind, &raw).ok_or(GenError::Unusable),
-                Ok(Err(error)) => Err(error),
-                Err(_) => Err(GenError::TimedOut(self.inner.timeout)),
-            };
+        let result = match tokio::time::timeout(limit, generator.complete(&prompt)).await {
+            Ok(Ok(raw)) => clean(kind, &raw).ok_or(GenError::Unusable),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(GenError::TimedOut(limit)),
+        };
         self.record(Generation {
             kind,
             generator: generator.label(),
@@ -386,6 +407,29 @@ mod tests {
                 .as_deref()
                 .is_some_and(|e| e.starts_with("timed out"))
         );
+    }
+
+    #[tokio::test]
+    async fn a_branch_name_is_a_slug_within_the_shorter_budget() {
+        const { assert!(BRANCH_NAME_TIMEOUT.as_secs() < DEFAULT_TIMEOUT.as_secs()) };
+        let textgen = TextGen::new(Arc::new(FakeGenerator::answering("Quick Fix")));
+        assert_eq!(
+            textgen
+                .generate_branch_name(&TextContext::new("x"))
+                .await
+                .as_deref(),
+            Some("quick-fix")
+        );
+
+        // The service's own timeout still caps it when that is the shorter one.
+        let fake = Arc::new(FakeGenerator::answering("late").delayed(Duration::from_secs(3600)));
+        let textgen = TextGen::with_timeout(Some(fake), Duration::from_millis(50));
+        assert_eq!(
+            textgen.generate_branch_name(&TextContext::new("x")).await,
+            None
+        );
+        let error = textgen.recent()[0].error.clone().unwrap_or_default();
+        assert!(error.starts_with("timed out after 50ms"), "{error}");
     }
 
     #[tokio::test]

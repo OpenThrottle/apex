@@ -781,10 +781,12 @@ fn ScheduledWorktreeRow(row: ot_app_core::ScheduledWorktreeRowView) -> Element {
     }
 }
 
-/// "Preview cleanup", its result rows, and "Reset this scope".
+/// "Preview cleanup", "Clean up now", their results, "Recent cleanup" and "Reset this scope".
 #[component]
 fn PreviewBlock(view: WorktreeSettingsView) -> Element {
     let preview = &view.preview;
+    let clean_now = &view.clean_now;
+    let log = &view.cleanup_log;
     rsx! {
         div { class: "ws-preview",
             div { class: "actions",
@@ -794,6 +796,13 @@ fn PreviewBlock(view: WorktreeSettingsView) -> Element {
                     reason: view.disabled_reason.clone(),
                     primary: false,
                     onclick: |()| worktrees(WorktreeInput::PreviewCleanup),
+                }
+                ActionButton {
+                    label: clean_now.button_label.clone(),
+                    enabled: clean_now.can_run,
+                    reason: view.disabled_reason.clone(),
+                    primary: false,
+                    onclick: |()| worktrees(WorktreeInput::CleanUpNow),
                 }
                 if view.can_reset_scope {
                     ActionButton {
@@ -805,11 +814,17 @@ fn PreviewBlock(view: WorktreeSettingsView) -> Element {
                     }
                 }
             }
-            if preview.running {
+            if preview.running || clean_now.running {
                 div { class: "subtitle", "Working…" }
             }
             if let Some(error) = &preview.error {
                 Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            if let Some(error) = &clean_now.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            if let Some(summary) = &clean_now.summary {
+                div { class: "ws-preview-summary", "{summary}" }
             }
             if let Some(summary) = &preview.summary {
                 div { class: "ws-preview-summary", "{summary}" }
@@ -829,6 +844,46 @@ fn PreviewBlock(view: WorktreeSettingsView) -> Element {
                                 Pill { label: row.action_label.clone(), tone: row.tone }
                             }
                         }
+                    }
+                }
+            }
+            div { class: "ws-row-title", "{log.heading}" }
+            if let Some(error) = &log.error {
+                Banner { text: error.clone(), tone: Tone::Danger }
+            }
+            if log.rows.is_empty() {
+                if log.loading {
+                    div { class: "subtitle", "Working…" }
+                } else {
+                    div { class: "subtitle", "{log.empty_label}" }
+                }
+            } else {
+                div { class: "ws-card",
+                    for (index, row) in log.rows.iter().enumerate() {
+                        div { key: "{index}", class: "ws-row",
+                            div { class: "ws-row-text",
+                                div { class: "ws-row-title", "{row.path}" }
+                                if let Some(branch) = &row.branch {
+                                    div { class: "ws-row-desc", "{branch}" }
+                                }
+                                div { class: "ws-row-desc", "{row.policy_label}: {row.reason}" }
+                                div { class: "ws-row-desc", "{row.when_label}" }
+                            }
+                            div { class: "ws-row-control",
+                                Pill { label: row.action_label.clone(), tone: row.tone }
+                            }
+                        }
+                    }
+                }
+            }
+            if log.can_load_more || (log.loading && !log.rows.is_empty()) {
+                div { class: "actions",
+                    ActionButton {
+                        label: log.load_more_label.clone(),
+                        enabled: log.can_load_more,
+                        reason: view.disabled_reason.clone(),
+                        primary: false,
+                        onclick: |()| worktrees(WorktreeInput::LoadMoreCleanupLog),
                     }
                 }
             }

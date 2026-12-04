@@ -107,27 +107,35 @@ struct WorktreesSettingsSection: View {
     }
 }
 
-/// "Preview cleanup" and "Reset this scope", then the preview summary and its rows.
+/// "Preview cleanup", "Clean up now" and "Reset this scope", their results, then "Recent cleanup".
 private struct PreviewBlock: View {
     let view: WorktreeSettingsView
     let input: (WorktreeInput) -> Void
 
     var body: some View {
         let preview = view.preview
+        let cleanNow = view.cleanNow
         OTVStack(alignment: .leading, spacing: .md) {
             OTHStack(spacing: .sm) {
                 Button(preview.buttonLabel) { input(.previewCleanup) }
                     .disabled(!preview.canRun)
+                    .help(view.disabledReason ?? "")
+                Button(cleanNow.buttonLabel) { input(.cleanUpNow) }
+                    .disabled(!cleanNow.canRun)
                     .help(view.disabledReason ?? "")
                 if view.canResetScope {
                     Button(view.resetScopeLabel) { input(.resetScope) }
                         .disabled(!view.canChange)
                         .help(view.resetScopeDescription)
                 }
-                if preview.running { ProgressView().controlSize(.small) }
+                if preview.running || cleanNow.running { ProgressView().controlSize(.small) }
                 Spacer(minLength: 0)
             }
             if let error = preview.error { Banner(text: error, tone: .danger) }
+            if let error = cleanNow.error { Banner(text: error, tone: .danger) }
+            if let summary = cleanNow.summary {
+                Text(summary).otFont(.body, weight: .medium).foregroundStyle(Tokens.Colors.text)
+            }
             if let summary = preview.summary {
                 Text(summary).otFont(.body, weight: .medium).foregroundStyle(Tokens.Colors.text)
             }
@@ -138,10 +146,75 @@ private struct PreviewBlock: View {
                     }
                 }
             }
+            CleanupLogBlock(log: view.cleanupLog, disabledReason: view.disabledReason, input: input)
             if view.canResetScope {
                 Text(view.resetScopeDescription)
                     .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
+        }
+    }
+}
+
+/// "Recent cleanup": the recorded decisions, newest first, with "Show more".
+private struct CleanupLogBlock: View {
+    let log: WorktreeCleanupLogView
+    let disabledReason: String?
+    let input: (WorktreeInput) -> Void
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .md) {
+            Text(log.heading).otFont(.body, weight: .medium).foregroundStyle(Tokens.Colors.text)
+            if let error = log.error { Banner(text: error, tone: .danger) }
+            if log.rows.isEmpty {
+                if log.loading {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(log.emptyLabel).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+            } else {
+                SettingsCard {
+                    ForEach(Array(log.rows.enumerated()), id: \.offset) { _, row in
+                        CleanupLogRow(row: row)
+                    }
+                }
+            }
+            if log.canLoadMore || (log.loading && !log.rows.isEmpty) {
+                OTHStack(spacing: .sm) {
+                    Button(log.loadMoreLabel) { input(.loadMoreCleanupLog) }
+                        .disabled(!log.canLoadMore)
+                        .help(disabledReason ?? "")
+                    if log.loading { ProgressView().controlSize(.small) }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+}
+
+private struct CleanupLogRow: View {
+    let row: WorktreeCleanupLogRowView
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider().overlay(Tokens.Colors.border)
+            OTHStack(alignment: .center, spacing: .lg) {
+                OTVStack(alignment: .leading, spacing: .xs) {
+                    Text(row.path)
+                        .otFont(.body, weight: .medium).foregroundStyle(Tokens.Colors.text)
+                        .textSelection(.enabled)
+                    if let branch = row.branch {
+                        Text(branch).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                    }
+                    Text("\(row.policyLabel): \(row.reason)")
+                        .otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(row.whenLabel).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                }
+                OTSpacer(minLength: .md)
+                SoftPill(text: row.actionLabel, tone: row.tone)
+            }
+            .otPadding(.vertical, .md)
+            .otPadding(.horizontal, .lg)
         }
     }
 }

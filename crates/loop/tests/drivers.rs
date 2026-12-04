@@ -19,10 +19,10 @@ use ot_loop::{
 
 use ot_store::Store;
 use ot_store::domain::{
-    AgentAccount, CheckoutKind, NewCheckout, NewPlan, NewRepository, NewTask, PlanId, RunStatus,
-    UnattributedReason, WorkSession,
+    AgentAccount, BranchNaming, CheckoutKind, NewCheckout, NewPlan, NewRepository, NewTask, Patch,
+    PlanId, RunStatus, SettingsScope, UnattributedReason, WorkSession, WorktreeSettingsPatch,
 };
-use ot_textgen::{FakeGenerator, TextGen};
+use ot_textgen::{FakeGenerator, TextGen, TextKind};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -489,5 +489,67 @@ async fn generated_text_names_the_branch_the_squash_and_the_pull_request() -> an
         }
         assert!(pr.request.body.contains("Opened by the OT Loop"));
     }
+    Ok(())
+}
+
+/// With `staticPrefix` branch naming (OT plan f2995bf7) the generator is never asked for a branch,
+/// and the run takes the static name; the squash and pull request text are still generated.
+#[tokio::test]
+async fn static_branch_naming_never_asks_the_generator_for_a_branch() -> anyhow::Result<()> {
+    let fx = Fixture::new().await?;
+    fx.store
+        .set_worktree_settings(
+            SettingsScope::Global,
+            WorktreeSettingsPatch {
+                branch_naming: Patch::Set(BranchNaming::StaticPrefix),
+                ..WorktreeSettingsPatch::default()
+            },
+        )
+        .await?;
+    let plan = fx.plan("chore", None).await?;
+    let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
+        .start(
+            plan,
+            StartOptions {
+                driver: Some("codex".to_owned()),
+                ..StartOptions::default()
+            },
+        )
+        .await?;
+    let lease = fx.jobs.claim("test").await?.context("nothing to claim")?;
+    let fake = Arc::new(FakeGenerator::new([
+        Ok("chore(app): route every request\n\nAdds the routes.".to_owned()),
+        Ok("chore(app): route every request\n\n## Summary\n\nRoutes.".to_owned()),
+    ]));
+    let config = RunnerConfig {
+        textgen: TextGen::new(fake.clone()),
+        ..RunnerConfig::new(fx.worktrees())
+    };
+    let runner = PlanRunner::new(
+        fx.store.clone(),
+        config,
+        Drivers::default().with("codex", Fake::new("codex", None)),
+        Arc::new(ForgeRegistry::fake_with(
+            fx.store.clone(),
+            Arc::new(FakeForge::new(None)),
+        )),
+    )
+    .with_account_resolver(AccountResolver::fixed(AgentAccount::unattributed(
+        UnattributedReason::Unsupported,
+    )));
+    runner
+        .handle(lease.job, CancellationToken::new())
+        .await
+        .map_err(|err| anyhow::anyhow!("{err:?}"))?;
+    let run = fx.store.get_run(run.id).await?.context("run gone")?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+    let id8 = plan.to_string()[..8].to_owned();
+    assert_eq!(
+        run.branch.as_deref(),
+        Some(format!("ot/route-{id8}").as_str())
+    );
+    let kinds: Vec<TextKind> = fake.prompts().iter().map(|p| p.kind).collect();
+    assert!(!kinds.contains(&TextKind::BranchName), "{kinds:?}");
+    assert!(kinds.contains(&TextKind::CommitMessage), "{kinds:?}");
     Ok(())
 }

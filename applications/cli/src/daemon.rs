@@ -15,8 +15,19 @@ use ot_client::{Client, DaemonInfo, OtApiClient};
 /// How long `start` waits for the daemon's socket to answer, and `stop` for it to go away.
 const WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
-/// How long one health call may take.
-pub(crate) const CALL: Duration = Duration::from_secs(3);
+/// How long one call may take, unless `OT_CALL_TIMEOUT_MS` says otherwise.
+const CALL_DEFAULT: Duration = Duration::from_secs(3);
+
+/// How long one call to the daemon may take: 3 s, or the milliseconds in the hidden
+/// `OT_CALL_TIMEOUT_MS`. The daemon's own tests raise it, so a loaded test machine cannot turn a
+/// slow answer into a failure (OT plan f2995bf7).
+pub(crate) fn call_timeout() -> Duration {
+    std::env::var("OT_CALL_TIMEOUT_MS")
+        .ok()
+        .and_then(|ms| ms.trim().parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map_or(CALL_DEFAULT, Duration::from_millis)
+}
 
 /// Where the daemon is: either an explicit socket, or the default data folder's.
 #[derive(Debug, ClapArgs)]
@@ -95,12 +106,15 @@ pub(crate) async fn probe(socket: &Path) -> Option<DaemonInfo> {
         let client = ot_client::connect_unix(socket).await.ok()?;
         client.system_info().await.ok()
     };
-    tokio::time::timeout(CALL, call).await.ok().flatten()
+    tokio::time::timeout(call_timeout(), call)
+        .await
+        .ok()
+        .flatten()
 }
 
 /// A connection, for callers that make their own calls.
 pub(crate) async fn connect(socket: &Path) -> anyhow::Result<Client> {
-    tokio::time::timeout(CALL, ot_client::connect_unix(socket))
+    tokio::time::timeout(call_timeout(), ot_client::connect_unix(socket))
         .await
         .context("timed out connecting")?
         .with_context(|| format!("connecting to {}", socket.display()))

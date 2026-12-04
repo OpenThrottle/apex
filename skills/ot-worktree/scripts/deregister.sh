@@ -1,23 +1,32 @@
 #!/usr/bin/env sh
 #
-# Best-effort removal of a torn-down worktree's OpenThrottle checkout record.
+# Best-effort removal of a torn-down worktree's OpenThrottle checkout record, and the
+# active-run question destroy.sh asks before it removes anything.
 #
-# OpenThrottle registers a worktree as a repository_checkouts row when a plan run
-# works in it. Removing the directory does not remove that row, so without this the
-# repositories page keeps listing worktrees that no longer exist. destroy.sh calls
+# Two servers can hold a record until apex's cutover (ADR-18), so both are asked:
+#
+#   1. otd, the apex daemon, through `ot worktree-deregister` (OT plan f2995bf7), when
+#      `ot` is on PATH and the daemon answers. It speaks over its local socket and needs
+#      no endpoint or token.
+#   2. v1's GraphQL `deregisterWorktreeCheckout`, the fallback until cutover, when an
+#      endpoint and token resolve (below).
+#
+# Both answer with the same outcome words (PRUNED, NOT_FOUND, SKIPPED_ACTIVE_RUN,
+# SKIPPED_LIVE, SKIPPED_PRIMARY). A run registered in either one holds the worktree.
+#
+# OpenThrottle registers a worktree as a checkout when a plan run works in it. Removing
+# the directory does not remove that record, so without this the repositories page
+# keeps listing worktrees that no longer exist. destroy.sh calls
 # deregister_worktree_checkout right after `git worktree remove` succeeds, with the
-# same attribution fields removal-log.sh writes locally (input.audit), so the server
-# can attribute the removal on its own.
-#
-# The same request, made while the worktree still exists, is destroy.sh's
-# pre-removal active-run check (worktree_has_active_plan_run, below).
+# same attribution fields removal-log.sh writes locally (v1's input.audit), so v1 can
+# attribute the removal on its own.
 #
 # Strictly fail-open: deregistration runs AFTER the worktree is gone, so nothing
-# here may fail the removal. No curl, no endpoint, no token, a server that is down, or an
-# error response all log one line and return 0. A record left behind this way is
-# still flagged "Missing on disk" on the repositories page and can be pruned there.
+# here may fail the removal. No `ot`, no curl, no endpoint, no token, a server that is
+# down, or an error response all log one line and return 0. A record left behind this
+# way is still flagged "Missing on disk" and can be pruned there.
 #
-# Endpoint and token resolve by LOCATION, the same ladder the agentic hooks use
+# v1's endpoint and token resolve by LOCATION, the same ladder the agentic hooks use
 # (packages/agentic-hooks/src/config/env.ts), so a teardown talks to the same
 # server a hook in this checkout would:
 #   1. <primary checkout>/.env — only when the primary is an OpenThrottle checkout.
@@ -26,9 +35,26 @@
 #   2. the ambient environment.
 #   3. ~/.openthrottle/.env.
 #
-# Set OPENTHROTTLE_WORKTREE_DEREGISTER=0 to skip it.
+# Set OPENTHROTTLE_WORKTREE_DEREGISTER=0 to skip deregistration, and
+# OPENTHROTTLE_WORKTREE_ASK_OTD=0 to leave otd out of both.
 #
 # Sourced, never executed. POSIX sh. Requires log() from common.sh.
+
+# Ask otd about a worktree path and print its outcome word. $1 = worktree path,
+# $2 = `check` (ask only, remove nothing) or `remove`. Returns 1, silently, when
+# `ot` is not installed, the daemon does not answer, or OPENTHROTTLE_WORKTREE_ASK_OTD=0.
+# The command times out within a few seconds, so destroy never hangs on it.
+_ot_otd_deregister_request() {
+  [ "${OPENTHROTTLE_WORKTREE_ASK_OTD:-1}" = "0" ] && return 1
+  command -v ot >/dev/null 2>&1 || return 1
+  if [ "$2" = "check" ]; then
+    _od_outcome=$(ot worktree-deregister --path "$1" --check 2>/dev/null) || return 1
+  else
+    _od_outcome=$(ot worktree-deregister --path "$1" 2>/dev/null) || return 1
+  fi
+  [ -n "$_od_outcome" ] || return 1
+  printf '%s' "$_od_outcome"
+}
 
 # True (0) when the directory is an OpenThrottle checkout — the gate on reading its
 # .env, so a foreign repo's .env is never opened.
@@ -91,7 +117,7 @@ _ot_auth_token() {
   return 1
 }
 
-# POST deregisterWorktreeCheckout for a path and print the server's outcome
+# POST v1's deregisterWorktreeCheckout for a path and print the server's outcome
 # (PRUNED, NOT_FOUND, SKIPPED_ACTIVE_RUN, SKIPPED_LIVE, SKIPPED_PRIMARY), or
 # nothing when it answered without one. Returns 1 — after logging why — when
 # there is no curl, no endpoint, no token or no reachable server.
@@ -147,19 +173,22 @@ _ot_deregister_request() {
 # True (0) when OpenThrottle says a plan run that has not been settled points at
 # the worktree — the one question destroy.sh must ask BEFORE it removes anything.
 #
-# It asks through deregisterWorktreeCheckout while the worktree still exists. That
-# is safe by the server's guard order (WorktreeCheckoutPruneService): an unsettled
-# run answers SKIPPED_ACTIVE_RUN, and a live linked worktree answers SKIPPED_LIVE,
-# both before any delete — so a probe on a live path can never drop its record.
+# otd is asked with `--check`, which only reads. v1 is asked through
+# deregisterWorktreeCheckout while the worktree still exists. That is safe by v1's
+# guard order (WorktreeCheckoutPruneService): an unsettled run answers
+# SKIPPED_ACTIVE_RUN, and a live linked worktree answers SKIPPED_LIVE, both before
+# any delete — so a probe on a live path can never drop its record. Either server
+# answering SKIPPED_ACTIVE_RUN refuses the removal.
 #
-# Fail-open, like deregistration: no curl, endpoint, token or server answers 1
-# (not busy), so a foreign repo or an offline laptop keeps its old behaviour. Set
+# Fail-open, like deregistration: a server that cannot be asked counts as not busy,
+# so a foreign repo or an offline laptop keeps its old behaviour. Set
 # OPENTHROTTLE_WORKTREE_ACTIVE_RUN_GUARD=0 to skip the probe.
 #
 # Leaves what the probe saw in OT_ACTIVE_RUN_PROBE for destroy.sh's removal log:
-# `disabled`, `unavailable` (no curl, endpoint, token or server), `no-outcome`, or
-# the server's outcome (SKIPPED_ACTIVE_RUN, SKIPPED_LIVE, ...). Call it directly,
-# never in a command substitution, or the value is lost with the subshell.
+# `disabled`, or `otd:<seen>,v1:<seen>` where each <seen> is `unavailable` (cannot
+# be asked), `no-outcome`, `not-asked` (otd already refused), or the server's outcome
+# (SKIPPED_ACTIVE_RUN, SKIPPED_LIVE, ...). Call it directly, never in a command
+# substitution, or the value is lost with the subshell.
 # $1 = worktree path, $2 = primary checkout.
 # shellcheck disable=SC2034 # OT_ACTIVE_RUN_PROBE is read by destroy.sh
 worktree_has_active_plan_run() {
@@ -168,16 +197,33 @@ worktree_has_active_plan_run() {
     log "ℹ️  OPENTHROTTLE_WORKTREE_ACTIVE_RUN_GUARD=0 — not asking OpenThrottle whether a plan run is using this worktree"
     return 1
   fi
-  if ! _ar_outcome=$(_ot_deregister_request "$1" "$2" "the active-plan-run check"); then
-    OT_ACTIVE_RUN_PROBE=unavailable
-    return 1
+  _ar_otd=$(_ot_otd_deregister_request "$1" check) || _ar_otd=unavailable
+  if [ "$_ar_otd" = "SKIPPED_ACTIVE_RUN" ]; then
+    OT_ACTIVE_RUN_PROBE="otd:$_ar_otd,v1:not-asked"
+    return 0
   fi
-  OT_ACTIVE_RUN_PROBE="${_ar_outcome:-no-outcome}"
-  [ "$_ar_outcome" = "SKIPPED_ACTIVE_RUN" ]
+  if _ar_v1=$(_ot_deregister_request "$1" "$2" "the active-plan-run check"); then
+    _ar_v1="${_ar_v1:-no-outcome}"
+  else
+    _ar_v1=unavailable
+  fi
+  OT_ACTIVE_RUN_PROBE="otd:$_ar_otd,v1:$_ar_v1"
+  [ "$_ar_v1" = "SKIPPED_ACTIVE_RUN" ]
+}
+
+# Log one server's deregistration outcome. $1 = server name, $2 = outcome word.
+_ot_log_deregistration() {
+  case "$2" in
+    PRUNED) log "🧹 removed the worktree's checkout record from $1" ;;
+    NOT_FOUND) log "ℹ️  $1 had no checkout record for this worktree" ;;
+    SKIPPED_ACTIVE_RUN) log "⚠️  $1 kept this worktree's record: a plan run that has not been settled still points at it" ;;
+    "") ;;
+    *) log "ℹ️  $1 kept this worktree's record ($2)" ;;
+  esac
 }
 
 # $1 = the removed worktree's absolute path, $2 = primary checkout, $3 = optional
-# removal audit JSON (worktree_removal_audit_json). Always returns 0.
+# removal audit JSON (worktree_removal_audit_json), sent to v1. Always returns 0.
 deregister_worktree_checkout() {
   _dw_wt="$1"
   _dw_src="$2"
@@ -188,14 +234,11 @@ deregister_worktree_checkout() {
     return 0
   fi
 
-  _dw_outcome=$(_ot_deregister_request "$_dw_wt" "$_dw_src" "checkout deregistration" "$_dw_audit") || return 0
-
-  case "$_dw_outcome" in
-    PRUNED) log "🧹 removed the worktree's OpenThrottle checkout record" ;;
-    NOT_FOUND) log "ℹ️  OpenThrottle had no checkout record for this worktree" ;;
-    SKIPPED_ACTIVE_RUN) log "⚠️  OpenThrottle kept this worktree's record: a plan run that has not been settled still points at it" ;;
-    "") ;;
-    *) log "ℹ️  OpenThrottle kept this worktree's record ($_dw_outcome)" ;;
-  esac
+  if _dw_outcome=$(_ot_otd_deregister_request "$_dw_wt" remove); then
+    _ot_log_deregistration otd "$_dw_outcome"
+  fi
+  if _dw_outcome=$(_ot_deregister_request "$_dw_wt" "$_dw_src" "checkout deregistration" "$_dw_audit"); then
+    _ot_log_deregistration "OpenThrottle v1" "$_dw_outcome"
+  fi
   return 0
 }

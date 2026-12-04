@@ -31,7 +31,8 @@ use ot_client::{
     ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
     ScheduledWorktreeSize, SettingEntry, SourceControlStatus, TaskStatusChanged, TerminalEvent,
     TerminalId, TerminalOutput, TerminalSummary, TurnSettings, UsageSummary, WakeSetting,
-    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeRemoval, WorktreeSettingsState, codes,
+    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
+    WorktreeSettingsState, codes,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -512,6 +513,18 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         scope: SettingsScope,
     ) -> impl Future<Output = Fallible<Vec<WorktreeCleanupEntry>>> + Send;
+    /// Run one cleanup pass now (`worktrees.cleanupNow`).
+    fn worktree_cleanup_now(
+        &self,
+        scope: SettingsScope,
+    ) -> impl Future<Output = Fallible<Vec<WorktreeCleanupEntry>>> + Send;
+    /// A page of the recorded cleanup decisions, newest first (`worktrees.cleanupLog`).
+    fn worktree_cleanup_log(
+        &self,
+        scope: SettingsScope,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> impl Future<Output = Fallible<Page<WorktreeCleanupEvent>>> + Send;
     /// The per-run worktrees scheduled runs left, with git's view of each
     /// (`scheduling.worktrees`).
     fn scheduled_worktrees(&self) -> impl Future<Output = Fallible<Vec<ScheduledWorktree>>> + Send;
@@ -1478,6 +1491,26 @@ impl AppClient for ot_client::Client {
         scope: SettingsScope,
     ) -> Fallible<Vec<WorktreeCleanupEntry>> {
         OtApiClient::worktrees_cleanup_preview(self, scope)
+            .await
+            .map_err(failure)
+    }
+
+    async fn worktree_cleanup_now(
+        &self,
+        scope: SettingsScope,
+    ) -> Fallible<Vec<WorktreeCleanupEntry>> {
+        OtApiClient::worktrees_cleanup_now(self, scope)
+            .await
+            .map_err(failure)
+    }
+
+    async fn worktree_cleanup_log(
+        &self,
+        scope: SettingsScope,
+        after: Option<Cursor>,
+        limit: Option<u32>,
+    ) -> Fallible<Page<WorktreeCleanupEvent>> {
+        OtApiClient::worktrees_cleanup_log(self, scope, after, limit)
             .await
             .map_err(failure)
     }

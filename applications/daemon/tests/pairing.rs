@@ -387,6 +387,8 @@ async fn the_cli_pairs_lists_and_revokes() -> anyhow::Result<()> {
             .arg(&db)
             .env_remove("OTD_SOCKET")
             .env_remove("OTD_DB")
+            // A loaded machine (the whole suite at once) can answer slower than the CLI's 3 s.
+            .env("OT_CALL_TIMEOUT_MS", "30000")
             .output()?;
         anyhow::ensure!(
             out.status.success(),

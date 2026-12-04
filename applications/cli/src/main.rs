@@ -15,6 +15,7 @@ mod repo;
 mod thread;
 mod triage;
 mod uninstall;
+mod worktree_deregister;
 mod worktree_settings;
 
 use std::io::Read;
@@ -99,6 +100,9 @@ enum Command {
     /// Show the worktree settings that apply to a folder: where new worktrees go and their branch
     /// prefix (OT plan 4ae66d2c). The `ot-worktree` skill reads them with `--field`.
     WorktreeSettings(worktree_settings::Args),
+    /// Drop a removed worktree's checkout record, or with `--check` ask whether an unsettled run
+    /// still works in it (OT plan f2995bf7). The `ot-worktree` skill's destroy calls it.
+    WorktreeDeregister(worktree_deregister::Args),
     /// Manage the MCP servers agents get in a run: the catalog, your servers, their secrets,
     /// allowed tools and where each is on (OT plan c95247a4).
     Mcp(mcp::Args),
@@ -185,6 +189,7 @@ fn main() -> anyhow::Result<()> {
             code => std::process::exit(i32::from(code)),
         },
         Command::WorktreeSettings(args) => worktree_settings::run(&args),
+        Command::WorktreeDeregister(args) => worktree_deregister::run(&args),
         Command::Mcp(args) => mcp::run(args),
         Command::Uninstall(args) => uninstall::run(&args),
         Command::Import {

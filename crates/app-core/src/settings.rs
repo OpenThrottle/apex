@@ -635,6 +635,10 @@ impl SettingsScreen {
         self.search = mode;
     }
 
+    pub(crate) fn set_worktrees_clock(&mut self, clock: crate::common::Clock) {
+        self.worktrees.set_clock(clock);
+    }
+
     pub(crate) fn restore_worktrees(&mut self, states: Vec<ot_client::WorktreeSettingsState>) {
         self.worktrees.restore(states);
     }
@@ -1362,6 +1366,11 @@ mod tests {
             [
                 Effect::LoadWorktreeSettings {
                     scope: ot_client::domain::SettingsScope::Global
+                },
+                Effect::LoadWorktreeCleanupLog {
+                    scope: ot_client::domain::SettingsScope::Global,
+                    token: 1,
+                    after: None,
                 },
                 Effect::LoadScheduledWorktrees { token: 1 }
             ]

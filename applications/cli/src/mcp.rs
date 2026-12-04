@@ -21,7 +21,7 @@ use ot_client::{
     McpInstanceRef, McpInstanceState, McpResolved, NewMcpInstance, OtApiClient,
 };
 
-use crate::daemon::{CALL, Where, connect};
+use crate::daemon::{Where, call_timeout, connect};
 
 #[derive(Debug, ClapArgs)]
 pub(crate) struct Args {
@@ -254,7 +254,7 @@ pub(crate) fn run(args: Args) -> anyhow::Result<()> {
         if let Action::Login { name, no_wait } = args.action {
             return login(&socket, &name, no_wait).await;
         }
-        tokio::time::timeout(CALL, async {
+        tokio::time::timeout(call_timeout(), async {
             let client = connect(&socket).await?;
             let out = execute(&client, args.action, secret).await?;
             print!("{out}");
@@ -271,7 +271,7 @@ async fn login(socket: &std::path::Path, name: &str, no_wait: bool) -> anyhow::R
     let instance = reference(name)?;
     let (client, before, started) = tokio::time::timeout(
         // Starting discovers the server's metadata over the network: allow more than one call.
-        CALL * 20,
+        call_timeout() * 20,
         async {
             let client = connect(socket).await?;
             let before = find(&client, &instance).await?.instance.updated_at;

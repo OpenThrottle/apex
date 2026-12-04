@@ -279,8 +279,9 @@ pub use usage::{
     UsageTileView,
 };
 pub use worktree_settings::{
-    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeField,
-    WorktreeFieldInfo, WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
+    WorktreeAdvancedView, WorktreeChoiceOptionView, WorktreeChoiceView, WorktreeCleanNowView,
+    WorktreeCleanupLogRowView, WorktreeCleanupLogView, WorktreeField, WorktreeFieldInfo,
+    WorktreeGroup, WorktreeInactiveView, WorktreeInput, WorktreePreviewRowView,
     WorktreePreviewView, WorktreeScopeGroupView, WorktreeScopeOptionView, WorktreeSettingsView,
     WorktreeSourceKind, WorktreeTextView, WorktreeToggleView,
 };

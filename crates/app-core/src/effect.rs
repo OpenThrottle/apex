@@ -283,6 +283,17 @@ pub enum Effect {
         scope: SettingsScope,
         token: u64,
     },
+    /// Run one cleanup pass now for a scope.
+    RunWorktreeCleanup {
+        scope: SettingsScope,
+        token: u64,
+    },
+    /// Read a page of the recorded cleanup decisions for a scope, newest first.
+    LoadWorktreeCleanupLog {
+        scope: SettingsScope,
+        token: u64,
+        after: Option<Cursor>,
+    },
     /// Read what Settings > Source control shows for a scope; `refresh` asks the forge CLIs again.
     LoadSourceControl {
         scope: SettingsScope,

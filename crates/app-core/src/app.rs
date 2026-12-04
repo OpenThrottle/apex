@@ -1418,6 +1418,7 @@ impl App {
         settings.set_pairing_unavailable(config.pairing_unavailable.clone());
         settings.set_poll(config.poll_interval);
         settings.restore_worktrees(cache.worktree_settings.clone());
+        settings.set_worktrees_clock(config.clock.clone());
         settings.set_catalog(&catalog);
         let mut chat_list = ChatListScreen::new(config.clock.clone());
         chat_list.restore(cache.chats.clone());

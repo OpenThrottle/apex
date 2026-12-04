@@ -36,9 +36,9 @@ use ot_agents::{
 };
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    CheckoutKind, NewCheckout, Patch, Plan, PlanPatch, PlanRun, Repository, RepositoryId, RunId,
-    RunStatus, SessionId, Task, TaskId, TaskPatch, WorkStatus, WorktreeSettings,
-    parse_commit_footers,
+    BranchNaming, CheckoutKind, NewCheckout, Patch, Plan, PlanPatch, PlanRun, Repository,
+    RepositoryId, RunId, RunStatus, SessionId, Task, TaskId, TaskPatch, WorkStatus,
+    WorktreeSettings, parse_commit_footers,
 };
 use ot_store::{Refusal, Store, StoreError};
 use tokio::process::Command;
@@ -650,10 +650,15 @@ impl Inner {
             .resolve_worktree_settings(Some(repository.id), &self.config.worktree_defaults)
             .await?
             .settings;
-        let mut branch = self
-            .generated_branch(run, plan, &settings.branch_prefix)
-            .await
-            .unwrap_or_else(|| branch_name(run, plan, &settings.branch_prefix));
+        let generated = match settings.branch_naming {
+            BranchNaming::Generated => {
+                self.generated_branch(run, plan, &settings.branch_prefix)
+                    .await
+            }
+            BranchNaming::StaticPrefix => None,
+        };
+        let mut branch =
+            generated.unwrap_or_else(|| branch_name(run, plan, &settings.branch_prefix));
         if !ot_git::valid_branch(&self.git, &primary, &branch, cancel).await? {
             branch = branch_name(run, plan, &settings.branch_prefix);
         }
@@ -737,9 +742,9 @@ impl Inner {
         })
     }
 
-    /// A branch name written by the text generator: `<prefix><generated slug>-<plan id prefix>`.
-    /// `None` when the run already has a branch (a retry keeps the one it recorded) or nothing
-    /// was generated.
+    /// A branch name written by the text generator, for the `generated` branch naming (OT plan
+    /// f2995bf7): `<prefix><generated slug>-<plan id prefix>`. `None` when the run already has a
+    /// branch (a retry keeps the one it recorded) or nothing was generated in time.
     async fn generated_branch(&self, run: &PlanRun, plan: &Plan, prefix: &str) -> Option<String> {
         if run.branch.as_deref().is_some_and(|b| !b.trim().is_empty()) {
             return None;
@@ -747,7 +752,7 @@ impl Inner {
         let slug = self
             .config
             .textgen
-            .generate(TextKind::BranchName, &plan_context(plan))
+            .generate_branch_name(&plan_context(plan))
             .await?;
         let id = plan.id.to_string();
         Some(format!("{prefix}{slug}-{}", id.get(..8).unwrap_or(&id)))

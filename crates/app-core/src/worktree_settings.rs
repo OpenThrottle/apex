@@ -29,12 +29,16 @@ use ot_client::domain::{
     InactiveDays, Patch, RepositoryId, SettingSource, SettingsScope, Submodules, WorktreeOverrides,
     WorktreeSettingSources, WorktreeSettingsPatch, normalize_branch_prefix,
 };
-use ot_client::{CleanupAction, CleanupPolicy, WorktreeCleanupEntry, WorktreeSettingsState};
+use ot_client::{
+    CleanupAction, CleanupPolicy, Cursor, Page, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreeSettingsState,
+};
 
 use crate::catalog::Catalog;
 use crate::client::{ClientFailure, FailureKind};
-use crate::common::{OFFLINE_REASON, Tone};
+use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
+use crate::scheduled::relative_time;
 
 /// The day count "Delete inactive worktrees" turns on with when it was never set.
 const DEFAULT_INACTIVE_DAYS: u32 = 30;
@@ -98,7 +102,7 @@ pub enum WorktreeInput {
     SubmodulesChosen {
         value: String,
     },
-    /// An option id from [`WorktreeChoiceView::options`] (`staticPrefix`).
+    /// An option id from [`WorktreeChoiceView::options`] (`generated`, `staticPrefix`).
     BranchNamingChosen {
         value: String,
     },
@@ -139,6 +143,10 @@ pub enum WorktreeInput {
     /// "Preview cleanup": what cleanup would remove now, removing nothing.
     PreviewCleanup,
     DismissPreview,
+    /// "Clean up now": run one cleanup pass for the shown scope.
+    CleanUpNow,
+    /// "Show more" under the recent cleanup list.
+    LoadMoreCleanupLog,
 }
 
 /// What can happen to the section.
@@ -175,6 +183,28 @@ pub enum Event {
         entries: Vec<WorktreeCleanupEntry>,
     },
     PreviewFailed {
+        token: u64,
+        failure: ClientFailure,
+    },
+    /// "Clean up now" ran: what it did, one entry per worktree a policy picked.
+    CleanupRan {
+        token: u64,
+        scope: SettingsScope,
+        entries: Vec<WorktreeCleanupEntry>,
+    },
+    CleanupFailed {
+        token: u64,
+        failure: ClientFailure,
+    },
+    /// A page of the cleanup log arrived; `append` adds it to the rows shown (a "Show more"),
+    /// otherwise it replaces them.
+    CleanupLogLoaded {
+        token: u64,
+        scope: SettingsScope,
+        page: Page<WorktreeCleanupEvent>,
+        append: bool,
+    },
+    CleanupLogFailed {
         token: u64,
         failure: ClientFailure,
     },
@@ -318,6 +348,50 @@ pub struct WorktreePreviewView {
     pub error: Option<String>,
 }
 
+/// The "Clean up now" action and what it did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeCleanNowView {
+    /// "Clean up now".
+    pub button_label: String,
+    pub can_run: bool,
+    pub running: bool,
+    /// "Removed 2 worktrees, kept 1.", "Dry run: would remove 2 worktrees." or "Nothing to clean
+    /// up."; none before a run.
+    pub summary: Option<String>,
+    pub error: Option<String>,
+}
+
+/// One recorded cleanup decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeCleanupLogRowView {
+    /// When it was decided: "5 min ago".
+    pub when_label: String,
+    pub path: String,
+    pub branch: Option<String>,
+    /// "Plan or thread deleted", "Merged" or "Inactive".
+    pub policy_label: String,
+    /// "Would remove", "Removed" or "Kept".
+    pub action_label: String,
+    pub tone: Tone,
+    /// Why, in a sentence.
+    pub reason: String,
+}
+
+/// "Recent cleanup": the recorded decisions of the shown scope, newest first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeCleanupLogView {
+    /// "Recent cleanup".
+    pub heading: String,
+    pub rows: Vec<WorktreeCleanupLogRowView>,
+    /// "No cleanup decisions yet." Shown when there are no rows and nothing is loading.
+    pub empty_label: String,
+    pub loading: bool,
+    pub can_load_more: bool,
+    /// "Show more".
+    pub load_more_label: String,
+    pub error: Option<String>,
+}
+
 /// The Worktrees section, ready to draw.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeSettingsView {
@@ -372,6 +446,8 @@ pub struct WorktreeSettingsView {
     pub delete_merged_branches: WorktreeToggleView,
     pub dry_run: WorktreeToggleView,
     pub preview: WorktreePreviewView,
+    pub clean_now: WorktreeCleanNowView,
+    pub cleanup_log: WorktreeCleanupLogView,
 
     /// "Reset all settings", for the shown scope.
     pub reset_scope_label: String,
@@ -387,6 +463,25 @@ struct Preview {
     token: u64,
     running: bool,
     entries: Option<Vec<WorktreeCleanupEntry>>,
+    error: Option<String>,
+}
+
+/// The state of "Clean up now".
+#[derive(Debug, Default)]
+struct CleanNow {
+    token: u64,
+    running: bool,
+    entries: Option<Vec<WorktreeCleanupEntry>>,
+    error: Option<String>,
+}
+
+/// The state of "Recent cleanup".
+#[derive(Debug, Default)]
+struct CleanupLog {
+    token: u64,
+    loading: bool,
+    events: Vec<WorktreeCleanupEvent>,
+    next: Option<Cursor>,
     error: Option<String>,
 }
 
@@ -413,6 +508,9 @@ pub struct WorktreesSettings {
     error: Option<String>,
     last_days: Option<u32>,
     preview: Preview,
+    clean_now: CleanNow,
+    cleanup_log: CleanupLog,
+    clock: Clock,
 }
 
 impl Default for WorktreesSettings {
@@ -441,7 +539,15 @@ impl WorktreesSettings {
             error: None,
             last_days: None,
             preview: Preview::default(),
+            clean_now: CleanNow::default(),
+            cleanup_log: CleanupLog::default(),
+            clock: Clock::system(),
         }
+    }
+
+    /// Where the log's "5 min ago" reads "now" from.
+    pub(crate) fn set_clock(&mut self, clock: Clock) {
+        self.clock = clock;
     }
 
     /// Restore what the offline cache kept.
@@ -463,6 +569,8 @@ impl WorktreesSettings {
             self.loading = false;
             self.in_flight = 0;
             self.preview.running = false;
+            self.clean_now.running = false;
+            self.cleanup_log.loading = false;
         }
     }
 
@@ -489,7 +597,9 @@ impl WorktreesSettings {
         match event {
             Event::Opened => {
                 self.opened = true;
-                self.load_shown()
+                let mut effects = self.load_shown();
+                effects.extend(self.load_cleanup_log(None));
+                effects
             }
             Event::Input(input) => self.input(input),
             Event::Loaded { state } => {
@@ -540,6 +650,56 @@ impl WorktreesSettings {
                 if token == self.preview.token {
                     self.preview.running = false;
                     self.preview.error = failure.display();
+                }
+                Vec::new()
+            }
+            Event::CleanupRan {
+                token,
+                scope,
+                entries,
+            } => {
+                if token != self.clean_now.token || scope != self.scope {
+                    return Vec::new();
+                }
+                self.clean_now.running = false;
+                self.clean_now.error = None;
+                self.clean_now.entries = Some(entries);
+                // What a preview showed is out of date now.
+                self.preview = Preview {
+                    token: self.preview.token,
+                    ..Preview::default()
+                };
+                self.load_cleanup_log(None)
+            }
+            Event::CleanupFailed { token, failure } => {
+                if token == self.clean_now.token {
+                    self.clean_now.running = false;
+                    self.clean_now.error = failure.display();
+                }
+                Vec::new()
+            }
+            Event::CleanupLogLoaded {
+                token,
+                scope,
+                page,
+                append,
+            } => {
+                if token == self.cleanup_log.token && scope == self.scope {
+                    self.cleanup_log.loading = false;
+                    self.cleanup_log.error = None;
+                    self.cleanup_log.next = page.next;
+                    if append {
+                        self.cleanup_log.events.extend(page.items);
+                    } else {
+                        self.cleanup_log.events = page.items;
+                    }
+                }
+                Vec::new()
+            }
+            Event::CleanupLogFailed { token, failure } => {
+                if token == self.cleanup_log.token {
+                    self.cleanup_log.loading = false;
+                    self.cleanup_log.error = failure.display();
                 }
                 Vec::new()
             }
@@ -597,8 +757,33 @@ impl WorktreesSettings {
             token: self.preview.token,
             ..Preview::default()
         };
+        self.clean_now = CleanNow {
+            token: self.clean_now.token,
+            ..CleanNow::default()
+        };
+        self.cleanup_log = CleanupLog {
+            token: self.cleanup_log.token,
+            ..CleanupLog::default()
+        };
         self.loading = false;
-        self.load_shown()
+        let mut effects = self.load_shown();
+        effects.extend(self.load_cleanup_log(None));
+        effects
+    }
+
+    /// Ask for the first page (`after` none) or the next one of the shown scope's log.
+    fn load_cleanup_log(&mut self, after: Option<Cursor>) -> Vec<Effect> {
+        if !self.online {
+            return Vec::new();
+        }
+        self.next_token += 1;
+        self.cleanup_log.token = self.next_token;
+        self.cleanup_log.loading = true;
+        vec![Effect::LoadWorktreeCleanupLog {
+            scope: self.scope,
+            token: self.next_token,
+            after,
+        }]
     }
 
     fn load_failed(&mut self, scope: SettingsScope, failure: &ClientFailure) -> Vec<Effect> {
@@ -684,6 +869,14 @@ impl WorktreesSettings {
                 self.preview.error = None;
                 return Vec::new();
             }
+            WorktreeInput::LoadMoreCleanupLog => {
+                return match self.cleanup_log.next.clone() {
+                    Some(after) if self.online && !self.cleanup_log.loading => {
+                        self.load_cleanup_log(Some(after))
+                    }
+                    _ => Vec::new(),
+                };
+            }
             _ => {}
         }
         if !self.can_edit() {
@@ -765,9 +958,11 @@ impl WorktreesSettings {
             WorktreeInput::ResetField { field } => self.reset_field(field),
             WorktreeInput::ResetScope => self.reset_scope(),
             WorktreeInput::PreviewCleanup => self.preview_cleanup(),
+            WorktreeInput::CleanUpNow => self.clean_up_now(),
             WorktreeInput::ToggleAdvanced { .. }
             | WorktreeInput::ScopeChanged { .. }
-            | WorktreeInput::DismissPreview => Vec::new(),
+            | WorktreeInput::DismissPreview
+            | WorktreeInput::LoadMoreCleanupLog => Vec::new(),
         }
     }
 
@@ -1012,6 +1207,22 @@ impl WorktreesSettings {
         }]
     }
 
+    fn clean_up_now(&mut self) -> Vec<Effect> {
+        if self.clean_now.running {
+            return Vec::new();
+        }
+        self.next_token += 1;
+        self.clean_now = CleanNow {
+            token: self.next_token,
+            running: true,
+            ..CleanNow::default()
+        };
+        vec![Effect::RunWorktreeCleanup {
+            scope: self.scope,
+            token: self.next_token,
+        }]
+    }
+
     // ----- view -----
 
     #[must_use]
@@ -1096,12 +1307,13 @@ impl WorktreesSettings {
             info: info(
                 WorktreeField::BranchNaming,
                 "Worktree branch naming",
-                "Choose how new worktree branches are named.",
+                "Choose how new worktree branches are named. Generated names come from the \
+                 background text model, and fall back to the static name when it has none.",
             ),
-            options: vec![option(
-                ot_client::domain::BranchNaming::StaticPrefix.as_str(),
-                "Static prefix",
-            )],
+            options: ot_client::domain::BranchNaming::ALL
+                .into_iter()
+                .map(|mode| option(mode.as_str(), branch_naming_label(mode)))
+                .collect(),
             selected: effective.branch_naming.as_str().to_owned(),
         };
         let branch_prefix = WorktreeTextView {
@@ -1207,6 +1419,8 @@ impl WorktreesSettings {
                 effective.dry_run,
             ),
             preview: self.preview_view(can_change),
+            clean_now: self.clean_now_view(can_change),
+            cleanup_log: self.cleanup_log_view(),
 
             reset_scope_label: "Reset all settings".to_owned(),
             reset_scope_description: if scope_is_repository {
@@ -1261,6 +1475,44 @@ impl WorktreesSettings {
         scope_picker(&self.catalog, self.scope)
     }
 
+    fn clean_now_view(&self, can_change: bool) -> WorktreeCleanNowView {
+        WorktreeCleanNowView {
+            button_label: "Clean up now".to_owned(),
+            can_run: can_change && !self.clean_now.running,
+            running: self.clean_now.running,
+            summary: self.clean_now.entries.as_deref().map(clean_now_summary),
+            error: self.clean_now.error.clone(),
+        }
+    }
+
+    fn cleanup_log_view(&self) -> WorktreeCleanupLogView {
+        let now = self.clock.now_ms();
+        WorktreeCleanupLogView {
+            heading: "Recent cleanup".to_owned(),
+            rows: self
+                .cleanup_log
+                .events
+                .iter()
+                .map(|event| WorktreeCleanupLogRowView {
+                    when_label: relative_time(now, event.at.0),
+                    path: event.entry.path.clone(),
+                    branch: event.entry.branch.clone(),
+                    policy_label: policy_label(event.entry.policy).to_owned(),
+                    action_label: action_label(event.entry.action).to_owned(),
+                    tone: action_tone(event.entry.action),
+                    reason: event.entry.reason.clone(),
+                })
+                .collect(),
+            empty_label: "No cleanup decisions yet.".to_owned(),
+            loading: self.cleanup_log.loading,
+            can_load_more: self.online
+                && self.cleanup_log.next.is_some()
+                && !self.cleanup_log.loading,
+            load_more_label: "Show more".to_owned(),
+            error: self.cleanup_log.error.clone(),
+        }
+    }
+
     fn preview_view(&self, can_change: bool) -> WorktreePreviewView {
         let rows: Vec<WorktreePreviewRowView> = self
             .preview
@@ -1270,23 +1522,9 @@ impl WorktreesSettings {
             .map(|entry| WorktreePreviewRowView {
                 path: entry.path.clone(),
                 branch: entry.branch.clone(),
-                policy_label: match entry.policy {
-                    CleanupPolicy::Deleted => "Plan or thread deleted",
-                    CleanupPolicy::Merged => "Merged",
-                    CleanupPolicy::Inactive => "Inactive",
-                }
-                .to_owned(),
-                action_label: match entry.action {
-                    CleanupAction::WouldRemove => "Would remove",
-                    CleanupAction::Removed => "Removed",
-                    CleanupAction::Refused => "Kept",
-                }
-                .to_owned(),
-                tone: match entry.action {
-                    CleanupAction::WouldRemove => Tone::Warning,
-                    CleanupAction::Removed => Tone::Neutral,
-                    CleanupAction::Refused => Tone::Success,
-                },
+                policy_label: policy_label(entry.policy).to_owned(),
+                action_label: action_label(entry.action).to_owned(),
+                tone: action_tone(entry.action),
                 reason: entry.reason.clone(),
             })
             .collect();
@@ -1296,7 +1534,7 @@ impl WorktreesSettings {
                 .filter(|e| e.action != CleanupAction::Refused)
                 .count();
             let kept = entries.len() - removing;
-            let worktrees = |n: usize| format!("{n} worktree{}", if n == 1 { "" } else { "s" });
+            let worktrees = worktrees_count;
             match (removing, kept) {
                 (0, 0) => "Nothing to clean up.".to_owned(),
                 (0, kept) => format!("Nothing would be removed. Keeping {}.", worktrees(kept)),
@@ -1314,6 +1552,80 @@ impl WorktreesSettings {
             rows,
             error: self.preview.error.clone(),
         }
+    }
+}
+
+/// "Plan or thread deleted", "Merged" or "Inactive".
+fn policy_label(policy: CleanupPolicy) -> &'static str {
+    match policy {
+        CleanupPolicy::Deleted => "Plan or thread deleted",
+        CleanupPolicy::Merged => "Merged",
+        CleanupPolicy::Inactive => "Inactive",
+    }
+}
+
+/// "Would remove", "Removed" or "Kept".
+fn action_label(action: CleanupAction) -> &'static str {
+    match action {
+        CleanupAction::WouldRemove => "Would remove",
+        CleanupAction::Removed => "Removed",
+        CleanupAction::Refused => "Kept",
+    }
+}
+
+fn action_tone(action: CleanupAction) -> Tone {
+    match action {
+        CleanupAction::WouldRemove => Tone::Warning,
+        CleanupAction::Removed => Tone::Neutral,
+        CleanupAction::Refused => Tone::Success,
+    }
+}
+
+/// "1 worktree", "2 worktrees".
+fn worktrees_count(n: usize) -> String {
+    format!("{n} worktree{}", if n == 1 { "" } else { "s" })
+}
+
+/// What a cleanup pass did, in a sentence.
+fn clean_now_summary(entries: &[WorktreeCleanupEntry]) -> String {
+    let count = |action| entries.iter().filter(|e| e.action == action).count();
+    let (removed, would, kept) = (
+        count(CleanupAction::Removed),
+        count(CleanupAction::WouldRemove),
+        count(CleanupAction::Refused),
+    );
+    let mut parts = Vec::new();
+    if removed > 0 {
+        parts.push(format!("Removed {}", worktrees_count(removed)));
+    }
+    if would > 0 {
+        let lead = if removed > 0 {
+            "would remove"
+        } else {
+            "Dry run: would remove"
+        };
+        parts.push(format!("{lead} {}", worktrees_count(would)));
+    }
+    if kept > 0 {
+        let lead = if parts.is_empty() {
+            "Removed nothing, kept"
+        } else {
+            "kept"
+        };
+        parts.push(format!("{lead} {kept}"));
+    }
+    if parts.is_empty() {
+        "Nothing to clean up.".to_owned()
+    } else {
+        format!("{}.", parts.join(", "))
+    }
+}
+
+/// A branch naming mode as the picker names it.
+fn branch_naming_label(mode: ot_client::domain::BranchNaming) -> &'static str {
+    match mode {
+        ot_client::domain::BranchNaming::Generated => "Generated from the first message",
+        ot_client::domain::BranchNaming::StaticPrefix => "Static prefix",
     }
 }
 
@@ -1629,6 +1941,32 @@ mod tests {
                         scope,
                         entries: Vec::new(),
                     },
+                    Effect::RunWorktreeCleanup { scope, token } => {
+                        match self.daemon.cleanup_now_now(scope) {
+                            Ok(entries) => Event::CleanupRan {
+                                token,
+                                scope,
+                                entries,
+                            },
+                            Err(failure) => Event::CleanupFailed { token, failure },
+                        }
+                    }
+                    Effect::LoadWorktreeCleanupLog {
+                        scope,
+                        token,
+                        after,
+                    } => {
+                        let append = after.is_some();
+                        match self.daemon.cleanup_log_now(scope, after, Some(2)) {
+                            Ok(page) => Event::CleanupLogLoaded {
+                                token,
+                                scope,
+                                page,
+                                append,
+                            },
+                            Err(failure) => Event::CleanupLogFailed { token, failure },
+                        }
+                    }
                     other => panic!("unexpected effect {other:?}"),
                 };
                 queue.extend(self.model.update(event));
@@ -1638,6 +1976,14 @@ mod tests {
         /// The effects asked for since the last call.
         fn take_asked(&mut self) -> Vec<Effect> {
             std::mem::take(&mut self.asked)
+        }
+
+        /// The settings reads asked for since the last call, without the cleanup log's.
+        fn settings_loads(&mut self) -> Vec<Effect> {
+            self.take_asked()
+                .into_iter()
+                .filter(|effect| matches!(effect, Effect::LoadWorktreeSettings { .. }))
+                .collect()
         }
 
         fn saves(&mut self) -> Vec<WorktreeSettingsPatch> {
@@ -1671,7 +2017,7 @@ mod tests {
     fn opening_reads_the_shown_scope_and_the_view_shows_the_defaults() {
         let mut rig = Rig::new();
         assert_eq!(
-            rig.take_asked(),
+            rig.settings_loads(),
             [Effect::LoadWorktreeSettings { scope: GLOBAL }]
         );
         let view = rig.view();
@@ -1681,7 +2027,7 @@ mod tests {
         assert_eq!(view.location.placeholder, "~/.openthrottle/worktrees");
         assert!(view.start_from_remote.on);
         assert_eq!(view.submodules.selected, "none");
-        assert_eq!(view.branch_naming.selected, "staticPrefix");
+        assert_eq!(view.branch_naming.selected, "generated");
         assert_eq!(view.branch_prefix.value, "ot/");
         assert!(!view.delete_with_deleted.on && !view.delete_merged.on && !view.dry_run.on);
         assert!(!view.inactive.on);
@@ -1783,8 +2129,17 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["None", "Top level only", "Recursive"]
         );
-        assert_eq!(view.branch_naming.options.len(), 1);
-        assert_eq!(view.branch_naming.options[0].label, "Static prefix");
+        assert_eq!(
+            view.branch_naming
+                .options
+                .iter()
+                .map(|o| (o.id.as_str(), o.label.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("generated", "Generated from the first message"),
+                ("staticPrefix", "Static prefix"),
+            ]
+        );
         assert!(
             view.cleanup_note
                 .contains("only touches worktrees OpenThrottle created")
@@ -1821,6 +2176,12 @@ mod tests {
                     value: "staticPrefix".to_owned(),
                 },
                 patch(|p| p.branch_naming = Patch::Set(BranchNaming::StaticPrefix)),
+            ),
+            (
+                WorktreeInput::BranchNamingChosen {
+                    value: "generated".to_owned(),
+                },
+                patch(|p| p.branch_naming = Patch::Set(BranchNaming::Generated)),
             ),
             (
                 WorktreeInput::BranchPrefixCommitted {
@@ -2027,7 +2388,7 @@ mod tests {
         let apex = rig.apex;
         rig.show(apex);
         assert_eq!(
-            rig.take_asked(),
+            rig.settings_loads(),
             [Effect::LoadWorktreeSettings {
                 scope: SettingsScope::Repository(apex)
             }]
@@ -2255,10 +2616,7 @@ mod tests {
         let view = rig.view();
         assert!(!view.cleanup_advanced.expanded && view.creation_advanced.expanded);
         assert_eq!(view.creation_advanced.title, "Advanced");
-        assert!(
-            rig.take_asked().len() == 1,
-            "only the opening load, no saves"
-        );
+        assert!(rig.saves().is_empty(), "no saves");
     }
 
     #[test]
@@ -2641,5 +2999,278 @@ mod tests {
             .as_deref(),
             Some("Nothing would be removed. Keeping 1 worktree.")
         );
+    }
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn logged(id: i64, path: &str, action: CleanupAction) -> WorktreeCleanupEvent {
+        WorktreeCleanupEvent {
+            event_id: id,
+            at: ot_client::domain::UnixMillis(NOW - id * 60_000),
+            entry: entry(path, action, CleanupPolicy::Merged),
+        }
+    }
+
+    #[test]
+    fn opening_and_switching_scope_load_the_cleanup_log_newest_first() {
+        let mut rig = Rig::new();
+        // The rig opened with an empty log.
+        let view = rig.view().cleanup_log;
+        assert_eq!(view.heading, "Recent cleanup");
+        assert!(view.rows.is_empty() && !view.loading && !view.can_load_more);
+        assert_eq!(view.empty_label, "No cleanup decisions yet.");
+        assert_eq!(view.load_more_label, "Show more");
+
+        rig.daemon.set_cleanup_log(vec![
+            logged(1, "/w/old", CleanupAction::Refused),
+            logged(2, "/w/new", CleanupAction::Removed),
+        ]);
+        rig.model.set_clock(Clock::fixed(NOW));
+        rig.take_asked();
+        rig.event(Event::Opened);
+        let asked = rig.take_asked();
+        assert!(matches!(
+            asked.as_slice(),
+            [
+                Effect::LoadWorktreeSettings { .. },
+                Effect::LoadWorktreeCleanupLog {
+                    scope: GLOBAL,
+                    after: None,
+                    ..
+                }
+            ]
+        ));
+        let rows = rig.view().cleanup_log.rows;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].path, "/w/new");
+        assert_eq!(rows[0].action_label, "Removed");
+        assert_eq!(rows[0].tone, Tone::Neutral);
+        assert_eq!(rows[0].policy_label, "Merged");
+        assert_eq!(rows[0].when_label, "2 min ago");
+        assert_eq!(rows[1].action_label, "Kept");
+        assert_eq!(rows[1].tone, Tone::Success);
+        assert_eq!(rows[1].reason, "because");
+
+        // Switching scope drops the rows and reads the new scope's.
+        rig.show(rig.apex);
+        assert!(
+            rig.take_asked()
+                .iter()
+                .any(|e| matches!(e, Effect::LoadWorktreeCleanupLog { scope, .. } if *scope == SettingsScope::Repository(rig.apex)))
+        );
+    }
+
+    #[test]
+    fn show_more_appends_the_next_page_until_there_is_none() {
+        let mut rig = Rig::new();
+        rig.daemon.set_cleanup_log(vec![
+            logged(1, "/w/a", CleanupAction::Removed),
+            logged(2, "/w/b", CleanupAction::Removed),
+            logged(3, "/w/c", CleanupAction::Refused),
+        ]);
+        rig.event(Event::Opened);
+        let view = rig.view().cleanup_log;
+        // The rig pages by two.
+        assert_eq!(view.rows.len(), 2);
+        assert_eq!(view.rows[0].path, "/w/c");
+        assert!(view.can_load_more);
+
+        rig.take_asked();
+        rig.input(WorktreeInput::LoadMoreCleanupLog);
+        assert!(matches!(
+            rig.take_asked().as_slice(),
+            [Effect::LoadWorktreeCleanupLog { after: Some(_), .. }]
+        ));
+        let view = rig.view().cleanup_log;
+        let paths: Vec<_> = view.rows.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, ["/w/c", "/w/b", "/w/a"]);
+        assert!(!view.can_load_more);
+        rig.input(WorktreeInput::LoadMoreCleanupLog);
+        assert!(rig.take_asked().is_empty(), "nothing more to ask for");
+    }
+
+    #[test]
+    fn a_stale_cleanup_log_answer_is_ignored_and_a_failure_shows() {
+        let mut rig = Rig::new();
+        rig.take_asked();
+        let effects = rig.model.update(Event::Opened);
+        let Some(Effect::LoadWorktreeCleanupLog { scope, token, .. }) = effects.get(1).cloned()
+        else {
+            panic!("the log was asked for");
+        };
+        assert!(rig.view().cleanup_log.loading);
+        let page = |path: &str| Page {
+            items: vec![logged(1, path, CleanupAction::Removed)],
+            next: None,
+        };
+        // An older request's answer, and another scope's, change nothing.
+        rig.model.update(Event::CleanupLogLoaded {
+            token: token - 1,
+            scope,
+            page: page("/w/stale"),
+            append: false,
+        });
+        rig.model.update(Event::CleanupLogLoaded {
+            token,
+            scope: SettingsScope::Repository(rig.apex),
+            page: page("/w/elsewhere"),
+            append: false,
+        });
+        assert!(rig.view().cleanup_log.loading && rig.view().cleanup_log.rows.is_empty());
+        rig.model.update(Event::CleanupLogLoaded {
+            token,
+            scope,
+            page: page("/w/fresh"),
+            append: false,
+        });
+        assert_eq!(rig.view().cleanup_log.rows[0].path, "/w/fresh");
+
+        rig.model.update(Event::CleanupLogFailed {
+            token: token - 1,
+            failure: ClientFailure::new(FailureKind::Other, "late"),
+        });
+        assert!(rig.view().cleanup_log.error.is_none());
+        let effects = rig.model.update(Event::Opened);
+        let Some(Effect::LoadWorktreeCleanupLog { token, .. }) = effects.get(1).cloned() else {
+            panic!("the log was asked for again");
+        };
+        rig.model.update(Event::CleanupLogFailed {
+            token,
+            failure: ClientFailure::new(FailureKind::Other, "database is locked"),
+        });
+        let view = rig.view().cleanup_log;
+        assert!(!view.loading);
+        assert_eq!(view.error.as_deref(), Some("database is locked"));
+        assert_eq!(view.rows.len(), 1, "the rows stay while a refresh fails");
+    }
+
+    #[test]
+    fn cleaning_up_now_runs_shows_a_summary_and_reloads_the_log() {
+        let mut rig = Rig::new();
+        rig.daemon.set_cleanup_result(vec![
+            entry("/w/a", CleanupAction::Removed, CleanupPolicy::Merged),
+            entry("/w/b", CleanupAction::Removed, CleanupPolicy::Inactive),
+            entry("/w/c", CleanupAction::Refused, CleanupPolicy::Deleted),
+        ]);
+        // A preview on screen is stale after a run.
+        rig.input(WorktreeInput::PreviewCleanup);
+        rig.model.preview.entries = Some(vec![entry(
+            "/w/a",
+            CleanupAction::WouldRemove,
+            CleanupPolicy::Merged,
+        )]);
+        assert!(rig.view().clean_now.can_run && rig.view().clean_now.summary.is_none());
+        assert_eq!(rig.view().clean_now.button_label, "Clean up now");
+        rig.take_asked();
+
+        // Answered by hand first, to see it running.
+        let effects = rig.model.update(Event::Input(WorktreeInput::CleanUpNow));
+        let Some(Effect::RunWorktreeCleanup { scope, token }) = effects.first().cloned() else {
+            panic!("a cleanup was asked for");
+        };
+        assert!(rig.view().clean_now.running && !rig.view().clean_now.can_run);
+        // A second tap while running asks for nothing.
+        assert!(
+            rig.model
+                .update(Event::Input(WorktreeInput::CleanUpNow))
+                .is_empty()
+        );
+        // A late answer of an older run is ignored.
+        rig.model.update(Event::CleanupRan {
+            token: token + 100,
+            scope,
+            entries: Vec::new(),
+        });
+        assert!(rig.view().clean_now.running);
+
+        let entries = rig.daemon.cleanup_now_now(scope).unwrap_or_default();
+        let effects = rig.model.update(Event::CleanupRan {
+            token,
+            scope,
+            entries,
+        });
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::LoadWorktreeCleanupLog { after: None, .. }]
+        ));
+        rig.run(effects);
+        let view = rig.view();
+        assert!(!view.clean_now.running && view.clean_now.can_run);
+        assert_eq!(
+            view.clean_now.summary.as_deref(),
+            Some("Removed 2 worktrees, kept 1.")
+        );
+        assert!(view.preview.summary.is_none() && view.preview.rows.is_empty());
+        // The decisions the run recorded are in the log, newest first.
+        assert_eq!(view.cleanup_log.rows[0].path, "/w/c");
+        assert_eq!(view.cleanup_log.rows[0].action_label, "Kept");
+    }
+
+    #[test]
+    fn a_cleanup_failure_shows_its_message_and_a_scope_switch_forgets_the_result() {
+        let mut rig = Rig::new();
+        let effects = rig.model.update(Event::Input(WorktreeInput::CleanUpNow));
+        let Some(Effect::RunWorktreeCleanup { token, .. }) = effects.first().cloned() else {
+            panic!("a cleanup was asked for");
+        };
+        rig.model.update(Event::CleanupFailed {
+            token,
+            failure: ClientFailure::new(FailureKind::Other, "git is missing"),
+        });
+        let view = rig.view().clean_now;
+        assert!(!view.running && view.can_run);
+        assert_eq!(view.error.as_deref(), Some("git is missing"));
+
+        rig.input(WorktreeInput::CleanUpNow);
+        rig.show(rig.apex);
+        let view = rig.view().clean_now;
+        assert!(view.summary.is_none() && view.error.is_none() && !view.running);
+    }
+
+    #[test]
+    fn a_cleanup_summary_reads_in_plain_sentences() {
+        let summary = |actions: &[CleanupAction]| {
+            let entries: Vec<_> = actions
+                .iter()
+                .map(|action| entry("/a", *action, CleanupPolicy::Merged))
+                .collect();
+            clean_now_summary(&entries)
+        };
+        use CleanupAction::{Refused, Removed, WouldRemove};
+        assert_eq!(summary(&[]), "Nothing to clean up.");
+        assert_eq!(summary(&[Removed]), "Removed 1 worktree.");
+        assert_eq!(
+            summary(&[Removed, Removed, Refused]),
+            "Removed 2 worktrees, kept 1."
+        );
+        assert_eq!(summary(&[Refused]), "Removed nothing, kept 1.");
+        assert_eq!(
+            summary(&[WouldRemove, WouldRemove]),
+            "Dry run: would remove 2 worktrees."
+        );
+        assert_eq!(
+            summary(&[WouldRemove, Refused]),
+            "Dry run: would remove 1 worktree, kept 1."
+        );
+    }
+
+    #[test]
+    fn offline_the_cleanup_controls_are_disabled_and_ask_for_nothing() {
+        let mut rig = Rig::new();
+        rig.daemon.set_cleanup_log(vec![
+            logged(1, "/w/a", CleanupAction::Removed),
+            logged(2, "/w/b", CleanupAction::Removed),
+            logged(3, "/w/c", CleanupAction::Removed),
+        ]);
+        rig.event(Event::Opened);
+        assert!(rig.view().cleanup_log.can_load_more);
+        rig.model.set_online(false);
+        rig.take_asked();
+        let view = rig.view();
+        assert!(!view.clean_now.can_run && !view.cleanup_log.can_load_more);
+        assert_eq!(view.cleanup_log.rows.len(), 2, "the rows stay readable");
+        rig.input(WorktreeInput::CleanUpNow);
+        rig.input(WorktreeInput::LoadMoreCleanupLog);
+        assert!(rig.take_asked().is_empty());
     }
 }

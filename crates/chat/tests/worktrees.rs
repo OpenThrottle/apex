@@ -16,11 +16,12 @@ use ot_git::Git;
 use ot_jobs::{Jobs, Worker, WorkerConfig};
 use ot_store::Store;
 use ot_store::domain::{
-    ChatAccess, ChatTurn, CheckoutId, CheckoutKind, Destination, MisfirePolicy, NewCheckout,
-    NewRepository, NewSchedule, RepositoryId, Schedule, ScheduleDraft, ScheduleRunTrigger,
-    ScheduleSpec, TurnStatus, UnixMillis, Weekday, Workspace, WorktreeRequest,
+    BranchNaming, ChatAccess, ChatTurn, CheckoutId, CheckoutKind, Destination, MisfirePolicy,
+    NewCheckout, NewRepository, NewSchedule, Patch, RepositoryId, Schedule, ScheduleDraft,
+    ScheduleRunTrigger, ScheduleSpec, SettingsScope, TurnStatus, UnixMillis, Weekday, Workspace,
+    WorktreeRequest, WorktreeSettingsPatch,
 };
-use ot_textgen::{FakeGenerator, TextGen};
+use ot_textgen::{FakeGenerator, TextGen, TextKind};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -912,10 +913,27 @@ async fn a_chat_started_in_a_new_worktree_works_there() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A new worktree on the chat's default branch is named for the prompt when a generator answers.
+/// A new worktree on the chat's default branch is named for the prompt when a generator answers,
+/// unless the repository's branch naming is `staticPrefix` (OT plan f2995bf7), which never asks it.
 #[tokio::test]
 async fn a_default_chat_branch_is_named_for_the_prompt() -> anyhow::Result<()> {
+    for naming in BranchNaming::ALL {
+        default_chat_branch(naming).await?;
+    }
+    Ok(())
+}
+
+async fn default_chat_branch(naming: BranchNaming) -> anyhow::Result<()> {
     let w = World::new(true).await?;
+    w.store
+        .set_worktree_settings(
+            SettingsScope::Repository(w.repository),
+            WorktreeSettingsPatch {
+                branch_naming: Patch::Set(naming),
+                ..WorktreeSettingsPatch::default()
+            },
+        )
+        .await?;
     let chat = w
         .store
         .create_chat(ot_store::domain::NewChat {
@@ -952,20 +970,26 @@ async fn a_default_chat_branch_is_named_for_the_prompt() -> anyhow::Result<()> {
         )
         .await?;
     let probe = Arc::new(Probe::default());
-    let textgen = TextGen::new(Arc::new(FakeGenerator::new([
+    let fake = Arc::new(FakeGenerator::new([
         Ok("feat/Fix Flaky Test".to_owned()),
         Ok("Flaky test".to_owned()),
-    ])));
-    run_turn_with(&w, &probe, &turn, textgen).await?;
+    ]));
+    run_turn_with(&w, &probe, &turn, TextGen::new(fake.clone())).await?;
+    let asked_for_branch = fake
+        .prompts()
+        .iter()
+        .any(|p| p.kind == TextKind::BranchName);
+    assert_eq!(asked_for_branch, naming == BranchNaming::Generated);
 
     let chat = w.store.get_chat(chat.id).await?.context("chat")?;
     let [target] = chat.targets.as_slice() else {
         anyhow::bail!("expected one target, got {:?}", chat.targets);
     };
     let checkout = w.store.get_checkout(*target).await?.context("checkout")?;
-    assert_eq!(
-        checkout.branch.as_deref(),
-        Some(format!("chat/fix-flaky-test-{}", &id[..8]).as_str())
-    );
+    let expected = match naming {
+        BranchNaming::Generated => format!("chat/fix-flaky-test-{}", &id[..8]),
+        BranchNaming::StaticPrefix => format!("chat/{}", &id[..8]),
+    };
+    assert_eq!(checkout.branch.as_deref(), Some(expected.as_str()));
     Ok(())
 }

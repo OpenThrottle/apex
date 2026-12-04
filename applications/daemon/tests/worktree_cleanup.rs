@@ -1,5 +1,5 @@
 //! Worktree cleanup (OT plan 4ae66d2c) through a real `otd`: `worktrees.cleanupPreview`, `cleanupNow` and
-//! the scheduled `worktree_reap` pass.
+//! `worktrees.cleanupLog` and the scheduled `worktree_reap` pass.
 
 mod common;
 
@@ -211,6 +211,90 @@ async fn preview_reports_without_removing_and_cleanup_now_removes() -> anyhow::R
             .iter()
             .all(|c| c.kind == CheckoutKind::Primary)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_cleanup_log_lists_decisions_newest_first_and_pages() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let otd = Daemon::start_with(dir.path(), FAST, &["--forge", "fake"]).await?;
+    let client = otd.unix().await?;
+    let repo = merged_worktree(&client, dir.path()).await?;
+    let scope = SettingsScope::Repository(repo.repository.id);
+    merged_policy(&client, SettingsScope::Global).await?;
+
+    let empty = client
+        .worktrees_cleanup_log(SettingsScope::Global, None, None)
+        .await?;
+    assert!(empty.items.is_empty() && empty.next.is_none());
+
+    // Three passes: a dry run (wouldRemove), a dirty worktree (refused), then the removal.
+    let dry = |on| WorktreeSettingsPatch {
+        dry_run: if on { Patch::Set(true) } else { Patch::Clear },
+        ..WorktreeSettingsPatch::default()
+    };
+    client.settings_worktrees_set(scope, dry(true)).await?;
+    client.worktrees_cleanup_now(scope).await?;
+    client.settings_worktrees_set(scope, dry(false)).await?;
+    std::fs::write(repo.worktree.join("notes.txt"), "mine")?;
+    client.worktrees_cleanup_now(scope).await?;
+    std::fs::remove_file(repo.worktree.join("notes.txt"))?;
+    client.worktrees_cleanup_now(scope).await?;
+
+    let all = client
+        .worktrees_cleanup_log(SettingsScope::Global, None, None)
+        .await?;
+    let actions: Vec<_> = all.items.iter().map(|e| e.entry.action).collect();
+    assert_eq!(
+        actions,
+        [
+            CleanupAction::Removed,
+            CleanupAction::Refused,
+            CleanupAction::WouldRemove
+        ]
+    );
+    assert!(all.next.is_none());
+    assert!(all.items.windows(2).all(|w| w[0].event_id > w[1].event_id));
+    assert_eq!(all.items[0].entry.checkout_id, repo.worktree_id);
+    assert_eq!(all.items[0].entry.repository_id, repo.repository.id);
+
+    // A small limit pages through the same rows via `next`.
+    let first = client
+        .worktrees_cleanup_log(SettingsScope::Global, None, Some(2))
+        .await?;
+    assert_eq!(first.items, all.items[..2]);
+    let next = first.next.clone();
+    assert!(next.is_some());
+    let second = client
+        .worktrees_cleanup_log(SettingsScope::Global, next, Some(2))
+        .await?;
+    assert_eq!(second.items, all.items[2..]);
+    assert!(second.next.is_none());
+
+    // A repository scope keeps that repository's decisions only.
+    assert_eq!(
+        client.worktrees_cleanup_log(scope, None, None).await?.items,
+        all.items
+    );
+    let other = client
+        .repository_register(NewRepository {
+            name: "other".to_owned(),
+            ..NewRepository::default()
+        })
+        .await?;
+    let none = client
+        .worktrees_cleanup_log(SettingsScope::Repository(other.id), None, None)
+        .await?;
+    assert!(none.items.is_empty());
+
+    let missing = client
+        .worktrees_cleanup_log(
+            SettingsScope::Repository(ot_client::domain::RepositoryId::new_v7()),
+            None,
+            None,
+        )
+        .await;
+    assert!(is_code(&missing, codes::NOT_FOUND));
     Ok(())
 }
 

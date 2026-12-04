@@ -121,7 +121,25 @@ async fn a_repository_overrides_global_which_overrides_the_default() -> anyhow::
     let flagged = WorktreeSettings::built_in("/flag");
     let global = store.resolve_worktree_settings(None, &flagged).await?;
     assert_eq!(global.settings.location.as_deref(), Some("/saved"));
-    assert_eq!(global.settings.branch_naming, BranchNaming::StaticPrefix);
+    assert_eq!(global.settings.branch_naming, BranchNaming::Generated);
+
+    // Both naming modes are stored (the CHECK takes `generated` since OT plan f2995bf7).
+    for naming in BranchNaming::ALL {
+        let stored = store
+            .set_worktree_settings(
+                SettingsScope::Repository(repo.id),
+                WorktreeSettingsPatch {
+                    branch_naming: Patch::Set(naming),
+                    ..WorktreeSettingsPatch::default()
+                },
+            )
+            .await?;
+        assert_eq!(stored.branch_naming, Some(naming));
+        let resolved = store
+            .resolve_worktree_settings(Some(repo.id), &default)
+            .await?;
+        assert_eq!(resolved.settings.branch_naming, naming);
+    }
 
     // Reset: the repository goes back to the global values, then global to the defaults.
     store
