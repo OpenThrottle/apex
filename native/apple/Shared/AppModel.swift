@@ -8,6 +8,9 @@ import SwiftUI
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var view: AppView?
+    /// The few fields the scene's menus, menu-bar item and launch tasks read, published only when
+    /// one of them changes. They observe this rather than the model, which changes on every push.
+    let chrome = AppChrome()
     /// The Mac shows the schedule list and an open schedule side by side. app-core carries the live
     /// list with the detail and the editor, so these read it from the current screen.
     var scheduleList: ScheduledView? {
@@ -180,11 +183,12 @@ final class AppModel: ObservableObject {
         }
         #endif
         self.view = view
+        chrome.update(AppChrome.State(view))
         advanceScript(view)
     }
 
     // Screenshot driver: `OT_APP_SCRIPT=plan,run` opens the first plan (`plan:<id tail>` a given one), then its first run;
-    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…" (`open:Fix` opens it full screen, as a phone does; `opennew` a new chat's); `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|cron|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). `task:3` opens the open plan's third task, `dock` expands its chat dock and `docksend:hello` sends from the dock. Each step fires once, when its screen is showing; `provider:codex` filters the Usage tab to one provider; `newchat` opens a new chat's composer, `mic` presses its microphone; `install` presses Settings › Dictation's Download; `sidebar` hides the sidebar (⌘B).
+    // `OT_APP_SCRIPT=query:rust` searches; `OT_APP_SCRIPT=chat:Fix` selects the chat titled "Fix…" (`open:Fix` opens it full screen, as a phone does; `opennew` a new chat's); `send:hello` types and sends a message; `sched` opens the first schedule, `schedit` its editor, `schednew` a new one, `kind:once|interval|cron|atTime` switches the editor's kind; `cmdk:text` opens the ⌘K palette with `text` (`cmdk:#`: a plan id's tail). `task:3` opens the open plan's third task, `dock` expands its chat dock and `docksend:hello` sends from the dock. Each step fires once, when its screen is showing; `provider:codex` filters the Usage tab to one provider; `filter:Completed` picks the Plans filter chip whose label starts so; `newchat` opens a new chat's composer, `mic` presses its microphone; `install` presses Settings › Dictation's Download; `sidebar` hides the sidebar (⌘B).
     private var script: [String] = (ProcessInfo.processInfo.environment["OT_APP_SCRIPT"] ?? "")
         .split(separator: ",").map(String.init)
 
@@ -298,6 +302,12 @@ final class AppModel: ObservableObject {
         case ("mic", .chatList(_, .some)):
             script.removeFirst()
             send(.toggleDictation)
+        case let (_, .plans(plans)) where step.hasPrefix("filter:"):
+            let label = String(step.dropFirst(7))
+            if let chip = plans.filters.first(where: { $0.label.hasPrefix(label) }) {
+                script.removeFirst()
+                send(.setPlanFilter(filter: chip.filter))
+            }
         case (_, .usage) where step.hasPrefix("provider:"):
             script.removeFirst()
             send(.setUsageProvider(provider: String(step.dropFirst(9))))
@@ -350,16 +360,86 @@ final class AppModel: ObservableObject {
     }
 }
 
+/// What the app's scene reads from the view: its menus (Go, View, New Thread), the menu-bar item
+/// and the tasks keyed on the daemon being online. A scene that observes the model is evaluated
+/// again on every push, and SwiftUI then rebuilds the main menu and resets the window's root view,
+/// which lays the whole window out again: while a reply streamed that cost more than the chat
+/// itself. `state` is assigned only when it changes.
+@MainActor
+final class AppChrome: ObservableObject {
+    struct State: Equatable {
+        var tab: Tab?
+        var canGoHistoryBack = false
+        var canGoForward = false
+        var sidebarHidden = false
+        /// The thread beside the list or open on its own: whether it has session details to show,
+        /// and whether they are showing (⌘I).
+        var threadHasDrawer = false
+        var threadDrawerOpen = false
+        var connection: ConnectionStatus?
+
+        init() {}
+
+        init(_ view: AppView) {
+            tab = view.tab
+            canGoHistoryBack = view.canGoHistoryBack
+            canGoForward = view.canGoForward
+            sidebarHidden = view.sidebarHidden
+            let thread: ChatView? = switch view.screen {
+            case let .chatList(_, selected): selected
+            case let .chat(chat, _): chat
+            default: nil
+            }
+            threadHasDrawer = thread?.drawer != nil
+            threadDrawerOpen = thread?.drawerOpen == true
+            connection = view.connection.status
+        }
+
+        var online: Bool { connection == .online }
+    }
+
+    @Published private(set) var state = State()
+
+    fileprivate func update(_ new: State) {
+        if new != state { state = new }
+    }
+}
+
+/// Hands each pushed `AppView` to the model on the main actor, newest wins. The driver pushes at most
+/// once a frame, but one render can take longer than that (a streaming chat), and a main-actor task
+/// per push then queues full copies of the app state behind it: stale frames, climbing memory, and a
+/// main thread still busy long after the input stopped. So only the newest pending view is kept, and
+/// at most one drain is scheduled at a time; a push that lands while one is pending replaces it.
 private final class Listener: AppViewListener, @unchecked Sendable {
-    weak var model: AppModel?
+    /// Read and written on the main actor only (in `drain`).
+    private weak var model: AppModel?
+    private let lock = NSLock()
+    /// The newest view not yet handed over, and whether a drain is scheduled to take it. Both under `lock`.
+    private var pending: AppView?
+    private var scheduled = false
 
     init(model: AppModel) {
         self.model = model
     }
 
     func render(view: AppView) {
-        Task { @MainActor [weak model] in
-            model?.receive(view)
+        lock.lock()
+        pending = view
+        let schedule = !scheduled
+        scheduled = true
+        lock.unlock()
+        if schedule {
+            Task { @MainActor [weak self] in self?.drain() }
         }
+    }
+
+    @MainActor
+    private func drain() {
+        lock.lock()
+        let view = pending
+        pending = nil
+        scheduled = false
+        lock.unlock()
+        if let view { model?.receive(view) }
     }
 }

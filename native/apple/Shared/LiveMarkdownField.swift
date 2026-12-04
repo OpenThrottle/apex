@@ -338,11 +338,23 @@ struct LiveMarkdownTextView: NSViewRepresentable {
               let container = textView.textContainer, let layout = textView.layoutManager
         else { return nil }
         let width = proposal.width ?? 200
+        // SwiftUI asks again on every layout pass of the screen around the field, dozens of times
+        // per update while a reply streams; laying the text out each time cost more than the rest
+        // of the chat screen. The answer only changes with the text, its styling and the width.
+        let coordinator = context.coordinator
+        let key = Coordinator.MeasureKey(text: textView.string, size: styler.size)
+        if coordinator.measureKey != key {
+            coordinator.measureKey = key
+            coordinator.measured = [:]
+        }
+        if let size = coordinator.measured[width] { return size }
         container.size = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
         layout.ensureLayout(for: container)
         let line = styler.lineHeight
         let content = max(layout.usedRect(for: container).height, line)
-        return CGSize(width: width, height: min(content, line * CGFloat(ComposerStyler.maxLines)).rounded(.up))
+        let size = CGSize(width: width, height: min(content, line * CGFloat(ComposerStyler.maxLines)).rounded(.up))
+        coordinator.measured[width] = size
+        return size
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -350,6 +362,14 @@ struct LiveMarkdownTextView: NSViewRepresentable {
         var lastFocusRequest: UInt64 = 0
         var lastCaretRequest: UInt64 = 0
         var styledSize: CGFloat = 0
+        /// What `sizeThatFits` measured, by proposed width, for the text and size in `measureKey`.
+        var measured: [CGFloat: CGSize] = [:]
+        var measureKey: MeasureKey?
+
+        struct MeasureKey: Equatable {
+            let text: String
+            let size: CGFloat
+        }
 
         init(_ parent: LiveMarkdownTextView) { self.parent = parent }
 

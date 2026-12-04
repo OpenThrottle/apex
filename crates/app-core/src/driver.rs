@@ -41,6 +41,13 @@ use crate::terminal::{self, TerminalBuffers, TerminalBytes};
 /// The longest a new state waits before the UI sees it.
 pub const FRAME: Duration = Duration::from_millis(16);
 
+/// The longest streamed agent output waits before the UI sees it, and so the most often a
+/// streaming reply redraws the screen. A reply changes the view on almost every [`FRAME`], and
+/// redrawing a long chat that often kept the macOS app's main thread busy for the whole reply;
+/// text shown ten times a second still reads as streaming. Every other event still shows
+/// within one [`FRAME`], and takes any streamed output that arrived before it along.
+pub const STREAM_FRAME: Duration = Duration::from_millis(100);
+
 /// Receives each new view. Called from the driver's task, never concurrently.
 pub trait ViewSink: Send + Sync + 'static {
     fn render(&self, view: AppView);
@@ -890,12 +897,16 @@ async fn run<K: Connector>(
     frame.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut persist = tokio::time::interval(persist_interval);
     persist.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let (mut dirty, mut persist_pending) = (false, false);
+    // `dirty`: a change to show at the next frame. `streamed`: only streamed output changed, shown
+    // once `STREAM_FRAME` has passed since the last render.
+    let (mut dirty, mut streamed, mut persist_pending) = (false, false, false);
+    let mut rendered = tokio::time::Instant::now();
     loop {
         tokio::select! {
             () = stop.notified() => break,
             event = rx.recv() => {
                 let Some(event) = event else { break };
+                let is_stream = matches!(event, Event::Conversation(conversation::Event::Streamed { .. }));
                 for effect in app.update(event) {
                     if effect == Effect::Persist {
                         persist_pending = true;
@@ -903,11 +914,14 @@ async fn run<K: Connector>(
                         shared.perform(effect);
                     }
                 }
-                dirty = true;
+                if is_stream { streamed = true } else { dirty = true }
             }
-            _ = frame.tick(), if dirty => {
-                sink.render(app.view());
-                dirty = false;
+            _ = frame.tick(), if dirty || streamed => {
+                if dirty || rendered.elapsed() >= STREAM_FRAME {
+                    sink.render(app.view());
+                    rendered = tokio::time::Instant::now();
+                    (dirty, streamed) = (false, false);
+                }
             }
             _ = persist.tick(), if persist_pending => {
                 persist_pending = false;

@@ -148,13 +148,6 @@ private struct MacShell: View {
         }
     }
 
-    /// What a sidebar row opens: a tab, or one of Settings' pages, listed under it while it is
-    /// selected.
-    private enum SidebarItem: Hashable {
-        case tab(Tab)
-        case settingsPage(SettingsPage)
-    }
-
     /// The selected row: the page on show while Settings is selected, the tab otherwise.
     private var selection: Binding<SidebarItem?> {
         Binding(
@@ -176,37 +169,13 @@ private struct MacShell: View {
     }
 
     private var tabs: some View {
-        List(selection: selection) {
-            ForEach(model.view?.tabs ?? [], id: \.tab) { entry in
-                let tab = entry.tab
-                // The sidebar's system font ignores the user's text size; the token font follows it,
-                // and the symbol follows the font. The system label spacing does not grow with it.
-                OTHStack(spacing: .sm) {
-                    Image(systemName: tab.icon)
-                    Text(tab.label)
-                    // Smaller than the label, so a row is as tall with a count as without.
-                    if let count = entry.count {
-                        Spacer(minLength: 0)
-                        Text("\(count)")
-                            .otFont(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(Tokens.Colors.textMuted)
-                    }
-                }
-                .otFont(.body)
-                .accessibilityElement(children: .combine)
-                .tag(SidebarItem.tab(tab))
-                if tab == .settings {
-                    // Empty unless Settings is selected (app-core's `settingsPages`).
-                    ForEach(model.view?.settingsPages ?? [], id: \.page) { entry in
-                        Text(entry.label)
-                            .otFont(.body)
-                            .otPadding(.leading, .xl)
-                            .tag(SidebarItem.settingsPage(entry.page))
-                    }
-                }
-            }
-        }
+        // Equatable: the list is diffed again only when a tab, a count or the selection changes,
+        // not on every push (a streaming reply pushes many times a second).
+        SidebarTabs(
+            tabs: model.view?.tabs ?? [], settingsPages: model.view?.settingsPages ?? [],
+            selected: selection.wrappedValue, select: { selection.wrappedValue = $0 }
+        )
+        .equatable()
         // The system sidebar button belongs to this column and cannot carry a tooltip; `body` adds
         // our own in its place, which stays in the toolbar while the sidebar is hidden.
         .toolbar(removing: .sidebarToggle)
@@ -316,6 +285,59 @@ private struct MacShell: View {
     }
 }
 
+/// What a sidebar row opens: a tab, or one of Settings' pages, listed under it while it is
+/// selected.
+private enum SidebarItem: Hashable {
+    case tab(Tab)
+    case settingsPage(SettingsPage)
+}
+
+/// The sidebar: the tabs, with Settings' pages under it while it is selected.
+private struct SidebarTabs: View, Equatable {
+    let tabs: [TabEntry]
+    let settingsPages: [SettingsPageEntry]
+    let selected: SidebarItem?
+    let select: (SidebarItem?) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tabs == rhs.tabs && lhs.settingsPages == rhs.settingsPages && lhs.selected == rhs.selected
+    }
+
+    var body: some View {
+        List(selection: Binding(get: { selected }, set: select)) {
+            ForEach(tabs, id: \.tab) { entry in
+                let tab = entry.tab
+                // The sidebar's system font ignores the user's text size; the token font follows it,
+                // and the symbol follows the font. The system label spacing does not grow with it.
+                OTHStack(spacing: .sm) {
+                    Image(systemName: tab.icon)
+                    Text(tab.label)
+                    // Smaller than the label, so a row is as tall with a count as without.
+                    if let count = entry.count {
+                        Spacer(minLength: 0)
+                        Text("\(count)")
+                            .otFont(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(Tokens.Colors.textMuted)
+                    }
+                }
+                .otFont(.body)
+                .accessibilityElement(children: .combine)
+                .tag(SidebarItem.tab(tab))
+                if tab == .settings {
+                    // Empty unless Settings is selected (app-core's `settingsPages`).
+                    ForEach(settingsPages, id: \.page) { entry in
+                        Text(entry.label)
+                            .otFont(.body)
+                            .otPadding(.leading, .xl)
+                            .tag(SidebarItem.settingsPage(entry.page))
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The toolbar's sidebar button, with the action and shortcut as its tooltip (app-core's words).
 /// One click sends one `toggleSidebar`; the split view's own button is removed, so the column
 /// binding is not written by a click on it.
@@ -335,8 +357,8 @@ private struct SidebarToggle: View {
 /// The conversation column: the open chat, or a prompt to pick or start one.
 private struct ChatDetail: View {
     @ObservedObject var model: AppModel
-    let list: ChatListView
-    let chat: ChatView?
+    @ByReference var list: ChatListView
+    @ByReference var chat: ChatView?
 
     /// Open only when a chat with a drawer is shown; the setter toggles only on a real change.
     private var drawerOpen: Binding<Bool> {
