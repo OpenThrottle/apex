@@ -2,6 +2,7 @@
 // Rust thread, at most once per frame; the model republishes it on the main actor. It keeps nothing
 // else: navigation, selection and every enabled/disabled decision live in app-core.
 
+import Combine
 import Foundation
 import SwiftUI
 
@@ -11,6 +12,13 @@ final class AppModel: ObservableObject {
     /// The few fields the scene's menus, menu-bar item and launch tasks read, published only when
     /// one of them changes. They observe this rather than the model, which changes on every push.
     let chrome = AppChrome()
+    #if os(macOS)
+    /// Asks for the main window: brought forward, or opened again after it was closed. The menu
+    /// bar, its quick actions and a tapped notification all ask here, and the scene answers
+    /// (`MenuBarLabel`), since only a scene can open a window.
+    let windowRequests = PassthroughSubject<Void, Never>()
+    func showWindow() { windowRequests.send() }
+    #endif
     /// The Mac shows the schedule list and an open schedule side by side. app-core carries the live
     /// list with the detail and the editor, so these read it from the current screen.
     var scheduleList: ScheduledView? {
@@ -155,7 +163,7 @@ final class AppModel: ObservableObject {
     /// A notification was tapped: show the run's chat, through the intent every chat link uses.
     private func openChatFromNotification(_ chatId: String) {
         #if os(macOS)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        showWindow()
         #endif
         send(.selectChat(chatId: chatId))
     }

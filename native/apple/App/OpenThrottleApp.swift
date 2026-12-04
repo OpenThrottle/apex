@@ -13,26 +13,22 @@ struct OpenThrottleApp: App {
     @StateObject private var claudeCode = ClaudeCodeWatch()
     @StateObject private var mcpLaunch = McpFirstLaunch()
     @StateObject private var cliLaunch = CliFirstLaunch()
-    @Environment(\.openWindow) private var openWindow
     /// The text size (⌘+ / ⌘− / ⌘0), as a percentage; app-core's `TextScale` owns the steps.
     @AppStorage("textScalePercent") private var textScalePercent = 100
     #endif
 
     var body: some Scene {
-        WindowGroup("OpenThrottle", id: "main") {
-            #if os(macOS)
+        #if os(macOS)
+        // `Window`, not `WindowGroup`: the app is one window, so opening it again brings that
+        // window forward instead of making another.
+        Window("OpenThrottle", id: mainWindowID) {
             MainWindow(
                 model: model, chrome: model.chrome, daemon: daemon, claudeCode: claudeCode,
                 mcpLaunch: mcpLaunch, cliLaunch: cliLaunch
             )
             .environment(\.otTextScale, CGFloat(textScaleFactor(scale: textScale)))
             .background { TextSizeEqualsShortcut { step(textScaleIncreased) } }
-            #else
-            // The phone pairs with a daemon first (ADR-10), then shows the app.
-            PhoneRoot()
-            #endif
         }
-        #if os(macOS)
         .defaultSize(width: 1000, height: 720)
         .commands {
             AppCommands(model: model, chrome: model.chrome)
@@ -49,17 +45,15 @@ struct OpenThrottleApp: App {
                 Divider()
             }
         }
-        #endif
 
-        #if os(macOS)
         MenuBarExtra {
-            MenuBarContent(chrome: model.chrome, daemon: daemon, claudeCode: claudeCode) {
-                NSApplication.shared.activate(ignoringOtherApps: true)
-                openWindow(id: "main")
-            }
+            MenuBarContent(model: model, chrome: model.chrome, daemon: daemon, claudeCode: claudeCode)
         } label: {
-            MenuBarLabel(chrome: model.chrome, daemon: daemon)
+            MenuBarLabel(model: model, chrome: model.chrome, daemon: daemon)
         }
+        #else
+        // The phone pairs with a daemon first (ADR-10), then shows the app.
+        WindowGroup("OpenThrottle", id: "main") { PhoneRoot() }
         #endif
     }
 
@@ -76,6 +70,9 @@ struct OpenThrottleApp: App {
 }
 
 #if os(macOS)
+/// The main window's scene id.
+private let mainWindowID = "main"
+
 /// Owns the model for the app's lifetime. It publishes nothing, so the scene holding it is not
 /// evaluated again on every push the model receives.
 @MainActor
@@ -186,13 +183,28 @@ private struct AppCommands: Commands {
     }
 }
 
-/// The menu-bar status item's symbol: the daemon's health.
+/// The menu-bar status item's image: the logo, or a warning symbol when the daemon needs attention.
+/// The status item is there for as long as the app runs, window or not, so it is also what answers
+/// `AppModel.showWindow`.
 private struct MenuBarLabel: View {
+    let model: AppModel
     @ObservedObject var chrome: AppChrome
     @ObservedObject var daemon: DaemonService
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Image(systemName: DaemonHealth.resolve(registration: daemon.registration, connection: chrome.state.connection).symbol)
+        icon.onReceive(model.windowRequests) {
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            // A `Window` scene: this brings the window forward, and opens it only when it is closed.
+            openWindow(id: mainWindowID)
+        }
+    }
+
+    @ViewBuilder private var icon: some View {
+        switch DaemonHealth.resolve(registration: daemon.registration, connection: chrome.state.connection).icon {
+        case .logo: Image("MenuBarIcon")
+        case let .symbol(name): Image(systemName: name)
+        }
     }
 }
 

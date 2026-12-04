@@ -8,7 +8,8 @@
   `cargo xtask tokens`. Build with `cargo xtask apple-app [--platform macos|ios-sim] [--release]`: plain
   `swiftc`, no Xcode project.
   `DaemonService.swift` and `MenuBarContent.swift` (macOS only) register `otd` as a login item and draw
-  the menu-bar status item (ADR-12). `cargo xtask package-macos` / `package-ios` build the release
+  the menu-bar status item (ADR-12), whose menu also carries the quick actions (New Thread, New
+  Repository, New Scheduled Run). `cargo xtask package-macos` / `package-ios` build the release
   bundles; see [docs/release.md](../docs/release.md).
   `CommandLineTools.swift` (macOS only) runs the bundled `ot` for the Settings rows (`ot cli`, `ot mcp`),
   retries `ot cli install` through an administrator prompt on exit 77, runs `ot mcp repair` at every
@@ -18,6 +19,8 @@
   which the smoke program also compiles.
 - `apple/Assets.xcassets/`: the asset catalog. Every build compiles it with `xcrun actool` into
   `Assets.car` and merges the icon keys into the bundle's Info.plist. `AppIcon.png` (1024x1024, opaque)
-  is the single source: iOS uses it as is, macOS gets its 16-512pt sizes cut from it with `sips` at build
+  is the single source for the app icon: iOS uses it as is, macOS gets its 16-512pt sizes cut from it with `sips` at build
   time. `AppIcon.png` is hand-supplied art (the gauge logo): replace the file to change the icon, and
   nothing regenerates it. The Dioxus app uses the same PNG for its window and bundle icon.
+  `MenuBarIcon.imageset` is the menu-bar status item's logo: the gauge mark's outer paths in one fill, as
+  a template vector (SVG), so macOS tints it for light and dark menu bars.
