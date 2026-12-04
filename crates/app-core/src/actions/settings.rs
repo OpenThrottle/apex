@@ -16,8 +16,9 @@ use super::rows::first_line;
 use super::shortcut::shortcut_hint;
 use super::{ActionWrite, WriteKind};
 use crate::client::{ClientFailure, FailureKind};
-use crate::common::{OFFLINE_REASON, Tone, conflict_message};
+use crate::common::{OFFLINE_REASON, conflict_message};
 use crate::effect::Effect;
+use crate::toasts::Toast;
 
 /// What the user does in the actions editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -159,7 +160,6 @@ pub struct ActionsSettings {
     form: Option<Form>,
     /// A write is on its way.
     working: bool,
-    banner: Option<String>,
 }
 
 impl ActionsSettings {
@@ -169,7 +169,6 @@ impl ActionsSettings {
             repository_id,
             form: None,
             working: false,
-            banner: None,
         }
     }
 
@@ -192,7 +191,6 @@ impl ActionsSettings {
         match input {
             ActionsInput::New => {
                 if actions.len() < MAX_ACTIONS_PER_REPOSITORY {
-                    self.banner = None;
                     self.form = Some(Form::default());
                 }
                 Vec::new()
@@ -201,7 +199,6 @@ impl ActionsSettings {
                 if let Some(action) =
                     Self::parse_id(&action_id).and_then(|id| actions.iter().find(|a| a.id == id))
                 {
-                    self.banner = None;
                     self.form = Some(Form {
                         editing: Some(action.id),
                         name: action.name.clone(),
@@ -300,7 +297,6 @@ impl ActionsSettings {
             return Vec::new();
         }
         self.working = true;
-        self.banner = None;
         vec![Effect::WriteProjectAction {
             repository_id: self.repository_id,
             write,
@@ -308,14 +304,13 @@ impl ActionsSettings {
     }
 
     /// A write finished.
-    pub fn written(&mut self, kind: WriteKind, failure: Option<&ClientFailure>) {
+    pub fn written(&mut self, kind: WriteKind, failure: Option<&ClientFailure>) -> Vec<Effect> {
         self.working = false;
         let Some(failure) = failure else {
-            self.banner = None;
             if matches!(kind, WriteKind::Create | WriteKind::Update) {
                 self.form = None;
             }
-            return;
+            return Vec::new();
         };
         let refusal = match failure.conflict.as_deref() {
             Some(Conflict::ActionNameTaken { .. }) => Refusal::Name(failure.message.clone()),
@@ -328,8 +323,17 @@ impl ActionsSettings {
         match (&mut self.form, in_form) {
             (Some(form), true) if failure.kind != FailureKind::Unreachable => {
                 form.refusal = Some(refusal);
+                Vec::new()
             }
-            _ => self.banner = failure.display(),
+            _ => Toast::action_failed(
+                match kind {
+                    WriteKind::Create => "Could not add the action",
+                    WriteKind::Update => "Could not save the action",
+                    WriteKind::Delete => "Could not delete the action",
+                    WriteKind::Reorder => "Could not reorder the actions",
+                },
+                failure,
+            ),
         }
     }
 
@@ -401,8 +405,6 @@ pub struct ActionsSettingsView {
     pub loading: bool,
     /// The daemon cannot be reached: nothing can be changed.
     pub stale: bool,
-    pub banner: Option<String>,
-    pub banner_tone: Tone,
 }
 
 /// The editor of `repository_id` over `actions`, with `state` when the user has it open. Without
@@ -454,8 +456,6 @@ pub fn view(
         working,
         loading: !loaded,
         stale: !online,
-        banner: state.and_then(|s| s.banner.clone()),
-        banner_tone: Tone::Danger,
     }
 }
 

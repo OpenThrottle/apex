@@ -56,6 +56,16 @@ struct RunScreen: View {
                         .disabled(!view.canCancel)
                     Reason(text: view.canCancel ? nil : view.cancelDisabledReason)
                 }
+                if !view.logLines.isEmpty {
+                    Button("Copy output") {
+                        send(.copyText(text: view.logLines.joined(separator: "\n"), label: "output"))
+                    }
+                    .buttonStyle(.bordered)
+                }
+                if let error = view.banner, view.bannerTone == .danger {
+                    Button("Copy error") { send(.copyText(text: error, label: "error")) }
+                        .buttonStyle(.bordered)
+                }
             }
         }
     }

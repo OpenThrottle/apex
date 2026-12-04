@@ -9,7 +9,7 @@ use ot_app_core::drawer::{
 use ot_app_core::{ActionRunRowView, ActionRunState, CopyActionView, Intent, Tone};
 
 use crate::chat_list::open_chat;
-use crate::common::{Banner, Dot, Icon, Wide, copy_text, send};
+use crate::common::{Banner, Dot, Icon, Wide, send};
 
 const ICON_BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9";
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
@@ -40,7 +40,7 @@ pub fn Drawer(view: DrawerView, sheet: bool, copy: Vec<CopyActionView>) -> Eleme
                                 key: "{action.label}",
                                 class: "btn",
                                 title: "{action.text}",
-                                onclick: move |_| copy_text(&action.text),
+                                onclick: move |_| crate::common::copy(&action.text, &action.toast_label),
                                 "{action.label}"
                             }
                         }

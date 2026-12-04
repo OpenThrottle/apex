@@ -39,6 +39,7 @@
 //! - `OT_APP_DRAWER=1` also opens the session details beside the chat `OT_APP_OPEN_CHAT` opened.
 //! - `OT_APP_REPOSITORY_FLOW`, `OT_APP_STEP_DELAY_MS` and `OT_DEMO_ONBOARDING` stage the Repositories
 //!   screen's Add and Publish sheets (screenshots; see `repository_flow`).
+//! - `OT_APP_TOASTS=sample` raises one toast of each kind plus one waiting behind them (screenshots).
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
 
 #[cfg(all(
@@ -232,6 +233,9 @@ fn start_intents() -> Vec<Intent> {
     }
     if let Some(script) = var("OT_APP_REPOSITORY_FLOW") {
         intents.extend(repository_flow(&script));
+    }
+    if var("OT_APP_TOASTS").as_deref() == Some("sample") {
+        intents.push(Intent::ShowSampleToasts);
     }
     if let Some(query) = var("OT_APP_QUERY") {
         intents.push(Intent::SetQuery { query });

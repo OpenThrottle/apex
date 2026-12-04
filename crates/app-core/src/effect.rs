@@ -747,6 +747,27 @@ pub enum Effect {
         seq: u64,
     },
 
+    // ----- toasts (plan f0d67eeb) -----
+    /// Show a toast. A screen returns it with its other effects and `App` takes it out, so the
+    /// driver never sees it.
+    Toast(crate::toasts::Toast),
+    /// After `after`, report `Event::ToastExpired { toast_id, generation }`: the queue's timer for
+    /// one toast. A timer whose generation is stale is a no-op when it fires, so none is ever
+    /// cancelled.
+    ToastTimer {
+        toast_id: u64,
+        generation: u64,
+        after: Duration,
+    },
+    /// Put `text` on the system clipboard (`Platform::copy_text`).
+    CopyText {
+        text: String,
+    },
+    /// Open `url` in the default browser (`Platform::open_url`). Only a link
+    /// `ot_markdown::is_safe_link` accepts is ever asked for.
+    OpenUrl {
+        url: String,
+    },
     // ----- scheduled runs (plan 9be2c046) -----
     /// Tell the user a scheduled run settled: the shell posts a local notification (or the driver
     /// logs it) and, when it is tapped, sends `Intent::SelectChat` with `chat_id`. `run_id` names

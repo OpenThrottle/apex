@@ -208,7 +208,7 @@ private struct SettingsPageForm: View {
         DictationSettingsSection(view: view.dictation, send: send)
         #if os(macOS)
         CommandLineToolsSettingsSection()
-        UninstallSettingsSection()
+        UninstallSettingsSection(send: send)
         #endif
     }
 
@@ -219,7 +219,7 @@ private struct SettingsPageForm: View {
                 Text(view.agentsError ?? "Checking the agent CLIs…")
                     .foregroundStyle(Tokens.Colors.textMuted)
             }
-            ForEach(view.agents, id: \.id) { agent in AgentRow(agent: agent) }
+            ForEach(view.agents, id: \.id) { agent in AgentRow(agent: agent, send: send) }
             if view.agentsLoaded, let error = view.agentsError {
                 Text(error).otFont(.caption).foregroundStyle(Tokens.Colors.toneDanger)
             }
@@ -244,7 +244,7 @@ private struct SettingsPageForm: View {
         }
         SettingsFormSection("Paired devices") {
             if let pairing = view.pairing {
-                PairingCode(pairing: pairing) { send(.dismissPairing) }
+                PairingCode(pairing: pairing, send: send) { send(.dismissPairing) }
             } else if forgetPairing == nil {
                 // A phone cannot pair other phones, so only the Mac shows the button.
                 HStack {
@@ -429,6 +429,7 @@ private struct PhoneAccessSection: View {
 /// The one-time code: a QR code to scan, the same text to paste, and what the phone will connect to.
 private struct PairingCode: View {
     let pairing: PairingView
+    let send: (Intent) -> Void
     let dismiss: () -> Void
 
     var body: some View {
@@ -451,21 +452,12 @@ private struct PairingCode: View {
                 .otFont(.caption)
                 .foregroundStyle(Tokens.Colors.textMuted)
             HStack {
-                Button("Copy code") { copy(pairing.payload) }
+                Button("Copy code") { send(.copyText(text: pairing.payload, label: "pairing code")) }
                 Spacer()
                 Button("Done", action: dismiss)
             }
         }
         .otPadding(.vertical, .xs)
-    }
-
-    private func copy(_ text: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #else
-        UIPasteboard.general.string = text
-        #endif
     }
 }
 
@@ -549,6 +541,7 @@ private struct ExtraPathSection: View {
 /// One agent CLI: its version, whether it can run, and the account a run on it would bill.
 private struct AgentRow: View {
     let agent: AgentRowView
+    let send: (Intent) -> Void
 
     var body: some View {
         OTVStack(alignment: .leading, spacing: .xxs) {
@@ -581,7 +574,7 @@ private struct AgentRow: View {
                         OTHStack(spacing: .sm) {
                             Text(command).otFont(.caption, design: .monospaced)
                                 .textSelection(.enabled)
-                            Button(install.copyLabel) { copy(command) }
+                            Button(install.copyLabel) { send(.copyText(text: command, label: "command")) }
                                 .buttonStyle(.borderless).otFont(.caption)
                         }
                     }
@@ -590,15 +583,6 @@ private struct AgentRow: View {
                 }
             }
         }
-    }
-
-    private func copy(_ text: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #else
-        UIPasteboard.general.string = text
-        #endif
     }
 }
 

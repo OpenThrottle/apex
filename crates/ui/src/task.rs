@@ -3,7 +3,7 @@
 use dioxus::prelude::*;
 use ot_app_core::{Intent, StepDirection, TaskDetailView};
 
-use crate::common::{Empty, Field, Pill, date_time, send};
+use crate::common::{Empty, Field, Pill, copy, date_time, send};
 use crate::inspector::DetailLayout;
 use crate::markdown::Markdown;
 use crate::shell::ScreenBanner;
@@ -91,6 +91,17 @@ fn Inspector(view: TaskDetailView, onopen: Callback<String>) -> Element {
             }
             if let Some(completed) = view.completed_at_ms {
                 Field { label: "Completed", value: date_time(completed) }
+            }
+        }
+        div { class: "actions",
+            button {
+                class: "btn",
+                r#type: "button",
+                onclick: {
+                    let task_id = view.task_id.clone();
+                    move |_| copy(&task_id, "task id")
+                },
+                "Copy task id"
             }
         }
         if let Some(parent_id) = view.parent_task_id.clone() {

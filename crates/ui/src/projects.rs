@@ -205,7 +205,6 @@ pub fn ProjectEditorScreen(view: ProjectEditorView) -> Element {
     let avatar_error = note().or_else(|| view.avatar_error.clone());
     rsx! {
         div { class: "screen",
-            ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
             section { class: "card pad form",
                 div { class: "preview",
                     Badge { badge: view.badge.clone(), size: BadgeSize::Large, preview: shown_preview }

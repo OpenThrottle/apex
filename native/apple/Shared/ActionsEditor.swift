@@ -20,7 +20,6 @@ struct ActionsBlock: View {
                 Text(view.countLabel).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
             if view.loading {
                 Text("Loading actions…").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
             } else if view.rows.isEmpty && view.form == nil {

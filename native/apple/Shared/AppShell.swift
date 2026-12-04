@@ -15,6 +15,9 @@ struct AppShell: View {
         CommanderHost(commander: model.view?.commander, send: model.send) {
             #if os(macOS)
             MacShell(model: model)
+                .toastOverlay(
+                    toasts: model.view?.toasts ?? [], overflow: model.view?.toastOverflow ?? 0,
+                    send: model.send)
                 .onAppear { model.send(.setWidthClass(width: .wide)) }
                 .modifier(HistoryKeys(model: model))
                 .modifier(ActionChordKeys(model: model))
@@ -419,7 +422,11 @@ private struct PhoneShell: View {
                 // One screen exists at a time; the other tabs are empty until selected.
                 Group {
                     if model.view?.tab == tab {
+                        // Inside the tab, so the region sits above the tab bar.
                         ScreenContainer(model: model)
+                            .toastOverlay(
+                                toasts: model.view?.toasts ?? [], overflow: model.view?.toastOverflow ?? 0,
+                                send: model.send)
                     } else {
                         Color.clear
                     }

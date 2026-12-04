@@ -160,6 +160,15 @@ fn Inspector(view: PlanDetailView) -> Element {
             Field { label: "Updated", value: date_time(view.updated_at_ms) }
         }
         div { class: "actions",
+            button {
+                class: "btn",
+                r#type: "button",
+                onclick: {
+                    let plan_id = view.plan_id.clone();
+                    move |_| crate::common::copy(&plan_id, "plan id")
+                },
+                "Copy plan id"
+            }
             ActionButton {
                 label: "Change project",
                 enabled: view.can_change_project && view.project_edit.is_none(),

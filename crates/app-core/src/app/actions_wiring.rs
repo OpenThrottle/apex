@@ -125,7 +125,7 @@ impl App {
                 .as_mut()
                 .filter(|s| s.repository_id() == *repository_id)
         {
-            settings.written(*kind, outcome.as_ref().err());
+            return settings.written(*kind, outcome.as_ref().err());
         }
         Vec::new()
     }

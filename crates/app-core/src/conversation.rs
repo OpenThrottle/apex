@@ -41,6 +41,7 @@ use crate::effect::Effect;
 use crate::session_commands::{
     SessionActionView, SessionCommand, SessionDividerView, place_dividers,
 };
+use crate::toasts::Toast;
 
 /// How long before a stream that ended on its own is followed again.
 pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
@@ -1600,10 +1601,15 @@ impl ConversationScreen {
                         &request_id,
                         result.map(|name| serde_json::json!({ "savedAs": name })),
                     );
+                    Vec::new()
                 } else if let Err(message) = result {
-                    self.error = Some(message);
+                    vec![Effect::Toast(Toast::error(
+                        "Could not save the file",
+                        message,
+                    ))]
+                } else {
+                    Vec::new()
                 }
-                Vec::new()
             }
             Event::Refresh => {
                 self.apps.retry_unavailable();
@@ -1898,10 +1904,13 @@ impl ConversationScreen {
                         }
                     }
                 }
-                self.error = message;
                 // A conflict means the prompt was answered elsewhere or its turn ended: read the
                 // thread again so the resolved event or the settled status shows.
-                self.load()
+                let mut effects = self.load();
+                effects.extend(message.map(|message| {
+                    Effect::Toast(Toast::error("Could not send your answer", message))
+                }));
+                effects
             }
             Event::QueueEditTapped { turn_id, prompt } => {
                 let prompt = prompt.trim().to_owned();
@@ -1992,8 +2001,12 @@ impl ConversationScreen {
             Event::ActionFailed { message } => {
                 self.retrying = false;
                 self.session_command = None;
-                self.error = message;
-                Vec::new()
+                message
+                    .map(|message| {
+                        Effect::Toast(Toast::error("Could not complete the action", message))
+                    })
+                    .into_iter()
+                    .collect()
             }
             Event::IssueLinksLoaded { chat_id, links } => {
                 if Some(chat_id) == self.chat_id {
@@ -2016,7 +2029,6 @@ impl ConversationScreen {
             },
             Event::UnlinkIssueTapped { repository_id, key } => match self.chat_id {
                 Some(chat_id) if self.online => {
-                    self.error = None;
                     vec![Effect::UnlinkChatIssue {
                         chat_id,
                         repository_id,
@@ -2033,7 +2045,6 @@ impl ConversationScreen {
                 match self.chat_id {
                     Some(chat_id) if enabled => {
                         self.session_command = Some(command);
-                        self.error = None;
                         vec![Effect::RunSessionCommand { chat_id, command }]
                     }
                     _ => Vec::new(),
@@ -4122,14 +4133,18 @@ pub(crate) mod tests {
         });
         assert!(matches!(
             effects.as_slice(),
-            [Effect::LoadConversation { .. }]
+            [Effect::LoadConversation { .. }, Effect::Toast(_)]
         ));
+        assert_eq!(
+            effects[1],
+            Effect::Toast(Toast::error(
+                "Could not send your answer",
+                "That permission request was already answered."
+            ))
+        );
         let v = view(&screen);
         assert_eq!(prompt_of(&v.turns[0].items[0]), ("r1", "ls", false, true));
-        assert_eq!(
-            v.banner.as_deref(),
-            Some("That permission request was already answered.")
-        );
+        assert_eq!(v.banner, None);
 
         // A blank message and an allow carry no message.
         let blank = screen.update(answer(Some("  "), PermissionChoice::Deny));

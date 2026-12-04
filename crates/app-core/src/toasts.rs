@@ -1,0 +1,324 @@
+//! Toasts (plan f0d67eeb): what a screen asks for, and what a UI draws.
+//!
+//! A screen never touches the queue. It returns [`Effect::Toast`](crate::Effect::Toast) next to
+//! its other effects, built with [`Toast`], and [`App`](crate::App) pushes it into its
+//! [`ot_toast::ToastQueue`]. The queue's timers become [`Effect::ToastTimer`](crate::Effect), and the
+//! driver reports each one back as `Event::ToastExpired`. A UI draws [`ToastView`]s from
+//! `AppView::toasts` and answers the user with `Intent::ToastAction`, `DismissToast` and
+//! `SetToastHovered`.
+//!
+//! The glue that owns the queue is in `app/toasts.rs`.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+pub use ot_toast::ToastTone;
+use ot_toast::{MAX_ACTIONS, ToastDuration, ToastSpec};
+
+use crate::app::Intent;
+use crate::client::ClientFailure;
+use crate::common::clip;
+use crate::effect::Effect;
+use crate::settings::SettingsPage;
+use ot_client::domain::{ChatId, PlanId, ProjectId, RepositoryId, RunId, ScheduleId, TaskId};
+
+/// How long a toast's detail runs before it is cut; the full text stays on the copy button.
+const BODY_MAX: usize = 240;
+
+/// How long the "Copied" confirmation stays.
+pub const COPIED_FOR: Duration = Duration::from_secs(2);
+
+/// The key of the "Copied" confirmation: copying again replaces it, so there is only ever one.
+pub(crate) const COPIED_KEY: &str = "copied";
+
+/// The label of the copy button every error toast gets.
+const COPY_LABEL: &str = "Copy";
+
+/// A screen a toast's action can open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToastLink {
+    Plan(PlanId),
+    Task {
+        plan_id: PlanId,
+        task_id: TaskId,
+    },
+    Run {
+        plan_id: PlanId,
+        run_id: Option<RunId>,
+    },
+    Chat(ChatId),
+    Schedule(ScheduleId),
+    Settings(SettingsPage),
+}
+
+impl ToastLink {
+    /// The intent that opens it: the app's own navigation, nothing parallel.
+    pub(crate) fn intent(&self) -> Intent {
+        match self {
+            Self::Plan(plan_id) => Intent::OpenPlan {
+                plan_id: plan_id.to_string(),
+            },
+            Self::Task { plan_id, task_id } => Intent::OpenTask {
+                plan_id: plan_id.to_string(),
+                task_id: task_id.to_string(),
+            },
+            Self::Run { plan_id, run_id } => Intent::OpenRun {
+                plan_id: plan_id.to_string(),
+                run_id: run_id.map(|id| id.to_string()),
+            },
+            Self::Chat(chat_id) => Intent::OpenChat {
+                chat_id: Some(chat_id.to_string()),
+            },
+            Self::Schedule(schedule_id) => Intent::OpenSchedule {
+                schedule_id: schedule_id.to_string(),
+            },
+            Self::Settings(page) => Intent::OpenSettingsPage { page: *page },
+        }
+    }
+}
+
+/// The screen a Retry belongs to. A failed action's Retry carries no target of its own (most
+/// intents act on whichever screen is on top), so a toast names the entity that failed and
+/// [`App`](crate::App) resends the intent only while that screen is the one on top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetryTarget {
+    /// A plan's detail screen.
+    Plan(PlanId),
+    /// A plan's run screen.
+    Run(PlanId),
+    Repository(RepositoryId),
+    Project(ProjectId),
+    Schedule(ScheduleId),
+    /// The Scheduled list, or a schedule's detail beside it (the list's rows toggle by id).
+    ScheduledList,
+    /// One project editor, told apart by [`next_screen_token`], so a new editor opened later is not
+    /// the one that failed.
+    ProjectEditor(u64),
+    /// One schedule editor, like [`ProjectEditor`](Self::ProjectEditor).
+    ScheduleEditor(u64),
+}
+
+impl RetryTarget {
+    /// What the user opens to retry, for the refusal toast.
+    pub(crate) const fn noun(&self) -> &'static str {
+        match self {
+            Self::Plan(_) => "the plan",
+            Self::Run(_) => "the run",
+            Self::Repository(_) => "the repository",
+            Self::Project(_) => "the project",
+            Self::Schedule(_) => "the schedule",
+            Self::ScheduledList => "the Scheduled list",
+            Self::ProjectEditor(_) => "the project editor",
+            Self::ScheduleEditor(_) => "the schedule editor",
+        }
+    }
+}
+
+/// A fresh token for one editor screen, for [`RetryTarget::ProjectEditor`] and
+/// [`RetryTarget::ScheduleEditor`]. Only compared for equality.
+pub(crate) fn next_screen_token() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// What a toast button does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToastAction {
+    /// Put `text` on the clipboard (`Effect::CopyText`).
+    Copy { text: String },
+    /// Open `url` in the browser, only when [`ot_markdown::is_safe_link`] says so.
+    OpenUrl { url: String },
+    /// Open a screen.
+    Navigate(ToastLink),
+    /// Resend `intent`, only while `target` is the screen on top; otherwise it is refused and the
+    /// toast stays.
+    Retry {
+        intent: Box<Intent>,
+        target: RetryTarget,
+    },
+}
+
+/// A toast to show: build it, return it as `Effect::Toast`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast(pub(crate) ToastSpec<ToastAction>);
+
+impl Toast {
+    fn of(tone: ToastTone, title: impl Into<String>) -> Self {
+        Self(ToastSpec::new(tone, title))
+    }
+
+    /// Neutral information; gone after a few seconds.
+    #[must_use]
+    pub fn info(title: impl Into<String>) -> Self {
+        Self::of(ToastTone::Info, title)
+    }
+
+    /// Something finished; gone after a few seconds.
+    #[must_use]
+    pub fn success(title: impl Into<String>) -> Self {
+        Self::of(ToastTone::Success, title)
+    }
+
+    /// Something needs attention; stays a little longer.
+    #[must_use]
+    pub fn warning(title: impl Into<String>) -> Self {
+        Self::of(ToastTone::Warning, title)
+    }
+
+    /// Something failed: stays until dismissed. `full_text` (the whole error, with any detail) is
+    /// shown cut to a few lines and is what the automatic Copy action copies.
+    #[must_use]
+    pub fn error(title: impl Into<String>, full_text: impl Into<String>) -> Self {
+        let full = full_text.into();
+        let mut spec = ToastSpec::new(ToastTone::Error, title);
+        if !full.is_empty() {
+            spec = spec.with_body(clip(&full, BODY_MAX)).with_copy_text(full);
+        }
+        Self(spec)
+    }
+
+    /// An error toast for a failed call; Copy carries its full message.
+    #[must_use]
+    pub fn error_from(title: impl Into<String>, failure: &ClientFailure) -> Self {
+        Self::error(title, failure.message.clone())
+    }
+
+    /// The effects for a failed user action that left its screen as it was: an error toast with
+    /// Copy. An unreachable daemon raises none, since the app-level connection state already says
+    /// so (the same rule as `ClientFailure::display`).
+    #[must_use]
+    pub(crate) fn action_failed(title: impl Into<String>, failure: &ClientFailure) -> Vec<Effect> {
+        if failure.is_unreachable() {
+            Vec::new()
+        } else {
+            vec![Effect::Toast(Self::error_from(title, failure))]
+        }
+    }
+
+    /// Like [`action_failed`](Self::action_failed), with a Retry that resends `intent` while
+    /// `target` is on top. The target is required: a Retry must never act on another screen.
+    #[must_use]
+    pub(crate) fn action_failed_retry(
+        title: impl Into<String>,
+        failure: &ClientFailure,
+        intent: Intent,
+        target: RetryTarget,
+    ) -> Vec<Effect> {
+        if failure.is_unreachable() {
+            Vec::new()
+        } else {
+            vec![Effect::Toast(
+                Self::error_from(title, failure).with_retry("Retry", intent, target),
+            )]
+        }
+    }
+
+    /// Sets the detail text.
+    #[must_use]
+    pub fn with_body(self, body: impl Into<String>) -> Self {
+        Self(self.0.with_body(body))
+    }
+
+    /// A toast with the same key replaces the earlier one in place.
+    #[must_use]
+    pub fn with_key(self, key: impl Into<String>) -> Self {
+        Self(self.0.with_key(key))
+    }
+
+    /// Adds a button (at most two fit; an error toast keeps one for Copy).
+    #[must_use]
+    pub fn with_action(
+        self,
+        label: impl Into<String>,
+        action: ToastAction,
+        dismiss_on_run: bool,
+    ) -> Self {
+        Self(self.0.with_action(label, action, dismiss_on_run))
+    }
+
+    /// A button that opens a screen and dismisses the toast.
+    #[must_use]
+    pub fn with_link(self, label: impl Into<String>, link: ToastLink) -> Self {
+        self.with_action(label, ToastAction::Navigate(link), true)
+    }
+
+    /// A button that resends `intent` while `target` is on top, and dismisses the toast once it
+    /// has run.
+    #[must_use]
+    pub fn with_retry(self, label: impl Into<String>, intent: Intent, target: RetryTarget) -> Self {
+        self.with_action(
+            label,
+            ToastAction::Retry {
+                intent: Box::new(intent),
+                target,
+            },
+            true,
+        )
+    }
+
+    /// Sets how long it stays.
+    #[must_use]
+    pub fn with_duration(self, duration: ToastDuration) -> Self {
+        Self(self.0.with_duration(duration))
+    }
+
+    /// The spec to queue: an error with text to copy gets its Copy action, in the last slot.
+    pub(crate) fn into_spec(self) -> ToastSpec<ToastAction> {
+        let mut spec = self.0;
+        if spec.tone == ToastTone::Error
+            && let Some(text) = spec.copy_text.clone()
+            && !spec
+                .actions
+                .iter()
+                .any(|a| matches!(a.action, ToastAction::Copy { .. }))
+        {
+            spec.actions.truncate(MAX_ACTIONS - 1);
+            spec = spec.with_action(COPY_LABEL, ToastAction::Copy { text }, false);
+        }
+        spec
+    }
+}
+
+/// A button on a toast.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToastActionView {
+    /// Send it back in `Intent::ToastAction`.
+    pub id: u8,
+    pub label: String,
+}
+
+/// One toast, ready to draw (at most three at a time, newest first).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToastView {
+    /// Send it back in `Intent::ToastAction`, `DismissToast` and `SetToastHovered`.
+    pub id: u64,
+    pub tone: ToastTone,
+    pub title: String,
+    pub body: Option<String>,
+    /// The full text of an error, for a copy affordance of the UI's own.
+    pub copy_text: Option<String>,
+    pub actions: Vec<ToastActionView>,
+    /// Draw a close button.
+    pub dismissible: bool,
+    /// Time left as of the start (or pause) of the current timer, for a progress bar; `None` while
+    /// it stays until dismissed. It does not tick: the bar animates from it on its own, and it
+    /// changes only with `timer_generation`.
+    pub remaining_ms: Option<u64>,
+    /// Bumps whenever the timer restarts or pauses (a repeated keyed toast, hover, promotion from
+    /// the queue). Key the bar on it: the view is otherwise identical push to push.
+    pub timer_generation: u64,
+    /// The full duration the bar counts down from; `None` while it stays until dismissed.
+    pub total_ms: Option<u64>,
+    /// The pointer is over it, so the timer is paused.
+    pub hovered: bool,
+}
+
+/// What only the platform can do, performed by the driver for `Effect::CopyText` and
+/// `Effect::OpenUrl`. Every call must return quickly. With none set the driver logs and drops
+/// them.
+pub trait Platform: Send + Sync + 'static {
+    /// Put `text` on the system clipboard.
+    fn copy_text(&self, text: &str);
+    /// Open `url` in the default browser. app-core only asks for a safe link.
+    fn open_url(&self, url: &str);
+}

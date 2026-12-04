@@ -13,10 +13,12 @@ use ot_client::domain::{
     ProjectId, ProjectPatch, derive_abbreviation, project_color_for, project_palette,
 };
 
+use crate::app::Intent;
 use crate::badge::{AvatarRef, ProjectBadge, badge};
 use crate::client::ClientFailure;
-use crate::common::{OFFLINE_REASON, Tone};
+use crate::common::OFFLINE_REASON;
 use crate::effect::Effect;
+use crate::toasts::{RetryTarget, Toast};
 
 /// What to do to the project's avatar when saving.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,8 +122,6 @@ pub struct ProjectEditorView {
     pub save_disabled_reason: Option<String>,
     pub saving: bool,
     pub stale: bool,
-    pub banner: Option<String>,
-    pub banner_tone: Tone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,7 +146,8 @@ pub struct ProjectEditorScreen {
     touched_name: bool,
     saving: bool,
     online: bool,
-    error: Option<String>,
+    /// Tells this editor from another opened later, for a toast's Retry.
+    token: u64,
 }
 
 impl ProjectEditorScreen {
@@ -165,8 +166,12 @@ impl ProjectEditorScreen {
             touched_name: false,
             saving: false,
             online: false,
-            error: None,
+            token: crate::toasts::next_screen_token(),
         }
+    }
+
+    pub(crate) const fn token(&self) -> u64 {
+        self.token
     }
 
     /// An editor for `project`, or (`None`: it is not known yet) for the project `id` once it
@@ -288,11 +293,15 @@ impl ProjectEditorScreen {
                     self.avatar = AvatarDraft::Unchanged;
                     self.avatar_error = None;
                 }
-                self.error = None;
             }
             Event::SaveFailed { failure } => {
                 self.saving = false;
-                self.error = failure.display();
+                return Toast::action_failed_retry(
+                    "Could not save the project",
+                    &failure,
+                    Intent::SaveProject,
+                    RetryTarget::ProjectEditor(self.token),
+                );
             }
         }
         Vec::new()
@@ -410,7 +419,6 @@ impl ProjectEditorScreen {
         match self.plan() {
             Ok((save, avatar)) => {
                 self.saving = true;
-                self.error = None;
                 vec![Effect::SaveProject { save, avatar }]
             }
             Err(_) => Vec::new(),
@@ -484,12 +492,6 @@ impl ProjectEditorScreen {
             save_disabled_reason,
             saving: self.saving,
             stale: stale || !self.online,
-            banner_tone: if self.error.is_some() {
-                Tone::Danger
-            } else {
-                Tone::Neutral
-            },
-            banner: self.error.clone(),
         }
     }
 }
@@ -800,10 +802,19 @@ mod tests {
         );
         assert!(view.can_save);
 
-        editor.update(Event::SaveFailed {
+        let effects = editor.update(Event::SaveFailed {
             failure: ClientFailure::new(FailureKind::Other, "boom"),
         });
-        assert_eq!(editor.view(false).banner.as_deref(), Some("boom"));
+        assert_eq!(
+            effects,
+            [Effect::Toast(
+                Toast::error("Could not save the project", "boom").with_retry(
+                    "Retry",
+                    Intent::SaveProject,
+                    RetryTarget::ProjectEditor(editor.token())
+                )
+            )]
+        );
     }
 
     #[test]

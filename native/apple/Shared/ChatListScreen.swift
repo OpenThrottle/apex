@@ -442,7 +442,7 @@ private struct ChatRow: View {
         if !row.copyActions.isEmpty {
             Divider()
             ForEach(row.copyActions, id: \.label) { action in
-                Button(action.label) { copyToPasteboard(action.text) }
+                Button(action.label) { send(.copyText(text: action.text, label: action.toastLabel)) }
             }
         }
     }
@@ -660,16 +660,6 @@ private struct UndoToast: View {
         .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.md).stroke(Tokens.Colors.border))
         .shadow(color: .black.opacity(Tokens.Opacity.shadow), radius: 8, y: 2)
     }
-}
-
-/// Put text on the system pasteboard.
-func copyToPasteboard(_ text: String) {
-    #if os(macOS)
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
-    #else
-    UIPasteboard.general.string = text
-    #endif
 }
 
 private extension ChatSectionView {

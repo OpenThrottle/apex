@@ -38,6 +38,8 @@ const typing = (target) => target && target.closest
 document.addEventListener('keydown', (event) => {
   // Keys typed into a terminal are the terminal's (Esc, the arrows, Cmd/Alt chords included).
   if (event.target.closest && event.target.closest('.xterm')) return;
+  // Esc on a toast's button dismisses that toast (the toast's own handler), nothing else.
+  if (event.key === 'Escape' && event.target.closest && event.target.closest('.toasts')) return;
   const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
   // The inspector's sheet is over the plan or task: Esc closes it before anything else.
   if (plain && event.key === 'Escape' && document.querySelector('.drawer.inspector.sheet')
@@ -312,6 +314,15 @@ pub fn Shell(view: AppView) -> Element {
     };
     let online = view.connection.online;
     let commander = view.commander.clone();
+    let toasts = view.toasts.clone();
+    let toast_overflow = view.toast_overflow;
+    // Which dock the page shows (and how tall it is by mode), so the toast inset is re-measured
+    // when it changes and not on every push.
+    let dock_key = match &view.screen {
+        ScreenView::PlanDetail { view } => format!("plan:{}", view.dock.expanded),
+        ScreenView::TaskDetail { view } => format!("task:{}", view.dock.expanded),
+        _ => String::new(),
+    };
     let terminal_panel = view.terminal_panel.clone();
     let app_class = if view.sidebar_hidden {
         "app sidebar-hidden"
@@ -401,6 +412,7 @@ pub fn Shell(view: AppView) -> Element {
             if let Some(view) = commander {
                 commander::Commander { view }
             }
+            crate::toasts::Toasts { toasts: toasts, overflow: toast_overflow, dock_key }
         }
     }
 }

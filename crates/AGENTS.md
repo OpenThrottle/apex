@@ -75,6 +75,10 @@ Libraries. Keep each crate small and single-purpose: compile times are the agent
   sparse x labels, monotone-smoothed paths as `PathCommand`s in a unit viewport), `ProportionBar`,
   and the `compact_tokens` / `usd` formatters. `app-core` builds them; Dioxus draws SVG and SwiftUI
   draws `Path` from the same commands, so the charts match. No chart library on either side.
+- `toast`: a generic toast queue with injected time (plan f0d67eeb): `ToastQueue<A>` keeps at most 3 toasts
+  visible, newest first, with a "+N more" overflow; a `key` replaces in place; hover pauses; a per-toast
+  generation makes a stale timer a no-op. The caller schedules the `Timer`s from `take_timers(now)`. Pure, no
+  I/O or async; `app-core` builds it and both UIs draw it.
 
 - `oauth`: the OAuth 2.1 client `otd` signs in to remote MCP servers with (plan c95247a4): discovery
   (RFC 9728 resource metadata, RFC 8414 / OpenID server metadata), dynamic registration (RFC 7591),
@@ -162,6 +166,37 @@ work, lookups are skipped). Activating an enabled row closes the palette and sen
 (`OpenTab`, `OpenPlan`, `OpenTask`, `OpenRun`, `StartRun`, …); the catalogue is built in app-core from the
 current screen's view, so a new command never needs a view change. Recents (plans and tasks opened from
 anywhere, commands run from the palette) live in `commander-prefs.json` beside the offline cache.
+
+Toasts (plan f0d67eeb) are `AppView::toasts` (a `Vec<ToastView>`, newest first, at most three) and
+`toast_overflow` ("+N more"). Draw each from its `tone`, `title`, `body`, `actions` (`ToastActionView { id,
+label }`), a close button when `dismissible`, and a progress bar from `remaining_ms` / `total_ms` (`None`
+while it stays until dismissed). Send `ToastAction { toast_id, action_id }` for a button (app-core dismisses
+the toast when the button asks to), `DismissToast { toast_id }` for the close button, and
+`SetToastHovered { toast_id, hovered }` as the pointer enters or leaves (a hovered toast's timer is paused).
+`CopyText { text, label }` copies and shows a keyed two-second "Copied <label>" toast, so repeated copies keep
+one. Every error toast carries its full text in `copy_text` and a Copy button; a UI never builds that itself.
+A screen model raises a toast by returning `Effect::Toast(Toast::success("Saved").with_key("saved"))` beside
+its other effects (`Toast::error_from("Could not save", &failure)` for a failed call, `with_link` to open a
+plan, task, run, chat, schedule or settings page, `with_intent` for a Retry), and never touches the queue:
+`App` takes the effect out, so the driver never sees it. `App::push_toast` does the same from outside a
+screen. The queue runs on `AppConfig::clock` (time since the app was built), so a test moves the clock by hand.
+The shells perform the effects the driver cannot: `Effect::ToastTimer` is the driver's own (it sleeps and sends
+`Event::ToastExpired`), while `Effect::CopyText` and `Effect::OpenUrl` go to `Options::platform`, a
+`Platform` the shell supplies (Swift `AppHandle(... platform:)`, Dioxus `ChannelPlatform`); with none the
+driver logs and drops them. A link is only opened when `markdown::is_safe_link` accepts it; a refused
+one shows a "Link not opened" warning toast.
+App-level toasts for daemon events (`app/watch.rs`, same no-flood rule as `notifications.rs`: only changes seen
+after a baseline): "Pull request opened" when a known chat's `pr_url` changes on the chat-list stream (skipped
+for the chat on screen); a plan run that was seen open and settles (sticky error with Copy of the reason on a
+failure; app-core polls the runs it knows are open with `Effect::PollOutput` under `u64::MAX`, since no stream
+event says a run settled, and learns of one from a loaded detail or run screen, a started run, or a task going
+`InProgress`); and a scheduled run that settles by the notification rules, raised beside `Effect::Notify`.
+app-core raises the schedule toast whatever the app's focus; Swift's `ScheduleNotifier.willPresent` returns no
+banner while the app is active so the user gets the toast, not both. A shell does nothing for any of them.
+A failed user action that left its screen as it was (a toggle or save refused, a run that would not start,
+a delete refused) is an error toast with Copy, and a Retry when the action can be resent as it was. A Retry names the screen it belongs to (`RetryTarget`, required by `Toast::action_failed_retry`) and is refused, toast kept, while another screen is on top. A view's
+`banner` is for what the screen itself is in: a load failure, a missing item, or a run's own failed status.
+Field validation stays beside its field.
 
 Buttons follow the view's `can_*` flag and show the sibling `*_disabled_reason`; every view has `stale`
 (cached, or the daemon is unreachable). Do not re-derive any of it in a view.

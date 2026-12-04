@@ -47,6 +47,7 @@ struct ChatScreen: View {
                 ComposerSlot(composer: view.composer, focusRequest: view.focusComposer, send: send)
                     .equatable()
                     .id(view.chatId ?? "new")
+                    .reportsToastInset("composer")
             }
         }
         .background(Tokens.Colors.surface)
@@ -68,7 +69,7 @@ struct ChatScreen: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         ForEach(view.copyActions, id: \.label) { action in
-                            Button(action.label) { copyToPasteboard(action.text) }
+                            Button(action.label) { send(.copyText(text: action.text, label: action.toastLabel)) }
                         }
                     } label: {
                         Label("Copy link", systemImage: "link")
@@ -273,7 +274,7 @@ private struct TurnBlock: View, Equatable {
         OTVStack(alignment: .leading, spacing: .md) {
             HStack {
                 OTSpacer(minLength: .xl)
-                PromptBubble(prompt: turn.prompt, segments: turn.promptSegments)
+                PromptBubble(prompt: turn.prompt, segments: turn.promptSegments, send: send)
             }
             // Items only ever append to a turn, so an item's offset names it for the turn's life.
             ForEach(Array(turn.items.enumerated()), id: \.offset) { _, item in
@@ -1152,6 +1153,7 @@ private struct LinkedIssueChip: View {
 private struct PromptBubble: View {
     let prompt: String
     let segments: [PromptSegment]
+    let send: (Intent) -> Void
 
     var body: some View {
         let paths = mentionPaths(segments)
@@ -1172,14 +1174,14 @@ private struct PromptBubble: View {
                 if !paths.isEmpty {
                     ForEach(paths, id: \.self) { path in
                         Button {
-                            copyToPasteboard(path)
+                            send(.copyText(text: path, label: "path"))
                         } label: {
                             Label(path, systemImage: fileIcon(path: path).symbol)
                         }
                     }
                     Divider()
                 }
-                Button("Copy Message") { copyToPasteboard(prompt) }
+                Button("Copy Message") { send(.copyText(text: prompt, label: "message")) }
             }
     }
 }

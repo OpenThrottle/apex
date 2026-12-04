@@ -14,9 +14,7 @@ use ot_app_core::{
 };
 use ot_app_core::{CopyActionView, RowAction, RowActionView};
 
-use crate::common::{
-    Banner, Dot, Empty, Icon, control_tooltip, copy_text, now_ms, relative_time, send,
-};
+use crate::common::{Banner, Dot, Empty, Icon, control_tooltip, now_ms, relative_time, send};
 use ot_app_core::{Control, Tone};
 
 pub(crate) const ICON_PIN: &str = "M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z";
@@ -630,7 +628,7 @@ fn CopyItem(copy: CopyActionView, menu: Signal<Option<String>>) -> Element {
             role: "menuitem",
             onclick: move |_| {
                 menu.set(None);
-                copy_text(&copy.text);
+                crate::common::copy(&copy.text, &copy.toast_label);
             },
             span { class: "menu-label", "{copy.label}" }
         }

@@ -76,6 +76,19 @@ pub struct Notice {
     pub body: String,
     /// The run's chat; none once it was hard-deleted.
     pub chat_id: Option<ChatId>,
+    /// How bad the news is: the tone of the in-app toast that accompanies it.
+    pub tone: NoticeTone,
+}
+
+/// How a [`Notice`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeTone {
+    /// The run completed.
+    Success,
+    /// It completed but was blocked, or hit a usage limit it was not resumed from.
+    Warning,
+    /// It failed or was interrupted.
+    Failure,
 }
 
 /// What a shell posts: [`Notice`] with plain-string ids, the way the UIs carry them.
@@ -161,12 +174,13 @@ pub fn notice(prefs: &NotifyPrefs, schedule: &Schedule, run: &ScheduleRun) -> Op
         .as_deref()
         .map(str::trim)
         .filter(|line| !line.is_empty());
-    let (title, body) = match run.status {
+    let (title, body, tone) = match run.status {
         // A run the CLI reported as a success but refused tool calls did not do its work: that
         // is worth knowing whatever the schedule's own success setting says.
         ScheduleRunStatus::Completed if run_warning(run).is_some() => (
             format!("{name} was blocked"),
             run_warning(run).unwrap_or_default(),
+            NoticeTone::Warning,
         ),
         ScheduleRunStatus::Completed => {
             let wanted = prefs.scope == NotifyScope::EveryRun || schedule.draft.notify_on_success;
@@ -176,16 +190,19 @@ pub fn notice(prefs: &NotifyPrefs, schedule: &Schedule, run: &ScheduleRun) -> Op
             (
                 format!("{name} finished"),
                 line.unwrap_or("The run completed.").to_owned(),
+                NoticeTone::Success,
             )
         }
         ScheduleRunStatus::Failed => (
             format!("{name} failed"),
             line.unwrap_or("The run failed.").to_owned(),
+            NoticeTone::Failure,
         ),
         ScheduleRunStatus::Interrupted => (
             format!("{name} was interrupted"),
             line.unwrap_or("The daemon stopped while it was running.")
                 .to_owned(),
+            NoticeTone::Failure,
         ),
         ScheduleRunStatus::UsageLimited => (
             format!("{name} hit a usage limit"),
@@ -194,6 +211,7 @@ pub fn notice(prefs: &NotifyPrefs, schedule: &Schedule, run: &ScheduleRun) -> Op
                 .or(line)
                 .unwrap_or("It was not resumed.")
                 .to_owned(),
+            NoticeTone::Warning,
         ),
         ScheduleRunStatus::Cancelled
         | ScheduleRunStatus::Skipped
@@ -205,6 +223,7 @@ pub fn notice(prefs: &NotifyPrefs, schedule: &Schedule, run: &ScheduleRun) -> Op
         title,
         body: shorten(&body),
         chat_id: run.chat_id,
+        tone,
     })
 }
 

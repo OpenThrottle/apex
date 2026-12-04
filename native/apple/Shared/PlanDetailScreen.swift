@@ -28,6 +28,8 @@ struct PlanDetailScreen: View {
         .chatDock(view.dock, focused: $dockFocused, send: send)
         .detailInspector(open: view.inspectorOpen, send: send) {
             fields
+            Button("Copy plan id") { send(.copyText(text: view.planId, label: "plan id")) }
+                .buttonStyle(.bordered)
             ActionButton(
                 title: "Change project", enabled: view.canChangeProject && view.projectEdit == nil,
                 reason: view.changeProjectDisabledReason, prominent: false, destructive: false

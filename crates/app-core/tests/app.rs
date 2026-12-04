@@ -1211,14 +1211,16 @@ async fn the_repositories_tab_hides_archived_ones_and_explains_a_refused_delete(
         .await?;
     controller.intent(Intent::DeleteRepository);
     let view = frames
-        .until("the refusal", |v| {
-            common::repository(v).is_some_and(|r| r.banner.is_some())
-        })
+        .until("the refusal", |v| !v.toasts.is_empty())
         .await?;
+    // A refused delete leaves the screen as it was: an error toast, not a banner.
     assert_eq!(
-        common::repository(&view)
-            .and_then(|r| r.banner.clone())
-            .as_deref(),
+        common::repository(&view).and_then(|r| r.banner.clone()),
+        None
+    );
+    assert_eq!(view.toasts[0].title, "Could not delete the repository");
+    assert_eq!(
+        view.toasts[0].copy_text.as_deref(),
         Some("This repository has history (0 checkouts, 12 commits). Archive it instead.")
     );
     controller.intent(Intent::ArchiveRepository);

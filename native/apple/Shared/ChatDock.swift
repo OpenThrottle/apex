@@ -53,7 +53,8 @@ private struct ChatDock: View {
         VStack(spacing: 0) {
             Divider().overlay(Tokens.Colors.border)
             Group {
-                if dock.expanded && !compact { expandedBody } else { collapsedRow }
+                // Toasts clear the composer, never the whole expanded dock, which can fill the column.
+                if dock.expanded && !compact { expandedBody } else { collapsedRow.reportsToastInset("dock") }
             }
             .frame(minWidth: 0, maxWidth: .infinity)
         }
@@ -152,6 +153,7 @@ private struct ChatDock: View {
                 dock: .full, fieldFocus: $focused
             )
             .id(thread.chatId ?? "new")
+            .modifier(ToastInsetIf(id: "dock", enabled: height != nil))
         } else {
             status.otPadding(.horizontal, .md).otPadding(.bottom, .md)
             if height == nil { OTSpacer(minLength: .lg) }
