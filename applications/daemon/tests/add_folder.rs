@@ -137,7 +137,7 @@ async fn a_worktree_resolves_to_its_main_checkout() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn a_remote_that_matches_an_existing_repository_joins_it() -> anyhow::Result<()> {
+async fn a_remote_that_matches_an_existing_repository_joins_it_once() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = daemon(dir.path(), "", true).await?;
     let client = otd.unix().await?;
@@ -152,14 +152,17 @@ async fn a_remote_that_matches_an_existing_repository_joins_it() -> anyhow::Resu
     let second = repo(dir.path(), "two", Some("https://github.com/org/app.git"));
 
     let one = client.repository_add_folder(path_str(&first), None).await?;
-    let two = client
-        .repository_add_folder(path_str(&second), None)
-        .await?;
     assert_eq!(one.repository.id, existing.id);
-    assert_eq!(two.repository.id, existing.id);
-    assert_eq!(two.repository.default_branch.as_deref(), Some("main"));
+    assert_eq!(one.repository.default_branch.as_deref(), Some("main"));
+    // A repository has one primary checkout: a second clone of it is refused, naming the first.
+    let two = client.repository_add_folder(path_str(&second), None).await;
+    assert!(is_code(&two, codes::INVALID), "{two:?}");
+    assert!(
+        format!("{two:?}").contains(&one.checkout.path),
+        "names the primary: {two:?}"
+    );
     assert_eq!(client.repository_list(None).await?.len(), 1);
-    assert_eq!(client.checkout_list(Some(existing.id)).await?.len(), 2);
+    assert_eq!(client.checkout_list(Some(existing.id)).await?.len(), 1);
     Ok(())
 }
 

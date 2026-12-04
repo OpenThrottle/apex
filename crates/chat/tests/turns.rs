@@ -796,12 +796,16 @@ async fn two_turns_resume_the_first_ones_session() -> anyhow::Result<()> {
         })
         .await?;
     let mut targets = Vec::new();
-    for path in [&first, &second] {
+    // A repository has one primary checkout, so the second folder is a worktree of it.
+    for (path, kind) in [
+        (&first, CheckoutKind::Primary),
+        (&second, CheckoutKind::Worktree),
+    ] {
         let checkout = h
             .store
             .register_checkout(NewCheckout {
                 repository_id: repository.id,
-                kind: CheckoutKind::Primary,
+                kind,
                 path: path.to_string_lossy().into_owned(),
                 branch: None,
                 display_name: None,

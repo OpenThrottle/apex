@@ -802,6 +802,7 @@ fn publish(
             PublishStep::Register,
         ],
         merged_from: None,
+        dropped_checkout: None,
     })
 }
 

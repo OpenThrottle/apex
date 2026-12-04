@@ -1891,6 +1891,15 @@ impl App {
         self.catalog.put_repository(published.repository);
         let mut effects = self.catalog_changed();
         effects.push(Effect::LoadCatalog);
+        // The merge kept one primary checkout and stopped tracking the other folder.
+        if let Some(folder) = published.dropped_checkout {
+            effects.push(Effect::Toast(
+                crate::toasts::Toast::info("Folder no longer registered").with_body(format!(
+                    "{folder} is still on disk. {} is the repository's primary checkout.",
+                    published.checkout.path
+                )),
+            ));
+        }
         if moved
             && let Some(top) = self.stack.last_mut()
             && matches!(top, Route::Repository(_))

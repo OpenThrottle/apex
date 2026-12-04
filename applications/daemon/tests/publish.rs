@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::{Daemon, Timing, is_code};
-use ot_client::domain::{ForgeKind, NewRepository, PublishStep, PublishedRepository};
+use ot_client::domain::{
+    CheckoutKind, ForgeKind, NewCheckout, NewPlan, NewRepository, PublishStep, PublishedRepository,
+};
 use ot_client::{Client, ClientError, Conflict, OtApiClient, codes};
 
 const FAST: Timing = Timing {
@@ -355,6 +357,81 @@ async fn publishing_onto_a_remote_another_row_has_keeps_that_row() -> anyhow::Re
         visible.iter().map(|r| r.id).collect::<Vec<_>>(),
         [existing.id]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn publishing_onto_a_registered_remote_keeps_one_primary_checkout() -> anyhow::Result<()> {
+    let f = fixture().await?;
+    bare(&f.ssh, "both");
+    let origin = format!("{}/fake-user/both.git", file_url(&f.ssh));
+    // Repository A has the remote and a primary checkout on disk (a clone made earlier).
+    let a = f
+        .client
+        .repository_register(NewRepository {
+            id: None,
+            name: "both".to_owned(),
+            remote_url: Some(origin.clone()),
+            default_branch: Some("main".to_owned()),
+        })
+        .await?;
+    let clone = repo(&f.root, "clone", Some(&origin));
+    let a_primary = f
+        .client
+        .checkout_register(NewCheckout {
+            repository_id: a.id,
+            kind: CheckoutKind::Primary,
+            path: path_str(&clone),
+            branch: Some("main".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    // Repository B is local-only, with its own primary, and is published to the same remote.
+    let local = repo(&f.root, "both", None);
+    let b = f
+        .client
+        .repository_add_folder(path_str(&local), None)
+        .await?;
+
+    let published = publish(&f.client, b.repository.id).await?;
+    assert_eq!(published.repository.id, a.id, "A survives");
+    assert_eq!(published.merged_from, Some(b.repository.id));
+    // Both folders are on disk, so A's own primary wins and B's folder leaves the registry.
+    assert_eq!(published.dropped_checkout, Some(b.checkout.path.clone()));
+    assert_eq!(published.checkout.id, a_primary.id);
+    assert!(local.is_dir(), "the dropped folder is untouched");
+    let b_row = f
+        .client
+        .repository_get(b.repository.id)
+        .await?
+        .expect("kept");
+    assert!(b_row.archived_at.is_some(), "B is archived");
+
+    let primaries: Vec<_> = f
+        .client
+        .checkout_list(Some(a.id))
+        .await?
+        .into_iter()
+        .filter(|checkout| checkout.kind == CheckoutKind::Primary)
+        .map(|checkout| checkout.id)
+        .collect();
+    assert_eq!(primaries, [a_primary.id], "exactly one primary");
+
+    // A plan on A resolves to A, whose one primary is what its runs branch from.
+    let plan = f
+        .client
+        .plan_create(NewPlan {
+            title: "Work on both".to_owned(),
+            author: "visormatt".to_owned(),
+            category: "implementation".to_owned(),
+            repository_id: Some(a.id.to_string()),
+            ..NewPlan::default()
+        })
+        .await?;
+    let target = f.client.plan_run_target(plan.id).await?;
+    assert_eq!(target.repository.id, a.id);
     Ok(())
 }
 
