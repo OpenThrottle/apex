@@ -37,6 +37,7 @@ use std::ops::Range;
 use ot_markdown::{SourceStyle, highlight as source_runs, is_fence, list_marker_len};
 
 use crate::chat_ref::{self, ChatRefView};
+use crate::file_icon::{FileIconKind, file_icon, mention_label};
 
 /// How a run of the draft draws. Mirrors `ot_markdown::SourceStyle` for the views.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,6 +59,10 @@ pub struct EditorStyle {
     pub syntax: bool,
     /// Part of a chat chip (see [`crate::chat_ref`]): draw the chip's runs as one pill.
     pub chip: bool,
+    /// Part of a finished `@path` file mention: draw its runs as one pill with this icon.
+    pub mention: Option<FileIconKind>,
+    /// The mention's `@`, alone in its run: draw the icon over it in place of the glyph.
+    pub mention_at: bool,
 }
 
 impl From<SourceStyle> for EditorStyle {
@@ -74,6 +79,8 @@ impl From<SourceStyle> for EditorStyle {
             list_marker: style.list_marker,
             syntax: style.syntax,
             chip: false,
+            mention: None,
+            mention_at: false,
         }
     }
 }
@@ -93,19 +100,41 @@ pub struct EditorRun {
 #[must_use]
 pub fn highlight(text: &str) -> Vec<EditorRun> {
     let chips = chat_ref::chips(text);
-    // Cut the source runs at every chip edge, so a run is wholly inside a chip or outside all.
+    // A finished mention's `@` gets its own run, so a view can draw the icon over that one glyph.
+    let mentions: Vec<(MentionSpan, FileIconKind)> = mentions(text, true)
+        .into_iter()
+        .map(|m| {
+            let icon = file_icon(&m.path);
+            (m, icon)
+        })
+        .collect();
+    // Cut the source runs at every chip and mention edge, so a run is wholly inside one or outside
+    // all of them.
     let mut pieces: Vec<(Range<usize>, EditorStyle)> = Vec::new();
     for run in source_runs(text) {
         let mut cuts: Vec<usize> = chips
             .iter()
             .flat_map(|chip| [chip.start, chip.end])
+            .chain(
+                mentions
+                    .iter()
+                    .flat_map(|(m, _)| [m.range.start, m.range.start + 1, m.range.end]),
+            )
             .filter(|&cut| run.range.start < cut && cut < run.range.end)
             .collect();
         cuts.sort_unstable();
+        cuts.dedup();
         let mut at = run.range.start;
         for cut in cuts.into_iter().chain([run.range.end]) {
             let mut style = EditorStyle::from(run.style);
             style.chip = chips.iter().any(|chip| chip.start <= at && cut <= chip.end);
+            if let Some((m, icon)) = mentions
+                .iter()
+                .find(|(m, _)| m.range.start <= at && cut <= m.range.end)
+            {
+                style.mention = Some(*icon);
+                style.mention_at = at == m.range.start;
+            }
             pieces.push((at..cut, style));
             at = cut;
         }
@@ -441,6 +470,120 @@ pub fn mention_insert(text: &str, token: &MentionToken, path: &str) -> (String, 
     let caret = utf16_len(&out);
     out.push_str(&text[token.end..]);
     (out, caret)
+}
+
+/// A complete `@path` / `@"path"` mention in a text ([`mentions`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MentionSpan {
+    /// The bytes from the `@` to the end of the path (its closing quote included).
+    pub range: Range<usize>,
+    /// The path as written, without the `@` or the quotes.
+    pub path: String,
+}
+
+/// Every mention in `text`, in order, with the grammar [`mention_token`] and [`mention_text`]
+/// share: an `@` at the start or after whitespace, then a bare run up to whitespace (no second
+/// `@`) or a quoted `"path"` on one line. A lone `@`, `a@b.com` and an `@` in a fenced code block
+/// or an inline code span are not mentions.
+///
+/// With `closed`, a mention counts only once it is finished: a bare one is followed by whitespace,
+/// a quoted one has its closing quote (the composer, so a pill does not flicker while it is typed).
+/// Without it, a bare mention may also end the text (a sent prompt).
+pub(crate) fn mentions(text: &str, closed: bool) -> Vec<MentionSpan> {
+    let mut found = Vec::new();
+    let mut line_from = 0;
+    let mut open_fence: Option<char> = None;
+    for line in text.split_inclusive('\n') {
+        let at_line = line_from;
+        line_from += line.len();
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        match open_fence {
+            None if is_fence_open(body) => {
+                open_fence = fence_char(body);
+                continue;
+            }
+            Some(c) => {
+                if is_fence(body) && fence_char(body) == Some(c) {
+                    open_fence = None;
+                }
+                continue;
+            }
+            None => {}
+        }
+        let mut prev_space = true;
+        let mut skip_to = 0;
+        for (i, c) in body.char_indices() {
+            let starts = c == '@' && prev_space && i >= skip_to;
+            prev_space = c.is_whitespace();
+            if !starts || in_code_span(body, i) {
+                continue;
+            }
+            let rest = &body[i + 1..];
+            let parsed = if let Some(quoted) = rest.strip_prefix('"') {
+                quoted
+                    .find('"')
+                    .map(|close| (quoted[..close].to_owned(), 1 + close + 2))
+            } else {
+                let len = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                // Past the line's end is a newline, or the end of the text.
+                let ended = len < rest.len() || line.ends_with('\n') || !closed;
+                let path = &rest[..len];
+                (ended && !path.contains('@')).then(|| (path.to_owned(), 1 + len))
+            };
+            let Some((path, len)) = parsed else { continue };
+            if path.trim().is_empty() {
+                continue;
+            }
+            found.push(MentionSpan {
+                range: at_line + i..at_line + i + len,
+                path,
+            });
+            skip_to = i + len;
+        }
+    }
+    found
+}
+
+/// A piece of a sent prompt ([`prompt_segments`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptSegment {
+    Text {
+        text: String,
+    },
+    /// An `@path` mention: draw `label` with `icon`, and `path` as the tooltip.
+    FileMention {
+        path: String,
+        label: String,
+        icon: FileIconKind,
+    },
+}
+
+/// `text` (a sent prompt) cut into plain text and file mentions, in order. A mention's trailing
+/// space stays in the text after it, so the text segments and the mentions' `@path` forms
+/// concatenate back to the prompt.
+#[must_use]
+pub fn prompt_segments(text: &str) -> Vec<PromptSegment> {
+    let mut segments = Vec::new();
+    let mut at = 0;
+    for mention in mentions(text, false) {
+        if mention.range.start > at {
+            segments.push(PromptSegment::Text {
+                text: text[at..mention.range.start].to_owned(),
+            });
+        }
+        segments.push(PromptSegment::FileMention {
+            label: mention_label(&mention.path).to_owned(),
+            icon: file_icon(&mention.path),
+            path: mention.path,
+        });
+        at = mention.range.end;
+    }
+    if at < text.len() {
+        segments.push(PromptSegment::Text {
+            text: text[at..].to_owned(),
+        });
+    }
+    segments
 }
 
 /// Tab and Shift-Tab: shift every list line the selection touches by one level. A level is the
@@ -931,5 +1074,140 @@ mod tests {
         let bold = runs.iter().find(|r| r.text == "b");
         assert_eq!(bold.map(|r| (r.start, r.style.strong)), Some((5, true)));
         assert!(highlight("").is_empty());
+    }
+
+    fn mention(path: &str) -> PromptSegment {
+        PromptSegment::FileMention {
+            path: path.to_owned(),
+            label: mention_label(path).to_owned(),
+            icon: file_icon(path),
+        }
+    }
+
+    fn text(t: &str) -> PromptSegment {
+        PromptSegment::Text { text: t.to_owned() }
+    }
+
+    #[test]
+    fn prompt_segments_split_out_mentions() {
+        assert_eq!(prompt_segments("just words"), vec![text("just words")]);
+        assert!(prompt_segments("").is_empty());
+        assert_eq!(
+            prompt_segments("look at @src/lib.rs please"),
+            vec![text("look at "), mention("src/lib.rs"), text(" please")]
+        );
+        assert_eq!(
+            prompt_segments("@a.rs and @b/c.md"),
+            vec![mention("a.rs"), text(" and "), mention("b/c.md")]
+        );
+        assert_eq!(
+            prompt_segments("read @\"my docs/read me.md\" now"),
+            vec![text("read "), mention("my docs/read me.md"), text(" now")]
+        );
+        assert_eq!(
+            prompt_segments("in @databases/migrations/ ok"),
+            vec![text("in "), mention("databases/migrations/"), text(" ok")]
+        );
+        let segments = prompt_segments("in @databases/migrations/ ok");
+        assert!(matches!(
+            &segments[1],
+            PromptSegment::FileMention { label, icon: FileIconKind::Folder, .. } if label == "migrations/"
+        ));
+    }
+
+    #[test]
+    fn prompt_segments_span_lines() {
+        assert_eq!(
+            prompt_segments("first @a.rs\nthen @b.ts\n"),
+            vec![
+                text("first "),
+                mention("a.rs"),
+                text("\nthen "),
+                mention("b.ts"),
+                text("\n"),
+            ]
+        );
+    }
+
+    #[test]
+    fn prompt_segments_leave_non_mentions_as_text() {
+        for plain in [
+            "mail a@b.com today",
+            "a lone @ sign",
+            "code `@a.rs` here",
+            "```\n@a.rs\n```",
+            "an @\"unclosed quote",
+            "@a@b",
+        ] {
+            assert_eq!(prompt_segments(plain), vec![text(plain)], "{plain}");
+        }
+    }
+
+    #[test]
+    fn closed_mentions_wait_for_their_end() {
+        assert!(mentions("see @src/li", true).is_empty());
+        assert_eq!(mentions("see @src/lib.rs ", true).len(), 1);
+        assert_eq!(mentions("see @src/lib.rs\nmore", true).len(), 1);
+        assert!(mentions("see @\"a b", true).is_empty());
+        assert_eq!(mentions("see @\"a b\"", true).len(), 1);
+        assert_eq!(mentions("see @src/li", false).len(), 1);
+    }
+
+    #[test]
+    fn finished_mentions_are_marked_with_their_at_alone() {
+        let text = "see @src/lib.rs and @\"my docs/a.md\" ok";
+        let runs = highlight(text);
+        assert_eq!(
+            runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+            text
+        );
+        let ats: Vec<&EditorRun> = runs.iter().filter(|r| r.style.mention_at).collect();
+        assert_eq!(ats.len(), 2);
+        assert!(ats.iter().all(|r| r.text == "@"));
+        let marked: String = runs
+            .iter()
+            .filter(|r| r.style.mention.is_some())
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(marked, "@src/lib.rs@\"my docs/a.md\"");
+        assert_eq!(
+            runs.iter()
+                .find(|r| r.style.mention_at)
+                .and_then(|r| r.style.mention),
+            Some(FileIconKind::Rust)
+        );
+    }
+
+    #[test]
+    fn unfinished_and_code_mentions_are_not_marked() {
+        for text in [
+            "typing @src/li",
+            "open @\"a b",
+            "`@a.rs` ",
+            "```\n@a.rs \n```",
+            "a@b.com ",
+        ] {
+            let runs = highlight(text);
+            assert_eq!(
+                runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+                text
+            );
+            assert!(runs.iter().all(|r| r.style.mention.is_none()), "{text}");
+        }
+    }
+
+    #[test]
+    fn mention_runs_still_cover_the_draft_in_utf16() {
+        let text = "👍 @a.rs\n**bold** @b.md @c/ **@no.md**";
+        let runs = highlight(text);
+        assert_eq!(
+            runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+            text
+        );
+        assert_eq!(runs.last().map(|r| r.end), Some(utf16_len(text)));
+        for pair in runs.windows(2) {
+            assert_eq!(pair[0].end, pair[1].start);
+        }
+        assert_eq!(runs.iter().filter(|r| r.style.mention_at).count(), 3);
     }
 }

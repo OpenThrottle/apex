@@ -35,6 +35,7 @@ use crate::client::ClientFailure;
 mod apps;
 use crate::common::{Clock, OFFLINE_REASON, Tone, clip};
 use crate::composer::ComposerView;
+use crate::composer_editor::{PromptSegment, prompt_segments};
 use crate::drawer::{self, DrawerView};
 use crate::effect::Effect;
 use crate::session_commands::{
@@ -523,7 +524,10 @@ pub enum PermissionOutcome {
 pub struct TurnView {
     pub id: String,
     pub seq: i64,
+    /// The prompt as sent, for copying.
     pub prompt: String,
+    /// The prompt cut into text and `@path` file mentions, for drawing.
+    pub prompt_segments: Vec<PromptSegment>,
     pub status_label: String,
     pub tone: Tone,
     pub is_running: bool,
@@ -2536,15 +2540,17 @@ impl ConversationScreen {
             _ => None,
         });
         let can_retry = self.can_retry(state);
+        let prompt = if self.is_compaction_turn(turn.seq) {
+            format!("/{}", SessionCommand::Compact.slash_name())
+        } else {
+            turn.prompt.clone()
+        };
         TurnView {
             billed_account: turn.agent_account.as_ref().map(AgentAccountRecord::label),
             id: turn.id.to_string(),
             seq: turn.seq,
-            prompt: if self.is_compaction_turn(turn.seq) {
-                format!("/{}", SessionCommand::Compact.slash_name())
-            } else {
-                turn.prompt.clone()
-            },
+            prompt_segments: prompt_segments(&prompt),
+            prompt,
             status_label: status_label.to_owned(),
             tone,
             is_running: state.is_open(),

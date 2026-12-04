@@ -173,6 +173,17 @@ struct ComposerStyler {
             attributes[.backgroundColor] = ComposerColor(OTTheme.toneActive.opacity(0.14))
             attributes[.underlineStyle] = nil
         }
+        // A file mention: a pill tint with the full path kept. Its `@` keeps its glyph, drawn
+        // clear, and `ComposerLayoutManager` draws the type icon over it, so nothing moves.
+        if let kind = style.mention {
+            attributes[.foregroundColor] = ComposerColor(OTTheme.toneActive)
+            attributes[.backgroundColor] = ComposerColor(OTTheme.toneActive.opacity(Tokens.Opacity.hover))
+            attributes[.underlineStyle] = nil
+            if style.mentionAt {
+                attributes[.foregroundColor] = ComposerColor.clear
+                attributes[.otMentionIcon] = MentionIconAttribute(kind)
+            }
+        }
         return attributes
     }
 
@@ -265,7 +276,7 @@ struct LiveMarkdownTextView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let storage = NSTextStorage()
-        let layout = NSLayoutManager()
+        let layout = ComposerLayoutManager()
         storage.addLayoutManager(layout)
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
@@ -525,7 +536,15 @@ struct LiveMarkdownTextView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> ComposerUITextView {
-        let textView = ComposerUITextView(usingTextLayoutManager: false)
+        // TextKit 1 with our layout manager, which draws a mention's icon over its `@`.
+        let storage = NSTextStorage()
+        let layout = ComposerLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layout.addTextContainer(container)
+        context.coordinator.storage = storage
+        let textView = ComposerUITextView(frame: .zero, textContainer: container)
         textView.delegate = context.coordinator
         textView.backgroundColor = .clear
         textView.textContainerInset = .zero
@@ -579,6 +598,8 @@ struct LiveMarkdownTextView: UIViewRepresentable {
         var lastFocusRequest: UInt64 = 0
         var lastCaretRequest: UInt64 = 0
         var styledSize: CGFloat = 0
+        /// The text storage: a text view built on its own container does not keep it alive.
+        var storage: NSTextStorage?
         /// True while an app-core edit is applied, so the delegate lets it through.
         private var applying = false
 

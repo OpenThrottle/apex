@@ -273,16 +273,7 @@ private struct TurnBlock: View, Equatable {
         OTVStack(alignment: .leading, spacing: .md) {
             HStack {
                 OTSpacer(minLength: .xl)
-                Text(turn.prompt)
-                    .otFont(.body)
-                    .foregroundStyle(Tokens.Colors.text)
-                    .textSelection(.enabled)
-                    .otPadding(.vertical, .md)
-                    .otPadding(.horizontal, .md)
-                    .background(
-                        OTTheme.selection,
-                        in: RoundedRectangle(cornerRadius: Tokens.Radius.md)
-                    )
+                PromptBubble(prompt: turn.prompt, segments: turn.promptSegments)
             }
             // Items only ever append to a turn, so an item's offset names it for the turn's life.
             ForEach(Array(turn.items.enumerated()), id: \.offset) { _, item in
@@ -1152,5 +1143,43 @@ private struct LinkedIssueChip: View {
         .otPadding(.vertical, .xs)
         .otPadding(.horizontal, .sm)
         .background(tint.opacity(chip.sent ? 0.08 : 0.14), in: Capsule())
+    }
+}
+
+/// A sent prompt: its text, each `@path` mention drawn as its type icon and filename. The full
+/// paths are the tooltip on macOS and listed in the context menu (with Copy Message, which copies
+/// the prompt as sent) on both platforms.
+private struct PromptBubble: View {
+    let prompt: String
+    let segments: [PromptSegment]
+
+    var body: some View {
+        let paths = mentionPaths(segments)
+        promptText(segments)
+            .otFont(.body)
+            .foregroundStyle(Tokens.Colors.text)
+            .textSelection(.enabled)
+            .otPadding(.vertical, .md)
+            .otPadding(.horizontal, .md)
+            .background(
+                OTTheme.selection,
+                in: RoundedRectangle(cornerRadius: Tokens.Radius.md)
+            )
+            #if os(macOS)
+            .help(paths.joined(separator: "\n"))
+            #endif
+            .contextMenu {
+                if !paths.isEmpty {
+                    ForEach(paths, id: \.self) { path in
+                        Button {
+                            copyToPasteboard(path)
+                        } label: {
+                            Label(path, systemImage: fileIcon(path: path).symbol)
+                        }
+                    }
+                    Divider()
+                }
+                Button("Copy Message") { copyToPasteboard(prompt) }
+            }
     }
 }

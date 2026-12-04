@@ -251,9 +251,7 @@ struct ChatComposer: View {
             send(.pickMention(index: UInt32(index)))
         } label: {
             OTHStack(spacing: .sm) {
-                Image(systemName: mention.kind == .dir ? "folder" : "doc")
-                    .foregroundStyle(Tokens.Colors.textMuted)
-                    .accessibilityHidden(true)
+                FileIconImage(kind: mention.icon)
                 Text(highlighted(mention.label, mention.highlights, base: Tokens.Colors.text))
                     .otFont(.mono)
                     .lineLimit(1)
