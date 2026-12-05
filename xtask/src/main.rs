@@ -12,6 +12,7 @@ mod package;
 mod port_palettes;
 mod spacing;
 mod sqlx_prepare;
+mod terminal_timing;
 mod tokens;
 mod workspace;
 
@@ -105,6 +106,11 @@ enum Command {
         #[arg(long)]
         keep: bool,
     },
+    /// Median and p95 of the `OTT` lines a terminal widget logs with `OT_TERMINAL_TIMING=1`.
+    TerminalTiming {
+        /// A log file; default: stdin.
+        file: Option<PathBuf>,
+    },
     /// Compile the committed Swift bindings against the Rust static library and run them (macOS).
     SwiftSmoke,
     /// Lint commit messages as conventional commits.
@@ -169,6 +175,7 @@ fn main() -> anyhow::Result<()> {
                 keep,
             },
         ),
+        Command::TerminalTiming { file } => terminal_timing::run(file.as_deref()),
         Command::SwiftSmoke => codegen::swift_smoke(&root),
         Command::LintCommit { file, range } => {
             commit_lint::run(&root, file.as_deref(), range.as_deref())

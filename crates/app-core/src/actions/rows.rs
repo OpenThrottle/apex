@@ -105,10 +105,10 @@ pub fn run_rows(
         .iter()
         .map(|action| {
             let terminal = terminal_of(action.id, checkout, terminals);
-            let (state, state_label, tone) = match terminal.map(|t| &t.status) {
+            let (state, state_label, tone) = match terminal.map(|t| (&t.status, t.busy)) {
                 None => (ActionRunState::NotRun, None, Tone::Neutral),
-                Some(status) => {
-                    let (label, tone) = status_text(status);
+                Some((status, busy)) => {
+                    let (label, tone) = status_text(status, busy);
                     let state = match status {
                         TerminalStatus::Running => ActionRunState::Running,
                         TerminalStatus::Exited { exit } if exit.success() => {

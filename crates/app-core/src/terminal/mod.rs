@@ -22,9 +22,9 @@ use ot_client::{
 };
 
 pub use buffer::{BUFFER_CAP, ByteBuffer, TerminalBuffers, TerminalBytes};
-pub use view_model::{TerminalView, TerminalViewModel, exit_label, status_text};
+pub use view_model::{STOPPING_LABEL, TerminalView, TerminalViewModel, exit_label, status_text};
 
-use crate::client::ClientFailure;
+use crate::client::{ClientFailure, FailureKind};
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 use crate::task::StepDirection;
@@ -46,6 +46,95 @@ pub fn new_terminal_shortcut(mac: bool) -> String {
     } else {
         "Ctrl+Shift+`".to_owned()
     }
+}
+
+/// A key a line-editing chord is made on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChordKey {
+    Left,
+    Right,
+    Up,
+    Down,
+    Backspace,
+}
+
+impl ChordKey {
+    /// The DOM `KeyboardEvent.key` the Dioxus widget sees.
+    #[must_use]
+    pub fn dom_key(self) -> &'static str {
+        match self {
+            Self::Left => "ArrowLeft",
+            Self::Right => "ArrowRight",
+            Self::Up => "ArrowUp",
+            Self::Down => "ArrowDown",
+            Self::Backspace => "Backspace",
+        }
+    }
+}
+
+/// What a line-editing chord does in a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChordAction {
+    /// Send these bytes to the shell.
+    Send { bytes: Vec<u8> },
+    /// Scroll the scrollback to its oldest line. Sends nothing.
+    ScrollToTop,
+    /// Scroll the scrollback to the prompt. Sends nothing.
+    ScrollToBottom,
+}
+
+/// A macOS line-editing chord: ⌘ or ⌥ held with `key`, and no other modifier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalChord {
+    pub key: ChordKey,
+    /// ⌘ held. Only on macOS: elsewhere the meta key is not a chord modifier.
+    pub meta: bool,
+    /// ⌥ held.
+    pub alt: bool,
+    pub action: ChordAction,
+}
+
+/// The line-editing chords of both terminals (plan a80e5bd0), as Terminal.app and iTerm2's natural
+/// text editing map them: readline and zle control bytes, not new features. ⌘← is ^A, ⌘→ is ^E,
+/// ⌘⌫ is ^U and ⌥⌫ is ^W; ⌥← and ⌥→ move by word (ESC b, ESC f); ⌘↑ and ⌘↓ scroll to the top and
+/// the bottom. Every other ⌘ chord belongs to the app (⌘C, ⌘V, ⌘K, ⌘W, ⌘J, …). The Dioxus and
+/// SwiftUI terminals both read this, so they cannot drift.
+#[must_use]
+pub fn terminal_chords() -> Vec<TerminalChord> {
+    let send = |key, meta, alt, bytes: &[u8]| TerminalChord {
+        key,
+        meta,
+        alt,
+        action: ChordAction::Send {
+            bytes: bytes.to_vec(),
+        },
+    };
+    let scroll = |key, action| TerminalChord {
+        key,
+        meta: true,
+        alt: false,
+        action,
+    };
+    vec![
+        send(ChordKey::Left, true, false, b"\x01"),
+        send(ChordKey::Right, true, false, b"\x05"),
+        send(ChordKey::Backspace, true, false, b"\x15"),
+        send(ChordKey::Backspace, false, true, b"\x17"),
+        send(ChordKey::Left, false, true, b"\x1bb"),
+        send(ChordKey::Right, false, true, b"\x1bf"),
+        scroll(ChordKey::Up, ChordAction::ScrollToTop),
+        scroll(ChordKey::Down, ChordAction::ScrollToBottom),
+    ]
+}
+
+/// The action of the chord made of `key` with exactly `meta` and `alt` held (and no Ctrl or
+/// Shift, which the caller checks); `None` when the chord is not in [`terminal_chords`].
+#[must_use]
+pub fn terminal_chord(key: ChordKey, meta: bool, alt: bool) -> Option<ChordAction> {
+    terminal_chords()
+        .into_iter()
+        .find(|chord| chord.key == key && chord.meta == meta && chord.alt == alt)
+        .map(|chord| chord.action)
 }
 
 /// How long before the terminal list resubscribes after its stream ended on its own.
@@ -82,7 +171,11 @@ pub enum Event {
         old: TerminalId,
         outcome: Result<TerminalSummary, ClientFailure>,
     },
-    Stopped(Result<TerminalSummary, ClientFailure>),
+    /// `terminals.stop` answered: the daemon has signalled the terminal, which has not ended yet.
+    Stopped {
+        id: TerminalId,
+        outcome: Result<TerminalSummary, ClientFailure>,
+    },
     Dismissed {
         id: TerminalId,
         outcome: Result<(), ClientFailure>,
@@ -116,7 +209,9 @@ pub struct TerminalTabView {
     /// The checkout it runs in.
     pub subtitle: Option<String>,
     pub running: bool,
-    /// "Running", "Done", "Failed (2)" or "Stopped".
+    /// Something is running in it: the dot pulses (an idle shell is `running` but not `busy`).
+    pub busy: bool,
+    /// "Running", "Open", "Stopping…", "Done", "Failed (2)" or "Stopped".
     pub status_label: String,
     pub tone: Tone,
     pub focused: bool,
@@ -135,7 +230,7 @@ pub struct TerminalPanelView {
     pub focused: Option<String>,
     /// The focused terminal.
     pub terminal: Option<TerminalView>,
-    /// How many terminals run, for a badge on the panel's toggle.
+    /// How many terminals are busy (a shell sitting at its prompt is not), for a badge on the panel's toggle.
     pub running_count: u32,
     /// The terminal list could not be read.
     pub banner: Option<String>,
@@ -319,15 +414,26 @@ impl Terminals {
                 }
                 effects
             }
-            Event::Stopped(outcome) => match outcome {
+            Event::Stopped { id, outcome } => match outcome {
                 Ok(summary) => {
                     self.upsert(summary);
                     Vec::new()
                 }
-                Err(failure) => Toast::action_failed("Could not stop the terminal", &failure),
+                Err(failure) => {
+                    // The terminal runs on: bring input and Stop back.
+                    if let Some(model) = self.model_mut(&id) {
+                        model.stop_failed();
+                    }
+                    Toast::action_failed("Could not stop the terminal", &failure)
+                }
             },
             Event::Dismissed { id, outcome } => match outcome {
                 Ok(()) => {
+                    self.drop_model(&id);
+                    Vec::new()
+                }
+                // Already gone (the daemon closes a clean shell itself): nothing to say.
+                Err(failure) if failure.kind == FailureKind::NotFound => {
                     self.drop_model(&id);
                     Vec::new()
                 }
@@ -374,8 +480,31 @@ impl Terminals {
                 Vec::new()
             }
         };
+        effects.extend(self.close_ended_shells());
         effects.extend(self.follow());
         effects
+    }
+
+    /// Close the tab of every shell that has ended, by Stop, `exit`, ⌃D or a crash (plan a80e5bd0):
+    /// the tab goes at once, the neighbour takes the focus, and the daemon is told to forget it
+    /// (it already did for a clean exit). A project action keeps its tab and its output.
+    fn close_ended_shells(&mut self) -> Vec<Effect> {
+        if !self.online {
+            return Vec::new();
+        }
+        let ended: Vec<TerminalId> = self
+            .models
+            .iter()
+            .filter(|m| m.is_shell() && !m.is_running())
+            .map(|m| m.id().clone())
+            .collect();
+        ended
+            .into_iter()
+            .map(|id| {
+                self.drop_model(&id);
+                Effect::DismissTerminal { terminal_id: id }
+            })
+            .collect()
     }
 
     /// Replace the list with the daemon's, keeping what the stream said since.
@@ -422,6 +551,11 @@ impl Terminals {
                 }
                 if let Some(model) = self.model_mut(&id) {
                     model.set_exit(exit);
+                }
+            }
+            TerminalEvent::Busy { id, busy } => {
+                if let Some(model) = self.model_mut(&id) {
+                    model.set_busy(busy);
                 }
             }
             TerminalEvent::Dismissed { id } => {
@@ -582,8 +716,10 @@ impl Terminals {
             .map_or_else(Vec::new, |m| m.resize(rows, cols))
     }
 
-    pub(crate) fn stop(&self, id: &TerminalId) -> Vec<Effect> {
-        self.model(id)
+    /// Stop `id`: it reads "Stopping…" and takes no input from this moment, before the daemon
+    /// answers (plan a80e5bd0).
+    pub(crate) fn stop(&mut self, id: &TerminalId) -> Vec<Effect> {
+        self.model_mut(id)
             .map_or_else(Vec::new, TerminalViewModel::stop)
     }
 
@@ -622,12 +758,13 @@ impl Terminals {
             .iter()
             .map(|model| {
                 let summary = model.summary();
-                let (status_label, tone) = status_text(&summary.status);
+                let (status_label, tone) = model.status();
                 TerminalTabView {
                     terminal_id: summary.id.to_string(),
                     title: (labels.title)(summary),
                     subtitle: (labels.subtitle)(summary),
                     running: model.is_running(),
+                    busy: model.is_busy(),
                     status_label,
                     tone,
                     focused: self.focused.as_ref() == Some(&summary.id),
@@ -651,7 +788,7 @@ impl Terminals {
             tabs,
             focused: self.focused.as_ref().map(ToString::to_string),
             terminal,
-            running_count: u32::try_from(self.models.iter().filter(|m| m.is_running()).count())
+            running_count: u32::try_from(self.models.iter().filter(|m| m.is_busy()).count())
                 .unwrap_or(u32::MAX),
             banner: self.banner.clone(),
             stale: !self.online || !self.loaded,
@@ -666,6 +803,61 @@ impl Terminals {
                     .as_ref()
                     .is_some_and(|id| self.model(id).is_some()),
             can_step: self.models.len() > 1,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bytes(key: ChordKey, meta: bool, alt: bool) -> Option<Vec<u8>> {
+        match terminal_chord(key, meta, alt) {
+            Some(ChordAction::Send { bytes }) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_line_editing_chords_send_readline_bytes() {
+        assert_eq!(bytes(ChordKey::Left, true, false), Some(vec![0x01]));
+        assert_eq!(bytes(ChordKey::Right, true, false), Some(vec![0x05]));
+        assert_eq!(bytes(ChordKey::Backspace, true, false), Some(vec![0x15]));
+        assert_eq!(bytes(ChordKey::Backspace, false, true), Some(vec![0x17]));
+        assert_eq!(bytes(ChordKey::Left, false, true), Some(b"\x1bb".to_vec()));
+        assert_eq!(bytes(ChordKey::Right, false, true), Some(b"\x1bf".to_vec()));
+    }
+
+    #[test]
+    fn command_up_and_down_scroll_and_send_nothing() {
+        assert_eq!(
+            terminal_chord(ChordKey::Up, true, false),
+            Some(ChordAction::ScrollToTop)
+        );
+        assert_eq!(
+            terminal_chord(ChordKey::Down, true, false),
+            Some(ChordAction::ScrollToBottom)
+        );
+    }
+
+    #[test]
+    fn other_chords_are_not_in_the_table() {
+        assert_eq!(terminal_chord(ChordKey::Left, false, false), None);
+        assert_eq!(terminal_chord(ChordKey::Left, true, true), None);
+        assert_eq!(terminal_chord(ChordKey::Up, false, true), None);
+        assert_eq!(terminal_chord(ChordKey::Backspace, false, false), None);
+    }
+
+    #[test]
+    fn no_two_chords_share_a_key_and_modifiers() {
+        let chords = terminal_chords();
+        for (i, a) in chords.iter().enumerate() {
+            for b in &chords[i + 1..] {
+                assert!(
+                    (a.key, a.meta, a.alt) != (b.key, b.meta, b.alt),
+                    "{a:?} and {b:?}"
+                );
+            }
         }
     }
 }

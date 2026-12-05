@@ -955,6 +955,8 @@ details > summary::-webkit-details-marker { display: none; }
 .term-host { height: 100%; width: 100%; overflow: hidden; }
 .term-note { position: absolute; top: var(--ot-space-sm); right: var(--ot-space-md); z-index: 2; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .term-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--ot-space-md); color: var(--ot-color-text-muted); }
+.term-ended { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--ot-space-sm); padding: var(--ot-space-xs) var(--ot-space-md); border-top: 1px solid var(--ot-color-border); background: var(--ot-color-surface-raised); font-size: var(--ot-font-size-caption); }
+.term-ended-label { color: var(--ot-color-text); font-weight: 600; }
 .term-status { flex: none; display: flex; align-items: center; gap: var(--ot-space-sm); padding: var(--ot-space-xs) var(--ot-space-md); border-top: 1px solid var(--ot-color-border); font-size: var(--ot-font-size-caption); color: var(--ot-color-text-muted); }
 .term-status-label { color: var(--ot-color-text); font-weight: 600; }
 .term-status-command { flex: 1; min-width: 0; margin-left: auto; text-align: right; font-family: var(--ot-font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

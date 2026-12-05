@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, SystemTime};
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 
 use crate::{Limits, Scrollback, TerminalError};
 
@@ -158,6 +158,9 @@ impl TerminalSpec {
 pub struct Attach {
     /// The scrollback at the moment of attaching.
     pub snapshot: Vec<u8>,
+    /// The offset of `snapshot[0]` in everything the terminal has printed (plan a80e5bd0): a client
+    /// that kept an earlier snapshot and its chunks adds only what follows its own end.
+    pub start: u64,
     /// Every chunk after the snapshot, in order, none repeated. On `RecvError::Lagged` chunks were
     /// lost: attach again. It closes when the terminal exits and its output is drained.
     pub live: broadcast::Receiver<Arc<[u8]>>,
@@ -188,6 +191,8 @@ struct Inner {
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
     exit: watch::Sender<Option<Finished>>,
+    /// Pinged on every chunk of input and output: the cue to look at [`Terminal::is_busy`] again.
+    activity: Notify,
 }
 
 /// One running or finished command under a PTY. Cheap to clone; clones share the terminal.
@@ -277,9 +282,11 @@ impl Terminal {
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
             exit,
+            activity: Notify::new(),
         });
 
         let (drained_tx, drained_rx) = mpsc::channel::<()>();
+        tracing::debug!(target: "ot_timing", hop = "pty.spawned", pid = child.process_id());
         let reading = Arc::clone(&inner);
         tokio::task::spawn_blocking(move || {
             let mut buf = [0u8; 8192];
@@ -288,7 +295,10 @@ impl Terminal {
                 if n == 0 {
                     break;
                 }
+                // Plan a80e5bd0: where the time goes between a keystroke and its echo.
+                tracing::debug!(target: "ot_timing", hop = "pty.read", bytes = n);
                 let chunk: Arc<[u8]> = Arc::from(&buf[..n]);
+                reading.activity.notify_one();
                 let mut out = lock(&reading.output);
                 out.scrollback.push(&chunk);
                 // No receivers is fine: the scrollback has it.
@@ -373,6 +383,33 @@ impl Terminal {
         self.inner.exit.borrow().is_none()
     }
 
+    /// Whether something is actually running. A command terminal is busy while it runs. An
+    /// interactive shell is busy while a foreground job other than the shell itself holds the
+    /// PTY: its foreground process group (`tcgetpgrp` on the master) is not the shell's own.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        if !self.is_running() {
+            return false;
+        }
+        if !self.inner.interactive {
+            return true;
+        }
+        let Some(shell) = self.inner.pid.and_then(|p| i32::try_from(p).ok()) else {
+            return false;
+        };
+        // The shell is a session leader (portable-pty calls setsid), so its pid is its group id.
+        // No answer (the PTY is closing) reads as idle.
+        lock(&self.inner.master)
+            .process_group_leader()
+            .is_some_and(|foreground| foreground != shell)
+    }
+
+    /// Resolves after input or output since the last call returned (one wake-up is kept, so a
+    /// burst is one). The cue to look at [`Terminal::is_busy`] again.
+    pub async fn activity(&self) {
+        self.inner.activity.notified().await;
+    }
+
     /// Order in which terminals finished (larger is later); `None` while running.
     pub(crate) fn finish_seq(&self) -> Option<u64> {
         self.inner.exit.borrow().as_ref().map(|f| f.seq)
@@ -391,6 +428,7 @@ impl Terminal {
         };
         Attach {
             snapshot: out.scrollback.snapshot(),
+            start: out.scrollback.start(),
             live,
         }
     }
@@ -403,14 +441,18 @@ impl Terminal {
         if !self.is_running() {
             return Err(TerminalError::Exited);
         }
+        self.inner.activity.notify_one();
         let inner = Arc::clone(&self.inner);
-        tokio::task::spawn_blocking(move || {
+        let wrote = tokio::task::spawn_blocking(move || {
+            tracing::debug!(target: "ot_timing", hop = "pty.write_start");
             let mut w = lock(&inner.writer);
             w.write_all(&bytes).and_then(|()| w.flush())
         })
         .await
         .map_err(io_err)?
-        .map_err(io_err)
+        .map_err(io_err);
+        tracing::debug!(target: "ot_timing", hop = "pty.written");
+        wrote
     }
 
     /// Resizes the terminal.
@@ -447,17 +489,40 @@ impl Terminal {
     /// exited. A terminal that already exited just returns its status.
     pub async fn stop(&self) -> ExitStatus {
         if self.is_running() {
-            self.signal(if self.inner.interactive {
-                Sig::Hup
-            } else {
-                Sig::Term
-            });
+            self.signal(self.stop_signal());
             let grace = self.inner.stop_grace;
             if tokio::time::timeout(grace, self.wait_exit()).await.is_err() {
                 self.signal(Sig::Kill);
             }
         }
         self.wait_exit().await
+    }
+
+    /// Sends [`stop`](Self::stop)'s first signal and returns at once (plan a80e5bd0). The SIGKILL
+    /// after the grace period runs in a background task, so the caller never waits for the exit;
+    /// it arrives later as the usual exit. Must run inside a tokio runtime.
+    pub fn request_stop(&self) {
+        if !self.is_running() {
+            return;
+        }
+        self.signal(self.stop_signal());
+        let this = self.clone();
+        tokio::spawn(async move {
+            if tokio::time::timeout(this.inner.stop_grace, this.wait_exit())
+                .await
+                .is_err()
+            {
+                this.signal(Sig::Kill);
+            }
+        });
+    }
+
+    fn stop_signal(&self) -> Sig {
+        if self.inner.interactive {
+            Sig::Hup
+        } else {
+            Sig::Term
+        }
     }
 
     #[cfg(unix)]

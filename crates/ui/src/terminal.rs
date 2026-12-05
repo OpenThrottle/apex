@@ -1,15 +1,19 @@
 //! The terminal panel (plan 69db36ec): a resizable strip under the current page with one tab per
 //! terminal, drawn with xterm.js. Shell terminals (plan 74423800): the + button and the empty
-//! state open one; ⌘C, ⌘V, ⌥← and ⌥→ work in the widget.
+//! state open one; ⌘C, ⌘V and the line-editing chords (`terminal_chords`) work in the widget.
 //!
 //! xterm.js, its fit addon and its WebGL renderer are vendored (`assets/vendor/xterm/`, MIT),
-//! compiled into the binary and injected into the page on first use, never fetched. The widget
+//! compiled into the binary and put in the page's head as text (`head`), evaluated once when the
+//! page is idle after it loads, never fetched. The widget
 //! draws with WebGL2 and falls back to xterm's DOM renderer when WebGL2 is missing or its context
 //! is lost. The view carries only where a
 //! terminal's buffer stands (`epoch`, `end_offset`); [`TerminalPane`] pulls the bytes it has not
-//! drawn with `Controller::terminal_bytes` and feeds them to the widget over the JS bridge, and
+//! drawn with `Controller::terminal_bytes` and feeds them to the widget over the JS bridge, when
+//! the driver says the buffer grew ([`TerminalReady`], with no view rendered) and when a view
+//! changes, both through one `(epoch, end)` cursor; and
 //! the widget sends back keystrokes (`TerminalInput`) and its grid size (`ResizeTerminal`). Only
-//! the focused terminal has a widget: a tab switch draws the new one from the start of its buffer.
+//! the focused terminal has a widget: a tab switch draws the new one from the newest lines of its
+//! buffer.
 //! Hiding the panel only hides it (CSS); the widget and the terminals keep running.
 
 use std::cell::{Cell, RefCell};
@@ -19,16 +23,23 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dioxus::prelude::*;
 use ot_app_core::driver::Controller;
+use ot_app_core::terminal::{ChordAction, terminal_chords};
 use ot_app_core::{
     AppearancePrefs, AppearanceScheme, Intent, TerminalAppearanceView, TerminalPanelView,
     TerminalTabView, TerminalView,
 };
+use tokio::sync::broadcast;
 
 use crate::common::{Banner, Dot, Icon, send};
 
 const XTERM_JS: &str = include_str!("../assets/vendor/xterm/xterm.js");
 const FIT_JS: &str = include_str!("../assets/vendor/xterm/addon-fit.js");
 const WEBGL_JS: &str = include_str!("../assets/vendor/xterm/addon-webgl.js");
+
+/// The driver's "this terminal's buffer grew" notifications (`ViewSink::terminal_bytes_ready`), as
+/// a context for the pane to listen on (plan a80e5bd0).
+#[derive(Clone)]
+pub(crate) struct TerminalReady(pub(crate) tokio::sync::broadcast::Sender<String>);
 
 /// The bytes sent to the page per message, so a full 8 MiB buffer is not one IPC message.
 const CHUNK: usize = 256 * 1024;
@@ -38,19 +49,60 @@ const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
 const ICON_HIDE: &str = "M6 9l6 6 6-6";
 const ICON_PLUS: &str = "M12 5v14M5 12h14";
 
-/// Whether the page has xterm yet. Answers `true` or `false`.
-const HAS_XTERM: &str = "dioxus.send(typeof window.Terminal !== 'undefined' && typeof window.FitAddon !== 'undefined' && typeof window.WebglAddon !== 'undefined');";
-
-/// Evaluates the vendored scripts once, as page scripts (so they define `Terminal` and `FitAddon`).
-const INJECT: &str = r"
-const sources = JSON.parse(await dioxus.recv());
-for (const source of sources) {
-  const script = document.createElement('script');
-  script.textContent = source;
-  document.head.appendChild(script);
-  script.remove();
+/// Plan a80e5bd0: with `OT_TERMINAL_TIMING=1`, the terminal writes `OTT dioxus <hop> <t_us> <bytes>`
+/// lines to stderr (`t_us` is microseconds since the Unix epoch, the same clock in Rust and in the
+/// page) at each hop of an open and of an echo. Off, it costs one cached bool.
+pub(crate) fn timing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OT_TERMINAL_TIMING").is_some_and(|v| v != "0"))
 }
-dioxus.send(typeof window.Terminal !== 'undefined');
+
+pub(crate) fn timing_log(hop: &str, bytes: usize) {
+    if timing() {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros());
+        eprintln!("OTT dioxus {hop} {t} {bytes}");
+    }
+}
+
+/// What the app puts in the page's head (`Config::with_custom_head`): the vendored scripts as inert
+/// text blocks, and `window.otXtermLoad()`, which evaluates them as page scripts (so they define
+/// `Terminal`, `FitAddon` and `WebglAddon`) once and answers a promise for it. The page runs it
+/// when it is idle after loading, so the first terminal waits for nothing: the scripts are neither
+/// sent over the Rust bridge nor parsed on the open's path, and a terminal opened before the idle
+/// moment just runs it then.
+#[must_use]
+pub fn head() -> String {
+    format!(
+        r#"<script type="text/plain" id="ot-xterm-src">{XTERM_JS}</script>
+<script type="text/plain" id="ot-xterm-src-fit">{FIT_JS}</script>
+<script type="text/plain" id="ot-xterm-src-webgl">{WEBGL_JS}</script>
+<script>{LOADER}</script>"#
+    )
+}
+
+/// Defines `window.otXtermLoad` and schedules it for when the page is idle.
+const LOADER: &str = r"
+(() => {
+  let loaded;
+  window.otXtermLoad = () => (loaded ??= new Promise((resolve) => {
+    for (const id of ['ot-xterm-src', 'ot-xterm-src-fit', 'ot-xterm-src-webgl']) {
+      const source = document.getElementById(id);
+      if (!source) continue;
+      const script = document.createElement('script');
+      script.textContent = source.textContent;
+      document.head.appendChild(script);
+      script.remove();
+      source.remove();
+    }
+    resolve();
+  }));
+  const idle = () => (window.requestIdleCallback || ((run) => setTimeout(run, 300)))(
+    () => window.otXtermLoad(), { timeout: 3000 });
+  if (document.readyState === 'complete') idle();
+  else window.addEventListener('load', idle, { once: true });
+})();
 ";
 
 /// The drag handle: dragging the panel's top edge sets `--term-height` on the root (kept in
@@ -88,15 +140,30 @@ if (!window.otTerminalResizer) {
 /// Rust sends `{k: 'write', reset, d}` (base64 bytes), `{k: 'input', on}`, `{k: 'focus'}` and
 /// `{k: 'look', ...}` when the terminal's font, size or theme changes; the widget sends
 /// `{k: 'data', d}` and `{k: 'size', rows, cols}`. The look carries app-core's resolved
-/// `TerminalAppearanceView` for both schemes; the widget only picks the one in force.
+/// `TerminalAppearanceView` for both schemes, which the widget only picks from, and app-core's line-editing
+/// chords (`chords`: `key`, `meta`, `alt` and either base64 `bytes` or a `scroll` of `top` or `bottom`).
 const PANE: &str = r"
 const hostId = '__ID__';
 let look = __LOOK__;
-const until = (ready) => new Promise((resolve) => {
-  const tick = () => (ready() ? resolve() : requestAnimationFrame(tick));
-  tick();
-});
-await until(() => window.Terminal && window.FitAddon && document.getElementById(hostId));
+// `OT_TERMINAL_TIMING`: each hop is sent to Rust to print, stamped here in epoch microseconds.
+const timing = __TIMING__;
+const tlog = (hop, bytes) => {
+  if (timing) dioxus.send({ k: 'timing', hop, bytes: bytes || 0,
+    t: Math.round((performance.timeOrigin + performance.now()) * 1000) });
+};
+tlog('pane.script');
+// The scripts (loaded already when the page was idle, else now), then the host element, which the
+// page has not drawn yet when this runs: wait for the page to add it.
+await window.otXtermLoad();
+if (!document.getElementById(hostId)) {
+  await new Promise((resolve) => {
+    const watch = new MutationObserver(() => {
+      if (document.getElementById(hostId)) { watch.disconnect(); resolve(); }
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+  });
+}
+tlog('pane.xterm_ready');
 const host = document.getElementById(hostId);
 const scheme = window.matchMedia('(prefers-color-scheme: dark)');
 const ansiNames = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
@@ -113,11 +180,12 @@ const theme = (v) => {
 };
 const term = new window.Terminal({
   theme: theme(shown()), fontSize: shown().fontSize, fontFamily: shown().fontStack,
-  cursorBlink: true, scrollback: 5000, disableStdin: true, allowProposedApi: false,
+  cursorBlink: false, cursorInactiveStyle: 'none', scrollback: 5000, disableStdin: true, allowProposedApi: false,
 });
 const fit = new window.FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open(host);
+tlog('pane.term_open');
 // WebGL2 when the page has it; xterm's DOM renderer when it does not, or once the GPU context is
 // lost (disposing the addon hands drawing back to the DOM renderer).
 let webgl = null;
@@ -131,6 +199,16 @@ if (window.WebglAddon && document.createElement('canvas').getContext('webgl2')) 
   }
 }
 host.dataset.renderer = webgl ? 'webgl' : 'dom';
+tlog('pane.' + host.dataset.renderer + '_ready');
+// Paint: the first render ever, and the first render after each write.
+let unpainted = false;
+let firstRender = true;
+if (timing) {
+  term.onRender(() => {
+    if (firstRender) { firstRender = false; tlog('first_render'); }
+    if (unpainted) { unpainted = false; tlog('painted'); }
+  });
+}
 const bytesOf = (text) => {
   const bytes = new TextEncoder().encode(text);
   let binary = '';
@@ -138,22 +216,47 @@ const bytesOf = (text) => {
   return btoa(binary);
 };
 let input = false;
+// Whether the app has said yet if the terminal takes input, and whether the cursor is hidden by us.
+let inputKnown = false;
+let cursorHidden = false;
+// A terminal that takes no input (ended, or stopping) shows no cursor, blinking or not (plan
+// a80e5bd0): `ESC [ ? 25 l` is written locally, and never reaches the process.
+const showCursor = (on) => {
+  term.options.cursorBlink = on;
+  term.options.cursorInactiveStyle = on ? 'outline' : 'none';
+  if (on && cursorHidden) term.write('\x1b[?25h');
+  if (!on) term.write('\x1b[?25l');
+  cursorHidden = !on;
+};
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-// Command chords belong to the app (the menu, the palette, action shortcuts), not the terminal:
-// ⌘C and ⌘V reach xterm's own copy and paste handlers through the Edit menu, with bracketed paste
-// when the shell asked for it. Option stays Option, except ⌥← and ⌥→, which move by word as in
-// Terminal.app (ESC b, ESC f). Ctrl chords go to the shell untouched.
+// The line-editing chords (app-core's `terminal_chords`, in the look) come first: ⌘← ⌘→ ⌘⌫ ⌥⌫ send
+// readline bytes, ⌥← ⌥→ move by word, ⌘↑ ⌘↓ scroll. Every other ⌘ chord belongs to the app (the menu,
+// the palette, action shortcuts): ⌘C and ⌘V reach xterm's own copy and paste handlers through the
+// Edit menu, with bracketed paste when the shell asked for it. Option stays Option otherwise. Ctrl
+// chords go to the shell untouched.
+const chordOf = (event) => {
+  if (event.ctrlKey || event.shiftKey || (event.metaKey && !mac)) return undefined;
+  return look.chords.find((c) => c.key === event.key && c.meta === event.metaKey
+    && c.alt === event.altKey);
+};
 term.attachCustomKeyEventHandler((event) => {
-  if (mac && event.metaKey) return false;
-  if (event.type === 'keydown' && event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey
-      && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+  const chord = chordOf(event);
+  if (chord) {
     event.preventDefault();
-    if (input) dioxus.send({ k: 'data', d: btoa(event.key === 'ArrowLeft' ? '\x1bb' : '\x1bf') });
+    if (event.type !== 'keydown') return false;
+    if (chord.scroll === 'top') term.scrollToTop();
+    else if (chord.scroll === 'bottom') term.scrollToBottom();
+    else if (input) dioxus.send({ k: 'data', d: chord.bytes });
     return false;
   }
+  if (mac && event.metaKey) return false;
   return true;
 });
-term.onData((text) => { if (input) dioxus.send({ k: 'data', d: bytesOf(text) }); });
+term.onData((text) => {
+  if (!input) return;
+  tlog('keydown', text.length);
+  dioxus.send({ k: 'data', d: bytesOf(text) });
+});
 term.onBinary((text) => {
   if (!input) return;
   let binary = '';
@@ -197,16 +300,23 @@ measure();
 while (true) {
   const message = await dioxus.recv();
   if (message.k === 'write') {
+    tlog('write.received', message.d ? message.d.length : 0);
     if (message.reset) term.reset();
     if (message.d) {
       const binary = atob(message.d);
       const bytes = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      term.write(bytes);
+      tlog('write.decoded', bytes.length);
+      unpainted = true;
+      term.write(bytes, timing ? () => tlog('fed', bytes.length) : undefined);
     }
+    // The bytes may show the cursor again (a replayed snapshot): hide it once more.
+    if (inputKnown && !input) showCursor(false);
   } else if (message.k === 'input') {
     input = message.on;
+    inputKnown = true;
     term.options.disableStdin = !message.on;
+    showCursor(message.on);
   } else if (message.k === 'focus') {
     term.focus();
   } else if (message.k === 'look') {
@@ -237,16 +347,42 @@ fn look(prefs: &AppearancePrefs) -> serde_json::Value {
     };
     serde_json::json!({
         "k": "look",
+        "chords": chords(),
         "scheme": scheme,
         "light": side(prefs.terminal_view(false)),
         "dark": side(prefs.terminal_view(true)),
     })
 }
 
+/// app-core's line-editing chords for the widget: bytes in base64, as the widget sends them back.
+fn chords() -> Vec<serde_json::Value> {
+    terminal_chords()
+        .into_iter()
+        .map(|chord| {
+            let mut value = serde_json::json!({
+                "key": chord.key.dom_key(),
+                "meta": chord.meta,
+                "alt": chord.alt,
+            });
+            match chord.action {
+                ChordAction::Send { bytes } => value["bytes"] = STANDARD.encode(bytes).into(),
+                ChordAction::ScrollToTop => value["scroll"] = "top".into(),
+                ChordAction::ScrollToBottom => value["scroll"] = "bottom".into(),
+            }
+            value
+        })
+        .collect()
+}
+
 /// What the widget says.
 enum Heard {
     Data(Vec<u8>),
-    Size { rows: u16, cols: u16 },
+    Size {
+        rows: u16,
+        cols: u16,
+    },
+    /// A hop the widget stamped (`OT_TERMINAL_TIMING`).
+    Timing,
 }
 
 fn heard(message: &serde_json::Value) -> Option<Heard> {
@@ -259,21 +395,21 @@ fn heard(message: &serde_json::Value) -> Option<Heard> {
             rows: u16::try_from(message.get("rows")?.as_u64()?).ok()?,
             cols: u16::try_from(message.get("cols")?.as_u64()?).ok()?,
         }),
+        "timing" => {
+            if timing() {
+                eprintln!(
+                    "OTT dioxus {} {} {}",
+                    message.get("hop")?.as_str()?,
+                    message.get("t")?.as_u64()?,
+                    message
+                        .get("bytes")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0)
+                );
+            }
+            Some(Heard::Timing)
+        }
         _ => None,
-    }
-}
-
-/// Puts xterm.js in the page if it is not there yet.
-async fn ensure_xterm() {
-    let mut check = document::eval(HAS_XTERM);
-    if check.recv::<bool>().await.unwrap_or(false) {
-        return;
-    }
-    let mut inject = document::eval(INJECT);
-    if let Ok(sources) = serde_json::to_string(&[XTERM_JS, FIT_JS, WEBGL_JS])
-        && inject.send(sources).is_ok()
-    {
-        let _ = inject.recv::<bool>().await;
     }
 }
 
@@ -337,6 +473,9 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
             match &panel.terminal {
                 Some(terminal) => rsx! {
                     TerminalPane { key: "{terminal.terminal_id}", view: terminal.clone() }
+                    if let (false, Some(exit)) = (terminal.running, &terminal.exit_label) {
+                        Ended { terminal: terminal.clone(), exit: exit.clone() }
+                    }
                     Status { terminal: terminal.clone() }
                 },
                 None => rsx! {
@@ -374,7 +513,7 @@ fn Tab(tab: TerminalTabView) -> Element {
                 class: "term-tab-main",
                 title: "{detail}",
                 onclick: move |_| send(Intent::FocusTerminal { terminal_id: focus_id.clone() }),
-                Dot { tone: tab.tone, active: tab.running }
+                Dot { tone: tab.tone, active: tab.busy }
                 span { class: "term-tab-title", "{tab.title}" }
             }
             button {
@@ -389,18 +528,25 @@ fn Tab(tab: TerminalTabView) -> Element {
     }
 }
 
-/// Stop and Restart for the focused terminal.
+/// Stop and Restart for the focused terminal while it runs. A shell has no Stop button (closing
+/// its tab stops it), and an ended action's Restart is in [`Ended`] under its output (plan
+/// a80e5bd0).
 #[component]
 fn Controls(terminal: TerminalView) -> Element {
+    if !terminal.running {
+        return rsx! {};
+    }
     let (stop_id, restart_id) = (terminal.terminal_id.clone(), terminal.terminal_id.clone());
     rsx! {
         div { class: "term-controls",
-            button {
-                class: "btn",
-                disabled: !terminal.can_stop,
-                title: terminal.stop_disabled_reason.clone().unwrap_or_default(),
-                onclick: move |_| send(Intent::StopTerminal { terminal_id: stop_id.clone() }),
-                "Stop"
+            if !terminal.is_shell {
+                button {
+                    class: "btn",
+                    disabled: !terminal.can_stop,
+                    title: terminal.stop_disabled_reason.clone().unwrap_or_default(),
+                    onclick: move |_| send(Intent::StopTerminal { terminal_id: stop_id.clone() }),
+                    if terminal.stopping { "Stopping…" } else { "Stop" }
+                }
             }
             button {
                 class: "btn",
@@ -413,22 +559,75 @@ fn Controls(terminal: TerminalView) -> Element {
     }
 }
 
+/// The bar under an ended project action's output: how it ended, with Restart and Close (plan
+/// a80e5bd0). A shell never shows it: its tab closes when it ends.
+#[component]
+fn Ended(terminal: TerminalView, exit: String) -> Element {
+    let (restart_id, close_id) = (terminal.terminal_id.clone(), terminal.terminal_id.clone());
+    rsx! {
+        div { class: "term-ended",
+            span { class: "term-ended-label", "{exit}" }
+            div { class: "term-controls",
+                button {
+                    class: "btn",
+                    disabled: !terminal.can_restart,
+                    title: terminal.restart_disabled_reason.clone().unwrap_or_default(),
+                    onclick: move |_| send(Intent::RestartTerminal { terminal_id: restart_id.clone() }),
+                    "Restart"
+                }
+                button {
+                    class: "btn",
+                    disabled: terminal.stale,
+                    onclick: move |_| send(Intent::DismissTerminal { terminal_id: close_id.clone() }),
+                    "Close"
+                }
+            }
+        }
+    }
+}
+
 /// The line under the widget: the command, and how it ended once it has.
 #[component]
 fn Status(terminal: TerminalView) -> Element {
     rsx! {
         div { class: "term-status",
-            Dot { tone: terminal.tone, active: terminal.running }
+            Dot { tone: terminal.tone, active: terminal.busy }
             span { class: "term-status-label", "{terminal.status_label}" }
-            if let Some(exit) = &terminal.exit_label {
-                span { class: "term-status-exit", "{exit}" }
-            }
             span { class: "term-status-command", title: "{terminal.cwd}", "{terminal.command}" }
             if terminal.stale {
                 span { class: "term-status-exit", "Out of date: OpenThrottle is not connected" }
             }
         }
     }
+}
+
+/// Sends the page the bytes of terminal `id` after the `(epoch, end)` it has drawn, as one message
+/// (more only past [`CHUNK`]), and moves the cursor. The page takes JSON only, so the bytes travel
+/// as base64.
+fn feed(controller: &Controller, id: &str, drawn: &Cell<(u64, u64)>, widget: document::Eval) {
+    let (epoch, from) = drawn.get();
+    let Some(bytes) = controller.terminal_bytes(id, epoch, from) else {
+        return;
+    };
+    if bytes.epoch == epoch && bytes.end == from && !bytes.reset {
+        return;
+    }
+    timing_log("feed.start", bytes.bytes.len());
+    let mut reset = bytes.reset;
+    let mut chunks = bytes.bytes.chunks(CHUNK).peekable();
+    if chunks.peek().is_none() && reset {
+        let _ = widget.send(serde_json::json!({ "k": "write", "reset": true }));
+    }
+    for chunk in chunks {
+        let _ = widget.send(serde_json::json!({
+            "k": "write",
+            "reset": reset,
+            "d": STANDARD.encode(chunk),
+        }));
+        reset = false;
+    }
+    timing_log("feed.sent", bytes.bytes.len());
+    drawn.set((bytes.epoch, bytes.end));
 }
 
 /// One xterm widget for `view.terminal_id` (keyed by the parent, so a switch remounts it).
@@ -439,12 +638,13 @@ fn TerminalPane(view: TerminalView) -> Element {
     let current_look = appearance.map_or_else(|| look(&AppearancePrefs::default()), |a| look(&a()));
     let dom_id = format!("term-{}", view.terminal_id);
     let widget = use_hook(|| {
-        spawn(ensure_xterm());
+        timing_log("pane.mounted", 0);
         // The id is a UUID and the look is JSON, so neither can break out of the script.
         document::eval(
             &PANE
                 .replace("__ID__", &dom_id)
-                .replace("__LOOK__", &current_look.to_string()),
+                .replace("__LOOK__", &current_look.to_string())
+                .replace("__TIMING__", if timing() { "true" } else { "false" }),
         )
     });
     {
@@ -460,6 +660,38 @@ fn TerminalPane(view: TerminalView) -> Element {
     }
     // What has been drawn: (epoch, end offset).
     let drawn = use_hook(|| Rc::new(Cell::new((0_u64, 0_u64))));
+    // Feeds the widget what it has not drawn: on a notification and on a view, through one cursor.
+    let pull = {
+        let (drawn, id, controller) = (
+            Rc::clone(&drawn),
+            view.terminal_id.clone(),
+            controller.clone(),
+        );
+        use_hook(|| Rc::new(move || feed(&controller, &id, &drawn, widget)))
+    };
+    {
+        // Bytes arrive here without a view: the driver's notification is the whole path.
+        let (pull, id) = (Rc::clone(&pull), view.terminal_id.clone());
+        let ready = try_use_context::<TerminalReady>();
+        use_future(move || {
+            let (pull, id) = (Rc::clone(&pull), id.clone());
+            let ready = ready.as_ref().map(|ready| ready.0.subscribe());
+            async move {
+                let Some(mut ready) = ready else { return };
+                loop {
+                    match ready.recv().await {
+                        Ok(ready_id) if ready_id != id => {}
+                        // A lag only means notifications were missed: pulling is idempotent.
+                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                            timing_log("ready.heard", 0);
+                            pull();
+                        }
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    }
+                }
+            }
+        });
+    }
     {
         let (listener, id) = (widget, view.terminal_id.clone());
         use_future(move || {
@@ -467,45 +699,28 @@ fn TerminalPane(view: TerminalView) -> Element {
             async move {
                 while let Ok(message) = listener.recv::<serde_json::Value>().await {
                     match heard(&message) {
-                        Some(Heard::Data(data)) => send(Intent::TerminalInput {
-                            terminal_id: id.clone(),
-                            data,
-                        }),
+                        Some(Heard::Data(data)) => {
+                            timing_log("input.heard", data.len());
+                            send(Intent::TerminalInput {
+                                terminal_id: id.clone(),
+                                data,
+                            });
+                        }
                         Some(Heard::Size { rows, cols }) => send(Intent::ResizeTerminal {
                             terminal_id: id.clone(),
                             rows,
                             cols,
                         }),
-                        None => {}
+                        Some(Heard::Timing) | None => {}
                     }
                 }
             }
         });
     }
     {
-        let (drawn, id) = (Rc::clone(&drawn), view.terminal_id.clone());
+        let pull = Rc::clone(&pull);
         use_effect(use_reactive!(|view| {
-            let (epoch, from) = drawn.get();
-            let Some(bytes) = controller.terminal_bytes(&id, epoch, from) else {
-                return;
-            };
-            if bytes.epoch == epoch && bytes.end == from && !bytes.reset {
-                return;
-            }
-            let mut reset = bytes.reset;
-            let mut chunks = bytes.bytes.chunks(CHUNK).peekable();
-            if chunks.peek().is_none() && reset {
-                let _ = widget.send(serde_json::json!({ "k": "write", "reset": true }));
-            }
-            for chunk in chunks {
-                let _ = widget.send(serde_json::json!({
-                    "k": "write",
-                    "reset": reset,
-                    "d": STANDARD.encode(chunk),
-                }));
-                reset = false;
-            }
-            drawn.set((bytes.epoch, bytes.end));
+            pull();
             let _ = &view;
         }));
     }
@@ -576,6 +791,43 @@ mod tests {
             look["light"]["selection"],
             prefs.terminal_view(false).selection
         );
+    }
+
+    #[test]
+    fn the_look_carries_the_line_editing_chords() {
+        let look = look(&AppearancePrefs::default());
+        let chords = look["chords"].as_array().expect("chords");
+        assert_eq!(chords.len(), terminal_chords().len());
+        let left = chords
+            .iter()
+            .find(|c| c["key"] == "ArrowLeft" && c["meta"] == true)
+            .expect("command left");
+        assert_eq!(left["bytes"], STANDARD.encode(b"\x01"));
+        assert!(chords.iter().any(|c| c["scroll"] == "top"));
+        assert!(chords.iter().any(|c| c["scroll"] == "bottom"));
+    }
+
+    #[test]
+    fn the_widget_does_not_drop_every_meta_chord() {
+        // The table is read before the catch-all that hands ⌘ chords to the app.
+        let table = PANE.find("chordOf(event)").expect("table lookup");
+        let catch_all = PANE
+            .find("mac && event.metaKey")
+            .expect("meta chords to the app");
+        assert!(table < catch_all);
+        assert!(!PANE.contains("if (mac && event.metaKey) return false;\n  if (event.type"));
+    }
+
+    #[test]
+    fn the_head_carries_the_scripts_as_text_that_cannot_end_its_own_block() {
+        let head = head();
+        for source in [XTERM_JS, FIT_JS, WEBGL_JS] {
+            assert!(head.contains(source));
+            assert!(!source.contains("</script") && !source.contains("<!--"));
+        }
+        assert!(head.contains("window.otXtermLoad"));
+        assert!(PANE.contains("await window.otXtermLoad()"));
+        assert!(!PANE.contains("requestAnimationFrame(tick)"));
     }
 
     #[test]

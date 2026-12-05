@@ -313,6 +313,13 @@ typedef void (*UniffiCallbackInterfacePlatformMethod1)(uint64_t, RustBuffer, voi
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_TERMINAL_BYTES_LISTENER_METHOD0
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_TERMINAL_BYTES_LISTENER_METHOD0
+typedef void (*UniffiCallbackInterfaceTerminalBytesListenerMethod0)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_VIEW_LISTENER
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_APP_VIEW_LISTENER
 typedef struct UniffiVTableCallbackInterfaceAppViewListener {
@@ -355,6 +362,15 @@ typedef struct UniffiVTableCallbackInterfacePlatform {
 } UniffiVTableCallbackInterfacePlatform;
 
 #endif
+#ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_TERMINAL_BYTES_LISTENER
+#define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_TERMINAL_BYTES_LISTENER
+typedef struct UniffiVTableCallbackInterfaceTerminalBytesListener {
+    UniffiCallbackInterfaceFree _Nonnull uniffiFree;
+    UniffiCallbackInterfaceClone _Nonnull uniffiClone;
+    UniffiCallbackInterfaceTerminalBytesListenerMethod0 _Nonnull bytesReady;
+} UniffiVTableCallbackInterfaceTerminalBytesListener;
+
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_APPHANDLE
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_APPHANDLE
 uint64_t uniffi_ot_ffi_fn_clone_apphandle(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -393,6 +409,11 @@ void uniffi_ot_ffi_fn_method_apphandle_daemon_lifecycle(uint64_t ptr, RustBuffer
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_SEND
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_SEND
 void uniffi_ot_ffi_fn_method_apphandle_send(uint64_t ptr, RustBuffer intent, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_SET_TERMINAL_BYTES_LISTENER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_SET_TERMINAL_BYTES_LISTENER
+void uniffi_ot_ffi_fn_method_apphandle_set_terminal_bytes_listener(uint64_t ptr, RustBuffer listener, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_APPHANDLE_TERMINAL_BYTES
@@ -605,6 +626,26 @@ void uniffi_ot_ffi_fn_method_platform_copy_text(uint64_t ptr, RustBuffer text, R
 void uniffi_ot_ffi_fn_method_platform_open_url(uint64_t ptr, RustBuffer url, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_TERMINALBYTESLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_CLONE_TERMINALBYTESLISTENER
+uint64_t uniffi_ot_ffi_fn_clone_terminalbyteslistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_TERMINALBYTESLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FREE_TERMINALBYTESLISTENER
+void uniffi_ot_ffi_fn_free_terminalbyteslistener(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_INIT_CALLBACK_VTABLE_TERMINALBYTESLISTENER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_INIT_CALLBACK_VTABLE_TERMINALBYTESLISTENER
+void uniffi_ot_ffi_fn_init_callback_vtable_terminalbyteslistener(const UniffiVTableCallbackInterfaceTerminalBytesListener* _Nonnull vtable
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_TERMINALBYTESLISTENER_BYTES_READY
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_METHOD_TERMINALBYTESLISTENER_BYTES_READY
+void uniffi_ot_ffi_fn_method_terminalbyteslistener_bytes_ready(uint64_t ptr, RustBuffer terminal_id, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PAGE_VIEW
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_PAGE_VIEW
 RustBuffer uniffi_ot_ffi_fn_func_appearance_page_view(RustBuffer prefs, RustBuffer text_scale, RustCallStatus *_Nonnull out_status
@@ -766,6 +807,11 @@ RustBuffer uniffi_ot_ffi_fn_func_sandbox_reported_height(RustBuffer message, Rus
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SKILL_NAME_PROBLEM
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SKILL_NAME_PROBLEM
 RustBuffer uniffi_ot_ffi_fn_func_skill_name_problem(RustBuffer name, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TERMINAL_CHORD
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TERMINAL_CHORD
+RustBuffer uniffi_ot_ffi_fn_func_terminal_chord(RustBuffer key, int8_t meta, int8_t alt, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TERMINAL_FONT_CUSTOM
@@ -1266,6 +1312,12 @@ uint16_t uniffi_ot_ffi_checksum_func_skill_name_problem(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TERMINAL_CHORD
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TERMINAL_CHORD
+uint16_t uniffi_ot_ffi_checksum_func_terminal_chord(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TERMINAL_FONT_CUSTOM
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TERMINAL_FONT_CUSTOM
 uint16_t uniffi_ot_ffi_checksum_func_terminal_font_custom(void
@@ -1335,6 +1387,12 @@ uint16_t uniffi_ot_ffi_checksum_method_apphandle_daemon_lifecycle(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_SEND
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_SEND
 uint16_t uniffi_ot_ffi_checksum_method_apphandle_send(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_SET_TERMINAL_BYTES_LISTENER
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_APPHANDLE_SET_TERMINAL_BYTES_LISTENER
+uint16_t uniffi_ot_ffi_checksum_method_apphandle_set_terminal_bytes_listener(void
     
 );
 #endif
@@ -1473,6 +1531,12 @@ uint16_t uniffi_ot_ffi_checksum_method_platform_copy_text(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PLATFORM_OPEN_URL
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_PLATFORM_OPEN_URL
 uint16_t uniffi_ot_ffi_checksum_method_platform_open_url(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_TERMINALBYTESLISTENER_BYTES_READY
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_METHOD_TERMINALBYTESLISTENER_BYTES_READY
+uint16_t uniffi_ot_ffi_checksum_method_terminalbyteslistener_bytes_ready(void
     
 );
 #endif

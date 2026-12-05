@@ -5,14 +5,17 @@
 //! per frame, not one per line. It also owns the connection: it connects, reconnects with a
 //! backoff, forwards the status-event stream, and writes the offline cache at most once a second.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use ot_client::domain::{PlanId, UnixMillis};
+use ot_client::{TerminalId, TerminalOutput};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::AbortHandle;
+use tokio::time::Instant;
 
 pub use crate::memory::Demo;
 
@@ -54,6 +57,15 @@ pub const STREAM_FRAME: Duration = Duration::from_millis(100);
 /// Receives each new view. Called from the driver's task, never concurrently.
 pub trait ViewSink: Send + Sync + 'static {
     fn render(&self, view: AppView);
+
+    /// The focused terminal's buffer grew (plan a80e5bd0): pull what is new with
+    /// [`Controller::terminal_bytes`] from the `(epoch, end)` the widget last drew, exactly as a
+    /// render would have it do. Terminal output alone never renders a view, so a UI with a terminal
+    /// widget listens here; one without keeps the default, which ignores it. Called from the
+    /// driver's task, never concurrently with `render`, at most once per [`FRAME`] per terminal
+    /// while output streams, and at once for the first chunk after a quiet spell. It must return
+    /// quickly: hand the id to the widget's own thread.
+    fn terminal_bytes_ready(&self, _terminal_id: &str) {}
 }
 
 /// Where the app's data comes from.
@@ -185,7 +197,13 @@ impl Controller {
         epoch: u64,
         from: u64,
     ) -> Option<TerminalBytes> {
-        self.terminals.read(terminal_id, epoch, from)
+        let bytes = self.terminals.read(terminal_id, epoch, from);
+        if let Some(bytes) = bytes.as_ref().filter(|b| !b.bytes.is_empty()) {
+            tracing::debug!(
+                target: "ot_timing", hop = "ui.bytes_read", bytes = bytes.bytes.len(), reset = bytes.reset
+            );
+        }
+        bytes
     }
 
     /// Send any event to the app.
@@ -326,6 +344,8 @@ struct Shared<K: Connector> {
     commander_prefs_write: Mutex<()>,
     /// Serialises appends to the dictation usage file, so lines land in session order.
     dictation_usage_write: Mutex<()>,
+    /// Typed bytes on their way to the daemon, in the order typed ([`send_terminal_input`]).
+    terminal_input: mpsc::UnboundedSender<(TerminalId, Vec<u8>)>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -763,7 +783,10 @@ impl<K: Connector> Shared<K> {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();
                 let handle = tokio::spawn(async move {
-                    match client.subscribe_terminal_output(terminal_id.clone()).await {
+                    tracing::debug!(target: "ot_timing", hop = "effect.output.subscribe");
+                    let subscribed = client.subscribe_terminal_output(terminal_id.clone()).await;
+                    tracing::debug!(target: "ot_timing", hop = "effect.output.subscribed");
+                    match subscribed {
                         Err(failure) => {
                             if failure.is_unreachable() {
                                 out.send(Event::Connection(ConnectionEvent::Lost {
@@ -778,6 +801,7 @@ impl<K: Connector> Shared<K> {
                         }
                         Ok(mut items) => {
                             while let Some(item) = items.recv().await {
+                                tracing::debug!(target: "ot_timing", hop = "effect.output.item");
                                 out.send(Event::Terminal(terminal::Event::Output {
                                     terminal_id: terminal_id.clone(),
                                     generation,
@@ -914,6 +938,10 @@ impl<K: Connector> Shared<K> {
                     });
                 }
             }
+            // Typed bytes go out one call at a time, so two keystrokes never race each other.
+            Effect::TerminalInput { terminal_id, data } => {
+                let _ = self.terminal_input.send((terminal_id, data));
+            }
             other => {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();
@@ -923,6 +951,142 @@ impl<K: Connector> Shared<K> {
                 );
             }
         }
+    }
+}
+
+/// Sends typed bytes to the daemon in the order they were typed (plan a80e5bd0). A task of its own
+/// per keystroke could let a later one overtake an earlier one, so one task makes the calls, one
+/// at a time; what was typed into the same terminal while a call was out goes in the next call.
+/// Bytes typed with no connection are dropped, as before. Ends when the driver does.
+async fn send_terminal_input<K: Connector>(
+    shared: Weak<Shared<K>>,
+    mut typed: mpsc::UnboundedReceiver<(TerminalId, Vec<u8>)>,
+) {
+    let mut waiting = None;
+    loop {
+        let next = match waiting.take() {
+            Some(next) => Some(next),
+            None => typed.recv().await,
+        };
+        let Some((terminal_id, mut data)) = next else {
+            return;
+        };
+        while let Ok((id, more)) = typed.try_recv() {
+            if id == terminal_id {
+                data.extend(more);
+            } else {
+                waiting = Some((id, more));
+                break;
+            }
+        }
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let Some(client) = shared.client() else {
+            continue;
+        };
+        let (out, avatars) = (shared.out.clone(), Arc::clone(&shared.avatars));
+        // Not held across the call: the driver may end while the daemon answers.
+        drop(shared);
+        let effect = Effect::TerminalInput { terminal_id, data };
+        effects::perform(&*client, effect, &out, &avatars).await;
+    }
+}
+
+/// What an app event does to the bytes of a terminal the UI follows (plan a80e5bd0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BytesChange {
+    /// More bytes after the ones held: the view shows nothing different, only the widget has more
+    /// to pull.
+    Grew,
+    /// A snapshot replaced the buffer (a new epoch, and `loading` clears): the view changes too.
+    Replaced,
+}
+
+/// The terminal whose buffer an event may change, and how.
+fn bytes_change(event: &Event) -> Option<(&str, BytesChange)> {
+    let Event::Terminal(terminal::Event::Output {
+        terminal_id, item, ..
+    }) = event
+    else {
+        return None;
+    };
+    match item {
+        TerminalOutput::Data { .. } => Some((&terminal_id.0, BytesChange::Grew)),
+        TerminalOutput::Snapshot { .. } => Some((&terminal_id.0, BytesChange::Replaced)),
+        TerminalOutput::Exited { .. } => None,
+    }
+}
+
+/// Keeps `terminal_bytes_ready` to one call per [`FRAME`] per terminal without ever making the
+/// first call after a quiet spell wait (plan a80e5bd0): a terminal that was last signalled a frame
+/// ago or more is signalled at once; one signalled sooner is held, and [`Self::due`] sends the
+/// held signal when its frame is over, so the end of a burst is never left unannounced.
+#[derive(Debug, Default)]
+struct ReadyGate {
+    last: HashMap<String, Instant>,
+    held: HashSet<String>,
+}
+
+impl ReadyGate {
+    /// `id` grew at `now`: whether to signal it now.
+    fn grew(&mut self, id: &str, now: Instant) -> bool {
+        if self
+            .last
+            .get(id)
+            .is_some_and(|last| now.saturating_duration_since(*last) < FRAME)
+        {
+            self.held.insert(id.to_owned());
+            return false;
+        }
+        self.last.insert(id.to_owned(), now);
+        self.held.remove(id);
+        true
+    }
+
+    /// When the earliest held signal may go out.
+    fn deadline(&self) -> Option<Instant> {
+        self.held
+            .iter()
+            .filter_map(|id| self.last.get(id))
+            .map(|last| *last + FRAME)
+            .min()
+    }
+
+    /// The held signals whose frame is over at `now`.
+    fn due(&mut self, now: Instant) -> Vec<String> {
+        let due: Vec<String> = self
+            .held
+            .iter()
+            .filter(|id| {
+                self.last
+                    .get(*id)
+                    .is_none_or(|last| now.saturating_duration_since(*last) >= FRAME)
+            })
+            .cloned()
+            .collect();
+        for id in &due {
+            self.held.remove(id);
+            self.last.insert(id.clone(), now);
+        }
+        due
+    }
+}
+
+/// The `ot_timing` hops (plan a80e5bd0) around a terminal event the app model handles: taken, then
+/// applied.
+fn timed_terminal_hop(event: &Event) -> Option<(&'static str, &'static str)> {
+    match event {
+        Event::Intent(Intent::TerminalInput { .. }) => {
+            Some(("driver.input.taken", "driver.input.applied"))
+        }
+        Event::Terminal(terminal::Event::Output { .. }) => {
+            Some(("driver.output.taken", "driver.output.applied"))
+        }
+        Event::Terminal(terminal::Event::Opened(_)) => {
+            Some(("driver.opened.taken", "driver.opened.applied"))
+        }
+        _ => None,
     }
 }
 
@@ -955,6 +1119,7 @@ async fn run<K: Connector>(
     let mut app = App::new(config, cached, now_ms());
     // The avatar images the cache directory already holds: badges show them at once, stale.
     app.update(Event::Avatar(avatars::Event::Known(avatars.keys())));
+    let (terminal_input, typed) = mpsc::unbounded_channel();
     let shared = Arc::new(Shared {
         connector,
         options,
@@ -975,7 +1140,9 @@ async fn run<K: Connector>(
         commander_prefs: Mutex::new(None),
         commander_prefs_write: Mutex::new(()),
         dictation_usage_write: Mutex::new(()),
+        terminal_input,
     });
+    tokio::spawn(send_terminal_input(Arc::downgrade(&shared), typed));
     if let Some(plan_id) = open_run {
         // Offline at this point: it only builds the screen.
         app.update(Event::Intent(Intent::OpenRun {
@@ -999,12 +1166,24 @@ async fn run<K: Connector>(
     // once `STREAM_FRAME` has passed since the last render.
     let (mut dirty, mut streamed, mut persist_pending) = (false, false, false);
     let mut rendered = tokio::time::Instant::now();
+    let mut ready = ReadyGate::default();
     loop {
+        let ready_at = ready.deadline();
         tokio::select! {
             () = stop.notified() => break,
             event = rx.recv() => {
                 let Some(event) = event else { break };
                 let is_stream = matches!(event, Event::Conversation(conversation::Event::Streamed { .. }));
+                let timed = timed_terminal_hop(&event);
+                // Typing and a widget's size change nothing the view shows: no render for them.
+                let typed = matches!(
+                    event,
+                    Event::Intent(Intent::TerminalInput { .. } | Intent::ResizeTerminal { .. })
+                );
+                let changed = bytes_change(&event).map(|(id, change)| (id.to_owned(), change));
+                if let Some((hop, _)) = timed {
+                    tracing::debug!(target: "ot_timing", hop, "driver event taken");
+                }
                 for effect in app.update(event) {
                     if effect == Effect::Persist {
                         persist_pending = true;
@@ -1012,11 +1191,39 @@ async fn run<K: Connector>(
                         shared.perform(effect);
                     }
                 }
-                if is_stream { streamed = true } else { dirty = true }
+                if let Some((_, hop)) = timed {
+                    tracing::debug!(target: "ot_timing", hop, "driver event applied");
+                }
+                // Output alone is not a change to the view: the widget is told to pull instead.
+                // A snapshot is one (the epoch and `loading` move), and tells the widget as well.
+                if let Some((id, change)) = changed {
+                    if change == BytesChange::Replaced {
+                        dirty = true;
+                    }
+                    if ready.grew(&id, tokio::time::Instant::now()) {
+                        tracing::debug!(target: "ot_timing", hop = "driver.ready");
+                        sink.terminal_bytes_ready(&id);
+                    }
+                } else if is_stream {
+                    streamed = true;
+                } else if !typed {
+                    // The echo of what was typed is output, above.
+                    dirty = true;
+                }
+            }
+            () = tokio::time::sleep_until(ready_at.unwrap_or(rendered)), if ready_at.is_some() => {
+                for id in ready.due(tokio::time::Instant::now()) {
+                    tracing::debug!(target: "ot_timing", hop = "driver.ready");
+                    sink.terminal_bytes_ready(&id);
+                }
             }
             _ = frame.tick(), if dirty || streamed => {
                 if dirty || rendered.elapsed() >= STREAM_FRAME {
-                    sink.render(app.view());
+                    tracing::debug!(target: "ot_timing", hop = "driver.view_start");
+                    let view = app.view();
+                    tracing::debug!(target: "ot_timing", hop = "driver.view_built");
+                    sink.render(view);
+                    tracing::debug!(target: "ot_timing", hop = "driver.rendered");
                     rendered = tokio::time::Instant::now();
                     (dirty, streamed) = (false, false);
                 }
@@ -1042,6 +1249,31 @@ async fn run<K: Connector>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_chunk_after_a_quiet_spell_is_signalled_at_once_and_a_burst_once_a_frame() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut gate = ReadyGate::default();
+        assert!(gate.grew("a", t0), "the first chunk waits for nothing");
+        assert_eq!(gate.deadline(), None);
+        // The rest of a burst is held, however many chunks there are.
+        for n in 1..10 {
+            assert!(!gate.grew("a", t0 + ms(n)));
+        }
+        assert_eq!(gate.deadline(), Some(t0 + FRAME));
+        assert!(gate.due(t0 + ms(10)).is_empty(), "the frame is not over");
+        assert_eq!(gate.due(t0 + FRAME), vec!["a".to_owned()]);
+        assert_eq!(gate.deadline(), None, "nothing more to announce");
+        // A chunk straight after that trailing signal is held for the next frame.
+        assert!(!gate.grew("a", t0 + FRAME + ms(1)));
+        assert_eq!(gate.deadline(), Some(t0 + FRAME * 2));
+        // After a quiet spell the next chunk goes at once again.
+        assert_eq!(gate.due(t0 + FRAME * 2).len(), 1);
+        assert!(gate.grew("a", t0 + ms(500)));
+        // Terminals are gated apart.
+        assert!(gate.grew("b", t0 + ms(500)));
+    }
 
     #[test]
     fn a_starting_daemon_is_tried_often_and_an_offline_one_backed_off() {

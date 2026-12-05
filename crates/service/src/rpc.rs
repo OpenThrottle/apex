@@ -4121,11 +4121,11 @@ impl OtApiServer for Service {
     }
 
     async fn terminals_stop(&self, terminal_id: TerminalId) -> RpcResult<TerminalSummary> {
-        self.terminals_stop_impl(terminal_id).await
+        self.terminals_stop_impl(terminal_id)
     }
 
     async fn terminals_dismiss(&self, terminal_id: TerminalId) -> RpcResult<()> {
-        self.terminals_dismiss_impl(terminal_id).await
+        self.terminals_dismiss_impl(terminal_id)
     }
 
     async fn terminals_subscribe(&self, pending: PendingSubscriptionSink) -> SubscriptionResult {

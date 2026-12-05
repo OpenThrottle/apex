@@ -61,7 +61,7 @@ async fn type_and_wait(
                 .await
                 .ok_or_else(|| anyhow::anyhow!("stream ended"))??
             {
-                TerminalOutput::Snapshot { data } => text = data.0,
+                TerminalOutput::Snapshot { data, .. } => text = data.0,
                 TerminalOutput::Data { data } => text.extend(data.0),
                 TerminalOutput::Exited { exit } => anyhow::bail!("exited {exit:?}"),
             }
@@ -88,9 +88,12 @@ async fn event_for(
                 .ok_or_else(|| anyhow::anyhow!("subscription ended"))??;
             let about = match &event {
                 TerminalEvent::Started { terminal } => &terminal.id,
-                TerminalEvent::Exited { id, .. } | TerminalEvent::Dismissed { id } => id,
+                TerminalEvent::Exited { id, .. }
+                | TerminalEvent::Dismissed { id }
+                | TerminalEvent::Busy { id, .. } => id,
             };
-            if about == id {
+            // Busy flips are asserted by their own test; the rest follow the lifecycle.
+            if about == id && !matches!(event, TerminalEvent::Busy { .. }) {
                 return Ok(event);
             }
         }
@@ -247,6 +250,41 @@ async fn the_eleventh_shell_is_refused_and_a_phone_may_not_open_one() -> anyhow:
     );
     for id in open {
         client.terminals_dismiss(id).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_shell_reports_busy_only_while_a_foreground_job_runs() -> anyhow::Result<()> {
+    let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let otd = daemon(dir.path(), home.path()).await?;
+    let client = otd.unix().await?;
+    let mut events = client.terminals_subscribe().await?;
+
+    let shell = client.terminals_open(None).await?;
+    assert!(!shell.busy, "a shell at its prompt is idle");
+    assert!(!client.terminals_list().await?[0].busy, "the list agrees");
+
+    client
+        .terminals_input(shell.id.clone(), Base64Bytes(b"sleep 2\n".to_vec()))
+        .await?;
+    for want in [true, false] {
+        let flip = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let event = events
+                    .next()
+                    .await
+                    .ok_or_else(|| anyhow::anyhow!("subscription ended"))??;
+                if let TerminalEvent::Busy { id, busy } = event
+                    && id == shell.id
+                {
+                    return anyhow::Ok(busy);
+                }
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("no busy event in time"))??;
+        assert_eq!(flip, want);
     }
     Ok(())
 }

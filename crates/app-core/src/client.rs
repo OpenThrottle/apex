@@ -2832,6 +2832,7 @@ impl AppClient for ot_client::Client {
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             while let Some(Ok(item)) = items.next().await {
+                tracing::debug!(target: "ot_timing", hop = "client.output.decoded");
                 if tx.send(item).is_err() {
                     break;
                 }

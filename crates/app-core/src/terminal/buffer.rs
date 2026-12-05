@@ -5,12 +5,27 @@
 //! terminal can hold megabytes and a view is rebuilt every frame. A UI that draws a terminal
 //! (xterm.js, SwiftTerm) remembers the `epoch` and `end` it last fed and asks
 //! [`TerminalBuffers::read`] for what came after.
+//!
+//! Offsets are the daemon's: the offset of a byte in everything the terminal has printed (plan
+//! a80e5bd0). So a snapshot the daemon sends again (attaching a tab again, a client that fell
+//! behind) lines up with the bytes already held, and only what follows them is added: the `epoch`
+//! stays and a widget that drew the rest draws only the new bytes. A snapshot that does not line up
+//! replaces the buffer, a new `epoch`.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The most bytes one terminal's buffer keeps; older bytes are dropped from the front.
 pub const BUFFER_CAP: usize = 8 * 1024 * 1024;
+
+/// How many lines a widget that draws a terminal from nothing is given: what its scrollback holds
+/// (xterm.js is set to 5,000; SwiftTerm keeps fewer and drops the rest as it goes).
+pub const WIDGET_LINES: usize = 5_000;
+
+/// And at most this many bytes of them: a widget wraps a long line onto many rows, and its 5,000
+/// rows hold far less than 5,000 lines of it. Of the 8 MiB a buffer can hold, a widget that starts
+/// over takes the newest megabyte, from a line start.
+pub const WIDGET_BYTES: usize = 1024 * 1024;
 
 /// What a UI reads: bytes of one terminal from an offset.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,7 +38,9 @@ pub struct TerminalBytes {
     /// The offset after the last byte: ask from here next time.
     pub end: u64,
     /// The UI's `epoch` was not this one, or the bytes it asked for were already dropped: clear the
-    /// terminal, then draw `bytes` (which then run from the buffer's start).
+    /// terminal, then draw `bytes`. They run from the buffer's start, or from the line that starts
+    /// the newest [`WIDGET_LINES`] lines and [`WIDGET_BYTES`] bytes when that is later (see
+    /// [`tail_start`]): `from` says where.
     pub reset: bool,
     pub bytes: Vec<u8>,
 }
@@ -49,12 +66,31 @@ impl ByteBuffer {
         }
     }
 
-    /// A snapshot replaces everything held, and starts a new epoch.
-    pub fn replace(&mut self, bytes: &[u8]) {
+    /// Replace everything held with `bytes`, which begin at offset `start`, and start a new epoch.
+    pub fn replace(&mut self, start: u64, bytes: &[u8]) {
         self.epoch += 1;
-        self.start = 0;
+        self.start = start;
         self.data.clear();
         self.append(bytes);
+    }
+
+    /// The daemon's snapshot: `bytes` begin at offset `start` (`None` from a daemon that does not
+    /// say). When they reach what is held (`start` is no later than [`Self::end`], and they end no
+    /// earlier) only the bytes after `end` are added and the epoch stays; anything else replaces
+    /// the buffer. An empty buffer is always replaced, so the first snapshot is a new epoch and a
+    /// widget that mounted before it starts over from the newest lines.
+    pub fn snapshot(&mut self, start: Option<u64>, bytes: &[u8]) {
+        let end = self.end();
+        if let Some(start) = start
+            && !self.data.is_empty()
+            && start <= end
+            && start + bytes.len() as u64 >= end
+        {
+            let known = usize::try_from(end - start).unwrap_or(usize::MAX);
+            self.append(&bytes[known..]);
+        } else {
+            self.replace(start.unwrap_or(0), bytes);
+        }
     }
 
     /// Add bytes after the ones held, dropping the oldest past the cap.
@@ -70,7 +106,7 @@ impl ByteBuffer {
 
     /// Forget the contents (a terminal nobody follows any more).
     pub fn clear(&mut self) {
-        self.replace(&[]);
+        self.replace(0, &[]);
     }
 
     #[must_use]
@@ -98,24 +134,91 @@ impl ByteBuffer {
         self.data.is_empty()
     }
 
-    /// The bytes after offset `from`, for a reader that last saw `epoch`.
+    /// The bytes after offset `from`, for a reader that last saw `epoch`. A reader that must start
+    /// over is given the newest [`WIDGET_LINES`] lines, not all of the buffer.
     #[must_use]
-    pub fn read(&self, epoch: u64, from: u64) -> TerminalBytes {
+    pub fn read(&mut self, epoch: u64, from: u64) -> TerminalBytes {
         let reset = epoch != self.epoch || from < self.start;
-        let from = if reset {
-            self.start
+        let data = self.data.make_contiguous();
+        let skip = if reset {
+            tail_start(data, WIDGET_LINES, WIDGET_BYTES)
         } else {
-            from.min(self.end())
+            usize::try_from(from - self.start)
+                .unwrap_or(usize::MAX)
+                .min(data.len())
         };
-        let skip = usize::try_from(from - self.start).unwrap_or(usize::MAX);
         TerminalBytes {
             epoch: self.epoch,
-            from,
-            end: self.end(),
+            from: self.start + skip as u64,
+            end: self.start + data.len() as u64,
             reset,
-            bytes: self.data.iter().skip(skip).copied().collect(),
+            bytes: data[skip..].to_vec(),
         }
     }
+}
+
+/// Where in `data` a widget that starts from nothing should begin: just after the newline that
+/// leaves it `lines` whole lines (and any partial last line) of at most `bytes` bytes, so that it
+/// never starts inside a UTF-8 character or an escape sequence. `0` when `data` is no longer than
+/// that. A last line longer than `bytes` is given whole: there is no safe place to cut it.
+///
+/// A terminal in the alternate screen (vim, less, htop: `ESC [ ? 1049 h`, also 1047 and 47) draws
+/// onto a screen of its own, and a widget that never saw it start would draw it over the normal
+/// one. So when the cut falls after the last switch to the alternate screen, the cut moves back to
+/// that switch and the widget is given the whole session. Colours and modes set by lines before the
+/// cut are not carried over: a prompt resets them, and a full-screen app sets its own on redraw.
+fn tail_start(data: &[u8], lines: usize, bytes: usize) -> usize {
+    let mut seen = 0;
+    let by_lines = data
+        .iter()
+        .rposition(|&b| {
+            seen += usize::from(b == b'\n');
+            seen > lines
+        })
+        .map_or(0, |newline| newline + 1);
+    // Past the byte budget: the first line start at or after its start, else the last line's start.
+    let by_bytes = if data.len() <= bytes {
+        0
+    } else {
+        let budget = data.len() - bytes;
+        data[budget..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|newline| budget + newline + 1)
+            .or_else(|| {
+                data.iter()
+                    .rposition(|&b| b == b'\n')
+                    .map(|newline| newline + 1)
+            })
+            .unwrap_or(0)
+    };
+    let cut = by_lines.max(by_bytes);
+    if cut == 0 {
+        return 0;
+    }
+    match last_alt_switch(&data[..cut]) {
+        Some((at, true)) => at,
+        _ => cut,
+    }
+}
+
+/// The last switch to (`true`) or from (`false`) the alternate screen in `data`, and where it is.
+fn last_alt_switch(data: &[u8]) -> Option<(usize, bool)> {
+    let mut end = data.len();
+    while let Some(at) = data[..end].iter().rposition(|&b| b == 0x1b) {
+        if let Some(rest) = data[at..].strip_prefix(b"\x1b[?") {
+            let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+            if matches!(&rest[..digits], b"1049" | b"1047" | b"47") {
+                match rest.get(digits) {
+                    Some(b'h') => return Some((at, true)),
+                    Some(b'l') => return Some((at, false)),
+                    _ => {}
+                }
+            }
+        }
+        end = at;
+    }
+    None
 }
 
 /// A buffer shared between a terminal's view model and the UI's reads.
@@ -157,7 +260,7 @@ impl TerminalBuffers {
     #[must_use]
     pub fn read(&self, id: &str, epoch: u64, from: u64) -> Option<TerminalBytes> {
         let buffer = Arc::clone(self.map().get(id)?);
-        let buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
         Some(buffer.read(epoch, from))
     }
 }
@@ -193,7 +296,7 @@ mod tests {
         let read = buffer.read(0, 4);
         assert!(!read.reset);
         assert_eq!(read.bytes, b"ef");
-        buffer.replace(b"xy");
+        buffer.replace(0, b"xy");
         let read = buffer.read(0, 6);
         assert!(read.reset, "a snapshot is a new epoch");
         assert_eq!(
@@ -201,5 +304,148 @@ mod tests {
             (1, 0, &b"xy"[..])
         );
         assert!(buffer.read(1, 2).bytes.is_empty());
+    }
+
+    fn lines(from: usize, to: usize) -> Vec<u8> {
+        (from..to)
+            .flat_map(|n| format!("line {n}\n").into_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn a_snapshot_that_reaches_the_held_bytes_adds_only_what_follows() {
+        let mut buffer = ByteBuffer::new(1024);
+        buffer.snapshot(Some(0), b"abc");
+        buffer.append(b"def");
+        let epoch = buffer.epoch();
+        // The daemon's scrollback again, with a byte typed while nobody followed.
+        buffer.snapshot(Some(0), b"abcdefg");
+        assert_eq!(buffer.epoch(), epoch, "nothing to start over for");
+        assert_eq!(buffer.read(epoch, 6).bytes, b"g");
+        // The same bytes again add nothing.
+        buffer.snapshot(Some(0), b"abcdefg");
+        assert_eq!((buffer.epoch(), buffer.end()), (epoch, 7));
+        // The daemon trimmed its front but still reaches what is held.
+        buffer.snapshot(Some(4), b"efgh");
+        assert_eq!(
+            (buffer.epoch(), buffer.start(), buffer.end()),
+            (epoch, 0, 8)
+        );
+        assert_eq!(buffer.read(epoch, 0).bytes, b"abcdefgh");
+    }
+
+    #[test]
+    fn a_snapshot_that_does_not_line_up_replaces_the_buffer() {
+        let mut buffer = ByteBuffer::new(1024);
+        buffer.snapshot(Some(0), b"abc");
+        let epoch = buffer.epoch();
+        // A gap: the bytes between 3 and 5 were never held.
+        buffer.snapshot(Some(5), b"fgh");
+        assert_eq!(
+            (buffer.epoch(), buffer.start(), buffer.end()),
+            (epoch + 1, 5, 8)
+        );
+        // It ends before what is held: not the same stream.
+        buffer.snapshot(Some(5), b"fg");
+        assert_eq!(
+            (buffer.epoch(), buffer.start(), buffer.end()),
+            (epoch + 2, 5, 7)
+        );
+        // A daemon that does not say where it starts.
+        buffer.snapshot(None, b"xy");
+        assert_eq!(
+            (buffer.epoch(), buffer.start(), buffer.end()),
+            (epoch + 3, 0, 2)
+        );
+        let read = buffer.read(epoch, 8);
+        assert!(read.reset, "a widget of an older epoch starts over");
+        assert_eq!(read.bytes, b"xy");
+    }
+
+    #[test]
+    fn the_first_snapshot_is_a_new_epoch() {
+        let mut buffer = ByteBuffer::new(1024);
+        buffer.snapshot(Some(0), b"hello");
+        assert_eq!(buffer.epoch(), 1, "a widget that mounted first starts over");
+        buffer.snapshot(Some(0), b"hello world");
+        assert_eq!(buffer.epoch(), 1, "and a held buffer is only added to");
+    }
+
+    #[test]
+    fn a_widget_that_starts_over_gets_the_newest_lines_from_a_line_start() {
+        let mut buffer = ByteBuffer::new(1 << 20);
+        buffer.snapshot(Some(0), &lines(0, WIDGET_LINES + 100));
+        buffer.append(b"$ ");
+        let read = buffer.read(0, 0);
+        assert!(read.reset);
+        assert!(
+            read.bytes.starts_with(b"line 100\n"),
+            "{:?}",
+            &read.bytes[..12]
+        );
+        assert_eq!(
+            read.bytes.iter().filter(|b| **b == b'\n').count(),
+            WIDGET_LINES
+        );
+        assert!(read.bytes.ends_with(b"$ "), "the partial last line is kept");
+        assert_eq!(read.end, buffer.end());
+        assert_eq!(read.from, buffer.end() - read.bytes.len() as u64);
+        // From there the same cursor works as ever.
+        buffer.append(b"ls\n");
+        let next = buffer.read(read.epoch, read.end);
+        assert_eq!(
+            (next.reset, next.from, next.bytes.as_slice()),
+            (false, read.end, &b"ls\n"[..])
+        );
+    }
+
+    #[test]
+    fn a_short_buffer_is_given_whole() {
+        let mut buffer = ByteBuffer::new(1 << 20);
+        buffer.snapshot(Some(0), &lines(0, 10));
+        let read = buffer.read(0, 0);
+        assert_eq!((read.from, read.bytes.len() as u64), (0, buffer.end()));
+    }
+
+    #[test]
+    fn a_cut_inside_the_alternate_screen_starts_at_its_beginning() {
+        let mut data = lines(0, 10);
+        data.extend_from_slice(b"\x1b[?1049h");
+        data.extend(lines(100, 100 + 20));
+        // 12 lines kept: the cut falls inside the alternate screen, so it moves back to its start.
+        let at = tail_start(&data, 12, usize::MAX);
+        assert_eq!(&data[at..at + 8], b"\x1b[?1049h");
+        // Had the app left the alternate screen before the cut, the cut stays where it is.
+        let mut data = lines(0, 10);
+        data.extend_from_slice(b"\x1b[?1049hvim\x1b[?1049l");
+        data.extend(lines(100, 120));
+        let at = tail_start(&data, 12, usize::MAX);
+        assert!(data[at..].starts_with(b"line 108\n"));
+        assert_eq!(data[at - 1], b'\n');
+    }
+
+    #[test]
+    fn a_cut_after_the_alternate_screen_began_and_before_it_ended_is_not_split() {
+        // Entered, a long session, left, then a few lines: the cut lands in the session.
+        let mut data = b"$ vim\n\x1b[?1049h".to_vec();
+        data.extend(lines(0, 50));
+        data.extend_from_slice(b"\x1b[?1049l");
+        data.extend(lines(200, 205));
+        let at = tail_start(&data, 10, usize::MAX);
+        assert_eq!(at, 6, "back to the ESC of the switch");
+    }
+
+    #[test]
+    fn long_lines_are_cut_by_bytes_at_a_line_start() {
+        let line = format!("{}\n", "x".repeat(99));
+        let data = line.repeat(100);
+        // 1,000 bytes asked for: the first line start at or after byte 9,000 is byte 9,100.
+        assert_eq!(tail_start(&data.into_bytes(), 1_000, 1_000), 9_100);
+        // One line longer than the budget is given whole.
+        let mut data = b"a\nb\n".to_vec();
+        data.extend(vec![b'y'; 50]);
+        assert_eq!(tail_start(&data, 1_000, 10), 4);
+        // Under both limits: all of it.
+        assert_eq!(tail_start(b"a\nb\n", 10, 10), 0);
     }
 }

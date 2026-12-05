@@ -435,6 +435,9 @@ fn main() {
             .with_title("OpenThrottle")
             .with_inner_size(window_size()),
     );
+    // xterm.js, as text the page evaluates when it is idle, so the first terminal waits for nothing.
+    #[cfg(feature = "desktop")]
+    let config = config.with_custom_head(ot_ui::terminal_head());
     // The window icon on Windows and Linux; macOS has none, and a bundle takes the Dock icon from
     // `Dioxus.toml`. A PNG that fails to decode keeps the default rather than stopping launch.
     #[cfg(feature = "desktop")]

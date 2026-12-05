@@ -80,7 +80,7 @@ async fn read_to_end(
                 .await
                 .ok_or_else(|| anyhow::anyhow!("stream ended"))??
             {
-                TerminalOutput::Snapshot { data } => text = data.0,
+                TerminalOutput::Snapshot { data, .. } => text = data.0,
                 TerminalOutput::Data { data } => text.extend(data.0),
                 TerminalOutput::Exited { exit } => {
                     return Ok((String::from_utf8_lossy(&text).into_owned(), exit));
@@ -183,8 +183,10 @@ async fn running_an_action_that_runs_returns_the_same_terminal_until_it_stops() 
     assert_eq!(first.id, second.id);
     assert_eq!(second.status, TerminalStatus::Running);
 
-    let stopped = client.terminals_stop(first.id.clone()).await?;
-    assert!(matches!(stopped.status, TerminalStatus::Exited { .. }));
+    // Stop answers at once (plan a80e5bd0); the exit follows on the output stream.
+    client.terminals_stop(first.id.clone()).await?;
+    let (_, exit) = read_to_end(&client, &first.id).await?;
+    assert!(matches!(exit, TerminalExit::Signal(_)), "{exit:?}");
     // Input to a finished terminal is refused.
     assert!(
         client

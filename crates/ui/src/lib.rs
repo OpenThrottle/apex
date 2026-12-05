@@ -75,8 +75,9 @@ pub use shortcuts::{
     close_focused_terminal, new_terminal, terminal_has_focus, toggle_session_details,
     toggle_sidebar, toggle_terminal,
 };
+pub use terminal::head as terminal_head;
 pub use text_scale::{TextScale, TextZoom, use_text_scale, zoom};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 // Placeholder edge: tokens reach this crate as generated CSS, not through the Rust API.
 use ot_design_tokens as _;
@@ -123,12 +124,21 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
-/// Forwards the driver's views (on a driver thread) to the UI task.
-struct ChannelSink(mpsc::UnboundedSender<AppView>);
+/// Forwards the driver's views (on a driver thread) to the UI task, and its "this terminal has
+/// bytes to pull" notifications straight to the terminal widget, past the view (plan a80e5bd0).
+struct ChannelSink {
+    views: mpsc::UnboundedSender<AppView>,
+    terminal_ready: broadcast::Sender<String>,
+}
 
 impl ViewSink for ChannelSink {
     fn render(&self, view: AppView) {
-        let _ = self.0.send(view);
+        let _ = self.views.send(view);
+    }
+
+    fn terminal_bytes_ready(&self, terminal_id: &str) {
+        // Nobody listens while no terminal widget is mounted: nothing to pull for.
+        let _ = self.terminal_ready.send(terminal_id.to_owned());
     }
 }
 
@@ -205,6 +215,8 @@ pub fn App(launch: Launch) -> Element {
     let controller: Controller = use_hook(|| {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (platform_tx, mut platform_rx) = mpsc::unbounded_channel::<PlatformRequest>();
+        let (terminal_ready, _) = broadcast::channel(64);
+        provide_context(terminal::TerminalReady(terminal_ready.clone()));
         let _guard = runtime().enter();
         let controller = driver::spawn(
             launch.source.clone(),
@@ -214,7 +226,10 @@ pub fn App(launch: Launch) -> Element {
                 platform: Some(Arc::new(ChannelPlatform(platform_tx))),
                 ..Options::default()
             },
-            Arc::new(ChannelSink(tx)),
+            Arc::new(ChannelSink {
+                views: tx,
+                terminal_ready,
+            }),
         );
         let starter = controller.clone();
         if launch.start_intent_delay.is_zero() {

@@ -36,6 +36,8 @@ pub(super) struct ActionState {
     /// `actions.run` calls answered, and `terminals.subscribeOutput` calls.
     runs: usize,
     output_subscriptions: usize,
+    /// How long after `terminals.stop` the process ends, as the real daemon's does.
+    stop_delay: std::time::Duration,
 }
 
 fn not_found(what: &str) -> ClientFailure {
@@ -120,6 +122,7 @@ impl ActionState {
             cwd,
             started_at: UnixMillis::now(),
             status: TerminalStatus::Running,
+            busy: true,
         };
         self.scrollback.insert(
             summary.id.clone(),
@@ -149,6 +152,7 @@ impl ActionState {
             cwd,
             started_at: UnixMillis::now(),
             status: TerminalStatus::Running,
+            busy: false,
         };
         self.scrollback
             .insert(summary.id.clone(), format!("{folder} % ").into_bytes());
@@ -157,6 +161,21 @@ impl ActionState {
             terminal: summary.clone(),
         });
         summary
+    }
+
+    /// A running terminal becomes busy or idle, as the daemon's watcher reports it.
+    fn set_busy(&mut self, id: &TerminalId, busy: bool) {
+        let Some(terminal) = self.terminals.iter_mut().find(|t| t.id == *id) else {
+            return;
+        };
+        if terminal.status != TerminalStatus::Running || terminal.busy == busy {
+            return;
+        }
+        terminal.busy = busy;
+        self.broadcast(&TerminalEvent::Busy {
+            id: id.clone(),
+            busy,
+        });
     }
 
     fn remove(&mut self, id: &TerminalId) {
@@ -172,6 +191,7 @@ impl ActionState {
             return Some(terminal.clone());
         }
         terminal.status = TerminalStatus::Exited { exit: exit.clone() };
+        terminal.busy = false;
         let summary = terminal.clone();
         self.broadcast(&TerminalEvent::Exited {
             id: id.clone(),
@@ -481,11 +501,32 @@ impl MemoryDaemon {
         Ok(())
     }
 
+    /// As the real daemon: it answers at once with the terminal still running, and the process
+    /// ends after [`set_stop_delay`](Self::set_stop_delay) (plan a80e5bd0). Needs a tokio runtime.
     pub(super) fn terminal_stop_now(&self, id: &TerminalId) -> Fallible<TerminalSummary> {
-        self.state()
-            .actions_state
-            .end(id, TerminalExit::Signal("Terminated".to_owned()))
-            .ok_or_else(|| not_found("terminal"))
+        let (summary, delay) = {
+            let state = self.state();
+            let summary = state
+                .actions_state
+                .terminals
+                .iter()
+                .find(|t| t.id == *id)
+                .cloned()
+                .ok_or_else(|| not_found("terminal"))?;
+            (summary, state.actions_state.stop_delay)
+        };
+        if summary.status == TerminalStatus::Running {
+            let daemon = self.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                daemon
+                    .state()
+                    .actions_state
+                    .end(&id, TerminalExit::Signal("Terminated".to_owned()));
+            });
+        }
+        Ok(summary)
     }
 
     pub(super) fn terminal_dismiss_now(&self, id: &TerminalId) -> Fallible<()> {
@@ -528,6 +569,7 @@ impl MemoryDaemon {
             .unwrap_or_default();
         let _ = tx.send(TerminalOutput::Snapshot {
             data: Base64Bytes(snapshot),
+            start: Some(0),
         });
         match terminal.status {
             TerminalStatus::Exited { exit } => {
@@ -546,6 +588,11 @@ impl MemoryDaemon {
     }
 
     // ----- for tests -----
+
+    /// How long a stopped terminal takes to end (none by default), so a test can see "Stopping…".
+    pub fn set_stop_delay(&self, delay: std::time::Duration) {
+        self.state().actions_state.stop_delay = delay;
+    }
 
     /// Every terminal, in start order.
     #[must_use]
@@ -580,6 +627,20 @@ impl MemoryDaemon {
             id,
             &TerminalOutput::Snapshot {
                 data: Base64Bytes(data),
+                start: Some(0),
+            },
+        );
+    }
+
+    /// Send a watcher a snapshot of `data` that begins at offset `start` of the terminal's output,
+    /// as a daemon that dropped the front of its scrollback (or a client that missed a stretch)
+    /// would.
+    pub fn terminal_snapshot_at(&self, id: &TerminalId, start: u64, data: &[u8]) {
+        self.state().actions_state.send_output(
+            id,
+            &TerminalOutput::Snapshot {
+                data: Base64Bytes(data.to_vec()),
+                start: Some(start),
             },
         );
     }
@@ -596,6 +657,12 @@ impl MemoryDaemon {
         checkout_id: CheckoutId,
     ) -> Fallible<TerminalSummary> {
         self.action_run_now(action_id, checkout_id)
+    }
+
+    /// A running terminal becomes busy (a foreground job holds it) or idle, with the event the
+    /// daemon sends.
+    pub fn terminal_busy(&self, id: &TerminalId, busy: bool) {
+        self.state().actions_state.set_busy(id, busy);
     }
 
     /// End a running terminal's process with `exit`.

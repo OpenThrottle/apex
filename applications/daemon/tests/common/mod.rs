@@ -109,6 +109,12 @@ impl Daemon {
             .env("RUST_LOG", "warn")
             .envs(env.iter().copied())
             .stdout(Stdio::piped())
+            // A measurement that turns debug logging on keeps it out of its own output.
+            .stderr(if std::env::var_os("OTD_TEST_STDERR_NULL").is_some() {
+                Stdio::null()
+            } else {
+                Stdio::inherit()
+            })
             .kill_on_drop(true)
             .spawn()
             .context("spawning otd")?;
