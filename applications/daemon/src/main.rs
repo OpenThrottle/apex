@@ -39,6 +39,11 @@ struct Args {
     /// machine's LAN address when binding `0.0.0.0`.
     #[arg(long, env = "OTD_ADVERTISE", value_delimiter = ',')]
     advertise: Vec<String>,
+    /// The loopback address of the OAuth sign-in server that MCP clients use to connect to
+    /// ot-mcp's Streamable HTTP transport (`ot-mcp --http`). Loopback only; `off` turns it off. If
+    /// the port is taken, otd logs it and runs without.
+    #[arg(long, env = "OTD_SIGN_IN", default_value = "127.0.0.1:7421")]
+    sign_in: String,
     /// Where the TLS certificate and key live. Default: `tls` next to the database.
     #[arg(long, env = "OTD_TLS_DIR")]
     tls_dir: Option<PathBuf>,
@@ -420,6 +425,13 @@ async fn run(
     service.spawn_file_index_sweep(shutdown);
     let worker_ms = millis(starting_worker);
     let binding = Instant::now();
+    let sign_in = match args.sign_in.as_str() {
+        "off" => None,
+        bind => Some(
+            bind.parse::<SocketAddr>()
+                .with_context(|| format!("--sign-in {bind:?} is not an address or `off`"))?,
+        ),
+    };
     let serving = ot_service::serve(
         service,
         Listeners {
@@ -428,17 +440,21 @@ async fn run(
                 bind,
                 advertise: args.advertise,
             }),
+            sign_in,
         },
     )
     .await?;
     // One line on stdout once every listener is bound, so a supervisor or test can wait for it.
     println!(
-        "otd ready socket={} tcp={} fp={}",
+        "otd ready socket={} tcp={} fp={} signin={}",
         socket.display(),
         serving
             .tcp
             .map_or_else(|| "-".to_owned(), |addr| addr.to_string()),
-        serving.fingerprint.as_deref().unwrap_or("-")
+        serving.fingerprint.as_deref().unwrap_or("-"),
+        serving
+            .sign_in
+            .map_or_else(|| "-".to_owned(), |addr| addr.to_string()),
     );
 
     // Where a start's time went, up to the listeners: a slow one is found here, not guessed at.

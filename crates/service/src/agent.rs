@@ -1,62 +1,39 @@
-//! What an agent's tool server (`ot-mcp`, connected on [`ot_api::AGENT_PATH`]) may call.
+//! What an agent's tool server (`ot-mcp`, connected on [`ot_api::AGENT_PATH`]) may call, by tier
+//! (OT plan 01a23a7f).
 //!
-//! The agent's methods are an allowlist: exactly the client calls `applications/mcp` makes. A
-//! method nobody classified here is not reachable by an agent, and a test fails until a new
-//! method is put in one of the two lists, so adding a method forces the decision.
+//! The agent's methods are an allowlist: the client calls `applications/mcp` makes, split into
+//! three tiers that each include the one before (read only, launch, full). A method nobody
+//! classified here is not reachable by an agent, and a test fails until a new method is put in a
+//! tier list or [`AGENT_DENIED`], so adding a method forces the decision.
 
-/// Every method an agent may call: what `ot-mcp` calls. Anything that changes the machine or the
-/// daemon's reach (pairing, phone access, wake, worktree cleanup, approving a schedule, MCP
-/// servers, settings) is not here.
-pub(crate) const AGENT_ALLOWED: &[&str] = &[
+use ot_api::domain::AgentTier;
+
+/// What a read-only agent may call: reads, and nothing that changes anything. Every tier gets
+/// these.
+pub(crate) const AGENT_READ: &[&str] = &[
     "system.ping",
-    "plan.create",
-    "plan.createMany",
+    "agentClient.current",
+    "agentClient.issuer",
     "plan.get",
     "plan.tags",
     "plan.list",
     "plan.page",
-    "plan.update",
-    "task.create",
-    "task.createMany",
     "task.get",
     "task.listByPlan",
-    "task.update",
-    "plan.delete",
-    "task.delete",
-    "task.reorder",
-    "run.register",
-    "run.setCheckout",
-    "run.heartbeat",
-    "run.settle",
     "run.list",
-    "session.beginTask",
-    "session.end",
     "session.list",
-    "output.append",
     "output.list",
-    "output.delete",
-    "message.post",
-    "message.claim",
-    "note.create",
     "note.get",
     "note.list",
-    "note.update",
-    "note.delete",
     "repository.list",
-    "fs.listDirectories",
-    "repository.addFolder",
-    "repository.clone",
     "repository.cloneStatus",
-    "repository.create",
-    "project.create",
+    "fs.listDirectories",
     "project.get",
     "project.list",
-    "project.update",
+    "project.listFolders",
     "checkout.list",
     "checkout.resolve",
-    "ledger.recordArtifact",
     "search.query",
-    "issues.create",
     "issues.get",
     "activity.byDate",
     "activity.last",
@@ -65,25 +42,74 @@ pub(crate) const AGENT_ALLOWED: &[&str] = &[
     "chat.groups",
     "chat.list",
     "chat.turns",
-    "chat.delegate",
-    "chat.send",
-    // Project folders and per-repo changes (OT plan a2a61f62): `ot-mcp` reads a chat's changes and
-    // its rewind preview, and adds, lists, rescans and imports project folders. Removing a
-    // folder, rewinding, committing, pushing and the worktree commands stay the user's.
+    // A chat's changes and its rewind preview (OT plan a2a61f62) only read.
     "chat.changes",
     "chat.rewindPreview",
-    "project.addFolder",
-    "project.listFolders",
-    "project.importWorkspace",
-    "project.rescanFolders",
     "events.list",
     "scheduling.list",
     "scheduling.get",
+];
+
+/// What the launch tier adds to [`AGENT_READ`]: create and update plans, tasks, notes and
+/// projects, record runs and sessions, and start or message chats.
+pub(crate) const AGENT_LAUNCH: &[&str] = &[
+    "plan.create",
+    "plan.createMany",
+    "plan.update",
+    "task.create",
+    "task.createMany",
+    "task.update",
+    "task.reorder",
+    "run.register",
+    "run.setCheckout",
+    "run.heartbeat",
+    "run.settle",
+    "session.beginTask",
+    "session.end",
+    "output.append",
+    "message.post",
+    "message.claim",
+    "note.create",
+    "note.update",
+    "repository.addFolder",
+    "repository.clone",
+    "repository.create",
+    "project.create",
+    "project.update",
+    // Project folders (OT plan a2a61f62): adding, importing and rescanning. Removing a folder,
+    // rewinding, committing, pushing and the worktree commands stay the user's.
+    "project.addFolder",
+    "project.importWorkspace",
+    "project.rescanFolders",
+    "ledger.recordArtifact",
+    "issues.create",
+    "chat.delegate",
+    "chat.send",
+];
+
+/// What the full tier adds to [`AGENT_LAUNCH`]: deletes and schedules. Anything that changes the
+/// machine or the daemon's reach (pairing, phone access, wake, worktree cleanup, approving a
+/// schedule, MCP servers, settings, agent clients) is in no tier.
+pub(crate) const AGENT_FULL: &[&str] = &[
+    "plan.delete",
+    "task.delete",
+    "output.delete",
+    "note.delete",
     "scheduling.create",
     "scheduling.update",
     "scheduling.delete",
     "scheduling.runNow",
 ];
+
+/// Whether an agent of `tier` may call `method`.
+pub(crate) fn allows(tier: AgentTier, method: &str) -> bool {
+    let lists: &[&[&str]] = match tier {
+        AgentTier::ReadOnly => &[AGENT_READ],
+        AgentTier::Launch => &[AGENT_READ, AGENT_LAUNCH],
+        AgentTier::Full => &[AGENT_READ, AGENT_LAUNCH, AGENT_FULL],
+    };
+    lists.iter().any(|list| list.contains(&method))
+}
 
 /// Every other method: refused to an agent by not being registered for it. Each is listed so a
 /// new method cannot join the surface unclassified (a test checks that every method is in one
@@ -98,6 +124,11 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "actions.run",
     "actions.update",
     "activity.byRange",
+    "agentClient.issue",
+    "agentClient.list",
+    "agentClient.renew",
+    "agentClient.revoke",
+    "agentClient.setTier",
     "agents.list",
     "agents.refresh",
     "chat.addRepositories",
@@ -269,13 +300,14 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "worktrees.cleanupPreview",
 ];
 
-/// The methods of `module` an agent may call.
+/// The methods of `module` an agent of `tier` may call.
 pub(crate) fn agent_methods(
     mut module: jsonrpsee::RpcModule<crate::Service>,
+    tier: AgentTier,
 ) -> jsonrpsee::Methods {
     let others: Vec<&'static str> = module
         .method_names()
-        .filter(|name| !AGENT_ALLOWED.contains(name))
+        .filter(|name| !allows(tier, name))
         .collect();
     for name in others {
         module.remove_method(name);
@@ -298,41 +330,68 @@ mod tests {
         Ok((dir, service))
     }
 
+    fn tiered() -> impl Iterator<Item = &'static str> {
+        AGENT_READ
+            .iter()
+            .chain(AGENT_LAUNCH)
+            .chain(AGENT_FULL)
+            .copied()
+    }
+
     #[tokio::test]
     async fn every_method_is_classified_for_agents() -> anyhow::Result<()> {
         let (_dir, service) = service().await?;
         let local = service.methods_for(Caller::Local)?;
         let mut unclassified = Vec::new();
         for name in local.method_names() {
-            let allowed = AGENT_ALLOWED.contains(&name);
+            let tiers = [AGENT_READ, AGENT_LAUNCH, AGENT_FULL]
+                .iter()
+                .filter(|list| list.contains(&name))
+                .count();
             let denied = AGENT_DENIED.contains(&name);
-            anyhow::ensure!(!(allowed && denied), "{name} is both allowed and denied");
-            if !allowed && !denied {
+            anyhow::ensure!(tiers <= 1, "{name} is in more than one tier");
+            anyhow::ensure!(!(tiers == 1 && denied), "{name} is both allowed and denied");
+            if tiers == 0 && !denied {
                 unclassified.push(name);
             }
         }
         unclassified.sort_unstable();
         anyhow::ensure!(
             unclassified.is_empty(),
-            "classify these methods in AGENT_ALLOWED or AGENT_DENIED: {unclassified:?}"
+            "classify these methods in a tier list or AGENT_DENIED: {unclassified:?}"
         );
-        // And neither list names a method that no longer exists.
+        // And no list names a method that no longer exists.
         let names: Vec<&str> = local.method_names().collect();
-        for name in AGENT_ALLOWED.iter().chain(AGENT_DENIED) {
-            anyhow::ensure!(names.contains(name), "{name} is not a method");
+        for name in tiered().chain(AGENT_DENIED.iter().copied()) {
+            anyhow::ensure!(names.contains(&name), "{name} is not a method");
         }
         Ok(())
     }
 
     #[tokio::test]
-    async fn an_agent_gets_exactly_the_allowlist() -> anyhow::Result<()> {
+    async fn each_tier_gets_exactly_its_lists() -> anyhow::Result<()> {
         let (_dir, service) = service().await?;
-        let agent = service.methods_for(Caller::Agent)?;
-        let mut got: Vec<&str> = agent.method_names().collect();
-        let mut want: Vec<&str> = AGENT_ALLOWED.to_vec();
-        got.sort_unstable();
-        want.sort_unstable();
-        anyhow::ensure!(got == want, "agent methods differ from the allowlist");
+        for (tier, lists) in [
+            (AgentTier::ReadOnly, vec![AGENT_READ]),
+            (AgentTier::Launch, vec![AGENT_READ, AGENT_LAUNCH]),
+            (AgentTier::Full, vec![AGENT_READ, AGENT_LAUNCH, AGENT_FULL]),
+        ] {
+            let caller = Caller::Agent { client: None, tier };
+            let methods = service.methods_for(caller)?;
+            let mut got: Vec<&str> = methods.method_names().collect();
+            let mut want: Vec<&str> = lists.concat();
+            got.sort_unstable();
+            want.sort_unstable();
+            anyhow::ensure!(got == want, "{tier} methods differ from its lists");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn no_tier_reaches_what_only_the_user_may_do() -> anyhow::Result<()> {
+        let (_dir, service) = service().await?;
+        let agent = service.methods_for(Caller::LEGACY_AGENT)?;
+        let got: Vec<&str> = agent.method_names().collect();
         for denied in [
             "pairing.begin",
             "phoneAccess.set",
@@ -345,9 +404,25 @@ mod tests {
             "worktree.approveCommand",
             "worktree.revokeCommand",
             "worktree.commands",
+            "agentClient.issue",
+            "agentClient.setTier",
+            "agentClient.revoke",
         ] {
             anyhow::ensure!(!got.contains(&denied), "{denied} reachable by an agent");
         }
         Ok(())
+    }
+
+    #[test]
+    fn read_only_writes_nothing_and_launch_deletes_nothing() {
+        for write in ["plan.create", "task.update", "chat.send", "message.post"] {
+            assert!(!allows(AgentTier::ReadOnly, write), "{write} is read-only");
+            assert!(allows(AgentTier::Launch, write), "{write} needs launch");
+        }
+        for full in ["plan.delete", "scheduling.create", "scheduling.runNow"] {
+            assert!(!allows(AgentTier::Launch, full), "{full} is launch");
+            assert!(allows(AgentTier::Full, full), "{full} needs full");
+        }
+        assert!(allows(AgentTier::ReadOnly, "plan.get"));
     }
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO agent_clients (id, name, kind, tier, token_hash, created_at, issued_at)\n             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "7ad3b5369e8fef84a19cc21f28a092a88213e8148dd55775afb6226f9ae3d8dd"
+}

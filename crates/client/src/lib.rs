@@ -32,7 +32,7 @@ pub use jsonrpsee::async_client::Client;
 pub use jsonrpsee::core::ClientError;
 pub use jsonrpsee::core::client::Subscription;
 pub use ot_api::{
-    AGENT_PATH, AgentSessionChange, Base64Bytes, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX,
+    AGENT_PATH, AGENT_TOKEN_ENV, AgentSessionChange, Base64Bytes, CHAT_PAGE_DEFAULT, CHAT_PAGE_MAX,
     CHAT_TURNS_DEFAULT, CHAT_TURNS_MAX, CHILD_STARTED_EVENT, CLEANUP_LOG_DEFAULT, CLEANUP_LOG_MAX,
     Change, ChangesBase, ChatAppResource, ChatChanges, ChatSent, ChatSession, ChatStreamEvent,
     ChatTurnEvents, ChatTurnsPage, CheckoutProblem, ChildStarted, CleanupAction, CleanupPolicy,
@@ -41,29 +41,30 @@ pub use ot_api::{
     FEED_PAGE_MAX, FeedEvent, FeedItem, FeedKind, FeedPage, FieldError, FileChangeKind, FileDiff,
     FileKind, FileMatch, FileSearchParams, FileSearchResult, ForgeAuth, ForgeCredentialStatus,
     ForgeCredentialUpdate, ForgeRow, GitActionError, GitActionStep, ITEM_RESOLVE_MAX, IdMatch,
-    InputKind, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, KeptWorktree,
-    LocalEndpointConfig, LocalEndpointKey, LocalEndpointKind, LocalEndpointPreset,
-    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, MAX_RUNNING_SHELLS, McpCatalogEntry,
-    McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan, McpImported,
-    McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpRepositoryOverride,
-    McpResolved, McpSecretSaved, ModelCacheInfo, NewMcpInstance, NewWorktree, OtApiClient,
-    PAIR_PATH, PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices, PairingInvite,
-    PairingPayload, PathInfo, PathSource, PathUpdate, PayloadError, PhoneAccess, PhoneAccessUpdate,
-    PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch, RemovedScheduledWorktree,
-    RepoActionResult, RepoChanges, RepoDiff, Resolved, ResolvedItem, ResolvedKind, RewindConfirm,
-    RewindPreview, RewindRepo, RewindResult, RewoundRepo, RunTarget, RunTargetSource, STATIC_PATH,
-    ScheduleField, ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted,
-    ScheduledWorktree, ScheduledWorktreeSize, ScheduledWorktreeState, ScheduledWorktreeSummary,
-    SessionActivity, SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall,
-    SettingEntry, ShadowKind, ShellFailure, ShellShadow, ShipMessages, SourceControlStatus,
-    TaskStatusChanged, TerminalEvent, TerminalExit, TerminalId, TerminalKind, TerminalOutput,
-    TerminalStatus, TerminalSummary, TextGenConfig, TextGenKey, TextGenMode, TextGenProvider,
-    TextGenState, TextGenTest, TextGenUpdate, TextGeneration, TurnSettings, UsageCostByType,
-    UsageSummary, VcsRow, VcsState, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
-    WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, chat_page_limit,
-    chat_turns_limit, check_advertise, cleanup_log_limit, codes, domain, feed_page_limit,
-    fingerprint_of, id_resolve_limit, item_resolve_ids, normalize_fingerprint, parse_bind,
-    plan_page_limit, schedule_runs_limit, summarize_scheduled_worktrees,
+    InputKind, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient,
+    IssuesStatus, KeptWorktree, LocalEndpointConfig, LocalEndpointKey, LocalEndpointKind,
+    LocalEndpointPreset, LocalEndpointState, LocalEndpointUpdate, LocalModelsTest,
+    MAX_RUNNING_SHELLS, McpCatalogEntry, McpImportCandidateState, McpImportFileState,
+    McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpRepositoryOverride, McpResolved, McpSecretSaved, ModelCacheInfo,
+    NewAgentClient, NewMcpInstance, NewWorktree, OtApiClient, PAIR_PATH, PLAN_PAGE_DEFAULT,
+    PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices, PairingInvite, PairingPayload, PathInfo,
+    PathSource, PathUpdate, PayloadError, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
+    ProjectSummary, PrunedBranch, RemovedScheduledWorktree, RepoActionResult, RepoChanges,
+    RepoDiff, Resolved, ResolvedItem, ResolvedKind, RewindConfirm, RewindPreview, RewindRepo,
+    RewindResult, RewoundRepo, RunTarget, RunTargetSource, STATIC_PATH, ScheduleField,
+    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    ScheduledWorktreeSize, ScheduledWorktreeState, ScheduledWorktreeSummary, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    ShadowKind, ShellFailure, ShellShadow, ShipMessages, SourceControlStatus, TaskStatusChanged,
+    TerminalEvent, TerminalExit, TerminalId, TerminalKind, TerminalOutput, TerminalStatus,
+    TerminalSummary, TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState,
+    TextGenTest, TextGenUpdate, TextGeneration, TurnSettings, UsageCostByType, UsageSummary,
+    VcsRow, VcsState, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreeRemoval, WorktreeSettingsState, chat_page_limit, chat_turns_limit, check_advertise,
+    cleanup_log_limit, codes, domain, feed_page_limit, fingerprint_of, id_resolve_limit,
+    item_resolve_ids, normalize_fingerprint, parse_bind, plan_page_limit, schedule_runs_limit,
+    summarize_scheduled_worktrees,
 };
 pub use wait::{ChatWait, PendingInput, WaitError, pending_input, reply_text, wait_for_chat};
 
@@ -111,11 +112,32 @@ pub async fn connect_unix(path: &Path) -> Result<Client, ConnectError> {
 /// Connect over the daemon's local Unix socket as an agent's tool server (`ot-mcp`). The daemon
 /// then holds what the agent creates for the user's approval and refuses what only the user may do
 /// (see [`AGENT_PATH`]).
-pub async fn connect_unix_as_agent(path: &Path) -> Result<Client, ConnectError> {
+///
+/// `token` is the outside-agent client's token (see [`AGENT_TOKEN_ENV`]): the daemon limits the
+/// connection to that client's tier, and refuses it (a 401, see
+/// [`ConnectError::is_unauthorized`]) when the token is wrong, revoked or lapsed. Without one the
+/// connection is a legacy install's, with the whole agent surface.
+pub async fn connect_unix_as_agent(
+    path: &Path,
+    token: Option<&str>,
+) -> Result<Client, ConnectError> {
+    let headers = token
+        .map(|token| bearer(token, &path.display().to_string()))
+        .transpose()?;
     let stream = UnixStream::connect(path)
         .await
         .map_err(|err| ConnectError::Io(path.display().to_string(), err))?;
-    over(stream, AGENT_PATH, None).await
+    over(stream, AGENT_PATH, headers).await
+}
+
+/// An `Authorization: Bearer <token>` header map, marked sensitive so it stays out of logs.
+fn bearer(token: &str, address: &str) -> Result<http::HeaderMap, ConnectError> {
+    let mut headers = http::HeaderMap::new();
+    let mut value = http::HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| ConnectError::Io(address.to_owned(), std::io::Error::other("bad token")))?;
+    value.set_sensitive(true);
+    headers.insert(http::header::AUTHORIZATION, value);
+    Ok(headers)
 }
 
 /// Connect over TCP+TLS to `address` (`host:port`), pinned to the certificate `fingerprint`, as the
@@ -125,11 +147,7 @@ pub async fn connect_tcp(
     fingerprint: &str,
     token: &str,
 ) -> Result<Client, ConnectError> {
-    let mut headers = http::HeaderMap::new();
-    let mut value = http::HeaderValue::from_str(&format!("Bearer {token}"))
-        .map_err(|_| ConnectError::Io(address.to_owned(), std::io::Error::other("bad token")))?;
-    value.set_sensitive(true);
-    headers.insert(http::header::AUTHORIZATION, value);
+    let headers = bearer(token, address)?;
     pinned(address, fingerprint, "/", Some(headers)).await
 }
 

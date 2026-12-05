@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE agent_clients SET last_used_at = ?2\n             WHERE id = ?1 AND (last_used_at IS NULL OR last_used_at < ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "5cea7b0ce55d0d274ea51592fb56d05275b69ec5d97b939d8e88d276f059bacf"
+}

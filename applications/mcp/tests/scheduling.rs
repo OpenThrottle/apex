@@ -41,6 +41,8 @@ impl Daemon {
     async fn start(dir: &Path) -> anyhow::Result<Self> {
         let socket = dir.join("otd.sock");
         let mut child = Command::new(bins::otd()?)
+            // Never the real 7421: a test daemon serves no OAuth sign-in.
+            .env("OTD_SIGN_IN", "off")
             .arg("--db")
             .arg(dir.join("otd.db"))
             .arg("--socket")
@@ -258,7 +260,7 @@ async fn an_agent_schedule_waits_for_the_user_and_the_agent_cannot_approve() -> 
     assert!(message.contains("approval"), "{message}");
 
     // The agent's connection has no way to approve, enable or copy: over the raw API too.
-    let raw = connect_unix_as_agent(&daemon.socket).await?;
+    let raw = connect_unix_as_agent(&daemon.socket, None).await?;
     let id: ScheduleId = job_id.parse()?;
     assert!(raw.scheduling_approve(id).await.is_err());
     assert!(raw.scheduling_set_enabled(id, true).await.is_err());

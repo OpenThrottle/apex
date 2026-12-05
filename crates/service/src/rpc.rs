@@ -5,43 +5,45 @@ use std::path::Path;
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::domain::{
-    Activity, AddedFolder, AgentSessionEnd, AgentStatus, ArtifactKind, Chat, ChatAccess,
-    ChatAgentEvent, ChatAttention, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatIssueLink,
-    ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneEvent, CloneStart,
-    CloneStatus, CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities,
-    ForgeKind, IdQuery, Issue, IssueComment, IssueFilter, IssueSummary, IssueTrackerKind,
-    IssueTransition, JiraProject, JobId, LastActivity, LinearTeam, McpField, McpScope, MessageKind,
-    MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan,
-    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note,
-    NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
-    PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectAction, ProjectActionId,
-    ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch,
-    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task, TaskDraft, TaskId,
-    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
-    activity_window, derive_title, describe_in_zone,
+    Activity, AddedFolder, AgentClient, AgentClientId, AgentSessionEnd, AgentStatus, AgentTier,
+    ArtifactKind, Chat, ChatAccess, ChatAgentEvent, ChatAttention, ChatChild, ChatGroup,
+    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
+    CheckoutKind, CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId,
+    DiscoveryReport, DriverCapabilities, ForgeKind, IdQuery, Issue, IssueComment, IssueFilter,
+    IssueSummary, IssueTrackerKind, IssueTransition, JiraProject, JobId, LastActivity, LinearTeam,
+    McpField, McpScope, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout,
+    NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository,
+    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice,
+    PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag,
+    ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
+    ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
+    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
+    RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleRunId, ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId,
+    SettingKey, SettingsScope, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus,
+    UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
+    derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
     ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, ChildStarted, Conflict,
     Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage, FileSearchParams,
     FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
-    IssueCredentialUpdate, IssueList, IssuesStatus, LocalEndpointConfig, LocalEndpointState,
-    LocalEndpointUpdate, LocalModelsTest, McpCatalogEntry, McpImportPick, McpImportScan,
-    McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted, McpResolved,
-    McpSecretSaved, ModelCacheInfo, NewMcpInstance, NewWorktree, OtApiServer, Page, PairedDevice,
-    PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    ProjectAvatar, ProjectSummary, PrunedBranch, ResolvedItem, RpcResult, RunTarget,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
-    SessionTarget, SessionToolCall, SettingEntry, SourceControlStatus, TerminalId, TerminalSummary,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, LocalEndpointConfig,
+    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, McpCatalogEntry, McpImportPick,
+    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
+    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, NewAgentClient, NewMcpInstance,
+    NewWorktree, OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo,
+    PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary,
+    PrunedBranch, ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem,
+    SchedulePreview, ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity,
+    SessionContext, SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    SourceControlStatus, TerminalId, TerminalSummary, TextGenConfig, TextGenState, TextGenTest,
+    TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
+    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
+    item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
@@ -887,7 +889,7 @@ impl Service {
     pub(crate) fn local_only(&self, what: &str) -> RpcResult<()> {
         match self.caller {
             Caller::Local => Ok(()),
-            Caller::Device(_) | Caller::Anonymous | Caller::Agent => {
+            Caller::Device(_) | Caller::Anonymous | Caller::Agent { .. } => {
                 Err(ApiError::Forbidden(format!("only a local client may {what}")).into())
             }
         }
@@ -1082,7 +1084,7 @@ impl OtApiServer for Service {
                 .map_err(store_error)?
                 .into_iter()
                 .collect()),
-            Caller::Anonymous | Caller::Agent => {
+            Caller::Anonymous | Caller::Agent { .. } => {
                 Err(ApiError::Forbidden("not authenticated".to_owned()).into())
             }
         }
@@ -1092,7 +1094,7 @@ impl OtApiServer for Service {
         match self.caller {
             Caller::Local => {}
             Caller::Device(me) if me == id => {}
-            Caller::Device(_) | Caller::Anonymous | Caller::Agent => {
+            Caller::Device(_) | Caller::Anonymous | Caller::Agent { .. } => {
                 return Err(
                     ApiError::Forbidden("a device may revoke only itself".to_owned()).into(),
                 );
@@ -1105,6 +1107,38 @@ impl OtApiServer for Service {
         // The row is gone, so no new connection can authenticate; this closes the open ones.
         let _ = self.revoked.send(id);
         Ok(())
+    }
+
+    async fn agent_client_list(&self) -> RpcResult<Vec<AgentClient>> {
+        self.list_agent_clients().await
+    }
+
+    async fn agent_client_issue(&self, client: NewAgentClient) -> RpcResult<IssuedAgentClient> {
+        self.issue_agent_client(client).await
+    }
+
+    async fn agent_client_set_tier(
+        &self,
+        id: AgentClientId,
+        tier: AgentTier,
+    ) -> RpcResult<AgentClient> {
+        self.set_agent_client_tier(id, tier).await
+    }
+
+    async fn agent_client_renew(&self, id: AgentClientId) -> RpcResult<IssuedAgentClient> {
+        self.renew_agent_client(id).await
+    }
+
+    async fn agent_client_revoke(&self, id: AgentClientId) -> RpcResult<()> {
+        self.revoke_agent_client(id).await
+    }
+
+    async fn agent_client_current(&self) -> RpcResult<Option<AgentClient>> {
+        self.current_agent_client().await
+    }
+
+    async fn agent_client_issuer(&self) -> RpcResult<Option<String>> {
+        Ok(self.sign_in.issuer())
     }
 
     async fn system_shutdown(&self) -> RpcResult<()> {
@@ -3580,7 +3614,7 @@ impl OtApiServer for Service {
     async fn scheduling_approve(&self, id: ScheduleId) -> RpcResult<ScheduleListItem> {
         // Approval is a person's decision, on the Mac or a paired phone: `scheduling.approve` is
         // not in the agent's method set, and this refuses an agent again should that change.
-        if matches!(self.caller, Caller::Agent | Caller::Anonymous) {
+        if matches!(self.caller, Caller::Agent { .. } | Caller::Anonymous) {
             return Err(
                 ApiError::Forbidden("only a person may approve a schedule".to_owned()).into(),
             );

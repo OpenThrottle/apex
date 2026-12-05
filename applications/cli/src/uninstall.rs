@@ -281,7 +281,9 @@ fn mcp_step(ctx: &Env<'_>, dry_run: bool) -> Step {
             }
         }
     } else {
-        for (client, result) in register::uninstall(&ctx.lookup, ctx.expected_mcp, None) {
+        for (client, result) in
+            register::uninstall(&ctx.lookup, ctx.expected_mcp, None, &mut register::NoTokens)
+        {
             let name = client.name();
             match result {
                 Ok(Outcome::Removed) => {

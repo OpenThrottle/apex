@@ -25,6 +25,8 @@ pub struct Daemon {
     pub tcp: SocketAddr,
     /// The TLS certificate fingerprint the daemon printed when it was ready.
     pub fingerprint: String,
+    /// Where the OAuth sign-in server listens, if it does.
+    pub sign_in: Option<SocketAddr>,
 }
 
 /// The longest a test waits for the daemon to reach a state it polls or subscribes for. Generous
@@ -84,6 +86,8 @@ impl Daemon {
             &[OsStr::new("--model-dir"), no_model.as_os_str()]
         };
         let mut child = Command::new(env!("CARGO_BIN_EXE_otd"))
+            // An ephemeral port, never the real 7421; a test's own `--sign-in` wins.
+            .env("OTD_SIGN_IN", "127.0.0.1:0")
             .arg("--db")
             .arg(dir.join("otd.db"))
             .arg("--socket")
@@ -128,11 +132,16 @@ impl Daemon {
         } else {
             (tcp.parse()?, fingerprint.to_owned())
         };
+        let sign_in = field("signin=")
+            .filter(|addr| *addr != "-")
+            .map(str::parse)
+            .transpose()?;
         Ok(Self {
             child,
             socket,
             tcp,
             fingerprint,
+            sign_in,
         })
     }
 

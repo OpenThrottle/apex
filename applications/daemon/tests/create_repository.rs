@@ -284,7 +284,7 @@ async fn a_failed_publish_keeps_the_local_project_and_says_where_it_is() -> anyh
 #[tokio::test]
 async fn an_agent_may_create_a_project_but_not_publish_it() -> anyhow::Result<()> {
     let f = fixture(true).await?;
-    let agent = ot_client::connect_unix_as_agent(&f.daemon.socket).await?;
+    let agent = ot_client::connect_unix_as_agent(&f.daemon.socket, None).await?;
     let refused = agent
         .repository_create("sneaky".to_owned(), None, Some(github()))
         .await;

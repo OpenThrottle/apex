@@ -1,6 +1,6 @@
 // Settings, one page at a time (app-core's `SettingsPage`): General (connection, search, offline
-// cache, dictation), Appearance, Agents, Worktrees, Source control, MCP Servers and Devices (phone
-// access and paired devices), each a grouped Form or a column of cards. The Mac lists the pages under Settings in its sidebar; iOS, which has no
+// cache, dictation), Appearance, Agents, Worktrees, Source control, MCP Servers, Connected agents and
+// Devices (phone access and paired devices), each a grouped Form or a column of cards. The Mac lists the pages under Settings in its sidebar; iOS, which has no
 // sidebar, shows them as an index list that pushes each page, the iOS Settings convention.
 
 import SwiftUI
@@ -29,6 +29,7 @@ extension SettingsPage {
         case .sourceControl: "arrow.triangle.pull"
         case .issues: "exclamationmark.circle"
         case .mcp: "puzzlepiece.extension"
+        case .connectedAgents: "person.badge.key"
         case .devices: "iphone"
         }
     }
@@ -115,6 +116,7 @@ private struct SettingsPageForm: View {
         case .general: form { general }
         case .agents: form { agents }
         case .devices: form { devices }
+        case .connectedAgents: form { ConnectedAgentsSettingsPage(view: view.agentClients, send: send) }
         case .appearance: cardPage { AppearanceSettingsPage() }
         case .worktrees:
             cardPage {

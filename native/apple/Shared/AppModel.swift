@@ -92,7 +92,7 @@ final class AppModel: ObservableObject {
         if let section = ProcessInfo.processInfo.environment["OT_APP_SETTINGS_SECTION"] {
             let pages: [String: SettingsPage] = [
                 "general": .general, "appearance": .appearance, "agents": .agents,
-                "worktrees": .worktrees, "source-control": .sourceControl, "devices": .devices,
+                "worktrees": .worktrees, "source-control": .sourceControl, "connected-agents": .connectedAgents, "devices": .devices,
             ]
             if section == "mcp" {
                 send(.openMcpSettings)
@@ -102,7 +102,7 @@ final class AppModel: ObservableObject {
                 send(.openTab(tab: .settings))
                 send(.openSettingsPage(page: page))
             } else {
-                NSLog("OT_APP_SETTINGS_SECTION: unknown section \(section); try general, appearance, agents, worktrees, source-control, mcp or devices")
+                NSLog("OT_APP_SETTINGS_SECTION: unknown section \(section); try general, appearance, agents, worktrees, source-control, mcp, connected-agents or devices")
             }
         }
         // `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen and `OT_APP_MCP_IMPORT=1` its

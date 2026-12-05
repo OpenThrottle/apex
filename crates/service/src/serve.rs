@@ -5,7 +5,9 @@
 //! subscriptions work on both.
 //!
 //! **Local clients** use the Unix socket, which is mode 0600: the file permissions are the
-//! authentication. **Phones** use TCP, always inside TLS with the daemon's self-signed
+//! authentication. An agent's tool server (`ot-mcp`) connects on [`AGENT_PATH`] and may present an
+//! outside-agent client's token (`Authorization: Bearer <token>`, OT plan 01a23a7f), which limits
+//! it to that client's tier; a wrong, revoked or lapsed token is refused. **Phones** use TCP, always inside TLS with the daemon's self-signed
 //! certificate (ADR-15). Every TCP connection is one of two kinds, decided by the path of its
 //! WebSocket upgrade request:
 //!
@@ -26,7 +28,7 @@ use jsonrpsee::server::{
     HttpBody, HttpRequest, HttpResponse, Server, ServerConfig, ServerHandle, StopHandle,
     serve_with_graceful_shutdown, stop_channel,
 };
-use ot_api::domain::DeviceId;
+use ot_api::domain::{AgentClientId, AgentTier, DeviceId};
 use ot_api::{AGENT_PATH, PAIR_PATH};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener};
@@ -48,6 +50,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Listeners {
     pub unix: Option<PathBuf>,
     pub tcp: Option<TcpListen>,
+    /// The loopback address of the OAuth sign-in server for ot-mcp's HTTP transport (OT plan
+    /// 01a23a7f). A bind failure (the port is taken) is logged and the daemon runs without it.
+    pub sign_in: Option<SocketAddr>,
 }
 
 /// A TCP+TLS listener: where to bind, and what to tell phones.
@@ -76,6 +81,8 @@ pub struct Serving {
     pub tcp: Option<SocketAddr>,
     /// The certificate fingerprint phones pin, when TCP is on.
     pub fingerprint: Option<String>,
+    /// Where the OAuth sign-in server listens, when it is on.
+    pub sign_in: Option<SocketAddr>,
 }
 
 /// Start serving `service`. Returns once the listeners are bound; stop with the returned handle.
@@ -103,14 +110,26 @@ pub async fn serve(service: Service, listeners: Listeners) -> Result<Serving, Se
         tracing::info!(path = %path.display(), "listening on Unix socket");
         let methods = UnixMethods {
             local: service.methods_for(Caller::Local)?,
-            agent: service.methods_for(Caller::Agent)?,
+            legacy_agent: service.methods_for(Caller::LEGACY_AGENT)?,
+            service: service.clone(),
         };
-        tokio::spawn(accept_unix(listener, methods, stop));
+        tokio::spawn(accept_unix(listener, methods, stop.clone()));
     }
+    let sign_in = match listeners.sign_in {
+        Some(bind) => match crate::sign_in::start(&service, bind, stop.clone()).await {
+            Ok(addr) => Some(addr),
+            Err(err) => {
+                tracing::warn!(%bind, %err, "OAuth sign-in is off: could not listen");
+                None
+            }
+        },
+        None => None,
+    };
     Ok(Serving {
         handle,
         tcp: tcp_addr,
         fingerprint,
+        sign_in,
     })
 }
 
@@ -187,11 +206,13 @@ fn primary_address() -> Option<IpAddr> {
 }
 
 /// The methods of the Unix socket, by who connected: a person's client, or an agent's tool server
-/// (it connects on [`AGENT_PATH`]).
+/// (it connects on [`AGENT_PATH`]). An agent that presents a token gets its client's tier, built
+/// per connection; one that presents none is a legacy install and gets the whole agent surface.
 #[derive(Clone)]
 struct UnixMethods {
     local: Methods,
-    agent: Methods,
+    legacy_agent: Methods,
+    service: Service,
 }
 
 async fn accept_unix(listener: UnixListener, methods: UnixMethods, stop: StopHandle) {
@@ -210,19 +231,39 @@ fn unix_connection<S>(stream: S, methods: &UnixMethods, stop: &StopHandle)
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
-    let (methods, conn_stop) = (methods.clone(), stop.clone());
+    // This connection's own stop, so an outside agent's connection can be closed when its client
+    // is revoked, renewed or re-tiered without disturbing any other.
+    let (conn_stop, conn_handle) = stop_channel();
+    {
+        let handle = conn_handle.clone();
+        let daemon_stop = stop.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = daemon_stop.shutdown() => { let _ = handle.stop(); }
+                () = handle.clone().stopped() => {}
+            }
+        });
+    }
+    let methods = methods.clone();
+    let stopped = conn_stop.clone().shutdown();
     let service = tower::service_fn(move |request: http::Request<hyper::body::Incoming>| {
-        let chosen = if request.uri().path() == AGENT_PATH {
-            methods.agent.clone()
-        } else {
-            methods.local.clone()
-        };
-        let mut service = Server::builder()
-            .to_service_builder()
-            .build(chosen, conn_stop.clone());
+        let (methods, conn_stop, conn_handle) =
+            (methods.clone(), conn_stop.clone(), conn_handle.clone());
         async move {
-            match service.call(request.map(HttpBody::new)).await {
-                Ok(response) => Ok::<_, std::convert::Infallible>(response),
+            let request = request.map(HttpBody::new);
+            let chosen = if request.uri().path() == AGENT_PATH {
+                match agent_methods(&methods, bearer_token(&request), conn_handle).await {
+                    Ok(chosen) => chosen,
+                    Err(response) => return Ok::<_, std::convert::Infallible>(*response),
+                }
+            } else {
+                methods.local.clone()
+            };
+            let mut service = Server::builder()
+                .to_service_builder()
+                .build(chosen, conn_stop);
+            match service.call(request).await {
+                Ok(response) => Ok(response),
                 Err(err) => {
                     tracing::debug!(%err, "request failed");
                     Ok(jsonrpsee::server::http::response::internal_error())
@@ -230,12 +271,78 @@ where
             }
         }
     });
-    let stopped = stop.clone().shutdown();
     tokio::spawn(async move {
         if let Err(err) = serve_with_graceful_shutdown(stream, service, stopped).await {
             tracing::debug!(%err, "connection closed");
         }
     });
+}
+
+/// The methods of an agent's connection: its client's tier when it presents a token (watching for
+/// that client to change), the legacy surface when it presents none, and a 401 when its token is
+/// wrong, revoked or lapsed.
+async fn agent_methods(
+    methods: &UnixMethods,
+    token: Option<String>,
+    conn_handle: ServerHandle,
+) -> Result<Methods, Box<HttpResponse>> {
+    let Some(token) = token else {
+        return Ok(methods.legacy_agent.clone());
+    };
+    let service = &methods.service;
+    // Subscribe before checking, so a change between the check and the watch is seen.
+    let changes = service.agent_client_changes();
+    let (client, tier) = service
+        .authenticate_agent(&token)
+        .await
+        .map_err(|()| Box::new(unauthorized()))?;
+    tokio::spawn(close_on_agent_change(
+        client,
+        tier,
+        changes,
+        service.clone(),
+        conn_handle,
+    ));
+    service
+        .methods_for(Caller::Agent {
+            client: Some(client),
+            tier,
+        })
+        .map_err(|err| {
+            tracing::error!(%err, "registering methods");
+            Box::new(jsonrpsee::server::http::response::internal_error())
+        })
+}
+
+/// Close an outside agent's connection once its client is revoked, renewed or re-tiered: it
+/// reconnects with whatever it now holds (a renewed token is a new one, so the old one fails).
+async fn close_on_agent_change(
+    client: AgentClientId,
+    tier: AgentTier,
+    mut changes: broadcast::Receiver<AgentClientId>,
+    service: Service,
+    conn_handle: ServerHandle,
+) {
+    loop {
+        tokio::select! {
+            event = changes.recv() => {
+                let changed = match event {
+                    Ok(id) => id == client,
+                    // Missed some: ask the table whether this client still holds what it had.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        !matches!(service.agent_client_holds(client, tier).await, Ok(true))
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return,
+                };
+                if changed {
+                    tracing::info!(%client, "closing the connection of a changed agent client");
+                    let _ = conn_handle.stop();
+                    return;
+                }
+            }
+            () = conn_handle.clone().stopped() => return,
+        }
+    }
 }
 
 /// What every TCP connection needs.

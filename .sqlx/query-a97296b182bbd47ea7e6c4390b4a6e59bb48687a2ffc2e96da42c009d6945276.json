@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE oauth_clients SET agent_client_id = ?2 WHERE client_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a97296b182bbd47ea7e6c4390b4a6e59bb48687a2ffc2e96da42c009d6945276"
+}

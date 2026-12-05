@@ -29,20 +29,21 @@ use ot_app_core::pairing::{self, PairScreen};
 use ot_app_core::{
     AccessChoiceView, ActionFormView, ActionRunRowView, ActionRunState, ActionSettingsRowView,
     ActionsInput, ActionsSettingsView, ActivityView, AddAction, AddActionView, AddFolderView,
-    AddRepositoryInput, AddRepositoryView, AgentInstallView, AgentPathNoteView, AgentRowView,
-    AlreadyClonedView, AppAskView, AppDecidedView, AppSurfaceView, AppView, AvatarImage, AvatarRef,
-    AvatarState, ChatListView, ChatPhase, ChatRowView, ChatSectionKind, ChatSectionView, ChatView,
-    CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView, CloneView,
-    CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, ComposerView,
+    AddRepositoryInput, AddRepositoryView, AgentChoiceView, AgentClientRowView, AgentClientsInput,
+    AgentClientsSettingsView, AgentInstallView, AgentPathNoteView, AgentRowView, AgentSetupView,
+    AgentTestView, AlreadyClonedView, AppAskView, AppDecidedView, AppSurfaceView, AppView,
+    AvatarImage, AvatarRef, AvatarState, ChatListView, ChatPhase, ChatRowView, ChatSectionKind,
+    ChatSectionView, ChatView, CheckoutRowView, ChildAgentRowView, ChoiceView, CloneProgressView,
+    CloneView, CommanderGroupView, CommanderRowKind, CommanderRowView, CommanderView, ComposerView,
     ConnectionAction, ConnectionBanner, ConnectionStatus, ConnectionView, ContextView, CostView,
     Credentials, DaemonLifecycle, DeviceRowView, DictationModelStatus, DictationModelView,
     DictationPhase, DictationSettingsView, DictationView, DrawerView, DriverChoiceView,
     EnvironmentRow, ExtraPathView, FileMentionKind, FileMentionView, FilterChipView,
     FolderBrowserView, FolderEntryView, ForgeTabView, GroupTargetKind, GroupTargetView,
-    HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView, LastRunView,
-    LocalChoiceView, LocalModelsInput, LocalModelsSettingsView, LocalModelsTestView, MentionKey,
-    MisfireChoiceView, NewGroupView, NewProjectView, OpenLinkView, OwnerChoiceView, PairView,
-    PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter,
+    HighlightRange, InFlightView, InitialiseView, Intent, IntervalUnitChoiceView, IssuedTokenView,
+    LastRunView, LocalChoiceView, LocalModelsInput, LocalModelsSettingsView, LocalModelsTestView,
+    MentionKey, MisfireChoiceView, NewGroupView, NewProjectView, OpenLinkView, OwnerChoiceView,
+    PairView, PairingView, PermissionOutcome, PhoneAccessView, PlanDetailView, PlanFilter,
     PlanProjectEditView, PlanRowView, PlansView, PreviewFireView, ProjectBadge, ProjectChoiceView,
     ProjectDetailView, ProjectEditorView, ProjectRefView, ProjectRepositoryRowView, ProjectRowView,
     ProjectsView, PublishIncompleteView, PublishInput, PublishView, QuestionOptionView,
@@ -1059,6 +1060,9 @@ pub enum Intent {
     },
     LocalModels {
         input: LocalModelsInput,
+    },
+    AgentClients {
+        input: AgentClientsInput,
     },
     Mcp {
         input: McpInput,
@@ -3503,6 +3507,7 @@ pub enum SettingsPage {
     SourceControl,
     Issues,
     Mcp,
+    ConnectedAgents,
     Devices,
 }
 
@@ -3544,6 +3549,7 @@ pub struct SettingsView {
     pub extra_path: Option<ExtraPathView>,
     pub textgen: TextGenSettingsView,
     pub local_models: LocalModelsSettingsView,
+    pub agent_clients: AgentClientsSettingsView,
     pub can_pair: bool,
     pub pair_disabled_reason: Option<String>,
     pub pair_needs_phone_access: bool,
@@ -4296,6 +4302,100 @@ pub struct LocalModelsSettingsView {
     pub testing: bool,
     pub progress: Option<String>,
     pub test: Option<LocalModelsTestView>,
+    pub error: Option<String>,
+}
+
+/// Settings › Connected agents: see `ot_app_core::agent_clients_settings`.
+#[uniffi::remote(Enum)]
+pub enum AgentClientsInput {
+    Refresh,
+    SetSetup { id: String },
+    SetSetupTier { tier: String },
+    SetName { text: String },
+    CopyCommand,
+    Create,
+    CopyToken,
+    DismissToken,
+    SetTier { id: String, tier: String },
+    Renew { id: String },
+    Revoke { id: String },
+    ConfirmRevoke,
+    CancelRevoke,
+    Test { id: String },
+    StopTest,
+    CopyHint { id: String },
+}
+
+#[uniffi::remote(Record)]
+pub struct AgentChoiceView {
+    pub id: String,
+    pub label: String,
+    pub detail: Option<String>,
+    pub selected: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct AgentSetupView {
+    pub choices: Vec<AgentChoiceView>,
+    pub tiers: Vec<AgentChoiceView>,
+    pub steps: Vec<String>,
+    pub command: Option<String>,
+    pub unavailable: Option<String>,
+    pub show_name: bool,
+    pub name: String,
+    pub name_placeholder: String,
+    pub show_create: bool,
+    pub can_create: bool,
+    pub creating: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct IssuedTokenView {
+    pub title: String,
+    pub token: String,
+    pub note: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct AgentTestView {
+    pub running: bool,
+    pub ok: bool,
+    pub text: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct AgentClientRowView {
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+    pub expired: bool,
+    pub tone: Tone,
+    pub tiers: Vec<AgentChoiceView>,
+    pub hint: Option<String>,
+    pub hint_command: Option<String>,
+    pub can_renew: bool,
+    pub can_test: bool,
+    pub can_change: bool,
+    pub confirm_revoke: Option<String>,
+    pub busy: bool,
+    pub test: Option<AgentTestView>,
+    pub error: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct AgentClientsSettingsView {
+    pub anchor: String,
+    pub title: String,
+    pub explanation: String,
+    pub unavailable: Option<String>,
+    pub setup: AgentSetupView,
+    pub issued: Option<IssuedTokenView>,
+    pub loaded: bool,
+    pub clients: Vec<AgentClientRowView>,
+    pub empty_message: String,
+    pub refreshing: bool,
+    pub can_refresh: bool,
+    pub disabled_reason: Option<String>,
     pub error: Option<String>,
 }
 

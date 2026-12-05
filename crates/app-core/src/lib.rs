@@ -68,6 +68,7 @@
 
 pub mod actions;
 pub mod add_repository;
+pub mod agent_clients_settings;
 pub mod agents;
 pub mod app;
 pub mod appearance;
@@ -150,6 +151,10 @@ pub use add_repository::{
     AddAction, AddActionView, AddFolderView, AddRepositoryInput, AddRepositoryView,
     AlreadyClonedView, CloneProgressView, CloneView, FolderBrowserView, FolderEntryView,
     InitialiseView, NewProjectView, RemoteRepositoryRowView,
+};
+pub use agent_clients_settings::{
+    AgentChoiceView, AgentClientRowView, AgentClientsInput, AgentClientsSettingsView,
+    AgentSetupView, AgentTestView, IssuedTokenView,
 };
 pub use agents::{AgentInstallView, AgentPathNoteView, AgentRowView, DriverChoiceView};
 pub use app::{App, AppConfig, AppView, Event, Intent, ScreenView, Tab, TabEntry};

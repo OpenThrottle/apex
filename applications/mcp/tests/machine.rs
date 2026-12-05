@@ -32,6 +32,8 @@ impl Daemon {
     async fn start(dir: &Path) -> anyhow::Result<Self> {
         let socket = dir.join("otd.sock");
         let mut child = Command::new(bins::otd()?)
+            // Never the real 7421: a test daemon serves no OAuth sign-in.
+            .env("OTD_SIGN_IN", "off")
             .arg("--db")
             .arg(dir.join("otd.db"))
             .arg("--socket")

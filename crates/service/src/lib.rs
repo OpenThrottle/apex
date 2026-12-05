@@ -6,6 +6,7 @@
 
 mod actions;
 mod agent;
+mod agent_clients;
 mod chat_git;
 mod chat_repositories;
 mod chat_rewind;
@@ -33,6 +34,7 @@ mod scheduler;
 mod scheduling;
 mod serve;
 mod settings_file;
+mod sign_in;
 mod textgen;
 mod tls;
 mod usage;
@@ -44,7 +46,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ot_api::OtApiServer as _;
-use ot_api::domain::{DeviceId, RepositoryId, WorktreeSettings};
+use ot_api::domain::{AgentClientId, AgentTier, DeviceId, RepositoryId, WorktreeSettings};
 use ot_chat::apps::McpApps;
 use ot_chat::{CHAT_TURN_JOB, ChatConfig, ChatRunner};
 use ot_jobs::KindFilter;
@@ -280,10 +282,18 @@ pub(crate) enum Caller {
     /// A client on the Unix socket: trusted as the local user.
     Local,
     /// A client on the Unix socket that identified itself as an agent's tool server (`ot-mcp`,
-    /// by connecting on [`ot_api::AGENT_PATH`]): only the methods in the allowlist of
-    /// [`agent`] (what `ot-mcp` calls), and of those, schedules only on ones agents created. The socket's file mode is still the only authentication, so this limits what
-    /// the MCP can send, not what a hostile local process could.
-    Agent,
+    /// by connecting on [`ot_api::AGENT_PATH`]): only the methods its tier allows (see
+    /// [`agent`]), and of those, schedules only on ones agents created.
+    ///
+    /// `client` is the outside-agent client whose token it presented (OT plan 01a23a7f), and
+    /// `tier` that client's tier. An `ot-mcp` that presents no token is a legacy install:
+    /// `client` is `None` and the tier is [`AgentTier::Full`], today's whole agent surface. The
+    /// socket's file mode is still what keeps other users out; tiers limit what an agent the user
+    /// connected may do.
+    Agent {
+        client: Option<AgentClientId>,
+        tier: AgentTier,
+    },
     /// A phone that presented a valid token. It can act only as itself.
     Device(DeviceId),
     /// A TCP client on the pairing path, which has no token yet.
@@ -291,8 +301,14 @@ pub(crate) enum Caller {
 }
 
 impl Caller {
+    /// An `ot-mcp` that presented no token: the whole agent surface, as before tiers.
+    pub(crate) const LEGACY_AGENT: Self = Self::Agent {
+        client: None,
+        tier: AgentTier::Full,
+    };
+
     pub(crate) const fn is_agent(self) -> bool {
-        matches!(self, Self::Agent)
+        matches!(self, Self::Agent { .. })
     }
 }
 
@@ -326,6 +342,8 @@ pub struct Service {
     shutdown_requested: Arc<Notify>,
     caller: Caller,
     pairing: Arc<Pairing>,
+    /// The loopback OAuth server for ot-mcp's HTTP transport (OT plan 01a23a7f).
+    sign_in: Arc<sign_in::SignIn>,
     phone: Arc<PhoneState>,
     /// The saved `extra_path`, and how the process PATH was resolved.
     path: Arc<path_env::PathState>,
@@ -339,6 +357,9 @@ pub struct Service {
     local_discovery: Arc<local_discovery::ModelDiscovery>,
     /// Told the id of each device as it is revoked, so its open connections can close.
     revoked: broadcast::Sender<DeviceId>,
+    /// Told the id of each outside-agent client as it is revoked, renewed or re-tiered, so its
+    /// open connections close and it reconnects with what it now holds.
+    agent_clients_changed: broadcast::Sender<AgentClientId>,
     /// Notified after every schedule write, so the scheduler (which sleeps until the next fire)
     /// looks again at once.
     schedule_changed: Arc<Notify>,
@@ -454,6 +475,7 @@ impl Service {
             shutdown_requested: Arc::new(Notify::new()),
             caller: Caller::Local,
             pairing: Arc::new(Pairing::new(config_ttl)),
+            sign_in: Arc::default(),
             phone: Arc::new(PhoneState::load(path.with_file_name(phone::FILE))),
             path: Arc::new(path_env::PathState::load(
                 path.parent()
@@ -471,6 +493,7 @@ impl Service {
             )),
             local_discovery: Arc::default(),
             revoked: broadcast::channel(64).0,
+            agent_clients_changed: broadcast::channel(64).0,
             schedule_changed: Arc::new(Notify::new()),
             scheduler: Arc::new(Mutex::new(SchedulerState::default())),
             mcp,
@@ -550,7 +573,7 @@ impl Service {
         Ok(match caller {
             Caller::Anonymous => serve::pairing_only(module),
             Caller::Local | Caller::Device(_) => module.into(),
-            Caller::Agent => agent::agent_methods(module),
+            Caller::Agent { tier, .. } => agent::agent_methods(module, tier),
         })
     }
 

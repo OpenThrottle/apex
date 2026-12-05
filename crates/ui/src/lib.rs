@@ -7,6 +7,7 @@
 //! generated `tokens.css`.
 
 mod actions_editor;
+mod agent_clients;
 mod appearance;
 mod avatar;
 mod badge;

@@ -248,7 +248,7 @@ mod tests {
         let (_dir, service, repository, primary) = service_with_repository().await?;
         write(&primary, "make-one")?;
         let hash = command_hash("make-one");
-        for caller in [Caller::Agent, Caller::Anonymous] {
+        for caller in [Caller::LEGACY_AGENT, Caller::Anonymous] {
             let other = service.as_caller(caller);
             assert!(
                 other
@@ -280,7 +280,7 @@ mod tests {
     #[tokio::test]
     async fn an_agent_is_not_given_the_worktree_command_methods() -> anyhow::Result<()> {
         let (_dir, service, _, _) = service_with_repository().await?;
-        let agent = service.methods_for(Caller::Agent)?;
+        let agent = service.methods_for(Caller::LEGACY_AGENT)?;
         let names: Vec<&str> = agent.method_names().collect();
         for denied in [
             "worktree.commands",

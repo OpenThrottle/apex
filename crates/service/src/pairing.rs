@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ot_api::domain::{DeviceId, UnixMillis};
+use ot_api::domain::UnixMillis;
 use ot_api::{PairingInvite, PairingPayload, to_hex};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -42,15 +42,16 @@ pub(crate) fn hashes_equal(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
 }
 
-/// A new token for `id`, and the hash to store for it.
-pub(crate) fn new_token(id: DeviceId) -> Result<(String, String), getrandom::Error> {
+/// A new token for `id` (a device's, or an outside-agent client's), and the hash to store for it.
+pub(crate) fn new_token(id: impl std::fmt::Display) -> Result<(String, String), getrandom::Error> {
     let secret = to_hex(&random_bytes()?);
     let hash = sha256_hex(&secret);
     Ok((format!("{id}.{secret}"), hash))
 }
 
-/// The device id and secret half of a presented token; `None` if it is not shaped like one.
-pub(crate) fn split_token(token: &str) -> Option<(DeviceId, &str)> {
+/// The id (a device's, or an outside-agent client's) and secret half of a presented token; `None`
+/// if it is not shaped like one.
+pub(crate) fn split_token<I: std::str::FromStr>(token: &str) -> Option<(I, &str)> {
     let (id, secret) = token.trim().split_once('.')?;
     let secret_ok = secret.len() == 64 && secret.bytes().all(|b| b.is_ascii_hexdigit());
     (secret_ok && id.len() == 36)
@@ -255,14 +256,15 @@ mod tests {
 
     #[test]
     fn tokens_name_their_device_and_hash_their_secret() -> anyhow::Result<()> {
-        let id = DeviceId::new_v7();
+        let id = ot_api::domain::DeviceId::new_v7();
         let (token, hash) = new_token(id)?;
-        let (parsed, secret) = split_token(&token).ok_or_else(|| anyhow::anyhow!("no split"))?;
+        let (parsed, secret) = split_token::<ot_api::domain::DeviceId>(&token)
+            .ok_or_else(|| anyhow::anyhow!("no split"))?;
         assert_eq!(parsed, id);
         assert!(hashes_equal(&sha256_hex(secret), &hash));
         assert!(!hashes_equal(&sha256_hex("other"), &hash));
-        assert!(split_token("nope").is_none());
-        assert!(split_token(&format!("{id}.short")).is_none());
+        assert!(split_token::<ot_api::domain::DeviceId>("nope").is_none());
+        assert!(split_token::<ot_api::domain::DeviceId>(&format!("{id}.short")).is_none());
         Ok(())
     }
 }

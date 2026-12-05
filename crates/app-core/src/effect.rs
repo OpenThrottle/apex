@@ -260,6 +260,29 @@ pub enum Effect {
     TestLocalModels {
         config: ot_client::LocalEndpointConfig,
     },
+    /// Read the connected agents and the browser sign-in address (OT plan 01a23a7f), after
+    /// `delay`. `generation` is the connection test poll it belongs to (0 for a plain load).
+    LoadAgentClients {
+        delay: std::time::Duration,
+        generation: u64,
+    },
+    /// Make a token for another MCP client.
+    IssueAgentClient {
+        client: ot_client::NewAgentClient,
+    },
+    /// Change a connected agent's tier.
+    SetAgentClientTier {
+        id: ot_client::domain::AgentClientId,
+        tier: ot_client::domain::AgentTier,
+    },
+    /// Give a connected agent a new token.
+    RenewAgentClient {
+        id: ot_client::domain::AgentClientId,
+    },
+    /// Revoke a connected agent.
+    RevokeAgentClient {
+        id: ot_client::domain::AgentClientId,
+    },
     /// Read the "wake this Mac for scheduled runs" setting.
     LoadWake,
     /// Turn that setting on or off.

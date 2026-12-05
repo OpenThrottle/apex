@@ -43,7 +43,7 @@ impl Toasts {
 }
 
 /// Copy `text` and confirm it: one keyed toast, so copying twice shows one.
-pub(super) fn copy_text_effects(text: String, label: &str) -> Vec<Effect> {
+pub(crate) fn copy_text_effects(text: String, label: &str) -> Vec<Effect> {
     vec![
         Effect::CopyText { text },
         Effect::Toast(

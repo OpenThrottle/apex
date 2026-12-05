@@ -1060,3 +1060,10 @@ details > summary::-webkit-details-marker { display: none; }
 .diff-line.added { background: color-mix(in srgb, var(--ot-color-tone-success) 18%, transparent); }
 .diff-line.removed { background: color-mix(in srgb, var(--ot-color-tone-danger) 18%, transparent); }
 .diff-marker { flex: none; width: 1ch; color: var(--ot-color-text-muted); user-select: none; }
+
+/* Settings › Connected agents (OT plan 01a23a7f) */
+.agent-steps { margin: var(--ot-space-sm) 0; padding-left: var(--ot-space-lg); display: flex; flex-direction: column; gap: var(--ot-space-xs); }
+.agent-row { padding: var(--ot-space-md); }
+.agent-row .title-row { justify-content: space-between; }
+.agent-row .row-sub.t-warning { color: var(--tone); }
+.agent-row .code { align-self: stretch; }
