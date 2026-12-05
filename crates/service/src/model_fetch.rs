@@ -463,7 +463,7 @@ impl ModelFetchRunner {
             let url = format!("{}/{}", self.source.base_url, file.path);
             download(client, &url, file, part, done, reporter, cancel).await?;
             reporter.report("verifying", &file.path, done + file.size, true);
-            if verify(part, file).await? {
+            if verify(part, file, cancel).await? {
                 return Ok(());
             }
             let _ = tokio::fs::remove_file(part).await;
@@ -573,18 +573,27 @@ fn strip_url(err: reqwest::Error) -> String {
 }
 
 /// Whether `part` has the file's exact size and SHA-256.
-async fn verify(part: &Path, file: &ModelFileSpec) -> Result<bool, Failure> {
+/// Hashing 137 MB takes a while on a slow disk, so a cancel stops it between reads.
+async fn verify(
+    part: &Path,
+    file: &ModelFileSpec,
+    cancel: &CancellationToken,
+) -> Result<bool, Failure> {
     use sha2::{Digest as _, Sha256};
     use std::io::Read as _;
     let (part, size, want) = (part.to_owned(), file.size, file.sha256.clone());
-    tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
+    let cancel = cancel.clone();
+    let checked = tokio::task::spawn_blocking(move || -> std::io::Result<Option<bool>> {
         let mut input = std::fs::File::open(&part)?;
         if input.metadata()?.len() != size {
-            return Ok(false);
+            return Ok(Some(false));
         }
         let mut hasher = Sha256::new();
         let mut buffer = vec![0_u8; 1 << 20];
         loop {
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
             let read = input.read(&mut buffer)?;
             if read == 0 {
                 break;
@@ -596,9 +605,10 @@ async fn verify(part: &Path, file: &ModelFileSpec) -> Result<bool, Failure> {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        Ok(hex.eq_ignore_ascii_case(&want))
+        Ok(Some(hex.eq_ignore_ascii_case(&want)))
     })
     .await
     .map_err(Failure::failed)?
-    .map_err(Failure::failed)
+    .map_err(Failure::failed)?;
+    checked.ok_or(Failure::Cancelled)
 }

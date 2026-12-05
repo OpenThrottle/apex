@@ -1467,7 +1467,16 @@ impl AppClient for ot_client::Client {
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             while let Some(Ok(event)) = events.next().await {
-                if tx.send(event).is_err() {
+                // otd stops sending after these without closing the subscription: end it here,
+                // so the stream's end reaches the app.
+                let last = match &event {
+                    ModelFetchEvent::Snapshot { status } => !status.fetching,
+                    ModelFetchEvent::Progress { .. } => false,
+                    ModelFetchEvent::Finished
+                    | ModelFetchEvent::Failed { .. }
+                    | ModelFetchEvent::Cancelled => true,
+                };
+                if tx.send(event).is_err() || last {
                     break;
                 }
             }

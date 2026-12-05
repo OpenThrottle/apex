@@ -223,7 +223,9 @@ impl ModelFetch {
     fn stream(&mut self, event: ModelFetchEvent) -> Vec<Effect> {
         match event {
             ModelFetchEvent::Snapshot { status } => {
-                self.following = true;
+                // The daemon ends a stream whose fetch is over right after this snapshot, without
+                // telling the client: only a running fetch keeps it open.
+                self.following = status.fetching;
                 self.apply(status, false)
             }
             ModelFetchEvent::Progress { progress } => {
@@ -238,6 +240,7 @@ impl ModelFetch {
                 Vec::new()
             }
             ModelFetchEvent::Finished => {
+                self.following = false;
                 let total = self.progress.take().map(|p| p.total_bytes);
                 if let Some(status) = &mut self.status {
                     if !status.present {
@@ -265,7 +268,9 @@ impl ModelFetch {
         }
     }
 
+    /// The fetch is over and its stream with it: the next fetch opens a new one.
     fn end(&mut self, state: ModelFetchState) {
+        self.following = false;
         self.progress = None;
         if let Some(status) = &mut self.status {
             status.fetching = false;
@@ -521,6 +526,30 @@ mod tests {
         model.update(Event::Stream(ModelFetchEvent::Cancelled));
         assert_eq!(model.view(true).state, ModelDownloadState::Missing);
         assert!(model.cancel().is_empty(), "nothing to cancel");
+    }
+
+    /// As otd runs it: the cancel's reply, read before the fetch stopped, lands after the
+    /// stream said Cancelled, so the app follows again and gets a snapshot of the ended fetch.
+    /// That stream is over even though nothing says it closed: the next download follows anew.
+    #[test]
+    fn a_download_after_a_cancel_that_raced_its_reply_is_followed() {
+        let mut model = loaded(running());
+        assert_eq!(model.cancel(), [Effect::CancelModelFetch]);
+        model.update(Event::Stream(ModelFetchEvent::Cancelled));
+        assert_eq!(
+            model.update(Event::StatusLoaded(running())),
+            [Effect::SubscribeModelFetch]
+        );
+        model.update(Event::Stream(ModelFetchEvent::Snapshot {
+            status: status(false, false, ModelFetchState::Cancelled),
+        }));
+        assert_eq!(model.view(true).state, ModelDownloadState::Missing);
+        assert_eq!(model.download(), [Effect::StartModelFetch]);
+        let effects = model.update(Event::Started(ModelFetchStart {
+            outcome: ModelFetchOutcome::Started,
+            status: status(false, true, ModelFetchState::Queued),
+        }));
+        assert_eq!(effects, [Effect::SubscribeModelFetch]);
     }
 
     #[test]
