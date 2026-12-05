@@ -48,12 +48,17 @@ pub struct NewRepository {
     pub default_branch: Option<String>,
 }
 
-/// Whether a checkout is the repository's main folder or a git worktree of it.
+/// What a checkout is to its repository: its main folder, a git worktree of it, or another
+/// independent clone of the same remote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckoutKind {
+    /// The folder runs and chats branch worktrees from; a repository has at most one.
     Primary,
     Worktree,
+    /// A second clone of a registered remote (plan 450b05c3): a target in its own right, but never
+    /// branched from and never cleaned up.
+    Clone,
 }
 
 impl CheckoutKind {
@@ -63,6 +68,7 @@ impl CheckoutKind {
         match self {
             Self::Primary => "primary",
             Self::Worktree => "worktree",
+            Self::Clone => "clone",
         }
     }
 }
@@ -71,7 +77,7 @@ impl FromStr for CheckoutKind {
     type Err = StatusParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        [Self::Primary, Self::Worktree]
+        [Self::Primary, Self::Worktree, Self::Clone]
             .into_iter()
             .find(|kind| kind.as_str() == s)
             .ok_or_else(|| StatusParseError::new(s.to_owned()))
@@ -303,7 +309,11 @@ mod tests {
 
     #[test]
     fn kinds_round_trip_and_match_serde() -> Result<(), Box<dyn std::error::Error>> {
-        for kind in [CheckoutKind::Primary, CheckoutKind::Worktree] {
+        for kind in [
+            CheckoutKind::Primary,
+            CheckoutKind::Worktree,
+            CheckoutKind::Clone,
+        ] {
             assert_eq!(kind.as_str().parse::<CheckoutKind>()?, kind);
             assert_eq!(serde_json::to_string(&kind)?, format!("\"{kind}\""));
         }

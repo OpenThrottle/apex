@@ -1454,7 +1454,7 @@ async fn a_repository_detail_shows_checkouts_busy_state_projects_and_renames() -
     });
     let view = frames
         .until("the detail", |v| {
-            common::repository(v).is_some_and(|r| r.checkouts.len() == 2)
+            common::repository(v).is_some_and(|r| r.checkouts.len() == 3)
         })
         .await?;
     let detail = common::repository(&view).ok_or_else(|| anyhow::anyhow!("detail"))?;
@@ -1466,7 +1466,20 @@ async fn a_repository_detail_shows_checkouts_busy_state_projects_and_renames() -
     assert!(detail.busy);
     assert_eq!(
         detail.busy_label.as_deref(),
-        Some("A run is working in 1 of 2 checkouts")
+        Some("A run is working in 1 of 3 checkouts")
+    );
+    // The primary, then the second clone, then the worktree, each labelled.
+    assert_eq!(
+        detail
+            .checkouts
+            .iter()
+            .map(|c| (c.name.as_str(), c.kind_label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("apex", "Primary"),
+            ("apex-scratch", "Clone"),
+            ("feature", "Worktree"),
+        ]
     );
     assert_eq!(
         detail

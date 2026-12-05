@@ -692,8 +692,8 @@ impl ScheduleEditorScreen {
             .filter(|c| c.repository_id == repository)
             .collect();
         checkouts.sort_by(|a, b| {
-            (a.kind != CheckoutKind::Primary, &a.path)
-                .cmp(&(b.kind != CheckoutKind::Primary, &b.path))
+            (crate::common::checkout_kind_rank(a.kind), &a.path)
+                .cmp(&(crate::common::checkout_kind_rank(b.kind), &b.path))
         });
         checkouts
     }
@@ -1214,6 +1214,7 @@ impl ScheduleEditorScreen {
             let kind = match checkout.kind {
                 CheckoutKind::Primary => "primary",
                 CheckoutKind::Worktree => "worktree",
+                CheckoutKind::Clone => "clone",
             };
             let mut detail = kind.to_owned();
             if let Some(branch) = &checkout.branch {

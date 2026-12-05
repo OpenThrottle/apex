@@ -154,15 +154,34 @@ async fn a_remote_that_matches_an_existing_repository_joins_it_once() -> anyhow:
     let one = client.repository_add_folder(path_str(&first), None).await?;
     assert_eq!(one.repository.id, existing.id);
     assert_eq!(one.repository.default_branch.as_deref(), Some("main"));
-    // A repository has one primary checkout: a second clone of it is refused, naming the first.
-    let two = client.repository_add_folder(path_str(&second), None).await;
-    assert!(is_code(&two, codes::INVALID), "{two:?}");
-    assert!(
-        format!("{two:?}").contains(&one.checkout.path),
-        "names the primary: {two:?}"
-    );
+    assert_eq!(one.checkout.kind, CheckoutKind::Primary);
+    // A repository has one primary checkout: a second clone of it joins as a clone.
+    let two = client
+        .repository_add_folder(path_str(&second), None)
+        .await?;
+    assert_eq!(two.repository.id, existing.id);
+    assert_eq!(two.checkout.kind, CheckoutKind::Clone);
+    assert_eq!(two.checkout.path, path_str(&second));
+    // Adding it again changes nothing.
+    let again = client
+        .repository_add_folder(path_str(&second), None)
+        .await?;
+    assert_eq!(again.checkout.id, two.checkout.id);
     assert_eq!(client.repository_list(None).await?.len(), 1);
-    assert_eq!(client.checkout_list(Some(existing.id)).await?.len(), 1);
+    let mut kinds: Vec<_> = client
+        .checkout_list(Some(existing.id))
+        .await?
+        .into_iter()
+        .map(|c| (c.path, c.kind))
+        .collect();
+    kinds.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        kinds,
+        [
+            (one.checkout.path.clone(), CheckoutKind::Primary),
+            (two.checkout.path.clone(), CheckoutKind::Clone),
+        ]
+    );
     Ok(())
 }
 

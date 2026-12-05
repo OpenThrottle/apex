@@ -584,6 +584,35 @@ async fn a_primary_checkout_is_never_removed() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn a_second_clone_is_never_removed() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.settings(on(true, true, Some(1))).await?;
+    let folder = fx.worktrees.join("scratch-clone");
+    std::fs::create_dir_all(&folder)?;
+    git(&folder, &["init", "-b", "main"])?;
+    let clone = fx
+        .store
+        .register_checkout(NewCheckout {
+            repository_id: fx.repository.id,
+            kind: CheckoutKind::Clone,
+            path: folder.to_string_lossy().into_owned(),
+            branch: Some("main".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+    // The policies never look at it, however old.
+    assert!(fx.apply_at(400 * DAY).await?.is_empty());
+    let entry = force_remove(&fx, clone.id).await?;
+    assert_eq!(entry.action, CleanupAction::Refused);
+    assert!(entry.reason.contains("clone"), "{}", entry.reason);
+    assert!(folder.join(".git").exists());
+    assert!(fx.registered(&clone).await?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_dirty_worktree_is_refused_and_the_refusal_is_recorded_once() -> anyhow::Result<()> {
     let fx = fixture().await?;
     fx.settings(on(false, false, Some(1))).await?;

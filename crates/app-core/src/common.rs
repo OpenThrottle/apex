@@ -2,12 +2,33 @@
 
 use std::sync::Arc;
 
-use ot_client::domain::{RunStatus, UnixMillis, WorkStatus};
+use ot_client::domain::{CheckoutKind, RunStatus, UnixMillis, WorkStatus};
 use serde::{Deserialize, Serialize};
 
 /// Why a write intent is disabled while the daemon cannot be reached (ADR-16: the phone is a
 /// read-only cache offline).
 pub const OFFLINE_REASON: &str = "Offline: reconnect to the daemon to make changes";
+
+/// What a checkout is, as a tag: "Primary", "Clone" or "Worktree".
+#[must_use]
+pub const fn checkout_kind_label(kind: CheckoutKind) -> &'static str {
+    match kind {
+        CheckoutKind::Primary => "Primary",
+        CheckoutKind::Clone => "Clone",
+        CheckoutKind::Worktree => "Worktree",
+    }
+}
+
+/// Where a checkout sorts among its repository's: the primary, then other clones (folders in
+/// their own right), then worktrees.
+#[must_use]
+pub const fn checkout_kind_rank(kind: CheckoutKind) -> u8 {
+    match kind {
+        CheckoutKind::Primary => 0,
+        CheckoutKind::Clone => 1,
+        CheckoutKind::Worktree => 2,
+    }
+}
 
 /// The colour role a UI gives something. Each maps to a design token (`tone.<name>`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

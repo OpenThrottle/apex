@@ -3616,26 +3616,47 @@ fn seed_projects(state: &mut State, now: i64) {
     );
     let (apex_id, monorepo_id, site_id) = (apex.id, monorepo.id, site.id);
     state.repositories.extend([apex, monorepo, site]);
-    for (n, repository_id, path, busy) in [
-        (1, apex_id, "/Users/demo/code/apex", false),
+    for (n, repository_id, kind, path, branch, busy) in [
+        (
+            1,
+            apex_id,
+            CheckoutKind::Primary,
+            "/Users/demo/code/apex",
+            "main",
+            false,
+        ),
         (
             2,
             apex_id,
+            CheckoutKind::Worktree,
             "/Users/demo/.openthrottle/worktrees/apex/feature",
+            "main",
             true,
         ),
-        (3, monorepo_id, "/Users/demo/code/openthrottle", false),
+        (
+            3,
+            monorepo_id,
+            CheckoutKind::Primary,
+            "/Users/demo/code/openthrottle",
+            "main",
+            false,
+        ),
+        // A second, independent clone of apex (plan 450b05c3); 5_104 is the onboarding demo's.
+        (
+            10,
+            apex_id,
+            CheckoutKind::Clone,
+            "/Users/demo/code/apex-scratch",
+            "spike/notes",
+            false,
+        ),
     ] {
         state.checkouts.push(Checkout {
             id: CheckoutId::from(id(5_100 + n)),
             repository_id,
-            kind: if n == 2 {
-                CheckoutKind::Worktree
-            } else {
-                CheckoutKind::Primary
-            },
+            kind,
             path: path.to_owned(),
-            branch: Some("main".to_owned()),
+            branch: Some(branch.to_owned()),
             display_name: path.rsplit('/').next().unwrap_or(path).to_owned(),
             foreign_skill_injection_enabled: false,
             managed: false,

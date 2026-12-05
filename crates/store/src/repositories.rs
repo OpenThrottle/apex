@@ -352,13 +352,13 @@ impl Store {
         Ok(repository)
     }
 
-    /// Register a folder as a repository's primary checkout in one transaction. A folder that is
+    /// Register a folder as a checkout of its repository in one transaction. A folder that is
     /// already a checkout returns its rows unchanged, unless both sides know a remote and the
     /// remotes differ (the path then belongs to another repository: refused). Otherwise the
     /// repository is upserted on its normalized remote and the folder registered as its
     /// [`CheckoutKind::Primary`] checkout; a folder with no remote is its own local-only
     /// repository, deduplicated by the checkout path. A repository has one primary checkout, so a
-    /// second clone of a registered remote is refused, naming the first.
+    /// second clone of a registered remote joins as a [`CheckoutKind::Clone`] (plan 450b05c3).
     pub async fn register_folder(
         &self,
         repository: NewRepository,
@@ -395,11 +395,19 @@ impl Store {
             return Ok((owner, checkout));
         }
         let repository = upsert_repository_in(&mut tx, repository, now_at).await?;
+        let has_primary = list_checkouts_in(&mut tx, Some(&repository.id.to_string()), None)
+            .await?
+            .iter()
+            .any(|checkout| checkout.kind == CheckoutKind::Primary);
         let checkout = upsert_checkout_in(
             &mut tx,
             NewCheckout {
                 repository_id: repository.id,
-                kind: CheckoutKind::Primary,
+                kind: if has_primary {
+                    CheckoutKind::Clone
+                } else {
+                    CheckoutKind::Primary
+                },
                 path,
                 branch,
                 display_name: None,
