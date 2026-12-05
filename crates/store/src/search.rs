@@ -197,11 +197,14 @@ impl Store {
                     .fetch_all(&self.pool)
                     .await?
             }
-            // A soft-deleted chat is not indexed, so a backfill drops it from the index too.
+            // A soft-deleted or archived chat is not indexed, so a backfill drops it from the index too.
             SearchSource::Chat => {
-                sqlx::query_scalar!(r#"SELECT id AS "id!" FROM chats WHERE deleted_at IS NULL"#)
-                    .fetch_all(&self.pool)
-                    .await?
+                sqlx::query_scalar!(
+                    r#"SELECT id AS "id!" FROM chats
+                       WHERE deleted_at IS NULL AND archived_at IS NULL"#
+                )
+                .fetch_all(&self.pool)
+                .await?
             }
         })
     }
@@ -273,10 +276,10 @@ impl Store {
 
     /// A chat's indexed text: its title, and its turns' prompts and reply text (the `text` events
     /// of each turn) in order, cut to the most recent [`CHAT_BODY_CHARS`]. None when the chat
-    /// does not exist or is soft-deleted. Archived chats are indexed.
+    /// does not exist, is soft-deleted or is archived. Settled chats are indexed.
     async fn chat_search_text(&self, id: &str) -> Result<Option<SearchText>, StoreError> {
         let Some(chat) = sqlx::query!(
-            "SELECT title FROM chats WHERE id = ?1 AND deleted_at IS NULL",
+            "SELECT title FROM chats WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL",
             id,
         )
         .fetch_optional(&self.pool)

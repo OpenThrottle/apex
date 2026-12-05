@@ -503,6 +503,20 @@ pub enum Intent {
     LoadMoreChats,
     /// Switch the list between the chats and the archived chats (the view's `archived` says which).
     ToggleArchivedChats,
+    /// Open or close the Settled section; opening it loads its first page.
+    ToggleSettledChats,
+    /// Load the next page of the Settled section (`ChatSectionView::can_load_more`).
+    LoadMoreSettledChats,
+    /// A chat row was dropped on a section: on Settled it settles the chat; on Active, a group or
+    /// Pinned it reactivates a settled chat, and then groups or pins it.
+    DropChat {
+        chat_id: String,
+        target: chat_list::ChatDropTarget,
+    },
+    /// The archived chat bar's Unarchive.
+    UnarchiveChat {
+        chat_id: String,
+    },
     /// Run a row's menu entry (`ChatRowView::actions`).
     ChatRowAction {
         chat_id: String,
@@ -1784,7 +1798,23 @@ impl App {
                     chat_list::Event::Changed { item, .. } => Some(item.chat.id),
                     _ => None,
                 };
+                // The conversation on screen reads the chat's archived state from these.
+                let fresh = match &event {
+                    chat_list::Event::Changed { item, .. } => Some(item.chat.clone()),
+                    chat_list::Event::Archived { chat }
+                    | chat_list::Event::Unarchived { chat }
+                    | chat_list::Event::ChatSettled { chat }
+                    | chat_list::Event::ChatUnsettled { chat, .. } => Some(chat.clone()),
+                    _ => None,
+                };
                 let mut effects = self.chat_list.update(event);
+                if let Some(chat) = fresh {
+                    effects.extend(
+                        self.conversation_intent(conversation::Event::ChatRowChanged {
+                            chat: Box::new(chat),
+                        }),
+                    );
+                }
                 if let Some(chat_id) = changed {
                     // Its linked issues may have changed with it.
                     effects.extend(
@@ -2270,12 +2300,22 @@ impl App {
                 }
             }
             Err(failure) => {
+                // A send that raced an archive: the archived bar says so, not an error.
+                let raced = matches!(
+                    failure.conflict.as_deref(),
+                    Some(ot_client::Conflict::ChatArchived { chat_id })
+                        if self.conversation_chat_id() == Some(*chat_id)
+                );
+                if raced {
+                    effects.extend(self.conversation_intent(conversation::Event::ArchivedOnSend));
+                }
                 if mine {
                     effects.extend(
                         self.composer
                             .update(composer::Event::SendFailed { token, failure }),
                     );
                 } else if (token == RETRY_TOKEN || token == APP_MESSAGE_TOKEN)
+                    && !raced
                     && let Some(conversation) = &mut self.conversation
                 {
                     effects.extend(conversation.update(conversation::Event::ActionFailed {
@@ -3179,6 +3219,22 @@ impl App {
             },
             Intent::UndoDeleteChat => self.chat_list.update(chat_list::Event::UndoTapped),
             Intent::ToggleArchivedChats => self.chat_list.update(chat_list::Event::ArchivedToggled),
+            Intent::ToggleSettledChats => self.chat_list.update(chat_list::Event::SettledToggled),
+            Intent::LoadMoreSettledChats => {
+                self.chat_list.update(chat_list::Event::LoadMoreSettled)
+            }
+            Intent::DropChat { chat_id, target } => match chat_id.parse() {
+                Ok(chat_id) => self
+                    .chat_list
+                    .update(chat_list::Event::ChatDropped { chat_id, target }),
+                Err(_) => Vec::new(),
+            },
+            Intent::UnarchiveChat { chat_id } => match chat_id.parse() {
+                Ok(chat_id) => self
+                    .chat_list
+                    .update(chat_list::Event::UnarchiveTapped { chat_id }),
+                Err(_) => Vec::new(),
+            },
             Intent::ChatRowAction { chat_id, action } => match chat_id.parse() {
                 Ok(chat_id) if action == chat_list::RowAction::Delete => self.delete_chat(chat_id),
                 Ok(chat_id) => self
@@ -6227,6 +6283,76 @@ mod tests {
         assert!(!effects.iter().any(|e| matches!(e, Effect::SendChat { .. })));
         assert_eq!(app.composer.draft(), "");
         assert!(slash(&app).is_empty());
+    }
+
+    #[test]
+    fn an_archived_chat_shows_the_archived_bar_and_a_raced_send_is_not_an_error() {
+        let mut app = app();
+        intent(&mut app, Intent::OpenTab { tab: Tab::Chats });
+        let chat = crate::chat_list::tests::chat("c", 1, false);
+        intent(
+            &mut app,
+            Intent::SelectChat {
+                chat_id: Some(chat.id.to_string()),
+            },
+        );
+        let open = |app: &App| match app.view().screen {
+            ScreenView::ChatList {
+                selected: Some(view),
+                ..
+            } => view,
+            other => panic!("no thread beside the list: {other:?}"),
+        };
+        assert!(open(&app).archived.is_none());
+        // The daemon refuses the send as archived: the bar, not a toast or an error.
+        let failure =
+            ClientFailure::conflict(ot_client::Conflict::ChatArchived { chat_id: chat.id });
+        let effects = app.update(Event::ChatSendFinished {
+            token: RETRY_TOKEN,
+            result: Err(failure),
+        });
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::Toast(_))),
+            "{effects:?}"
+        );
+        let view = open(&app);
+        let bar = view.archived.as_ref().expect("the archived bar");
+        assert_eq!(bar.message, "Archived · Unarchive to reply");
+        assert_eq!(bar.action_label, "Unarchive");
+        assert!(!view.composer.can_send && !view.composer.can_edit);
+        assert_eq!(
+            view.composer.send_disabled_reason.as_deref(),
+            Some("Archived · Unarchive to reply")
+        );
+        assert!(view.banner.is_none() && view.composer.error.is_none());
+        // Whatever is typed, nothing is sent.
+        intent(
+            &mut app,
+            Intent::SetChatDraft {
+                text: "hi".to_owned(),
+            },
+        );
+        let effects = intent(&mut app, Intent::SendChat);
+        assert!(!effects.iter().any(|e| matches!(e, Effect::SendChat { .. })));
+        // Unarchiving, as the bar's button does, brings the composer back.
+        let effects = intent(
+            &mut app,
+            Intent::UnarchiveChat {
+                chat_id: chat.id.to_string(),
+            },
+        );
+        assert!(effects.contains(&Effect::UnarchiveChat { chat_id: chat.id }));
+        app.update(Event::ChatList(chat_list::Event::Unarchived {
+            chat: chat.clone(),
+        }));
+        assert!(open(&app).archived.is_none());
+        // A chat archived elsewhere shows the bar as the list's event arrives.
+        let mut archived = chat;
+        archived.archived_at = Some(ot_client::domain::UnixMillis(5));
+        app.update(Event::ChatList(chat_list::Event::Archived {
+            chat: archived,
+        }));
+        assert!(open(&app).archived.is_some());
     }
 
     #[test]

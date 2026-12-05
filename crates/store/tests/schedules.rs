@@ -1667,3 +1667,32 @@ async fn a_completed_run_counts_the_tool_calls_the_cli_refused() -> anyhow::Resu
     assert_eq!(run.map(|r| r.permission_denials), Some(0));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_scheduled_run_never_adds_a_turn_to_an_archived_chat() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let world = world(&store).await?;
+    let schedule = make(
+        &store,
+        ScheduleDraft {
+            destination: Destination::Chat,
+            ..every_30_minutes(&world)
+        },
+    )
+    .await?;
+    let first = store
+        .fire_schedule(schedule.id, ScheduleRunTrigger::Schedule, NOW, NOW)
+        .await?;
+    store.archive_chat(first.chat.id).await?;
+    let turns = store.list_chat_turns(first.chat.id).await?.len();
+
+    let second = store
+        .fire_schedule(schedule.id, ScheduleRunTrigger::RunNow, NOW, NOW)
+        .await?;
+    assert_ne!(
+        second.chat.id, first.chat.id,
+        "a new chat, as for a deleted one"
+    );
+    assert_eq!(store.list_chat_turns(first.chat.id).await?.len(), turns);
+    Ok(())
+}

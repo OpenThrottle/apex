@@ -212,17 +212,23 @@ struct ChatListScreen: View {
         ForEach(view.sections, id: \.sectionKey) { section in
             if section.kind == .group, let groupId = section.groupId {
                 groupSection(section, groupId: groupId)
+            } else if section.kind == .settled {
+                settledSection(section)
             } else {
+                // Pinned, the Active header (no rows) and the date buckets. Pinned takes a dropped
+                // row into Pinned; the rest take it out of its group and Settled, into Active.
+                let pinned = section.kind == .pinned
+                let key = pinned ? pinnedKey : ungroupedKey
+                let target: ChatDropTarget = pinned ? .pinned : .active
                 Section {
                     ForEach(section.rows, id: \.id) { row in
-                        chatRow(row)
-                            .groupDrop(ungrouped: section.kind != .pinned, over: $dropOver, send: send)
+                        chatRow(row).chatDrop(key: key, target: target, over: $dropOver, send: send)
                     }
                 } header: {
                     Text(section.title)
                         .otFont(.caption, weight: .semibold)
                         .foregroundStyle(Tokens.Colors.textMuted)
-                        .groupDrop(ungrouped: section.kind != .pinned, over: $dropOver, send: send)
+                        .chatDrop(key: key, target: target, over: $dropOver, send: send)
                 }
             }
         }
@@ -238,8 +244,9 @@ struct ChatListScreen: View {
         }
     }
 
-    private func chatRow(_ row: ChatRowView) -> some View {
-        ChatRow(row: row, send: send, wide: wide, renaming: view.renamingId == row.id, draggable: canEdit)
+    private func chatRow(_ row: ChatRowView, hideBadge: Bool = false) -> some View {
+        ChatRow(row: row, send: send, wide: wide, renaming: view.renamingId == row.id, draggable: canEdit,
+                hideBadge: hideBadge)
             .tag(row.id)
     }
 
@@ -252,7 +259,8 @@ struct ChatListScreen: View {
                         .foregroundStyle(Tokens.Colors.textMuted)
                 } else {
                     ForEach(section.rows, id: \.id) { row in
-                        chatRow(row).groupDrop(group: groupId, over: $dropOver, send: send)
+                        chatRow(row).chatDrop(key: groupId, target: .group(groupId: groupId), group: groupId,
+                                              over: $dropOver, send: send)
                     }
                 }
             }
@@ -263,8 +271,62 @@ struct ChatListScreen: View {
                           cancel: { send(.cancelRenameChatGroup) })
             } else {
                 GroupHeader(section: section, groupId: groupId, canEdit: canEdit, send: send)
-                    .groupDrop(group: groupId, over: $dropOver, send: send)
+                    .chatDrop(key: groupId, target: .group(groupId: groupId), group: groupId,
+                              over: $dropOver, send: send)
             }
+        }
+    }
+
+    /// The Settled section: a collapsed header with the loaded count, its rows (each with the reason
+    /// it settled) and a "Show more" button while the daemon has more. It takes dropped rows, which
+    /// settles them; dragging a row out onto Active reactivates it.
+    private func settledSection(_ section: ChatSectionView) -> some View {
+        let loaded = section.rows.count
+        let plus = section.hasMore ? "+" : ""
+        let showCount = loaded > 0 || (!section.collapsed && !section.loading)
+        return Section {
+            if !section.collapsed {
+                if section.loading {
+                    Text("Loading…").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                } else if section.rows.isEmpty {
+                    Text("Nothing settled yet").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                } else {
+                    ForEach(section.rows, id: \.id) { row in
+                        chatRow(row, hideBadge: true)
+                            .chatDrop(key: settledKey, target: .settled, over: $dropOver, send: send)
+                    }
+                }
+                if section.loadingMore {
+                    ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
+                } else if section.hasMore && !section.loading {
+                    Button("Show more") { send(.loadMoreSettledChats) }
+                        .otFont(.body)
+                        .buttonStyle(.borderless)
+                        .frame(maxWidth: .infinity)
+                        .disabled(!section.canLoadMore)
+                        .listRowSeparator(.hidden)
+                }
+            }
+        } header: {
+            Button { send(.toggleSettledChats) } label: {
+                OTHStack(spacing: .sm) {
+                    Image(systemName: section.collapsed ? "chevron.right" : "chevron.down")
+                        .otFont(.micro, weight: .semibold)
+                        .accessibilityHidden(true)
+                    Text(section.title)
+                        .otFont(.caption, weight: .semibold)
+                        .lineLimit(1)
+                    if showCount { Text("\(loaded)\(plus)").otFont(.caption) }
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(section.title)
+            .accessibilityValue(section.collapsed ? "Collapsed" : "Expanded")
+            .help(section.collapsed ? "Show settled threads" : "Hide settled threads")
+            .chatDrop(key: settledKey, target: .settled, over: $dropOver, send: send)
         }
     }
 
@@ -276,6 +338,8 @@ private struct ChatRow: View {
     let wide: Bool
     let renaming: Bool
     var draggable = false
+    /// Inside Settled every row is settled: its caption says why, so the badge is redundant.
+    var hideBadge = false
 
     @State private var draft = ""
     @FocusState private var focused: Bool
@@ -297,6 +361,13 @@ private struct ChatRow: View {
                     Label("Delete", systemImage: "trash")
                 }
                 .disabled(!row.canDelete)
+                if let settle = row.actions.first(where: { $0.id == .settle || $0.id == .reactivate }) {
+                    Button { send(.chatRowAction(chatId: row.id, action: settle.id)) } label: {
+                        Label(settle.label, systemImage: settle.id == .settle ? "checkmark.circle" : "arrow.uturn.backward.circle")
+                    }
+                    .disabled(!settle.enabled)
+                    .tint(Tokens.Colors.toneActive)
+                }
             }
             .swipeActions(edge: .leading) {
                 Button { send(.pinChat(chatId: row.id, pinned: !row.pinned)) } label: {
@@ -381,6 +452,12 @@ private struct ChatRow: View {
                                 .lineLimit(1)
                             Text("·").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
                         }
+                        if row.settled && row.caption == nil && !hideBadge {
+                            Text("Settled")
+                                .otFont(.caption)
+                                .foregroundStyle(Tokens.Colors.textMuted)
+                            Text("·").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                        }
                         if row.updatedAtMs > 0 {
                             Text(
                                 min(Date(timeIntervalSince1970: TimeInterval(row.updatedAtMs) / 1000), .now),
@@ -389,6 +466,12 @@ private struct ChatRow: View {
                             .otFont(.caption)
                             .foregroundStyle(Tokens.Colors.textMuted)
                         }
+                    }
+                    if let caption = row.caption {
+                        Text(caption)
+                            .otFont(.caption)
+                            .foregroundStyle(Tokens.Colors.textMuted)
+                            .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 0)
@@ -425,6 +508,13 @@ private struct ChatRow: View {
                     ForEach(action.groupTargets, id: \.label) { target in
                         Button(target.label) { moveTo(target) }
                     }
+                }
+                .disabled(!action.enabled)
+            } else if let on = action.checked {
+                Toggle(isOn: Binding(get: { on }, set: { _ in
+                    send(.chatRowAction(chatId: row.id, action: action.id))
+                })) {
+                    Text(action.label) + Text("   \(action.shortcut)").foregroundStyle(.secondary)
                 }
                 .disabled(!action.enabled)
             } else {
@@ -465,6 +555,9 @@ private let dragChatPrefix = "chat:"
 private let dragGroupPrefix = "group:"
 /// The `dropOver` key of the date area.
 private let ungroupedKey = "ungrouped"
+/// The `dropOver` keys of the Pinned and Settled sections.
+private let pinnedKey = "pinned"
+private let settledKey = "settled"
 
 /// A group header: a toggle with the title and thread count, then rename and delete. It drags to reorder.
 private struct GroupHeader: View {
@@ -565,41 +658,39 @@ private extension View {
         if let payload { draggable(payload) } else { self }
     }
 
-    /// Take a drop: onto a group (`group`), or onto the date area (`ungrouped`) to take a row out of its group.
-    func groupDrop(group: String? = nil, ungrouped: Bool = false, over: Binding<String?>,
-                   send: @escaping (Intent) -> Void) -> some View {
-        modifier(GroupDrop(key: group ?? (ungrouped ? ungroupedKey : nil), group: group, over: over, send: send))
+    /// Take a drop: a dragged row lands on `target` (Pinned, a group, Active or Settled); a dragged
+    /// group header takes the place of `group` when this is a group.
+    func chatDrop(key: String, target: ChatDropTarget, group: String? = nil, over: Binding<String?>,
+                  send: @escaping (Intent) -> Void) -> some View {
+        modifier(GroupDrop(key: key, target: target, group: group, over: over, send: send))
     }
 }
 
 private struct GroupDrop: ViewModifier {
-    let key: String?
+    let key: String
+    let target: ChatDropTarget
     let group: String?
     @Binding var over: String?
     let send: (Intent) -> Void
 
     func body(content: Content) -> some View {
-        if let key {
-            content
-                .dropDestination(for: String.self) { items, _ in
-                    guard let item = items.first else { return false }
-                    if item.hasPrefix(dragChatPrefix) {
-                        send(.moveChatToGroup(chatId: String(item.dropFirst(dragChatPrefix.count)), groupId: group))
-                        return true
-                    }
-                    if item.hasPrefix(dragGroupPrefix), let group {
-                        let id = String(item.dropFirst(dragGroupPrefix.count))
-                        if id != group { send(.moveChatGroup(groupId: id, targetId: group)) }
-                        return true
-                    }
-                    return false
-                } isTargeted: { targeted in
-                    if targeted { over = key } else if over == key { over = nil }
+        content
+            .dropDestination(for: String.self) { items, _ in
+                guard let item = items.first else { return false }
+                if item.hasPrefix(dragChatPrefix) {
+                    send(.dropChat(chatId: String(item.dropFirst(dragChatPrefix.count)), target: target))
+                    return true
                 }
-                .background(over == key ? OTTheme.selection : .clear)
-        } else {
-            content
-        }
+                if item.hasPrefix(dragGroupPrefix), let group {
+                    let id = String(item.dropFirst(dragGroupPrefix.count))
+                    if id != group { send(.moveChatGroup(groupId: id, targetId: group)) }
+                    return true
+                }
+                return false
+            } isTargeted: { targeted in
+                if targeted { over = key } else if over == key { over = nil }
+            }
+            .background(over == key ? OTTheme.selection : .clear)
     }
 }
 

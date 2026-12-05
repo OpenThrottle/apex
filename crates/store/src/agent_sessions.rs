@@ -185,10 +185,14 @@ impl Store {
     /// chat has no agent session to compact. The turn runs now.
     pub async fn send_compact_turn(&self, new: NewChatTurn) -> Result<ChatTurn, StoreError> {
         let chat_id = new.chat_id.to_string();
+        let now = UnixMillis::now().0;
         let mut tx = self.begin().await?;
         let chat = get_chat_in(&mut tx, &chat_id)
             .await?
             .ok_or(StoreError::NotFound("chat"))?;
+        if chat.archived_at.is_some() {
+            return Err(crate::error::Refusal::ChatArchived { chat_id: chat.id }.into());
+        }
         if chat_running_in(&mut tx, &chat_id).await? {
             return Err(StoreError::Invalid(
                 "a turn is in flight; wait for it or cancel it first".to_owned(),
@@ -210,8 +214,12 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         sqlx::query!(
-            "UPDATE chats SET archived_at = NULL, unread = 0 WHERE id = ?1",
+            "UPDATE chats SET unsettled_at = CASE WHEN settled_at IS NOT NULL THEN ?2
+                                                  ELSE unsettled_at END,
+                              settled_at = NULL, settled_by = NULL, unread = 0
+             WHERE id = ?1",
             chat_id,
+            now,
         )
         .execute(&mut *tx)
         .await?;

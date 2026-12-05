@@ -10,10 +10,10 @@ use std::time::Duration;
 use ot_client::domain::{
     AgentAccount, AgentAccountIdentity, AgentInstall, AgentSession, AgentSessionEnd, AgentStatus,
     Chat, ChatAccess, ChatAttention, ChatChild, ChatEvent, ChatGroup, ChatGroupId, ChatId,
-    ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, ChildState,
-    CredentialKind, DriverCapabilities, JobId, LoginStatus, ModelOption, PlanId, Repository,
-    RepositoryId, ScheduleId, TokenUsage, TurnEdit, TurnStatus, UnattributedReason, UnixMillis,
-    derive_title,
+    ChatListItem, ChatListView as ChatListKind, ChatSettledBy, ChatTurn, ChatTurnId, Checkout,
+    CheckoutId, CheckoutKind, ChildState, CredentialKind, DriverCapabilities, JobId, LoginStatus,
+    ModelOption, PlanId, Repository, RepositoryId, ScheduleId, TokenUsage, TurnEdit, TurnStatus,
+    UnattributedReason, UnixMillis, derive_title,
 };
 use ot_client::{
     AgentSessionChange, ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage,
@@ -58,12 +58,25 @@ pub(super) struct ChatState {
     sessions: HashMap<ChatId, Vec<AgentSession>>,
 }
 
-fn sort_key(chat: &Chat, archived: bool) -> (Reverse<bool>, Reverse<i64>, Reverse<ChatId>) {
-    (
-        Reverse(chat.pinned && !archived),
-        Reverse(chat.updated_at.0),
-        Reverse(chat.id),
-    )
+/// A list's order: the active one pins first, then newest activity; the settled one is newest
+/// settled first; the archived one ignores pin. The cursor's time is the same one.
+fn sort_key(chat: &Chat, view: ChatListKind) -> (Reverse<bool>, Reverse<i64>, Reverse<ChatId>) {
+    let pinned = chat.pinned && view == ChatListKind::Active;
+    let at = match view {
+        ChatListKind::Settled => chat.settled_at.unwrap_or(chat.updated_at).0,
+        _ => chat.updated_at.0,
+    };
+    (Reverse(pinned), Reverse(at), Reverse(chat.id))
+}
+
+/// Whether `chat` is in `view`'s list.
+fn in_view(chat: &Chat, view: ChatListKind) -> bool {
+    chat.deleted_at.is_none()
+        && match view {
+            ChatListKind::Active => chat.archived_at.is_none() && chat.settled_at.is_none(),
+            ChatListKind::Settled => chat.archived_at.is_none() && chat.settled_at.is_some(),
+            ChatListKind::Archived => chat.archived_at.is_some(),
+        }
 }
 
 impl ChatState {
@@ -115,6 +128,9 @@ impl ChatState {
             schedule_id: Some(schedule),
             deleted_at: None,
             archived_at: None,
+            settled_at: None,
+            settled_by: None,
+            auto_settle: true,
             unread: true,
             forked_from_chat_id: None,
             parent_chat_id: None,
@@ -333,6 +349,9 @@ impl ChatState {
             schedule_id: None,
             deleted_at: None,
             archived_at: None,
+            settled_at: None,
+            settled_by: None,
+            auto_settle: true,
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
@@ -666,6 +685,9 @@ impl MemoryDaemon {
                 schedule_id: None,
                 deleted_at: None,
                 archived_at: None,
+                settled_at: None,
+                settled_by: None,
+                auto_settle: true,
                 unread: false,
                 forked_from_chat_id: None,
                 parent_chat_id: None,
@@ -966,6 +988,19 @@ impl MemoryDaemon {
                 vec![apex],
             );
         }
+        // Three settled threads, one each by the user, by a merged PR and by going idle.
+        let settled: Vec<(ChatId, ChatSettledBy)> = [
+            ("Move the schedule editor to tokens", ChatSettledBy::User),
+            ("Ship the usage chart", ChatSettledBy::PrMerged),
+            ("Spike: SQLite WAL on iOS", ChatSettledBy::Idle),
+        ]
+        .into_iter()
+        .zip([3, 4, 12])
+        .map(|((title, by), days)| {
+            let record = new_chat(chat, title, false, days * day, vec![apex]);
+            (record.id, by)
+        })
+        .collect();
         // Chats that ran have a session (so they can be forked); one finished while nobody
         // looked (unread); two are archived.
         let started: HashSet<ChatId> = chat
@@ -989,6 +1024,12 @@ impl MemoryDaemon {
         ]) {
             record.unread = unread;
             record.archived_at = archived.then_some(UnixMillis(now - day));
+        }
+        for (offset, (id, by)) in settled.into_iter().enumerate() {
+            if let Some(record) = chat.chats.iter_mut().find(|c| c.id == id) {
+                record.settled_at = Some(UnixMillis(now - (offset as i64 + 1) * hour));
+                record.settled_by = Some(by);
+            }
         }
         // One thread was compacted after its first turn, so the demo shows a divider with a summary.
         let compacted = chat.chats.iter().find_map(|c| {
@@ -1161,14 +1202,14 @@ impl MemoryDaemon {
         self.state().chat.checkouts.clone()
     }
 
-    /// How many chats the default list holds (not archived, not deleted).
+    /// How many chats the default list holds (not settled, not archived, not deleted).
     pub(super) fn chat_default_count(&self) -> u32 {
         let count = self
             .state()
             .chat
             .chats
             .iter()
-            .filter(|c| c.deleted_at.is_none() && c.archived_at.is_none())
+            .filter(|c| in_view(c, ChatListKind::Active))
             .count();
         u32::try_from(count).unwrap_or(u32::MAX)
     }
@@ -1177,7 +1218,7 @@ impl MemoryDaemon {
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
-        archived: bool,
+        view: ChatListKind,
     ) -> Fallible<Page<ChatListItem>> {
         let after = after
             .map(|cursor| cursor.decode_chat::<ChatId>())
@@ -1189,17 +1230,18 @@ impl MemoryDaemon {
             .chat
             .chats
             .iter()
-            .filter(|c| c.deleted_at.is_none() && c.archived_at.is_some() == archived)
+            .filter(|c| in_view(c, view))
             .filter(|c| {
                 after.is_none_or(|(pinned, at, chat_id)| {
-                    sort_key(c, archived) > (Reverse(pinned), Reverse(at.0), Reverse(chat_id))
+                    sort_key(c, view) > (Reverse(pinned), Reverse(at.0), Reverse(chat_id))
                 })
             })
             .collect();
-        chats.sort_by_key(|c| sort_key(c, archived));
-        let next = (chats.len() > limit)
-            .then(|| chats[limit - 1])
-            .map(|c| Cursor::for_chat(c.pinned && !archived, c.updated_at, c.id));
+        chats.sort_by_key(|c| sort_key(c, view));
+        let next = (chats.len() > limit).then(|| chats[limit - 1]).map(|c| {
+            let (Reverse(pinned), Reverse(at), _) = sort_key(c, view);
+            Cursor::for_chat(pinned, UnixMillis(at), c.id)
+        });
         chats.truncate(limit);
         let items = chats
             .into_iter()
@@ -1418,6 +1460,9 @@ impl MemoryDaemon {
             schedule_id: None,
             deleted_at: None,
             archived_at: None,
+            settled_at: None,
+            settled_by: None,
+            auto_settle: true,
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
@@ -1447,6 +1492,9 @@ impl MemoryDaemon {
             chat.pinned = pinned;
             if pinned {
                 chat.group_id = None;
+                // Pinning a settled chat reactivates it, as the daemon does.
+                chat.settled_at = None;
+                chat.settled_by = None;
             }
             Ok(())
         })
@@ -1548,6 +1596,9 @@ impl MemoryDaemon {
             chat.group_id = group_id;
             if group_id.is_some() {
                 chat.pinned = false;
+                // Moving into a group reactivates a settled chat, as the daemon does.
+                chat.settled_at = None;
+                chat.settled_by = None;
             }
             Ok(())
         })
@@ -1576,6 +1627,48 @@ impl MemoryDaemon {
     pub(super) fn chat_archive_now(&self, chat_id: ChatId) -> Fallible<Chat> {
         self.edit_chat(chat_id, |chat, _| {
             chat.archived_at = Some(UnixMillis::now());
+            // Settled and archived are exclusive: archiving takes a chat out of Settled.
+            chat.settled_at = None;
+            chat.settled_by = None;
+            Ok(())
+        })
+    }
+
+    /// `chat.settle`: out of the active list into the settled one, unpinned, group kept.
+    pub(super) fn chat_settle_now(&self, chat_id: ChatId) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            if chat.archived_at.is_some() {
+                return Err(ClientFailure::new(
+                    FailureKind::Invalid,
+                    "an archived chat cannot be settled; unarchive it first",
+                ));
+            }
+            if chat.settled_at.is_none() {
+                chat.settled_at = Some(UnixMillis::now());
+                chat.settled_by = Some(ChatSettledBy::User);
+            }
+            chat.pinned = false;
+            Ok(())
+        })
+    }
+
+    /// `chat.unsettle`: back to the active list; `updated_at` stays.
+    pub(super) fn chat_unsettle_now(&self, chat_id: ChatId) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            chat.settled_at = None;
+            chat.settled_by = None;
+            Ok(())
+        })
+    }
+
+    /// `chat.setAutoSettle`.
+    pub(super) fn chat_set_auto_settle_now(
+        &self,
+        chat_id: ChatId,
+        auto_settle: bool,
+    ) -> Fallible<Chat> {
+        self.edit_chat(chat_id, |chat, _| {
+            chat.auto_settle = auto_settle;
             Ok(())
         })
     }
@@ -1775,6 +1868,9 @@ impl MemoryDaemon {
                         schedule_id: None,
                         deleted_at: None,
                         archived_at: None,
+                        settled_at: None,
+                        settled_by: None,
+                        auto_settle: true,
                         unread: false,
                         forked_from_chat_id: None,
                         parent_chat_id: None,
@@ -1793,6 +1889,12 @@ impl MemoryDaemon {
                         .ok_or_else(|| ClientFailure::new(FailureKind::Other, "chat not created"))?
                 }
             };
+            // An archived chat takes no sends: it has to be unarchived first.
+            if record.archived_at.is_some() {
+                return Err(ClientFailure::conflict(ot_client::Conflict::ChatArchived {
+                    chat_id: record.id,
+                }));
+            }
             if let Some(model) = settings.model {
                 record.model = Some(model);
             }
@@ -1814,8 +1916,9 @@ impl MemoryDaemon {
                 }
             }
             record.updated_at = now;
-            // A send brings an archived chat back and reads it.
-            record.archived_at = None;
+            // A send brings a settled chat back and reads it.
+            record.settled_at = None;
+            record.settled_by = None;
             record.unread = false;
             let seq = chat_state
                 .turns

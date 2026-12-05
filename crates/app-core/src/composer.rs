@@ -1298,7 +1298,12 @@ impl ComposerScreen {
             Event::SendFailed { token, failure } => {
                 if self.sending == Some(token) {
                     self.sending = None;
-                    self.error = Some(failure.message);
+                    // An archived chat shows its bar instead of an error; the draft stays.
+                    let archived = matches!(
+                        failure.conflict.as_deref(),
+                        Some(ot_client::Conflict::ChatArchived { .. })
+                    );
+                    self.error = (!archived).then_some(failure.message);
                 }
                 Vec::new()
             }

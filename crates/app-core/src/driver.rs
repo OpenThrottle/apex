@@ -644,7 +644,7 @@ impl<K: Connector> Shared<K> {
             Effect::SubscribeChatList {
                 generation,
                 delay,
-                archived,
+                view,
             } => {
                 let Some(client) = self.client() else { return };
                 let out = self.out.clone();
@@ -652,7 +652,7 @@ impl<K: Connector> Shared<K> {
                     if !delay.is_zero() {
                         tokio::time::sleep(delay).await;
                     }
-                    match client.subscribe_chat_list(archived).await {
+                    match client.subscribe_chat_list(view).await {
                         Err(failure) => {
                             if failure.is_unreachable() {
                                 out.send(Event::Connection(ConnectionEvent::Lost {

@@ -16,11 +16,12 @@ use ot_client::domain::{
 };
 use ot_client::domain::{
     AgentClient, AgentClientId, AgentStatus, AgentTier, AvatarMime, Chat, ChatChild, ChatGroup,
-    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
-    Device, DeviceId, DriverCapabilities, NewProject, NewSchedule, OutputChunk, PermissionChoice,
-    Plan, PlanId, PlanPatch, PlanRun, ProjectId, ProjectPatch, QuestionAnswers, Repository,
-    RepositoryId, RepositoryPatch, RunId, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec,
-    SearchResults, Task, TaskId, TurnEdit, UsageRange, WorkStatus,
+    ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatListView as ChatListKind, ChatTurn,
+    ChatTurnId, Checkout, CheckoutId, Device, DeviceId, DriverCapabilities, NewProject,
+    NewSchedule, OutputChunk, PermissionChoice, Plan, PlanId, PlanPatch, PlanRun, ProjectId,
+    ProjectPatch, QuestionAnswers, Repository, RepositoryId, RepositoryPatch, RunId, ScheduleDraft,
+    ScheduleId, ScheduleRun, ScheduleSpec, SearchResults, Task, TaskId, TurnEdit, UsageRange,
+    WorkStatus,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, ChangesBase, ChatAppResource, ChatChanges, ChatSent,
@@ -809,11 +810,12 @@ pub trait AppClient: Send + Sync + 'static {
     /// Only a local client may.
     fn path_set(&self, update: PathUpdate) -> impl Future<Output = Fallible<PathInfo>> + Send;
     /// One page of the sidebar (`chat.list`).
+    /// `view` picks the active, the settled or the archived list.
     fn chat_list(
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
-        archived: bool,
+        view: ChatListKind,
     ) -> impl Future<Output = Fallible<Page<ChatListItem>>> + Send;
     /// How many chats the default list holds (`chat.count`).
     fn chat_count(&self) -> impl Future<Output = Fallible<u32>> + Send;
@@ -879,6 +881,16 @@ pub trait AppClient: Send + Sync + 'static {
     fn chat_restore(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_archive(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_unarchive(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Move a chat from the active list to the settled one (`chat.settle`).
+    fn chat_settle(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Bring a settled chat back to the active list (`chat.unsettle`).
+    fn chat_unsettle(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Opt a chat in or out of settling by itself (`chat.setAutoSettle`).
+    fn chat_set_auto_settle(
+        &self,
+        id: ChatId,
+        auto_settle: bool,
+    ) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_mark_read(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     fn chat_mark_unread(&self, id: ChatId) -> impl Future<Output = Fallible<Chat>> + Send;
     /// A new chat holding a copy of `chat_id`'s history (`chat.fork`).
@@ -964,10 +976,10 @@ pub trait AppClient: Send + Sync + 'static {
         chat_id: ChatId,
         since: Option<i64>,
     ) -> impl Future<Output = Fallible<ChatStream>> + Send;
-    /// Follow the sidebar. Every change arrives whichever view `archived` names.
+    /// Follow the sidebar. Every change arrives whichever `view` is named.
     fn subscribe_chat_list(
         &self,
-        archived: bool,
+        view: ChatListKind,
     ) -> impl Future<Output = Fallible<ChatListStream>> + Send;
     /// Project and repository changes, replayed from `since` (an event id, shared with the status
     /// events) when given.
@@ -2251,9 +2263,9 @@ impl AppClient for ot_client::Client {
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
-        archived: bool,
+        view: ChatListKind,
     ) -> Fallible<Page<ChatListItem>> {
-        OtApiClient::chat_list(self, after, limit, archived.then_some(true))
+        OtApiClient::chat_list(self, after, limit, Some(view))
             .await
             .map_err(failure)
     }
@@ -2373,6 +2385,20 @@ impl AppClient for ot_client::Client {
 
     async fn chat_unarchive(&self, id: ChatId) -> Fallible<Chat> {
         OtApiClient::chat_unarchive(self, id).await.map_err(failure)
+    }
+
+    async fn chat_settle(&self, id: ChatId) -> Fallible<Chat> {
+        OtApiClient::chat_settle(self, id).await.map_err(failure)
+    }
+
+    async fn chat_unsettle(&self, id: ChatId) -> Fallible<Chat> {
+        OtApiClient::chat_unsettle(self, id).await.map_err(failure)
+    }
+
+    async fn chat_set_auto_settle(&self, id: ChatId, auto_settle: bool) -> Fallible<Chat> {
+        OtApiClient::chat_set_auto_settle(self, id, auto_settle)
+            .await
+            .map_err(failure)
     }
 
     async fn chat_mark_read(&self, id: ChatId) -> Fallible<Chat> {
@@ -2523,8 +2549,8 @@ impl AppClient for ot_client::Client {
         Ok(rx)
     }
 
-    async fn subscribe_chat_list(&self, archived: bool) -> Fallible<ChatListStream> {
-        let mut items = OtApiClient::chat_subscribe_list(self, archived.then_some(true))
+    async fn subscribe_chat_list(&self, view: ChatListKind) -> Fallible<ChatListStream> {
+        let mut items = OtApiClient::chat_subscribe_list(self, Some(view))
             .await
             .map_err(failure)?;
         let (tx, rx) = mpsc::unbounded_channel();

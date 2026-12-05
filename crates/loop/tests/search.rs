@@ -360,10 +360,19 @@ async fn a_chat_is_indexed_by_title_and_text_and_leaves_with_its_deletion() -> a
     assert_eq!(count(&fx, "orbit").await?, 0);
     assert_eq!(count(&fx, "gravity").await?, 1);
 
-    // Archived chats stay searchable; a soft delete removes, a restore brings back.
-    fx.store.archive_chat(chat.id).await?;
+    // Settled chats stay searchable; archiving removes a chat and unarchiving brings it back.
+    fx.store
+        .settle_chat(chat.id, ot_store::domain::ChatSettledBy::User)
+        .await?;
     assert_eq!(drain(&fx).await?, 0);
     assert_eq!(count(&fx, "endlessly").await?, 1);
+    fx.store.archive_chat(chat.id).await?;
+    drain(&fx).await?;
+    assert_eq!(count(&fx, "endlessly").await?, 0);
+    fx.store.unarchive_chat(chat.id).await?;
+    drain(&fx).await?;
+    assert_eq!(count(&fx, "endlessly").await?, 1);
+    // A soft delete removes, a restore brings back.
     fx.store.delete_chat(chat.id).await?;
     assert_eq!(drain(&fx).await?, 1);
     assert_eq!(count(&fx, "endlessly").await?, 0);

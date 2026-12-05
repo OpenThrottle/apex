@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET pinned = ?2, group_id = CASE WHEN ?2 THEN NULL ELSE group_id END,\n                              unsettled_at = CASE WHEN ?2 AND settled_at IS NOT NULL THEN ?3\n                                                  ELSE unsettled_at END,\n                              settled_at = CASE WHEN ?2 THEN NULL ELSE settled_at END,\n                              settled_by = CASE WHEN ?2 THEN NULL ELSE settled_by END\n             WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "dfc8e9c7675e96e8e95cc44eaf25345c9b29473d7a652b769dcf6c74be1f75b6"
+}

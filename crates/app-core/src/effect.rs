@@ -584,8 +584,9 @@ pub enum Effect {
     LoadChats {
         after: Option<Cursor>,
         generation: u64,
-        /// The archived chats, not the chat list.
-        archived: bool,
+        /// The list to read: the chat list, the settled chats or the archived ones. A settled
+        /// page is answered as `chat_list::Event::SettledLoaded`, the others as `Loaded`.
+        view: ot_client::domain::ChatListView,
     },
     /// `chat.count`: how many chats the default list holds, answered as
     /// `chat_list::Event::Counted` with the same `token`. A failure is dropped: the tab shows no
@@ -598,7 +599,7 @@ pub enum Effect {
         generation: u64,
         delay: Duration,
         /// The view the sidebar shows (the stream sends every change either way).
-        archived: bool,
+        view: ot_client::domain::ChatListView,
     },
     RenameChat {
         chat_id: ChatId,
@@ -648,6 +649,25 @@ pub enum Effect {
     },
     UnarchiveChat {
         chat_id: ChatId,
+    },
+    /// Settle a chat: answered as `chat_list::Event::ChatSettled`.
+    SettleChat {
+        chat_id: ChatId,
+    },
+    /// Reactivate a settled chat: answered as `chat_list::Event::ChatUnsettled`.
+    UnsettleChat {
+        chat_id: ChatId,
+    },
+    /// Turn auto-settle on or off for a chat (`chat.setAutoSettle`): answered as
+    /// `chat_list::Event::Updated`.
+    SetAutoSettle {
+        chat_id: ChatId,
+        auto_settle: bool,
+    },
+    /// Fetch the chats a search found that the list has not loaded (`chat.get`), to tell which
+    /// are settled: answered as `chat_list::Event::HitsResolved`. A failure is dropped.
+    ResolveChatHits {
+        ids: Vec<ChatId>,
     },
     MarkChatRead {
         chat_id: ChatId,

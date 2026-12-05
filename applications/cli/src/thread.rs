@@ -11,7 +11,8 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use clap::{Args as ClapArgs, Subcommand, ValueEnum};
 use ot_client::domain::{
-    ChatAccess, ChatAttention, ChatId, ChatListItem, ChatTurnId, CheckoutId, TurnStatus,
+    ChatAccess, ChatAttention, ChatId, ChatListItem, ChatListView, ChatTurnId, CheckoutId,
+    TurnStatus,
 };
 use ot_client::{
     CHAT_TURNS_MAX, ChatSent, ChatWait, Client, InputKind, OtApiClient, TurnSettings, reply_text,
@@ -75,8 +76,11 @@ pub(crate) struct ListArgs {
     #[command(flatten)]
     at: Where,
     /// List only archived chats.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "settled")]
     archived: bool,
+    /// List only settled chats.
+    #[arg(long)]
+    settled: bool,
     /// How many to list, 1 to 200.
     #[arg(long, default_value_t = 50)]
     limit: u32,
@@ -265,6 +269,7 @@ fn chat_summary(item: &ChatListItem) -> Value {
         "title": chat.title,
         "link": format!("{CHAT_LINK_PREFIX}{}", chat.id),
         "pinned": chat.pinned,
+        "settled": chat.settled_at.is_some(),
         "archived": chat.archived_at.is_some(),
         "running": item.running,
         "attention": item.attention,
@@ -286,9 +291,14 @@ fn attention_tag(attention: ChatAttention) -> &'static str {
 
 async fn list(args: &ListArgs) -> anyhow::Result<u8> {
     let client = connect(&args.at.socket()?).await?;
-    let page = client
-        .chat_list(None, Some(args.limit), Some(args.archived))
-        .await?;
+    let view = if args.archived {
+        ChatListView::Archived
+    } else if args.settled {
+        ChatListView::Settled
+    } else {
+        ChatListView::Active
+    };
+    let page = client.chat_list(None, Some(args.limit), Some(view)).await?;
     if args.json {
         print_json(&json!({
             "chats": page.items.iter().map(chat_summary).collect::<Vec<_>>(),

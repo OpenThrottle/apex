@@ -176,8 +176,8 @@ pub use chat_changes::{
     PullRequestLinkView,
 };
 pub use chat_list::{
-    ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, GroupTargetKind, GroupTargetView,
-    NewGroupView, RowAction, RowActionView, UndoView,
+    ChatDropTarget, ChatListView, ChatRowView, ChatSectionKind, ChatSectionView, GroupTargetKind,
+    GroupTargetView, NewGroupView, RowAction, RowActionView, UndoView,
 };
 pub use chat_prefs::{ChatPrefs, WidthClass};
 pub use chat_ref::{ChatRefView, CopyActionView};
@@ -201,10 +201,10 @@ pub use connection::{
 };
 pub use control_tip::{Control, shortcut_text};
 pub use conversation::{
-    AppAskView, AppDecidedView, AppSurfaceView, ChatPhase, ChatView, LinkedIssueChipView,
-    OpenLinkView, PermissionOutcome, QuestionOptionView, QuestionOutcome, QuestionReply,
-    QuestionView, QueuedTurnView, ToolCallView, ToolCategory, TurnItemView, TurnView, UsageView,
-    WorktreePromptView,
+    AppAskView, AppDecidedView, AppSurfaceView, ArchivedBarView, ChatPhase, ChatView,
+    LinkedIssueChipView, OpenLinkView, PermissionOutcome, QuestionOptionView, QuestionOutcome,
+    QuestionReply, QuestionView, QueuedTurnView, ToolCallView, ToolCategory, TurnItemView,
+    TurnView, UsageView, WorktreePromptView,
 };
 pub use detail::{
     PlanDetailView, PlanProjectEditView, ProjectChoiceView, ReferenceKind, ReferenceView,

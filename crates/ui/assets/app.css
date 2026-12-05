@@ -293,6 +293,7 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .chat-row-title .pin { width: calc(10px * var(--ot-text-scale)); height: calc(10px * var(--ot-text-scale)); color: var(--ot-color-text-muted); }
 .chat-row-sub { display: flex; align-items: center; gap: var(--ot-space-xs); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); }
 .chat-row-sub .running { color: var(--ot-color-tone-active); }
+.settled-badge { flex: none; padding: 0 var(--ot-space-xs); border: 1px solid var(--ot-color-border); border-radius: var(--ot-radius-sm); color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); line-height: var(--ot-line-height-body); }
 .chat-row-snippet { color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .chat-list-controls { display: flex; align-items: center; gap: var(--ot-space-sm); }
 .chat-list-controls .chat-filter, .chat-list-controls-gap { flex: 1; min-width: 0; box-sizing: border-box; }
@@ -310,6 +311,7 @@ button.row:hover:not(:disabled) { background: var(--ot-color-border); }
 .chat-list:focus { outline: none; }
 .menu button { display: flex; justify-content: space-between; gap: var(--ot-space-lg); }
 .menu-label { flex: 1; }
+.menu-check { flex: none; width: 1em; text-align: center; color: var(--ot-color-tone-active); }
 /* Shortcut hints sit in one fixed-width column at the right edge, so P/U/R/F/A/D and the submenu
    chevron line up whatever the letter's width. */
 .menu-shortcut { flex: none; min-width: 1.5em; margin-left: auto; text-align: center; color: var(--ot-color-text-muted); font-size: var(--ot-font-size-caption); font-variant-numeric: tabular-nums; }
@@ -429,6 +431,10 @@ details > summary::-webkit-details-marker { display: none; }
 .composer { position: relative; width: 100%; max-width: var(--ot-layout-reading); margin: 0 auto; padding: var(--ot-space-md); display: flex; flex-direction: column; gap: var(--ot-space-sm); border-top: 1px solid var(--ot-color-border); }
 .chat > .composer { border-top: 0; }
 .chat > .composer::before { content: none; }
+/* An archived chat's composer, replaced by why it cannot send and the way back. */
+.archived-bar { width: 100%; max-width: var(--ot-layout-reading); margin: 0 auto; padding: var(--ot-space-md); display: flex; align-items: center; justify-content: space-between; gap: var(--ot-space-md); border-top: 1px solid var(--ot-color-border); }
+.archived-bar-text { min-width: 0; color: var(--ot-color-text-muted); }
+.chat > .archived-bar { border-top: 0; }
 .composer-input { width: 100%; resize: none; border-radius: var(--ot-radius-md); padding: var(--ot-space-sm) var(--ot-space-md); line-height: var(--ot-line-height-body); }
 .composer-input:disabled { opacity: var(--ot-opacity-disabled); }
 .drawer-copy { display: flex; flex-wrap: wrap; gap: var(--ot-space-xs); }

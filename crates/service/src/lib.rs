@@ -7,6 +7,7 @@
 mod actions;
 mod agent;
 mod agent_clients;
+mod auto_settle;
 mod chat_git;
 mod chat_repositories;
 mod chat_rewind;
@@ -121,6 +122,13 @@ pub enum OpenError {
     Search(#[from] SearchError),
 }
 
+/// A chat idle this long is settled by the auto-settle sweep (7 days).
+pub const AUTO_SETTLE_IDLE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How often the idle auto-settle check runs.
+pub const AUTO_SETTLE_IDLE_EVERY: Duration = Duration::from_secs(60 * 60);
+/// How often the merged-pull-request auto-settle check runs.
+pub const AUTO_SETTLE_PR_EVERY: Duration = Duration::from_secs(15 * 60);
+
 /// How the daemon's parts are tuned. The defaults are for real use; tests shorten them.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -133,6 +141,12 @@ pub struct Config {
     pub stale_run_after: Duration,
     /// How often the stale-run sweep runs, besides once at startup.
     pub sweep_every: Duration,
+    /// How long a chat must sit untouched before the auto-settle sweep settles it.
+    pub auto_settle_idle_after: Duration,
+    /// How often the idle auto-settle check runs, besides once at startup.
+    pub auto_settle_idle_every: Duration,
+    /// How often the merged-pull-request auto-settle check runs, besides once at startup.
+    pub auto_settle_pr_every: Duration,
     /// How long after startup the first worktree cleanup pass is queued (OT plan 4ae66d2c).
     pub reap_first: Duration,
     /// How often a worktree cleanup pass is queued after that.
@@ -249,6 +263,9 @@ impl Default for Config {
             worker: WorkerConfig::default(),
             stale_run_after: Duration::from_secs(15 * 60),
             sweep_every: Duration::from_secs(60),
+            auto_settle_idle_after: AUTO_SETTLE_IDLE_AFTER,
+            auto_settle_idle_every: AUTO_SETTLE_IDLE_EVERY,
+            auto_settle_pr_every: AUTO_SETTLE_PR_EVERY,
             reap_first: Duration::from_secs(5 * 60),
             reap_every: Duration::from_secs(60 * 60),
             worktrees_root: std::env::temp_dir().join("ot-worktrees"),
@@ -921,6 +938,8 @@ impl Service {
         let usage_service = self.clone();
         let pr_watch_shutdown = shutdown.clone();
         let pr_watch_service = self.clone();
+        let settle_shutdown = shutdown.clone();
+        let settle_service = self.clone();
         let mut usage_stop_watch = shutdown.clone();
         Ok(tokio::spawn(async move {
             tokio::join!(
@@ -944,6 +963,7 @@ impl Service {
                 reap_service.reap_loop(reap_schedule_shutdown),
                 exhausted_service.exhausted_lease_loop(exhausted_shutdown),
                 service.sweep_loop(sweep_shutdown),
+                settle_service.auto_settle_loop(settle_shutdown),
                 wake_service.search_wake_loop(wake_shutdown),
                 async move {
                     if scheduler_service.config.run_scheduler {

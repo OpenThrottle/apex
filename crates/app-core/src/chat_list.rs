@@ -1,7 +1,16 @@
 //! The chat sidebar (ADR-24): Pinned, then the user's groups in order (each collapsible, renamable,
-//! deletable, reorderable, empty ones included), then Today, Previous 7 days and Older for the
-//! ungrouped chats; a running badge, unread dots, rename, pin, archive, fork and delete with a short undo, the archived view, one-letter
+//! deletable, reorderable, empty ones included), then Active (Today, Previous 7 days and Older for
+//! the ungrouped chats, each a section after the Active header) and Settled; a running badge, unread dots,
+//! rename, pin, settle, archive, fork and delete with a short undo, the archived view, one-letter
 //! shortcuts, keyset paging, and a live feed from `chat.subscribeList`.
+//!
+//! Settled (plan f660f439) is a state between active and archived: a settled chat leaves Active and
+//! its group (its `group_id` is kept, so reactivating returns it there) and shows only in the Settled
+//! section. That section is collapsed until opened ([`Event::SettledToggled`]), loads its first page
+//! (`chat.list` with `view: settled`, newest settled first) when first opened, and pages on its own
+//! ([`Event::LoadMoreSettled`]). Settle and Reactivate are row actions with the archive undo; dropping
+//! a row on Settled settles it, and dropping one out of Settled reactivates it ([`Event::ChatDropped`]).
+//! Pinning or grouping a settled chat reactivates it first.
 //!
 //! Both apps render each row's context menu from [`ChatRowView::actions`] (built by
 //! [`ChatListScreen::row_actions`]), and send [`Event::ShortcutPressed`] (through
@@ -27,7 +36,8 @@ use std::time::Duration;
 
 use ot_client::domain::{
     CHAT_GROUP_NAME_MAX, Chat, ChatAttention, ChatGroup, ChatGroupId, ChatId, ChatListItem,
-    DriverCapabilities, SearchHit, SearchResults, SearchSource,
+    ChatListView as ListKind, ChatSettledBy, DriverCapabilities, SearchHit, SearchResults,
+    SearchSource,
 };
 use ot_client::{Cursor, Page};
 use serde::{Deserialize, Serialize};
@@ -65,9 +75,16 @@ pub enum ChatSectionKind {
     Pinned,
     /// A user group: [`ChatSectionView::group_id`] says which.
     Group,
+    /// The header of the active chats: [`Self::Today`], [`Self::Previous7Days`] and [`Self::Older`]
+    /// follow it, each holding the rows. It has no rows itself and accepts dropped chats
+    /// (reactivating a settled one).
+    Active,
     Today,
     Previous7Days,
     Older,
+    /// The settled chats: collapsed by default, paged on its own (`ChatSectionView::has_more`).
+    /// It accepts dropped chats (settling them).
+    Settled,
     /// The filter's matches, best first, replacing every other section while it has text.
     Matches,
 }
@@ -78,9 +95,11 @@ impl ChatSectionKind {
         match self {
             Self::Pinned => "Pinned",
             Self::Group => "Group",
+            Self::Active => "Active",
             Self::Today => "Today",
             Self::Previous7Days => "Previous 7 days",
             Self::Older => "Older",
+            Self::Settled => "Settled",
             Self::Matches => "Matches",
         }
     }
@@ -98,6 +117,13 @@ pub enum RowAction {
     MarkRead,
     Rename,
     Fork,
+    /// Move the chat from Active to Settled (shortcut `S`).
+    Settle,
+    /// Bring a settled chat back to Active (shortcut `S`).
+    Reactivate,
+    /// The "Auto-settle" toggle (shortcut `T`): [`RowActionView::checked`] says whether it is on.
+    /// Off keeps the daemon from settling the chat by itself.
+    AutoSettle,
     Archive,
     Unarchive,
     Delete,
@@ -113,6 +139,8 @@ impl RowAction {
             Self::MarkUnread | Self::MarkRead => 'U',
             Self::Rename => 'R',
             Self::Fork => 'F',
+            Self::Settle | Self::Reactivate => 'S',
+            Self::AutoSettle => 'T',
             Self::Archive | Self::Unarchive => 'A',
             Self::Delete => 'D',
         }
@@ -128,6 +156,9 @@ impl RowAction {
             Self::MarkRead => "Mark as read",
             Self::Rename => "Rename",
             Self::Fork => "Fork",
+            Self::Settle => "Settle",
+            Self::Reactivate => "Reactivate",
+            Self::AutoSettle => "Auto-settle",
             Self::Archive => "Archive",
             Self::Unarchive => "Unarchive",
             Self::Delete => "Delete",
@@ -144,6 +175,9 @@ pub struct RowActionView {
     pub shortcut: String,
     pub destructive: bool,
     pub enabled: bool,
+    /// A toggle's state (draw a check mark): `Some` for [`RowAction::AutoSettle`], `None` for every
+    /// other entry.
+    pub checked: Option<bool>,
     /// The submenu of [`RowAction::MoveToGroup`]: each other group, "New group…", and "Remove from
     /// group" when the chat is in one. Empty for every other entry.
     pub group_targets: Vec<GroupTargetView>,
@@ -177,6 +211,19 @@ pub struct NewGroupView {
     pub chat_id: Option<String>,
 }
 
+/// Where a dragged chat row was dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChatDropTarget {
+    /// The Pinned section: pins the chat (a settled one is reactivated first).
+    Pinned,
+    /// A group's section: moves the chat into it (a settled one is reactivated first).
+    Group { group_id: String },
+    /// The Active section: reactivates a settled chat; takes any other out of Pinned and its group.
+    Active,
+    /// The Settled section: settles the chat.
+    Settled,
+}
+
 /// What can happen to the sidebar.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -200,6 +247,28 @@ pub enum Event {
     ArchiveTapped {
         chat_id: ChatId,
     },
+    /// Settle a chat (row action `S`).
+    SettleTapped {
+        chat_id: ChatId,
+    },
+    /// Reactivate a settled chat (row action `S`).
+    ReactivateTapped {
+        chat_id: ChatId,
+    },
+    /// The Auto-settle toggle: on lets the daemon settle the chat by itself, off opts it out.
+    AutoSettleTapped {
+        chat_id: ChatId,
+        auto_settle: bool,
+    },
+    /// A chat row was dropped on a section.
+    ChatDropped {
+        chat_id: ChatId,
+        target: ChatDropTarget,
+    },
+    /// Open or close the Settled section; opening it the first time loads its first page.
+    SettledToggled,
+    /// Load the page of Settled after the last one.
+    LoadMoreSettled,
     UnarchiveTapped {
         chat_id: ChatId,
     },
@@ -218,6 +287,30 @@ pub enum Event {
     },
     Unarchived {
         chat: Chat,
+    },
+    /// A chat was settled (or, for the undo of a reactivation, settled again).
+    ChatSettled {
+        chat: Chat,
+    },
+    /// A chat was reactivated.
+    ChatUnsettled {
+        chat: Chat,
+    },
+    /// A page of Settled arrived. `generation` and `more` echo [`Effect::LoadChats`].
+    SettledLoaded {
+        generation: u64,
+        more: bool,
+        page: Page<ChatListItem>,
+    },
+    SettledLoadFailed {
+        generation: u64,
+        more: bool,
+        failure: ClientFailure,
+    },
+    /// The chats a search found that the list has not loaded, from [`Effect::ResolveChatHits`]:
+    /// their state says which are settled.
+    HitsResolved {
+        chats: Vec<Chat>,
     },
     /// The fork arrived: the app opens it.
     Forked {
@@ -422,6 +515,12 @@ pub struct ChatRowView {
     pub plan_title: Option<String>,
     /// The best-matching text, for a row the filter found; `None` outside the filter.
     pub snippet: Option<String>,
+    /// The chat is settled: draw the Settled badge (rows of Settled, and settled chats among the
+    /// filter's matches).
+    pub settled: bool,
+    /// Why a chat settled when the daemon did it: "Settled · PR merged", "Settled · idle 7 days".
+    /// `None` for a chat the user settled, and for any other.
+    pub caption: Option<String>,
     /// The conversation open next to the list.
     pub selected: bool,
     /// The context menu, in order.
@@ -443,8 +542,31 @@ pub struct ChatSectionView {
     pub rows: Vec<ChatRowView>,
     /// The group, for [`ChatSectionKind::Group`]; it accepts dropped chats and can be dragged.
     pub group_id: Option<String>,
-    /// A group the user collapsed: draw the header only (`rows` still lists its chats).
+    /// A group the user collapsed, or Settled until it is opened: draw the header only (`rows`
+    /// still lists the chats loaded).
     pub collapsed: bool,
+    /// More rows can be loaded into this section (only Settled pages): `LoadMoreSettledChats`.
+    pub has_more: bool,
+    pub can_load_more: bool,
+    /// The section's first page is loading.
+    pub loading: bool,
+    pub loading_more: bool,
+}
+
+impl ChatSectionView {
+    fn new(kind: ChatSectionKind, title: String, rows: Vec<ChatRowView>) -> Self {
+        Self {
+            kind,
+            title,
+            rows,
+            group_id: None,
+            collapsed: false,
+            has_more: false,
+            can_load_more: false,
+            loading: false,
+            loading_more: false,
+        }
+    }
 }
 
 /// The "Deleted … Undo" affordance, shown for [`UNDO_WINDOW`].
@@ -500,6 +622,8 @@ enum UndoKind {
     Delete,
     Archive,
     Unarchive,
+    Settle,
+    Unsettle,
 }
 
 #[derive(Debug)]
@@ -510,6 +634,10 @@ struct Undo {
     token: u64,
     restoring: bool,
     started_ms: i64,
+    /// A settle's chat was pinned before: undoing it pins it again.
+    was_pinned: bool,
+    /// An archive's chat was settled before: undoing it settles it again.
+    was_settled: bool,
 }
 
 /// The sidebar's model.
@@ -537,6 +665,11 @@ pub struct ChatListScreen {
     error: Option<String>,
     undo: Option<Undo>,
     undo_token: u64,
+    /// For a settle or archive in flight, whether the chat was pinned and whether it was settled,
+    /// so its undo can restore that.
+    priors: HashMap<ChatId, (bool, bool)>,
+    /// A chat the archive undo is settling again: its answer offers no undo of its own.
+    resettling: Option<ChatId>,
     /// Chats deleted from here, each with its row as it was: hidden from the list at once, so no
     /// refresh, live event or other answer that predates the delete brings one back. An entry
     /// ends when the delete fails (the row returns) or is undone.
@@ -545,6 +678,18 @@ pub struct ChatListScreen {
     clock: Clock,
     /// The archived view is showing.
     archived: bool,
+    /// The settled chats loaded so far, newest settled first. Empty until Settled is opened.
+    settled_rows: Vec<ChatListItem>,
+    settled_next: Option<Cursor>,
+    /// Bumped by every first page of Settled asked for, so an older answer is dropped.
+    settled_generation: u64,
+    settled_loading: bool,
+    settled_loading_more: bool,
+    settled_loaded: bool,
+    /// The Settled section is open (it starts collapsed).
+    settled_open: bool,
+    /// What a search found that neither list has loaded: only to say which are settled.
+    resolved: HashMap<ChatId, Chat>,
     /// The row being renamed.
     renaming: Option<ChatId>,
     /// The drivers that can fork a chat.
@@ -579,6 +724,31 @@ pub struct ChatListScreen {
     filter_answer: Option<(String, Vec<SearchHit>)>,
 }
 
+/// Whether a chat sits in Settled: settled and not archived (archiving ends settling).
+fn is_settled(chat: &Chat) -> bool {
+    chat.settled_at.is_some() && chat.archived_at.is_none()
+}
+
+/// Why a chat settled, when the daemon did it by itself. A chat the user settled has none.
+fn settled_caption(chat: &Chat) -> Option<String> {
+    if !is_settled(chat) {
+        return None;
+    }
+    match chat.settled_by? {
+        ChatSettledBy::PrMerged => Some("Settled · PR merged".to_owned()),
+        ChatSettledBy::Idle => Some("Settled · idle 7 days".to_owned()),
+        ChatSettledBy::User => None,
+    }
+}
+
+/// Settled's order: newest settled first.
+fn settled_key(item: &ChatListItem) -> (Reverse<i64>, Reverse<ChatId>) {
+    (
+        Reverse(item.chat.settled_at.unwrap_or(item.chat.updated_at).0),
+        Reverse(item.chat.id),
+    )
+}
+
 /// The daemon's order: pinned first (the archived view ignores pin), then newest activity first.
 fn sort_key(item: &ChatListItem, archived: bool) -> (Reverse<bool>, Reverse<i64>, Reverse<ChatId>) {
     (
@@ -608,10 +778,20 @@ impl ChatListScreen {
             error: None,
             undo: None,
             undo_token: 0,
+            priors: HashMap::new(),
+            resettling: None,
             deleted: HashMap::new(),
             utc_offset_secs: 0,
             clock,
             archived: false,
+            settled_rows: Vec::new(),
+            settled_next: None,
+            settled_generation: 0,
+            settled_loading: false,
+            settled_loading_more: false,
+            settled_loaded: false,
+            settled_open: false,
+            resolved: HashMap::new(),
             renaming: None,
             fork_drivers: HashSet::new(),
             open_chat: None,
@@ -682,6 +862,7 @@ impl ChatListScreen {
             shortcut: id.shortcut().to_string(),
             destructive,
             enabled,
+            checked: None,
             group_targets: Vec::new(),
         };
         let can_fork =
@@ -731,6 +912,17 @@ impl ChatListScreen {
         ));
         actions.push(entry(RowAction::Rename, false, online));
         actions.push(entry(RowAction::Fork, false, online && can_fork));
+        if !self.archived {
+            let id = if item.chat.settled_at.is_some() {
+                RowAction::Reactivate
+            } else {
+                RowAction::Settle
+            };
+            actions.push(entry(id, false, online));
+            let mut auto = entry(RowAction::AutoSettle, false, online);
+            auto.checked = Some(item.chat.auto_settle);
+            actions.push(auto);
+        }
         actions.push(entry(
             if self.archived {
                 RowAction::Unarchive
@@ -771,6 +963,12 @@ impl ChatListScreen {
             RowAction::MarkRead => Event::MarkReadTapped { chat_id },
             RowAction::Rename => Event::RenameStarted { chat_id },
             RowAction::Fork => Event::ForkTapped { chat_id },
+            RowAction::Settle => Event::SettleTapped { chat_id },
+            RowAction::Reactivate => Event::ReactivateTapped { chat_id },
+            RowAction::AutoSettle => Event::AutoSettleTapped {
+                chat_id,
+                auto_settle: !row.chat.auto_settle,
+            },
             RowAction::Archive => Event::ArchiveTapped { chat_id },
             RowAction::Unarchive => Event::UnarchiveTapped { chat_id },
             RowAction::Delete => Event::DeleteTapped { chat_id },
@@ -779,6 +977,8 @@ impl ChatListScreen {
     }
 
     fn offer_undo(&mut self, chat: &Chat, kind: UndoKind) -> Vec<Effect> {
+        // What the chat was before the action, noted when it was tapped.
+        let (was_pinned, was_settled) = self.priors.remove(&chat.id).unwrap_or_default();
         self.undo_token += 1;
         self.undo = Some(Undo {
             chat_id: chat.id,
@@ -787,6 +987,8 @@ impl ChatListScreen {
             token: self.undo_token,
             restoring: false,
             started_ms: self.clock.now_ms(),
+            was_pinned,
+            was_settled,
         });
         vec![Effect::ExpireUndo {
             token: self.undo_token,
@@ -794,22 +996,38 @@ impl ChatListScreen {
         }]
     }
 
-    /// An archive or unarchive went through: it was the undo of the toast on screen, or a new
-    /// action to offer an undo for.
+    /// An archive, unarchive, settle or reactivation went through: it was the undo of the toast on
+    /// screen, or a new action to offer an undo for.
     fn archive_settled(&mut self, chat: Chat, kind: UndoKind) -> Vec<Effect> {
         self.error = None;
         let was_undo = self
             .undo
             .as_ref()
             .is_some_and(|undo| undo.chat_id == chat.id && undo.restoring);
+        // The settle that finishes an archive's undo: no undo of its own.
+        let resettled = kind == UndoKind::Settle && self.resettling.take() == Some(chat.id);
+        // The undo of an archive of a settled chat: it was settled, so settle it again.
+        let resettle = was_undo
+            && kind == UndoKind::Unarchive
+            && self
+                .undo
+                .as_ref()
+                .is_some_and(|undo| undo.kind == UndoKind::Archive && undo.was_settled);
         let (running, attention) = self.state_of(chat.id);
         self.upsert(ChatListItem {
             chat: chat.clone(),
             running,
             attention,
         });
-        let mut effects = if was_undo {
+        let mut effects = if resettle {
             self.undo = None;
+            self.resettling = Some(chat.id);
+            vec![Effect::SettleChat { chat_id: chat.id }]
+        } else if was_undo {
+            self.undo = None;
+            Vec::new()
+        } else if resettled {
+            self.priors.remove(&chat.id);
             Vec::new()
         } else {
             self.offer_undo(&chat, kind)
@@ -824,6 +1042,8 @@ impl ChatListScreen {
             self.filter_searching = false;
             self.loading = false;
             self.loading_more = false;
+            self.settled_loading = false;
+            self.settled_loading_more = false;
             self.live = false;
         }
     }
@@ -834,10 +1054,15 @@ impl ChatListScreen {
     /// view was open) are left out.
     pub(crate) fn restore(&mut self, snapshot: ChatListSnapshot) {
         self.archived = false;
+        self.reset_settled();
         self.rows = snapshot
             .rows
             .into_iter()
-            .filter(|item| item.chat.deleted_at.is_none() && item.chat.archived_at.is_none())
+            .filter(|item| {
+                item.chat.deleted_at.is_none()
+                    && item.chat.archived_at.is_none()
+                    && item.chat.settled_at.is_none()
+            })
             .map(|item| ChatListItem {
                 running: false,
                 attention: ChatAttention::Idle,
@@ -864,8 +1089,43 @@ impl ChatListScreen {
         &self.rows
     }
 
+    /// The loaded chat with `id`, in the list or in Settled.
     pub(crate) fn chat(&self, id: ChatId) -> Option<&ChatListItem> {
-        self.rows.iter().find(|row| row.chat.id == id)
+        self.rows
+            .iter()
+            .chain(&self.settled_rows)
+            .find(|row| row.chat.id == id)
+    }
+
+    /// Take the chat with `id` out of whichever list holds it.
+    fn take_row(&mut self, id: ChatId) -> Option<ChatListItem> {
+        if let Some(index) = self.rows.iter().position(|row| row.chat.id == id) {
+            return Some(self.rows.remove(index));
+        }
+        let index = self.settled_rows.iter().position(|row| row.chat.id == id)?;
+        Some(self.settled_rows.remove(index))
+    }
+
+    /// Forget every Settled row, as when the list is reloaded in another view.
+    fn reset_settled(&mut self) {
+        self.settled_rows.clear();
+        self.settled_next = None;
+        self.settled_loaded = false;
+        self.settled_loading = false;
+        self.settled_loading_more = false;
+        self.settled_generation += 1;
+    }
+
+    /// Ask for Settled's first page.
+    fn load_settled(&mut self) -> Effect {
+        self.settled_generation += 1;
+        self.settled_loading = true;
+        self.settled_loading_more = false;
+        Effect::LoadChats {
+            after: None,
+            generation: self.settled_generation,
+            view: ListKind::Settled,
+        }
     }
 
     /// Whether the sidebar was ever opened, so it should follow reconnects.
@@ -945,14 +1205,17 @@ impl ChatListScreen {
             Effect::SubscribeChatList {
                 generation: self.sub_generation,
                 delay,
-                archived: self.archived,
+                view: self.view_kind(),
             },
             Effect::LoadChats {
                 after: None,
                 generation: self.generation,
-                archived: self.archived,
+                view: self.view_kind(),
             },
         ];
+        if self.settled_open && !self.archived {
+            effects.push(self.load_settled());
+        }
         // The archived view has no groups to show.
         self.groups_loading = !self.archived;
         if !self.archived {
@@ -960,6 +1223,15 @@ impl ChatListScreen {
         }
         effects.extend(self.filter_search_now());
         effects
+    }
+
+    /// The daemon's list the screen shows in its main section.
+    const fn view_kind(&self) -> ListKind {
+        if self.archived {
+            ListKind::Archived
+        } else {
+            ListKind::Active
+        }
     }
 
     /// The filter's text, trimmed: what is searched for.
@@ -1027,12 +1299,28 @@ impl ChatListScreen {
             } if generation == self.filter_generation && query == self.filter_query() => {
                 self.filter_searching = false;
                 self.filter_failed = false;
-                let hits = results
+                let hits: Vec<SearchHit> = results
                     .hits
                     .into_iter()
                     .filter(|hit| hit.source == SearchSource::Chat)
                     .collect();
+                // A hit for a chat not loaded: ask its state, to badge it when it is settled.
+                let unknown: Vec<ChatId> = hits
+                    .iter()
+                    .filter_map(|hit| hit.id.parse().ok())
+                    .filter(|id| self.chat(*id).is_none() && !self.resolved.contains_key(id))
+                    .collect();
                 self.filter_answer = Some((query, hits));
+                if unknown.is_empty() || !self.online {
+                    Vec::new()
+                } else {
+                    vec![Effect::ResolveChatHits { ids: unknown }]
+                }
+            }
+            Event::HitsResolved { chats } => {
+                for chat in chats {
+                    self.resolved.insert(chat.id, chat);
+                }
                 Vec::new()
             }
             Event::FilterFailed { generation, query }
@@ -1051,14 +1339,50 @@ impl ChatListScreen {
         if !item.chat.unread && self.reading == Some(id) {
             self.reading = None;
         }
-        // The stream sends every change: a chat belongs to this view only while it is not deleted
-        // and its archived state is the view's.
+        // The stream sends every change: a chat belongs to a list only while it is not deleted
+        // and its archived and settled state are the list's.
         if self.deleted.contains_key(&id) {
             return;
         }
-        if item.chat.deleted_at.is_some() || item.chat.archived_at.is_some() != self.archived {
+        let chat = &item.chat;
+        let live = chat.deleted_at.is_none();
+        let archived = chat.archived_at.is_some();
+        let settled = !archived && chat.settled_at.is_some();
+        let in_main = live && archived == self.archived && (self.archived || !settled);
+        let in_settled = live && !self.archived && settled;
+        if let Some(resolved) = self.resolved.get_mut(&id) {
+            resolved.clone_from(chat);
+        }
+        if !in_main {
             self.rows.retain(|row| row.chat.id != id);
+        }
+        if !in_settled {
+            self.settled_rows.retain(|row| row.chat.id != id);
+        }
+        if !in_main && !in_settled {
+            // A settled chat stays among the matches; a deleted or archived one leaves them.
             self.drop_hit(id);
+            return;
+        }
+        if in_settled {
+            // Settled is not loaded until it is opened: the first page brings the chat then.
+            if !self.settled_loaded {
+                return;
+            }
+            if let Some(row) = self.settled_rows.iter_mut().find(|row| row.chat.id == id) {
+                *row = item;
+            } else {
+                let beyond = self.settled_next.is_some()
+                    && self
+                        .settled_rows
+                        .last()
+                        .is_some_and(|last| settled_key(&item) > settled_key(last));
+                if beyond {
+                    return;
+                }
+                self.settled_rows.push(item);
+            }
+            self.settled_rows.sort_by_key(settled_key);
             return;
         }
         if let Some(row) = self.rows.iter_mut().find(|row| row.chat.id == id) {
@@ -1086,6 +1410,7 @@ impl ChatListScreen {
 
     fn remove(&mut self, id: ChatId) {
         self.rows.retain(|row| row.chat.id != id);
+        self.settled_rows.retain(|row| row.chat.id != id);
         self.drop_hit(id);
     }
 
@@ -1193,6 +1518,58 @@ impl ChatListScreen {
         }]
     }
 
+    /// A move from the menu or a drop. The daemon reactivates a settled chat moved into a group,
+    /// so its answer, not an optimistic change, moves the row.
+    fn move_tapped(&mut self, chat_id: ChatId, group_id: Option<ChatGroupId>) -> Vec<Effect> {
+        let settled = self
+            .settled_rows
+            .iter()
+            .any(|row| row.chat.id == chat_id && row.chat.settled_at.is_some());
+        if !settled {
+            return self.move_chat(chat_id, group_id);
+        }
+        if !self.online || group_id.is_some_and(|id| self.group(id).is_none()) {
+            return Vec::new();
+        }
+        let token = self.next_token();
+        vec![Effect::SetChatGroup {
+            token,
+            chat_id,
+            group_id,
+        }]
+    }
+
+    /// A row dropped on a section.
+    fn drop_chat(&mut self, chat_id: ChatId, target: ChatDropTarget) -> Vec<Effect> {
+        if !self.online || self.archived {
+            return Vec::new();
+        }
+        let Some(row) = self.chat(chat_id) else {
+            return Vec::new();
+        };
+        let settled = row.chat.settled_at.is_some();
+        let (pinned, grouped) = (row.chat.pinned, row.chat.group_id.is_some());
+        match target {
+            ChatDropTarget::Settled if settled => Vec::new(),
+            ChatDropTarget::Settled => self.update(Event::SettleTapped { chat_id }),
+            ChatDropTarget::Pinned => self.update(Event::PinTapped {
+                chat_id,
+                pinned: true,
+            }),
+            ChatDropTarget::Group { group_id } => match group_id.parse() {
+                Ok(group_id) => self.move_tapped(chat_id, Some(group_id)),
+                Err(_) => Vec::new(),
+            },
+            ChatDropTarget::Active if settled => self.update(Event::ReactivateTapped { chat_id }),
+            ChatDropTarget::Active if pinned => self.update(Event::PinTapped {
+                chat_id,
+                pinned: false,
+            }),
+            ChatDropTarget::Active if grouped => self.move_chat(chat_id, None),
+            ChatDropTarget::Active => Vec::new(),
+        }
+    }
+
     fn rollback(&mut self, rollback: Rollback) {
         match rollback {
             Rollback::Move {
@@ -1229,6 +1606,7 @@ impl ChatListScreen {
     fn handle(&mut self, event: Event) -> Vec<Effect> {
         match event {
             event @ (Event::FilterChanged(_)
+            | Event::HitsResolved { .. }
             | Event::FilterDebounceElapsed { .. }
             | Event::FilterAnswered { .. }
             | Event::FilterFailed { .. }) => self.handle_filter(event),
@@ -1360,7 +1738,7 @@ impl ChatListScreen {
                 self.rollbacks.insert(token, Rollback::Reorder(previous));
                 vec![Effect::ReorderChatGroups { token, ids }]
             }
-            Event::ChatMoveTapped { chat_id, group_id } => self.move_chat(chat_id, group_id),
+            Event::ChatMoveTapped { chat_id, group_id } => self.move_tapped(chat_id, group_id),
             Event::GroupCreated { group, then_move } => {
                 self.error = None;
                 if self.group(group.id).is_none() {
@@ -1437,6 +1815,7 @@ impl ChatListScreen {
                 self.archived = !self.archived;
                 self.rows.clear();
                 self.next = None;
+                self.reset_settled();
                 self.loaded = false;
                 self.error = None;
                 self.renaming = None;
@@ -1478,13 +1857,124 @@ impl ChatListScreen {
                 if !self.online || self.chat(chat_id).is_none() {
                     return Vec::new();
                 }
+                if let Some(row) = self.chat(chat_id) {
+                    let prior = (false, row.chat.settled_at.is_some());
+                    self.priors.insert(chat_id, prior);
+                }
                 vec![Effect::ArchiveChat { chat_id }]
             }
+            // Not tied to a loaded row: the archived bar of an open chat unarchives it too.
             Event::UnarchiveTapped { chat_id } => {
-                if !self.online || self.chat(chat_id).is_none() {
+                if !self.online {
                     return Vec::new();
                 }
                 vec![Effect::UnarchiveChat { chat_id }]
+            }
+            Event::SettleTapped { chat_id } => {
+                let settled = self.chat(chat_id).map(|row| row.chat.settled_at.is_some());
+                if !self.online || self.archived || settled != Some(false) {
+                    return Vec::new();
+                }
+                if let Some(row) = self.chat(chat_id) {
+                    self.priors.insert(chat_id, (row.chat.pinned, false));
+                }
+                vec![Effect::SettleChat { chat_id }]
+            }
+            Event::ReactivateTapped { chat_id } => {
+                let settled = self.chat(chat_id).map(|row| row.chat.settled_at.is_some());
+                if !self.online || self.archived || settled != Some(true) {
+                    return Vec::new();
+                }
+                vec![Effect::UnsettleChat { chat_id }]
+            }
+            Event::AutoSettleTapped {
+                chat_id,
+                auto_settle,
+            } => {
+                if !self.online || self.archived || self.chat(chat_id).is_none() {
+                    return Vec::new();
+                }
+                vec![Effect::SetAutoSettle {
+                    chat_id,
+                    auto_settle,
+                }]
+            }
+            Event::ChatDropped { chat_id, target } => self.drop_chat(chat_id, target),
+            Event::SettledToggled => {
+                if self.archived {
+                    return Vec::new();
+                }
+                self.settled_open = !self.settled_open;
+                if self.settled_open && self.online && !self.settled_loaded && !self.settled_loading
+                {
+                    vec![self.load_settled()]
+                } else {
+                    Vec::new()
+                }
+            }
+            Event::LoadMoreSettled => match &self.settled_next {
+                Some(after)
+                    if self.online
+                        && self.settled_loaded
+                        && !self.settled_loading
+                        && !self.settled_loading_more =>
+                {
+                    let after = after.clone();
+                    self.settled_loading_more = true;
+                    vec![Effect::LoadChats {
+                        after: Some(after),
+                        generation: self.settled_generation,
+                        view: ListKind::Settled,
+                    }]
+                }
+                _ => Vec::new(),
+            },
+            Event::SettledLoaded {
+                generation,
+                more,
+                page,
+            } => {
+                if generation != self.settled_generation || (more && !self.settled_loading_more) {
+                    return Vec::new();
+                }
+                self.settled_next = page.next;
+                self.error = None;
+                if more {
+                    self.settled_loading_more = false;
+                    for item in page.items {
+                        if self
+                            .settled_rows
+                            .iter()
+                            .all(|row| row.chat.id != item.chat.id)
+                        {
+                            self.settled_rows.push(item);
+                        }
+                    }
+                } else {
+                    self.settled_loading = false;
+                    self.settled_loaded = true;
+                    self.settled_rows = page.items;
+                }
+                let deleted = &self.deleted;
+                self.settled_rows
+                    .retain(|row| !deleted.contains_key(&row.chat.id));
+                self.settled_rows.sort_by_key(settled_key);
+                Vec::new()
+            }
+            Event::SettledLoadFailed {
+                generation,
+                more,
+                failure,
+            } => {
+                if generation == self.settled_generation {
+                    if more {
+                        self.settled_loading_more = false;
+                    } else {
+                        self.settled_loading = false;
+                    }
+                    self.error = failure.display();
+                }
+                Vec::new()
             }
             Event::MarkUnreadTapped { chat_id } => {
                 if !self.online || self.chat(chat_id).is_none() {
@@ -1516,6 +2006,8 @@ impl ChatListScreen {
             },
             Event::Archived { chat } => self.archive_settled(chat, UndoKind::Archive),
             Event::Unarchived { chat } => self.archive_settled(chat, UndoKind::Unarchive),
+            Event::ChatSettled { chat } => self.archive_settled(chat, UndoKind::Settle),
+            Event::ChatUnsettled { chat } => self.archive_settled(chat, UndoKind::Unsettle),
             Event::Forked { chat } => {
                 self.error = None;
                 self.upsert(ChatListItem {
@@ -1531,7 +2023,7 @@ impl ChatListScreen {
                     vec![Effect::LoadChats {
                         after: Some(after.clone()),
                         generation: self.generation,
-                        archived: self.archived,
+                        view: self.view_kind(),
                     }]
                 }
                 _ => Vec::new(),
@@ -1614,7 +2106,9 @@ impl ChatListScreen {
                     self.manual_unread = None;
                 }
                 let was_listed = self.rows.iter().any(|row| row.chat.id == item.chat.id);
-                let belongs = item.chat.deleted_at.is_none() && item.chat.archived_at.is_none();
+                let belongs = item.chat.deleted_at.is_none()
+                    && item.chat.archived_at.is_none()
+                    && item.chat.settled_at.is_none();
                 self.upsert(item);
                 // A turn settled on the chat being looked at: it is read already.
                 let mut effects = self.read_open_chat();
@@ -1644,9 +2138,10 @@ impl ChatListScreen {
                 vec![Effect::RenameChat { chat_id, title }]
             }
             Event::PinTapped { chat_id, pinned } => {
-                if !self.online || self.chat(chat_id).is_none() {
+                if self.chat(chat_id).is_none() || !self.online {
                     return Vec::new();
                 }
+                // Pinning a settled chat reactivates it: the daemon does both at once.
                 vec![Effect::PinChat { chat_id, pinned }]
             }
             Event::DeleteTapped { chat_id } => {
@@ -1664,8 +2159,7 @@ impl ChatListScreen {
                 }
                 // Gone at once; the row is kept for a failure, and the daemon's answer offers the
                 // undo.
-                if let Some(index) = self.rows.iter().position(|row| row.chat.id == chat_id) {
-                    let row = self.rows.remove(index);
+                if let Some(row) = self.take_row(chat_id) {
                     self.deleted.insert(chat_id, row);
                 }
                 self.drop_hit(chat_id);
@@ -1694,6 +2188,13 @@ impl ChatListScreen {
                         UndoKind::Delete => Effect::RestoreChat { chat_id },
                         UndoKind::Archive => Effect::UnarchiveChat { chat_id },
                         UndoKind::Unarchive => Effect::ArchiveChat { chat_id },
+                        // One pin call undoes the settle of a pinned chat: the daemon reactivates.
+                        UndoKind::Settle if undo.was_pinned => Effect::PinChat {
+                            chat_id,
+                            pinned: true,
+                        },
+                        UndoKind::Settle => Effect::UnsettleChat { chat_id },
+                        UndoKind::Unsettle => Effect::SettleChat { chat_id },
                     }]
                 }
                 _ => Vec::new(),
@@ -1764,6 +2265,7 @@ impl ChatListScreen {
             | Event::FilterDebounceElapsed { .. }
             | Event::FilterAnswered { .. }
             | Event::FilterFailed { .. }
+            | Event::HitsResolved { .. }
             | Event::GroupsLoaded { .. }
             | Event::GroupsLoadFailed
             | Event::GroupToggled { .. }
@@ -1845,6 +2347,8 @@ impl ChatListScreen {
                             plan_id: None,
                             plan_title: None,
                             snippet: None,
+                            settled: self.resolved.get(&id).is_some_and(is_settled),
+                            caption: self.resolved.get(&id).and_then(settled_caption),
                             selected: selected == Some(id),
                             actions: Vec::new(),
                             copy_actions: chat_ref::copy_actions(&id, None),
@@ -1906,6 +2410,8 @@ impl ChatListScreen {
                 plan_id: item.chat.plan_id.map(|id| id.to_string()),
                 plan_title: None,
                 snippet: None,
+                settled: is_settled(&item.chat),
+                caption: settled_caption(&item.chat),
                 selected: selected == Some(item.chat.id),
                 actions: self.row_actions(item),
                 copy_actions: chat_ref::copy_actions(
@@ -1934,8 +2440,9 @@ impl ChatListScreen {
                     .is_some_and(|id| self.group(id).is_some())
         };
         // Pinned first, then each group in order (empty ones too: a chat can be dropped in), then
-        // the ungrouped chats by age. A row naming an unknown group is ungrouped until the groups
-        // are refetched.
+        // Active (the header, and the ungrouped chats by age after it), then Settled. A row naming
+        // an unknown group is ungrouped until the groups are refetched. The archived view is one
+        // plain list by age.
         let pinned: Vec<ChatRowView> = self
             .rows
             .iter()
@@ -1944,29 +2451,29 @@ impl ChatListScreen {
             .collect();
         if !pinned.is_empty() {
             let kind = ChatSectionKind::Pinned;
-            sections.push(ChatSectionView {
-                kind,
-                title: kind.title().to_owned(),
-                rows: pinned,
-                group_id: None,
-                collapsed: false,
-            });
+            sections.push(ChatSectionView::new(kind, kind.title().to_owned(), pinned));
         }
         if !self.archived {
             for group in &self.groups {
-                sections.push(ChatSectionView {
-                    kind: ChatSectionKind::Group,
-                    title: group.name.clone(),
-                    rows: self
-                        .rows
+                let mut section = ChatSectionView::new(
+                    ChatSectionKind::Group,
+                    group.name.clone(),
+                    self.rows
                         .iter()
                         .filter(|item| !item.chat.pinned && item.chat.group_id == Some(group.id))
                         .map(&row_view)
                         .collect(),
-                    group_id: Some(group.id.to_string()),
-                    collapsed: self.collapsed.contains(&group.id),
-                });
+                );
+                section.group_id = Some(group.id.to_string());
+                section.collapsed = self.collapsed.contains(&group.id);
+                sections.push(section);
             }
+            let kind = ChatSectionKind::Active;
+            sections.push(ChatSectionView::new(
+                kind,
+                kind.title().to_owned(),
+                Vec::new(),
+            ));
         }
         for item in self
             .rows
@@ -1977,14 +2484,30 @@ impl ChatListScreen {
             let row = row_view(item);
             match sections.last_mut() {
                 Some(section) if section.kind == kind => section.rows.push(row),
-                _ => sections.push(ChatSectionView {
+                _ => sections.push(ChatSectionView::new(
                     kind,
-                    title: kind.title().to_owned(),
-                    rows: vec![row],
-                    group_id: None,
-                    collapsed: false,
-                }),
+                    kind.title().to_owned(),
+                    vec![row],
+                )),
             }
+        }
+        if !self.archived {
+            let kind = ChatSectionKind::Settled;
+            let mut section = ChatSectionView::new(
+                kind,
+                kind.title().to_owned(),
+                self.settled_rows.iter().map(&row_view).collect(),
+            );
+            section.collapsed = !self.settled_open;
+            section.has_more = self.settled_next.is_some();
+            section.can_load_more = self.settled_next.is_some()
+                && self.online
+                && self.settled_loaded
+                && !self.settled_loading
+                && !self.settled_loading_more;
+            section.loading = self.settled_loading && !self.settled_loaded;
+            section.loading_more = self.settled_loading_more;
+            sections.push(section);
         }
         let filtering = self.filtering();
         let mut filter_note = None;
@@ -1994,13 +2517,11 @@ impl ChatListScreen {
             sections = if rows.is_empty() {
                 Vec::new()
             } else {
-                vec![ChatSectionView {
-                    kind: ChatSectionKind::Matches,
-                    title: ChatSectionKind::Matches.title().to_owned(),
+                vec![ChatSectionView::new(
+                    ChatSectionKind::Matches,
+                    ChatSectionKind::Matches.title().to_owned(),
                     rows,
-                    group_id: None,
-                    collapsed: false,
-                }]
+                )]
             };
         }
         let undo = self.undo.as_ref().map(|undo| {
@@ -2010,6 +2531,8 @@ impl ChatListScreen {
                 UndoKind::Delete => "Deleted",
                 UndoKind::Archive => "Archived",
                 UndoKind::Unarchive => "Unarchived",
+                UndoKind::Settle => "Settled",
+                UndoKind::Unsettle => "Reactivated",
             };
             UndoView {
                 chat_id: undo.chat_id.to_string(),
@@ -2093,6 +2616,9 @@ pub(crate) mod tests {
             schedule_id: None,
             deleted_at: None,
             archived_at: None,
+            settled_at: None,
+            settled_by: None,
+            auto_settle: true,
             unread: false,
             forked_from_chat_id: None,
             parent_chat_id: None,
@@ -2135,9 +2661,20 @@ pub(crate) mod tests {
         });
     }
 
-    fn titles(view: &ChatListView) -> Vec<(String, Vec<String>)> {
+    /// The sections that hold the chats: without the Active header and an empty Settled section.
+    fn bare(view: &ChatListView) -> Vec<&ChatSectionView> {
         view.sections
             .iter()
+            .filter(|s| {
+                s.kind != ChatSectionKind::Active
+                    && !(s.kind == ChatSectionKind::Settled && s.rows.is_empty())
+            })
+            .collect()
+    }
+
+    fn titles(view: &ChatListView) -> Vec<(String, Vec<String>)> {
+        bare(view)
+            .into_iter()
             .map(|s| {
                 (
                     s.title.clone(),
@@ -2317,7 +2854,7 @@ pub(crate) mod tests {
             view.running_count, 0,
             "a cached chat is not known to be running"
         );
-        assert_eq!(view.sections[0].rows[0].title, "Pinned");
+        assert_eq!(bare(&view)[0].rows[0].title, "Pinned");
 
         restored.set_online(true);
         load(&mut restored, vec![pinned], None);
@@ -2349,8 +2886,8 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(view.running_count, 1);
-        assert!(view.sections[1].rows[0].running);
-        assert!(!view.sections[1].rows[0].can_delete);
+        assert!(bare(&view)[1].rows[0].running);
+        assert!(!bare(&view)[1].rows[0].can_delete);
         assert!(view.empty_message.is_none());
     }
 
@@ -2368,11 +2905,11 @@ pub(crate) mod tests {
             None,
         );
         assert_eq!(
-            screen.view(None).sections[0].kind,
+            bare(&screen.view(None))[0].kind,
             ChatSectionKind::Previous7Days
         );
         screen.update(Event::SetUtcOffset(-5 * 3600));
-        assert_eq!(screen.view(None).sections[0].kind, ChatSectionKind::Today);
+        assert_eq!(bare(&screen.view(None))[0].kind, ChatSectionKind::Today);
     }
 
     #[test]
@@ -2402,7 +2939,7 @@ pub(crate) mod tests {
         });
         let view = screen.view(Some(a_id));
         assert_eq!(titles(&view)[0].1, ["c", "a", "b"]);
-        assert!(view.sections[0].rows[1].running && view.sections[0].rows[1].selected);
+        assert!(bare(&view)[0].rows[1].running && bare(&view)[0].rows[1].selected);
 
         // Stale generations are ignored; a deletion removes the row.
         screen.update(Event::Changed {
@@ -2425,12 +2962,12 @@ pub(crate) mod tests {
                 Effect::SubscribeChatList {
                     generation: sub + 1,
                     delay: RESUBSCRIBE_DELAY,
-                    archived: false
+                    view: ListKind::Active
                 },
                 Effect::LoadChats {
                     after: None,
                     generation: screen.generation,
-                    archived: false
+                    view: ListKind::Active
                 },
                 Effect::LoadChatGroups
             ]
@@ -2451,7 +2988,7 @@ pub(crate) mod tests {
             [Effect::LoadChats {
                 after: Some(cursor),
                 generation: screen.generation,
-                archived: false
+                view: ListKind::Active
             }]
         );
         assert_eq!(screen.update(Event::LoadMore), [], "one page at a time");
@@ -2547,7 +3084,7 @@ pub(crate) mod tests {
         );
         let view = screen.view(None);
         assert_eq!(view.banner, None);
-        assert!(!view.sections[0].rows[0].can_delete);
+        assert!(!bare(&view)[0].rows[0].can_delete);
 
         screen.set_online(false);
         let view = screen.view(None);
@@ -2602,9 +3139,9 @@ pub(crate) mod tests {
         pinned.title = "Better".to_owned();
         screen.update(Event::Updated { chat: pinned });
         let view = screen.view(None);
-        assert_eq!(view.sections[0].kind, ChatSectionKind::Pinned);
-        assert_eq!(view.sections[0].rows[0].title, "Better");
-        assert!(view.sections[0].rows[0].running, "the running flag is kept");
+        assert_eq!(bare(&view)[0].kind, ChatSectionKind::Pinned);
+        assert_eq!(bare(&view)[0].rows[0].title, "Better");
+        assert!(bare(&view)[0].rows[0].running, "the running flag is kept");
     }
 
     fn forkable(screen: &mut ChatListScreen) {
@@ -2661,12 +3198,18 @@ pub(crate) mod tests {
                 (RowAction::MarkUnread, "U", true),
                 (RowAction::Rename, "R", true),
                 (RowAction::Fork, "F", true),
+                (RowAction::Settle, "S", true),
+                (RowAction::AutoSettle, "T", true),
                 (RowAction::Archive, "A", true),
                 (RowAction::Delete, "D", false),
             ]
         );
-        assert_eq!(rows[0].actions[6].label, "Delete");
-        assert!(rows[0].actions[6].destructive && !rows[0].actions[0].destructive);
+        assert_eq!(rows[0].actions[8].label, "Delete");
+        assert!(rows[0].actions[8].destructive && !rows[0].actions[0].destructive);
+        // The toggle shows its state: on by default.
+        assert_eq!(rows[0].actions[6].label, "Auto-settle");
+        assert_eq!(rows[0].actions[6].checked, Some(true));
+        assert_eq!(rows[0].actions[0].checked, None);
         // Unread flips the label and the id.
         assert!(rows[1].unread);
         assert_eq!(rows[1].actions[2].id, RowAction::MarkRead);
@@ -2678,7 +3221,7 @@ pub(crate) mod tests {
         // Offline disables everything.
         screen.set_online(false);
         let view = screen.view(None);
-        assert!(view.sections[0].rows[0].actions.iter().all(|a| !a.enabled));
+        assert!(bare(&view)[0].rows[0].actions.iter().all(|a| !a.enabled));
     }
 
     #[test]
@@ -2688,7 +3231,7 @@ pub(crate) mod tests {
         let id = chat.chat.id;
         load(&mut screen, vec![chat], None);
         // Capabilities not loaded: disabled, and the shortcut does nothing.
-        assert!(!screen.view(None).sections[0].rows[0].actions[4].enabled);
+        assert!(!bare(&screen.view(None))[0].rows[0].actions[4].enabled);
         assert_eq!(
             screen.update(Event::ShortcutPressed {
                 key: 'f',
@@ -2697,7 +3240,7 @@ pub(crate) mod tests {
             []
         );
         forkable(&mut screen);
-        assert!(screen.view(None).sections[0].rows[0].actions[4].enabled);
+        assert!(bare(&screen.view(None))[0].rows[0].actions[4].enabled);
         assert_eq!(
             screen.update(Event::ShortcutPressed {
                 key: 'F',
@@ -2778,12 +3321,12 @@ pub(crate) mod tests {
                 Effect::SubscribeChatList {
                     generation: screen.sub_generation,
                     delay: Duration::ZERO,
-                    archived: true
+                    view: ListKind::Archived
                 },
                 Effect::LoadChats {
                     after: None,
                     generation: screen.generation,
-                    archived: true
+                    view: ListKind::Archived
                 }
             ]
         );
@@ -2816,7 +3359,7 @@ pub(crate) mod tests {
                 .iter()
                 .all(|s| s.kind != ChatSectionKind::Pinned)
         );
-        let row = &view.sections[0].rows[0];
+        let row = &bare(&view)[0].rows[0];
         assert_eq!(
             ids(row),
             [
@@ -2833,7 +3376,7 @@ pub(crate) mod tests {
             [Effect::LoadChats {
                 after: Some(cursor),
                 generation: screen.generation,
-                archived: true
+                view: ListKind::Archived
             }]
         );
 
@@ -2904,7 +3447,7 @@ pub(crate) mod tests {
         assert!(matches!(
             effects[0],
             Effect::SubscribeChatList {
-                archived: false,
+                view: ListKind::Active,
                 ..
             }
         ));
@@ -2949,7 +3492,7 @@ pub(crate) mod tests {
         screen.update(Event::Updated {
             chat: unread.clone(),
         });
-        assert!(screen.view(None).sections[0].rows[0].unread);
+        assert!(bare(&screen.view(None))[0].rows[0].unread);
         assert_eq!(
             screen.update(Event::ShortcutPressed {
                 key: 'u',
@@ -2958,7 +3501,7 @@ pub(crate) mod tests {
             [Effect::MarkChatRead { chat_id: id }]
         );
         screen.update(Event::Updated { chat: chat.chat });
-        assert!(!screen.view(None).sections[0].rows[0].unread);
+        assert!(!bare(&screen.view(None))[0].rows[0].unread);
         // An action the menu does not offer does nothing.
         assert_eq!(
             screen.update(Event::ActionTapped {
@@ -3160,9 +3703,9 @@ pub(crate) mod tests {
                 ("Older".to_owned(), vec!["ancient".to_owned()]),
             ]
         );
-        assert_eq!(view.sections[2].kind, ChatSectionKind::Group);
-        assert!(view.sections[2].group_id.is_some() && !view.sections[2].collapsed);
-        assert_eq!(view.sections[0].group_id, None);
+        assert_eq!(bare(&view)[2].kind, ChatSectionKind::Group);
+        assert!(bare(&view)[2].group_id.is_some() && !bare(&view)[2].collapsed);
+        assert_eq!(bare(&view)[0].group_id, None);
         assert!(group_view_of(&view, work.id).is_some());
         assert_eq!(view.row_count, 6);
     }
@@ -3294,7 +3837,7 @@ pub(crate) mod tests {
         );
         let view = screen.view(None);
         assert_eq!(titles(&view)[0], ("Work".to_owned(), vec!["p".to_owned()]));
-        assert!(!view.sections[0].rows[0].pinned);
+        assert!(!bare(&view)[0].rows[0].pinned);
 
         let mut settled = screen
             .chat(id)
@@ -3348,7 +3891,7 @@ pub(crate) mod tests {
             titles(&view)[0],
             ("Pinned".to_owned(), vec!["p".to_owned()])
         );
-        assert!(view.sections[0].rows[0].pinned);
+        assert!(bare(&view)[0].rows[0].pinned);
         assert_eq!(view.banner, None);
     }
 
@@ -3536,12 +4079,12 @@ pub(crate) mod tests {
         };
         let view = screen.view(None);
         assert_eq!(view.renaming_group_id, None);
-        assert_eq!(view.sections[0].title, "Job");
+        assert_eq!(bare(&view)[0].title, "Job");
         screen.update(Event::GroupFailed {
             token,
             message: Some("boom".to_owned()),
         });
-        assert_eq!(screen.view(None).sections[0].title, "Work");
+        assert_eq!(bare(&screen.view(None))[0].title, "Work");
 
         // The same name asks for nothing.
         assert_eq!(
@@ -3582,7 +4125,7 @@ pub(crate) mod tests {
         };
         screen.update(Event::GroupSettled { token });
         assert!(screen.rollbacks.is_empty());
-        assert_eq!(screen.view(None).sections.len(), 1);
+        assert_eq!(bare(&screen.view(None)).len(), 1);
     }
 
     #[test]
@@ -3592,9 +4135,7 @@ pub(crate) mod tests {
         load(&mut screen, Vec::new(), None);
         with_groups(&mut screen, &[a.clone(), b.clone(), c.clone()]);
         let names = |screen: &ChatListScreen| -> Vec<String> {
-            screen
-                .view(None)
-                .sections
+            bare(&screen.view(None))
                 .iter()
                 .map(|s| s.title.clone())
                 .collect()
@@ -3649,10 +4190,10 @@ pub(crate) mod tests {
         with_groups(&mut screen, &[a.clone(), b.clone()]);
         screen.update(Event::GroupToggled { group_id: a.id });
         let view = screen.view(None);
-        assert!(view.sections[0].collapsed && !view.sections[1].collapsed);
-        assert_eq!(view.sections[0].rows.len(), 1);
+        assert!(bare(&view)[0].collapsed && !bare(&view)[1].collapsed);
+        assert_eq!(bare(&view)[0].rows.len(), 1);
         screen.update(Event::GroupToggled { group_id: a.id });
-        assert!(!screen.view(None).sections[0].collapsed);
+        assert!(!bare(&screen.view(None))[0].collapsed);
         // Deleted groups forget their flag.
         screen.update(Event::GroupToggled { group_id: b.id });
         screen.update(Event::GroupsLoaded {
@@ -3677,8 +4218,8 @@ pub(crate) mod tests {
         pinned.group_id = None;
         screen.update(Event::Updated { chat: pinned });
         let view = screen.view(None);
-        assert_eq!(view.sections[0].title, "Pinned");
-        assert!(view.sections[1].rows.is_empty());
+        assert_eq!(bare(&view)[0].title, "Pinned");
+        assert!(bare(&view)[1].rows.is_empty());
     }
 
     #[test]
@@ -3803,8 +4344,8 @@ pub(crate) mod tests {
             ]),
         });
         let view = screen.view(None);
-        assert_eq!(view.sections.len(), 1);
-        assert_eq!(view.sections[0].kind, ChatSectionKind::Matches);
+        assert_eq!(bare(&view).len(), 1);
+        assert_eq!(bare(&view)[0].kind, ChatSectionKind::Matches);
         assert!(!view.filter_searching);
         assert_eq!(view.filter, "  needle ");
         assert_eq!(
@@ -3815,7 +4356,7 @@ pub(crate) mod tests {
             ]
         );
         // The loaded row keeps its state and menu; the unloaded one is drawn from the hit.
-        let rows = &view.sections[0].rows;
+        let rows = &bare(&view)[0].rows;
         assert!(rows[0].actions.is_empty() && rows[0].updated_at_ms == 0);
         assert!(rows[1].running && !rows[1].actions.is_empty());
         assert!(!view.has_more && view.filter_note.is_none());
@@ -3982,5 +4523,753 @@ pub(crate) mod tests {
         });
         screen.remove(id);
         assert!(screen.view(None).sections.is_empty());
+    }
+
+    // ----- settled (plan f660f439) -----
+
+    fn settled_item(title: &str, settled_ago: i64, by: ChatSettledBy) -> ChatListItem {
+        let mut row = item(title, NOW - 10 * HOUR, false, false);
+        row.chat.settled_at = Some(UnixMillis(NOW - settled_ago));
+        row.chat.settled_by = Some(by);
+        row
+    }
+
+    /// Open Settled and answer its first page.
+    fn open_settled(screen: &mut ChatListScreen, items: Vec<ChatListItem>, next: Option<Cursor>) {
+        let effects = screen.update(Event::SettledToggled);
+        let [
+            Effect::LoadChats {
+                after: None,
+                generation,
+                view: ListKind::Settled,
+            },
+        ] = effects[..]
+        else {
+            panic!("{effects:?}");
+        };
+        screen.update(Event::SettledLoaded {
+            generation,
+            more: false,
+            page: Page { items, next },
+        });
+    }
+
+    fn settled_section(view: &ChatListView) -> &ChatSectionView {
+        view.sections
+            .iter()
+            .find(|s| s.kind == ChatSectionKind::Settled)
+            .expect("a Settled section")
+    }
+
+    fn row_titles(section: &ChatSectionView) -> Vec<&str> {
+        section.rows.iter().map(|r| r.title.as_str()).collect()
+    }
+
+    #[test]
+    fn the_sections_are_pinned_groups_active_with_its_buckets_then_collapsed_settled() {
+        let mut screen = screen();
+        let work = group("Work", 0);
+        load(
+            &mut screen,
+            vec![
+                item("pinned", NOW - HOUR, true, false),
+                grouped("grouped", NOW - 2 * HOUR, &work),
+                item("today", NOW - 3 * HOUR, false, false),
+                item("old", NOW - 30 * DAY_MS, false, false),
+            ],
+            None,
+        );
+        with_groups(&mut screen, &[work]);
+        let view = screen.view(None);
+        let kinds: Vec<_> = view.sections.iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ChatSectionKind::Pinned,
+                ChatSectionKind::Group,
+                ChatSectionKind::Active,
+                ChatSectionKind::Today,
+                ChatSectionKind::Older,
+                ChatSectionKind::Settled,
+            ]
+        );
+        // The Active header holds no rows itself; Settled starts collapsed and empty.
+        assert!(view.sections[2].rows.is_empty());
+        let settled = settled_section(&view);
+        assert!(settled.collapsed && settled.rows.is_empty() && !settled.has_more);
+        assert_eq!(settled.title, "Settled");
+        // Settled chats are not counted among the active rows.
+        assert_eq!(view.row_count, 4);
+    }
+
+    #[test]
+    fn opening_settled_loads_it_newest_settled_first_with_captions_and_pages_on_its_own() {
+        let mut screen = screen();
+        load(&mut screen, vec![item("a", NOW, false, false)], None);
+        let mut by_user = settled_item("by me", 4 * HOUR, ChatSettledBy::User);
+        by_user.chat.group_id = Some(ChatGroupId::new_v7());
+        open_settled(
+            &mut screen,
+            vec![
+                settled_item("merged", HOUR, ChatSettledBy::PrMerged),
+                settled_item("idle", 2 * HOUR, ChatSettledBy::Idle),
+                by_user,
+            ],
+            Some(Cursor::for_chat(
+                false,
+                UnixMillis(NOW - 4 * HOUR),
+                ChatId::new_v7(),
+            )),
+        );
+        let view = screen.view(None);
+        let settled = settled_section(&view);
+        assert!(!settled.collapsed && settled.has_more && settled.can_load_more);
+        assert_eq!(row_titles(settled), ["merged", "idle", "by me"]);
+        assert!(settled.rows.iter().all(|r| r.settled));
+        assert_eq!(
+            settled.rows[0].caption.as_deref(),
+            Some("Settled · PR merged")
+        );
+        assert_eq!(
+            settled.rows[1].caption.as_deref(),
+            Some("Settled · idle 7 days")
+        );
+        assert_eq!(settled.rows[2].caption, None, "the user settled it");
+        // The main list's paging is untouched, and a settled chat never shows in its group.
+        assert!(!view.has_more && view.row_count == 1);
+        assert!(bare(&view).iter().all(|s| s.kind != ChatSectionKind::Group));
+        // Settled pages by itself.
+        let effects = screen.update(Event::LoadMoreSettled);
+        let [
+            Effect::LoadChats {
+                after: Some(_),
+                generation,
+                view: ListKind::Settled,
+            },
+        ] = effects[..]
+        else {
+            panic!("{effects:?}");
+        };
+        assert!(
+            screen
+                .view(None)
+                .sections
+                .last()
+                .is_some_and(|s| s.loading_more)
+        );
+        assert_eq!(screen.update(Event::LoadMoreSettled), [], "one at a time");
+        screen.update(Event::SettledLoaded {
+            generation,
+            more: true,
+            page: Page {
+                items: vec![settled_item("older", 5 * HOUR, ChatSettledBy::User)],
+                next: None,
+            },
+        });
+        let view = screen.view(None);
+        assert_eq!(
+            row_titles(settled_section(&view)),
+            ["merged", "idle", "by me", "older"]
+        );
+        assert!(!settled_section(&view).has_more);
+        // Closing and reopening does not reload it.
+        screen.update(Event::SettledToggled);
+        assert!(settled_section(&screen.view(None)).collapsed);
+        assert_eq!(screen.update(Event::SettledToggled), []);
+    }
+
+    #[test]
+    fn a_reload_follows_settled_only_once_it_was_opened() {
+        let mut screen = screen();
+        let effects = screen.update(Event::Opened);
+        assert_eq!(effects.len(), 3, "Settled is not loaded until it is opened");
+        let generation = screen.generation;
+        screen.update(Event::Loaded {
+            generation,
+            more: false,
+            page: Page {
+                items: Vec::new(),
+                next: None,
+            },
+        });
+        open_settled(&mut screen, Vec::new(), None);
+        let effects = screen.update(Event::Refresh);
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::LoadChats {
+                view: ListKind::Settled,
+                after: None,
+                ..
+            }
+        )));
+        // An older answer for Settled is dropped.
+        let stale = screen.settled_generation - 1;
+        screen.update(Event::SettledLoaded {
+            generation: stale,
+            more: false,
+            page: Page {
+                items: vec![settled_item("stale", HOUR, ChatSettledBy::User)],
+                next: None,
+            },
+        });
+        assert!(screen.settled_rows.is_empty());
+    }
+
+    #[test]
+    fn settle_and_reactivate_are_row_actions_with_the_archive_undo() {
+        let mut screen = screen();
+        let target = item("keep me", NOW - HOUR, false, false);
+        let id = target.chat.id;
+        load(
+            &mut screen,
+            vec![target.clone(), item("other", NOW - 2 * HOUR, false, false)],
+            None,
+        );
+        // `S` is the shortcut of Settle; the menu offers it before Archive.
+        let view = screen.view(Some(id));
+        let actions: Vec<RowAction> = bare(&view)[0].rows[0]
+            .actions
+            .iter()
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(
+            actions[5..],
+            [
+                RowAction::Settle,
+                RowAction::AutoSettle,
+                RowAction::Archive,
+                RowAction::Delete
+            ]
+        );
+        assert_eq!(
+            screen.update(Event::ShortcutPressed {
+                key: 's',
+                selected: Some(id)
+            }),
+            [Effect::SettleChat { chat_id: id }]
+        );
+        let mut settled = target.chat.clone();
+        settled.settled_at = Some(UnixMillis(NOW));
+        settled.settled_by = Some(ChatSettledBy::User);
+        let effects = screen.update(Event::ChatSettled {
+            chat: settled.clone(),
+        });
+        assert_eq!(
+            effects,
+            [Effect::ExpireUndo {
+                token: 1,
+                delay: UNDO_WINDOW
+            }]
+        );
+        let view = screen.view(None);
+        assert_eq!(view.row_count, 1, "it left Active");
+        assert_eq!(view.undo.expect("undo").message, "Settled “keep me”");
+        // Settled was never opened, so the row is not listed there yet.
+        assert!(settled_section(&screen.view(None)).rows.is_empty());
+        // Undo reactivates it, and the answer brings it back to Active.
+        screen.update(Event::SettledToggled);
+        assert_eq!(
+            screen.update(Event::UndoTapped),
+            [Effect::UnsettleChat { chat_id: id }]
+        );
+        let mut back = settled.clone();
+        back.settled_at = None;
+        back.settled_by = None;
+        screen.update(Event::ChatUnsettled { chat: back.clone() });
+        let view = screen.view(None);
+        assert_eq!(view.row_count, 2);
+        assert!(view.undo.is_none(), "an undo is not undoable");
+    }
+
+    #[test]
+    fn reactivate_offers_an_undo_that_settles_again() {
+        let mut screen = screen();
+        let row = settled_item("parked", HOUR, ChatSettledBy::Idle);
+        let id = row.chat.id;
+        load(&mut screen, Vec::new(), None);
+        open_settled(&mut screen, vec![row.clone()], None);
+        let view = screen.view(None);
+        let actions = &settled_section(&view).rows[0].actions;
+        assert!(
+            actions
+                .iter()
+                .any(|a| a.id == RowAction::Reactivate && a.shortcut == "S")
+        );
+        assert!(actions.iter().all(|a| a.id != RowAction::Settle));
+        assert_eq!(
+            screen.update(Event::ActionTapped {
+                chat_id: id,
+                action: RowAction::Reactivate
+            }),
+            [Effect::UnsettleChat { chat_id: id }]
+        );
+        let mut back = row.chat.clone();
+        back.settled_at = None;
+        back.settled_by = None;
+        let effects = screen.update(Event::ChatUnsettled { chat: back });
+        assert!(matches!(effects[..], [Effect::ExpireUndo { .. }]));
+        let view = screen.view(None);
+        assert_eq!(view.undo.expect("undo").message, "Reactivated “parked”");
+        assert!(settled_section(&screen.view(None)).rows.is_empty());
+        assert_eq!(screen.view(None).row_count, 1);
+        assert_eq!(
+            screen.update(Event::UndoTapped),
+            [Effect::SettleChat { chat_id: id }]
+        );
+    }
+
+    #[test]
+    fn the_auto_settle_toggle_flips_the_chat_setting() {
+        let mut screen = screen();
+        let row = item("a", NOW, false, false);
+        let id = row.chat.id;
+        load(&mut screen, vec![row.clone()], None);
+        let view = screen.view(None);
+        let toggle = bare(&view)[0].rows[0]
+            .actions
+            .iter()
+            .find(|a| a.id == RowAction::AutoSettle)
+            .cloned()
+            .expect("the toggle");
+        assert_eq!(
+            (toggle.label.as_str(), toggle.shortcut.as_str()),
+            ("Auto-settle", "T")
+        );
+        assert_eq!(toggle.checked, Some(true));
+        assert_eq!(
+            screen.update(Event::ActionTapped {
+                chat_id: id,
+                action: RowAction::AutoSettle
+            }),
+            [Effect::SetAutoSettle {
+                chat_id: id,
+                auto_settle: false
+            }]
+        );
+        let mut off = row.chat.clone();
+        off.auto_settle = false;
+        screen.update(Event::Updated { chat: off });
+        let view = screen.view(None);
+        let toggle = bare(&view)[0].rows[0]
+            .actions
+            .iter()
+            .find(|a| a.id == RowAction::AutoSettle)
+            .cloned()
+            .expect("the toggle");
+        assert_eq!(toggle.checked, Some(false));
+        assert_eq!(
+            screen.update(Event::ShortcutPressed {
+                key: 't',
+                selected: Some(id)
+            }),
+            [Effect::SetAutoSettle {
+                chat_id: id,
+                auto_settle: true
+            }]
+        );
+        screen.set_online(false);
+        assert_eq!(
+            screen.update(Event::AutoSettleTapped {
+                chat_id: id,
+                auto_settle: true
+            }),
+            []
+        );
+    }
+
+    #[test]
+    fn pinning_or_grouping_a_settled_chat_is_one_call_the_daemon_reactivates_on() {
+        let mut screen = screen();
+        let work = group("Work", 0);
+        let row = settled_item("parked", HOUR, ChatSettledBy::User);
+        let id = row.chat.id;
+        load(&mut screen, Vec::new(), None);
+        with_groups(&mut screen, std::slice::from_ref(&work));
+        open_settled(&mut screen, vec![row.clone()], None);
+        assert_eq!(
+            screen.update(Event::PinTapped {
+                chat_id: id,
+                pinned: true
+            }),
+            [Effect::PinChat {
+                chat_id: id,
+                pinned: true
+            }]
+        );
+        // The daemon's answer is the reactivated, pinned chat: it leaves Settled for Pinned.
+        let mut pinned = row.chat.clone();
+        pinned.settled_at = None;
+        pinned.settled_by = None;
+        pinned.pinned = true;
+        screen.update(Event::Updated { chat: pinned });
+        assert!(settled_section(&screen.view(None)).rows.is_empty());
+        assert_eq!(screen.view(None).row_count, 1);
+        // Into a group: one move, no reactivation first.
+        screen.update(Event::ChatSettled {
+            chat: row.chat.clone(),
+        });
+        let effects = screen.update(Event::ChatMoveTapped {
+            chat_id: id,
+            group_id: Some(work.id),
+        });
+        assert!(
+            matches!(effects[..], [Effect::SetChatGroup { chat_id, group_id: Some(g), .. }] if chat_id == id && g == work.id),
+            "{effects:?}"
+        );
+        let mut grouped = row.chat.clone();
+        grouped.settled_at = None;
+        grouped.settled_by = None;
+        grouped.group_id = Some(work.id);
+        screen.update(Event::Updated { chat: grouped });
+        assert!(
+            group_view_of(&screen.view(None), work.id).is_some_and(|g| row_titles(g) == ["parked"])
+        );
+    }
+
+    #[test]
+    fn undoing_a_settle_of_a_pinned_chat_pins_it_again() {
+        let mut screen = screen();
+        let target = item("pinned one", NOW - HOUR, true, false);
+        let id = target.chat.id;
+        load(&mut screen, vec![target.clone()], None);
+        screen.update(Event::SettleTapped { chat_id: id });
+        // The daemon unpins on settle.
+        let mut settled = target.chat.clone();
+        settled.pinned = false;
+        settled.settled_at = Some(UnixMillis(NOW));
+        settled.settled_by = Some(ChatSettledBy::User);
+        screen.update(Event::ChatSettled { chat: settled });
+        assert_eq!(
+            screen.update(Event::UndoTapped),
+            [Effect::PinChat {
+                chat_id: id,
+                pinned: true
+            }]
+        );
+        // An unpinned chat's undo is a plain reactivation.
+        let plain = item("plain", NOW - 2 * HOUR, false, false);
+        let plain_id = plain.chat.id;
+        let mut screen = self::screen();
+        load(&mut screen, vec![plain.clone()], None);
+        screen.update(Event::SettleTapped { chat_id: plain_id });
+        let mut settled = plain.chat.clone();
+        settled.settled_at = Some(UnixMillis(NOW));
+        settled.settled_by = Some(ChatSettledBy::User);
+        screen.update(Event::ChatSettled { chat: settled });
+        assert_eq!(
+            screen.update(Event::UndoTapped),
+            [Effect::UnsettleChat { chat_id: plain_id }]
+        );
+    }
+
+    #[test]
+    fn undoing_an_archive_of_a_settled_chat_settles_it_again() {
+        let mut screen = screen();
+        let row = settled_item("parked", HOUR, ChatSettledBy::Idle);
+        let id = row.chat.id;
+        load(&mut screen, Vec::new(), None);
+        open_settled(&mut screen, vec![row.clone()], None);
+        assert_eq!(
+            screen.update(Event::ArchiveTapped { chat_id: id }),
+            [Effect::ArchiveChat { chat_id: id }]
+        );
+        let mut archived = row.chat.clone();
+        archived.settled_at = None;
+        archived.settled_by = None;
+        archived.archived_at = Some(UnixMillis(NOW));
+        screen.update(Event::Archived {
+            chat: archived.clone(),
+        });
+        assert_eq!(
+            screen.update(Event::UndoTapped),
+            [Effect::UnarchiveChat { chat_id: id }]
+        );
+        // The unarchive went through: settle it again, with no new undo offered for that.
+        let mut back = archived;
+        back.archived_at = None;
+        assert_eq!(
+            screen.update(Event::Unarchived { chat: back.clone() }),
+            [Effect::SettleChat { chat_id: id }]
+        );
+        let mut settled = back;
+        settled.settled_at = Some(UnixMillis(NOW));
+        settled.settled_by = Some(ChatSettledBy::User);
+        screen.update(Event::ChatSettled { chat: settled });
+        assert!(screen.view(None).undo.is_none());
+        // An archive of an active chat is undone by the plain unarchive.
+        let active = item("active", NOW - HOUR, false, false);
+        let active_id = active.chat.id;
+        let mut screen = self::screen();
+        load(&mut screen, vec![active.clone()], None);
+        screen.update(Event::ArchiveTapped { chat_id: active_id });
+        let mut archived = active.chat.clone();
+        archived.archived_at = Some(UnixMillis(NOW));
+        screen.update(Event::Archived { chat: archived });
+        screen.update(Event::UndoTapped);
+        assert_eq!(screen.update(Event::Unarchived { chat: active.chat }), []);
+    }
+
+    #[test]
+    fn dropping_a_row_on_settled_settles_and_out_of_settled_reactivates() {
+        let mut screen = screen();
+        let work = group("Work", 0);
+        let plain = item("plain", NOW - HOUR, false, false);
+        let pinned = item("pinned", NOW - 2 * HOUR, true, false);
+        let parked = settled_item("parked", HOUR, ChatSettledBy::User);
+        let (plain_id, pinned_id, parked_id) = (plain.chat.id, pinned.chat.id, parked.chat.id);
+        load(&mut screen, vec![plain, pinned], None);
+        with_groups(&mut screen, std::slice::from_ref(&work));
+        open_settled(&mut screen, vec![parked], None);
+        // In: Settled settles; a row already there stays.
+        assert_eq!(
+            screen.update(Event::ChatDropped {
+                chat_id: plain_id,
+                target: ChatDropTarget::Settled
+            }),
+            [Effect::SettleChat { chat_id: plain_id }]
+        );
+        assert_eq!(
+            screen.update(Event::ChatDropped {
+                chat_id: parked_id,
+                target: ChatDropTarget::Settled
+            }),
+            []
+        );
+        // Out: Active reactivates; Pinned and a group reactivate and pin or group in one call.
+        assert_eq!(
+            screen.update(Event::ChatDropped {
+                chat_id: parked_id,
+                target: ChatDropTarget::Active
+            }),
+            [Effect::UnsettleChat { chat_id: parked_id }]
+        );
+        assert_eq!(
+            screen.update(Event::ChatDropped {
+                chat_id: parked_id,
+                target: ChatDropTarget::Pinned
+            }),
+            [Effect::PinChat {
+                chat_id: parked_id,
+                pinned: true
+            }]
+        );
+        assert_eq!(
+            screen.update(Event::ChatDropped {
+                chat_id: parked_id,
+                target: ChatDropTarget::Group {
+                    group_id: work.id.to_string()
+                },
+            }),
+            [Effect::SetChatGroup {
+                token: 1,
+                chat_id: parked_id,
+                group_id: Some(work.id)
+            }]
+        );
+        // An active row dropped on Active leaves Pinned.
+        assert_eq!(
+            screen.update(Event::ChatDropped {
+                chat_id: pinned_id,
+                target: ChatDropTarget::Active
+            }),
+            [Effect::PinChat {
+                chat_id: pinned_id,
+                pinned: false
+            }]
+        );
+        screen.set_online(false);
+        assert_eq!(
+            screen.update(Event::ChatDropped {
+                chat_id: plain_id,
+                target: ChatDropTarget::Settled
+            }),
+            []
+        );
+    }
+
+    #[test]
+    fn live_events_move_rows_between_active_and_settled() {
+        let mut screen = screen();
+        let row = item("moving", NOW - HOUR, false, false);
+        let id = row.chat.id;
+        load(
+            &mut screen,
+            vec![row.clone(), item("stay", NOW - 2 * HOUR, false, false)],
+            None,
+        );
+        let sub = screen.sub_generation;
+        // Settled is closed: the settled event only takes the row out of Active.
+        let mut settled = row.chat.clone();
+        settled.settled_at = Some(UnixMillis(NOW));
+        settled.settled_by = Some(ChatSettledBy::PrMerged);
+        screen.update(Event::Changed {
+            generation: sub,
+            item: ChatListItem {
+                chat: settled.clone(),
+                running: false,
+                attention: ChatAttention::Idle,
+            },
+        });
+        assert_eq!(screen.view(None).row_count, 1);
+        assert!(settled_section(&screen.view(None)).rows.is_empty());
+        // Opened, the first page has it; a later event updates it in place.
+        open_settled(
+            &mut screen,
+            vec![ChatListItem {
+                chat: settled.clone(),
+                running: false,
+                attention: ChatAttention::Idle,
+            }],
+            None,
+        );
+        assert_eq!(row_titles(settled_section(&screen.view(None))), ["moving"]);
+        // Reactivated (a question reactivates a settled chat): back in Active, out of Settled.
+        let mut active = settled.clone();
+        active.settled_at = None;
+        active.settled_by = None;
+        screen.update(Event::Changed {
+            generation: sub,
+            item: ChatListItem {
+                chat: active,
+                running: false,
+                attention: ChatAttention::NeedsInput,
+            },
+        });
+        assert_eq!(screen.view(None).row_count, 2);
+        assert!(settled_section(&screen.view(None)).rows.is_empty());
+        // Settled again with Settled open: it appears at once, first.
+        screen.update(Event::Changed {
+            generation: sub,
+            item: ChatListItem {
+                chat: settled,
+                running: false,
+                attention: ChatAttention::Idle,
+            },
+        });
+        assert_eq!(screen.view(None).row_count, 1);
+        assert_eq!(row_titles(settled_section(&screen.view(None))), ["moving"]);
+        // Archived: gone from both lists.
+        let mut archived = screen.settled_rows[0].chat.clone();
+        archived.archived_at = Some(UnixMillis(NOW));
+        screen.update(Event::Changed {
+            generation: sub,
+            item: ChatListItem {
+                chat: archived,
+                running: false,
+                attention: ChatAttention::Idle,
+            },
+        });
+        assert!(settled_section(&screen.view(None)).rows.is_empty());
+        assert!(screen.chat(id).is_none());
+    }
+
+    #[test]
+    fn deleting_a_settled_chat_removes_it_and_a_failure_puts_it_back() {
+        let mut screen = screen();
+        let row = settled_item("parked", HOUR, ChatSettledBy::User);
+        let id = row.chat.id;
+        load(&mut screen, Vec::new(), None);
+        open_settled(&mut screen, vec![row], None);
+        assert_eq!(
+            screen.update(Event::DeleteTapped { chat_id: id }),
+            [Effect::DeleteChat { chat_id: id }]
+        );
+        assert!(settled_section(&screen.view(None)).rows.is_empty());
+        screen.update(Event::DeleteFailed {
+            chat_id: id,
+            message: None,
+        });
+        assert_eq!(row_titles(settled_section(&screen.view(None))), ["parked"]);
+    }
+
+    #[test]
+    fn matches_badge_a_settled_chat_loaded_or_not() {
+        let mut screen = screen();
+        let loaded = settled_item("Loaded settled", HOUR, ChatSettledBy::PrMerged);
+        let loaded_id = loaded.chat.id;
+        load(
+            &mut screen,
+            vec![item("Active one", NOW, false, false)],
+            None,
+        );
+        open_settled(&mut screen, vec![loaded], None);
+        let (query, generation) = type_and_search(&mut screen, "needle");
+        let unloaded = settled_item("Unloaded settled", 2 * HOUR, ChatSettledBy::Idle);
+        let unloaded_id = unloaded.chat.id;
+        let effects = screen.update(Event::FilterAnswered {
+            generation,
+            query,
+            results: answer(vec![
+                chat_hit(loaded_id, "Loaded settled", "a"),
+                chat_hit(unloaded_id, "Unloaded settled", "b"),
+            ]),
+        });
+        // Only the chat the list has not loaded is asked about.
+        assert_eq!(
+            effects,
+            [Effect::ResolveChatHits {
+                ids: vec![unloaded_id]
+            }]
+        );
+        let view = screen.view(None);
+        assert!(view.sections[0].rows[0].settled);
+        assert!(!view.sections[0].rows[1].settled, "not known yet");
+        screen.update(Event::HitsResolved {
+            chats: vec![unloaded.chat],
+        });
+        let view = screen.view(None);
+        let rows = &view.sections[0].rows;
+        assert!(rows[0].settled && rows[1].settled);
+        assert_eq!(rows[1].caption.as_deref(), Some("Settled · idle 7 days"));
+        // A settled chat stays among the matches when it changes; an archived one leaves.
+        let mut archived = screen.settled_rows[0].chat.clone();
+        archived.archived_at = Some(UnixMillis(NOW));
+        screen.upsert(ChatListItem {
+            chat: archived,
+            running: false,
+            attention: ChatAttention::Idle,
+        });
+        assert_eq!(screen.view(None).sections[0].rows.len(), 1);
+    }
+
+    #[test]
+    fn the_archived_view_has_no_settled_section() {
+        let mut screen = screen();
+        load(&mut screen, Vec::new(), None);
+        open_settled(
+            &mut screen,
+            vec![settled_item("parked", HOUR, ChatSettledBy::User)],
+            None,
+        );
+        screen.update(Event::ArchivedToggled);
+        assert!(
+            screen
+                .view(None)
+                .sections
+                .iter()
+                .all(|s| s.kind != ChatSectionKind::Settled)
+        );
+        assert_eq!(screen.update(Event::SettledToggled), []);
+        let mut row = item("old", NOW, false, false);
+        row.chat.archived_at = Some(UnixMillis(NOW));
+        let effects = screen.update(Event::Opened);
+        assert!(effects.iter().all(|e| !matches!(
+            e,
+            Effect::LoadChats {
+                view: ListKind::Settled,
+                ..
+            }
+        )));
+        let _ = row;
+        // Back in the list, Settled is still open and loads again.
+        let effects = screen.update(Event::ArchivedToggled);
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::LoadChats {
+                view: ListKind::Settled,
+                after: None,
+                ..
+            }
+        )));
     }
 }

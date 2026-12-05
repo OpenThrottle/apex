@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET settled_at = NULL, settled_by = NULL, unsettled_at = ?2\n         WHERE id = ?1 AND settled_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "673a9a31da79994ebfb9b5238d035a8587c0d95d2b52e95925a7fa90124a90a9"
+}

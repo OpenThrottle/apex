@@ -504,7 +504,7 @@ async fn a_chat_hit_is_a_chat_row_and_opens_the_chat() -> anyhow::Result<()> {
     controller.intent(Intent::OpenCommander);
     // Words from a seeded chat's prompt, not from its title.
     controller.intent(Intent::SetCommanderQuery {
-        query: "crates drop prefix".to_owned(),
+        query: "release chat feature".to_owned(),
     });
     let view = frames
         .until("the chat hit", |v| {
@@ -524,7 +524,7 @@ async fn a_chat_hit_is_a_chat_row_and_opens_the_chat() -> anyhow::Result<()> {
         .flat_map(|g| &g.rows)
         .find(|r| r.kind == CommanderRowKind::Chat)
         .ok_or_else(|| anyhow::anyhow!("no chat row"))?;
-    assert_eq!(hit.title, "Rename the crates?");
+    assert_eq!(hit.title, "Draft the release notes");
     assert!(hit.enabled);
     let chat_id = hit
         .id

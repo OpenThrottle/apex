@@ -58,7 +58,9 @@ fn issue_detail(view: &AppView) -> Option<&IssueDetailView> {
 
 /// The demo chat titled `title`, and the checkout it works in.
 async fn seeded_chat(daemon: &MemoryDaemon, title: &str) -> anyhow::Result<(ChatId, Checkout)> {
-    let page = daemon.chat_list(None, Some(100), false).await?;
+    let page = daemon
+        .chat_list(None, Some(100), ot_app_core::domain::ChatListView::Active)
+        .await?;
     let chat = page
         .items
         .into_iter()

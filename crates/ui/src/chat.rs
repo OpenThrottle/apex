@@ -5,9 +5,10 @@
 use dioxus::prelude::*;
 use ot_app_core::domain::PermissionChoice;
 use ot_app_core::{
-    AppSurfaceView, ChatPhase, ChatView, Intent, LinkedIssueChipView, PermissionOutcome,
-    QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView, SessionActionView,
-    SessionDividerView, Tone, ToolCallView, ToolCategory, TurnItemView, TurnView,
+    AppSurfaceView, ArchivedBarView, ChatPhase, ChatView, Intent, LinkedIssueChipView,
+    PermissionOutcome, QuestionOutcome, QuestionReply, QuestionView, QueuedTurnView,
+    SessionActionView, SessionDividerView, Tone, ToolCallView, ToolCategory, TurnItemView,
+    TurnView,
 };
 use ot_app_core::{PromptSegment, composer_editor::mention_text};
 
@@ -100,9 +101,33 @@ pub fn ChatScreen(view: ChatView, online: bool) -> Element {
                 LinkedIssues { chips: view.linked_issues.clone(), hint: view.linked_issues_hint.clone() }
             }
             // Keyed by chat, so switching chats starts the composer's typing state afresh.
-            Composer { key: "{key}", composer: view.composer.clone(), online, focus: view.focus_composer }
+            if let Some(bar) = &view.archived {
+                ArchivedBar { chat_id: view.chat_id.clone(), bar: bar.clone() }
+            } else {
+                Composer { key: "{key}", composer: view.composer.clone(), online, focus: view.focus_composer }
+            }
             if let Some(rewind) = &view.rewind {
                 RewindDialog { view: rewind.clone() }
+            }
+        }
+    }
+}
+
+/// An archived chat's composer, replaced: why it cannot send, and a way back.
+#[component]
+fn ArchivedBar(chat_id: Option<String>, bar: ArchivedBarView) -> Element {
+    rsx! {
+        div { class: "archived-bar", role: "status",
+            span { class: "archived-bar-text", "{bar.message}" }
+            button {
+                class: "btn primary",
+                disabled: chat_id.is_none(),
+                onclick: move |_| {
+                    if let Some(chat_id) = chat_id.clone() {
+                        send(Intent::UnarchiveChat { chat_id });
+                    }
+                },
+                "{bar.action_label}"
             }
         }
     }

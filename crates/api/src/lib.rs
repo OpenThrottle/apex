@@ -39,22 +39,22 @@ use jsonrpsee::types::ErrorObjectOwned;
 pub use ot_domain as domain;
 use ot_domain::{
     Activity, AddedFolder, AgentClient, AgentClientId, AgentStatus, AgentTier, ArtifactKind, Chat,
-    ChatAccess, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatTurn,
-    ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus, CreatedRepository,
-    Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, Issue,
-    IssueComment, IssueFilter, IssueLabel, IssueMilestone, IssueStateReason, IssueSummary,
-    IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity,
-    LinearTeam, McpField, McpScope, MessageKind, MessageStatus, NewCheckout, NewIssue, NewNote,
-    NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask,
-    Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft, PlanId, PlanMessage,
-    PlanPatch, PlanRun, PlanTag, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
-    ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting,
-    RunId, RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
-    ScheduleRunId, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey, SettingsScope,
-    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
-    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeSettingsPatch,
+    ChatAccess, ChatChild, ChatGroup, ChatGroupId, ChatId, ChatIssueLink, ChatListItem,
+    ChatListView, ChatTurn, ChatTurnId, Checkout, CheckoutId, CloneEvent, CloneStart, CloneStatus,
+    CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind,
+    HideReason, Issue, IssueComment, IssueFilter, IssueLabel, IssueMilestone, IssueStateReason,
+    IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId,
+    LastActivity, LinearTeam, McpField, McpScope, MessageKind, MessageStatus, NewCheckout,
+    NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository,
+    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft,
+    PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectAction, ProjectActionId,
+    ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
+    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
+    RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
+    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults,
+    SearchSource, SessionId, SettingKey, SettingsScope, Task, TaskDraft, TaskId, TaskPatch,
+    TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 
 pub use actions::{
@@ -1008,19 +1008,19 @@ pub trait OtApi {
     async fn chat_for_plan(&self, plan_id: PlanId) -> RpcResult<Option<ChatListItem>>;
 
     /// One page of the sidebar: pinned chats first, then the most recently active, soft-deleted
-    /// and archived chats left out, each with whether a turn is running. With `archived: true`
-    /// (absent or null is false) only the archived chats are listed instead, by `updatedAt` newest first,
-    /// ignoring pin. Keyset paging as `plan.page`: pass a page's `next` as `after`. `limit`
+    /// settled and archived chats left out, each with whether a turn is running. `view` (absent
+    /// or null is `active`) picks the list: `settled` lists only the settled chats by `settledAt`
+    /// newest first and `archived` only the archived ones by `updatedAt` newest first, both ignoring pin. Keyset paging as `plan.page`: pass a page's `next` as `after`. `limit`
     /// defaults to [`CHAT_PAGE_DEFAULT`] and is clamped to `1..=`[`CHAT_PAGE_MAX`].
     #[method(name = "chat.list", param_kind = map)]
     async fn chat_list(
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
-        archived: Option<bool>,
+        view: Option<ChatListView>,
     ) -> RpcResult<Page<ChatListItem>>;
 
-    /// How many chats `chat.list` lists by default (not archived, not deleted): the sidebar's
+    /// How many chats `chat.list` lists by default (active: not settled, not archived, not deleted): the sidebar's
     /// count, without paging for it.
     #[method(name = "chat.count")]
     async fn chat_count(&self) -> RpcResult<u32>;
@@ -1048,7 +1048,7 @@ pub trait OtApi {
     #[method(name = "chat.rename", param_kind = map)]
     async fn chat_rename(&self, id: ChatId, title: String) -> RpcResult<Chat>;
 
-    /// Pin or unpin a chat. Pinning takes it out of its group. Does not change its `updatedAt`.
+    /// Pin or unpin a chat. Pinning takes it out of its group and brings a settled chat back to the active list. Does not change its `updatedAt`.
     #[method(name = "chat.pin", param_kind = map)]
     async fn chat_pin(&self, id: ChatId, pinned: bool) -> RpcResult<Chat>;
 
@@ -1089,9 +1089,9 @@ pub trait OtApi {
     #[method(name = "chat.restore", param_kind = map)]
     async fn chat_restore(&self, id: ChatId) -> RpcResult<Chat>;
 
-    /// Archive a chat: it leaves the default list for the archived one (`chat.list` with
-    /// `archived: true`). Allowed while a turn runs. Does not change its `updatedAt`; the next
-    /// `chat.send` unarchives it. While a chat it delegated (or one below that) is running it is
+    /// Archive a chat: it leaves the lists and search for the archived list (`chat.list` with
+    /// `view: "archived"`). Allowed while a turn runs. Does not change its `updatedAt`. A
+    /// `chat.send` to an archived chat is refused `CHAT_ARCHIVED` until `chat.unarchive`. While a chat it delegated (or one below that) is running it is
     /// refused `CHILDREN_RUNNING`, unless `cancelChildren` is true: then those turns are
     /// cancelled first (plan 01a2344c).
     #[method(name = "chat.archive", param_kind = map)]
@@ -1100,6 +1100,22 @@ pub trait OtApi {
     /// Bring an archived chat back to the default list. Does not change its `updatedAt`.
     #[method(name = "chat.unarchive", param_kind = map)]
     async fn chat_unarchive(&self, id: ChatId) -> RpcResult<Chat>;
+
+    /// Settle a chat: it leaves the active list for the settled one (`chat.list` with
+    /// `view: "settled"`), is unpinned and keeps its group, and stays in search. Allowed while a
+    /// turn or a delegated chat runs, and cancels nothing. Does not change its `updatedAt`. Any
+    /// `chat.send`, a turn that ends needing the user (a question, a permission prompt or an
+    /// error) or `chat.unsettle` brings it back; a turn that just finishes does not.
+    #[method(name = "chat.settle", param_kind = map)]
+    async fn chat_settle(&self, id: ChatId) -> RpcResult<Chat>;
+
+    /// Bring a settled chat back to the active list. Does not change its `updatedAt`.
+    #[method(name = "chat.unsettle", param_kind = map)]
+    async fn chat_unsettle(&self, id: ChatId) -> RpcResult<Chat>;
+
+    /// Turn a chat's automatic settling (after idle time or a merged pull request) on or off.
+    #[method(name = "chat.setAutoSettle", param_kind = map)]
+    async fn chat_set_auto_settle(&self, id: ChatId, auto_settle: bool) -> RpcResult<Chat>;
 
     /// Clear a chat's unread flag. Does not change its `updatedAt`.
     #[method(name = "chat.markRead", param_kind = map)]
@@ -1452,22 +1468,23 @@ pub trait OtApi {
     async fn chat_subscribe(&self, chat_id: ChatId, since: Option<i64>) -> SubscriptionResult;
 
     /// Follow the sidebar: a [`ChatListItem`] each time a chat is created, renamed, pinned,
-    /// deleted, restored, archived, unarchived, marked read or unread, or starts or ends a turn
+    /// deleted, restored, archived, unarchived, settled, unsettled, marked read or unread, or starts or ends a turn
     /// (its `running` flag and `updatedAt` move, so the order does). Starts from now: list first,
     /// then subscribe. If the stream ends on its own the client fell behind: list again and
     /// resubscribe.
     ///
-    /// `archived` (absent or null is false) names the view the client shows. A change moves a chat between
-    /// views, so every event is sent whichever view is asked for: the item's `chat.archivedAt`
-    /// (and `deletedAt`) says whether the chat now belongs in the archived list, the default
-    /// list, or neither, and the client inserts, updates or removes it accordingly.
+    /// `view` (absent or null is `active`) names the list the client shows. A change moves a chat
+    /// between views, so every event is sent whichever view is asked for: the item's
+    /// `chat.settledAt`, `chat.archivedAt` and `deletedAt` say whether the chat now belongs in
+    /// the active, settled or archived list, or none, and the client inserts, updates or
+    /// removes it accordingly.
     #[subscription(
         name = "chat.subscribeList" => "chat.listChanged",
         unsubscribe = "chat.unsubscribeList",
         item = ChatListItem,
         param_kind = map
     )]
-    async fn chat_subscribe_list(&self, archived: Option<bool>) -> SubscriptionResult;
+    async fn chat_subscribe_list(&self, view: Option<ChatListView>) -> SubscriptionResult;
     /// Worktree settings (OT plan 4ae66d2c) of a scope: what it stores (`null` inherits), the effective
     /// values with where each came from (repository, global or default), and the built-in
     /// defaults. A repository scope that does not exist is `NOT_FOUND`.

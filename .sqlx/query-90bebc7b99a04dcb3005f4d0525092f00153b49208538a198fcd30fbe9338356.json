@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chats SET settled_at = ?2, settled_by = ?3, pinned = 0\n             WHERE id = ?1 AND deleted_at IS NULL AND archived_at IS NULL AND settled_at IS NULL\n               AND pinned = 0 AND auto_settle = 1\n               AND NOT EXISTS (SELECT 1 FROM chat_turns\n                               WHERE chat_id = chats.id\n                                 AND (status = 'RUNNING'\n                                      OR (status = 'QUEUED' AND job_id IS NOT NULL)))\n               AND CASE WHEN ?4 IS NOT NULL\n                        THEN max(updated_at, coalesce(unsettled_at, 0)) < ?4\n                        ELSE unsettled_at IS NULL\n                             OR unsettled_at <= coalesce((SELECT max(created_at)\n                                                          FROM chat_pull_requests\n                                                          WHERE chat_id = chats.id), 0)\n                   END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "90bebc7b99a04dcb3005f4d0525092f00153b49208538a198fcd30fbe9338356"
+}

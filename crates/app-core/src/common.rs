@@ -229,6 +229,9 @@ pub fn conflict_message(conflict: &ot_client::Conflict) -> String {
         Conflict::ChatBusy { .. } => {
             "This chat has a turn queued or running. Wait for it or stop it first.".to_owned()
         }
+        Conflict::ChatArchived { .. } => {
+            "This chat is archived. Unarchive it to send to it.".to_owned()
+        }
         Conflict::ChildrenRunning { running: 1, .. } => {
             "An agent this chat delegated is still running. Stop it first.".to_owned()
         }

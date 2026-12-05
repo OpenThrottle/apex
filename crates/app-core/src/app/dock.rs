@@ -193,6 +193,14 @@ impl App {
     /// The composer's draft goes: with the dock's subject when the dock is on screen, none from
     /// the Chats tab. A draft that is exactly a session command runs it instead.
     pub(super) fn send_draft(&mut self) -> Vec<Effect> {
+        // An archived chat takes no sends: its composer is the archived bar.
+        if self
+            .conversation
+            .as_ref()
+            .is_some_and(ConversationScreen::archived)
+        {
+            return Vec::new();
+        }
         let subject = self
             .dock_on_screen()
             .and_then(|on_screen| self.dock.as_ref().and_then(|dock| dock.subject(on_screen)));

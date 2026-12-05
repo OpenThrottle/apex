@@ -1087,21 +1087,35 @@ pub(crate) async fn perform<C: AppClient>(
         Effect::LoadChats {
             after,
             generation,
-            archived,
+            view,
         } => {
             let more = after.is_some();
-            let event = match client.chat_list(after, None, archived).await {
-                Ok(page) => chat_list::Event::Loaded {
+            let settled = view == ot_client::domain::ChatListView::Settled;
+            let event = match (client.chat_list(after, None, view).await, settled) {
+                (Ok(page), false) => chat_list::Event::Loaded {
                     generation,
                     more,
                     page,
                 },
-                Err(failure) => {
+                (Ok(page), true) => chat_list::Event::SettledLoaded {
+                    generation,
+                    more,
+                    page,
+                },
+                (Err(failure), settled) => {
                     out.failed(&failure);
-                    chat_list::Event::LoadFailed {
-                        generation,
-                        more,
-                        failure,
+                    if settled {
+                        chat_list::Event::SettledLoadFailed {
+                            generation,
+                            more,
+                            failure,
+                        }
+                    } else {
+                        chat_list::Event::LoadFailed {
+                            generation,
+                            more,
+                            failure,
+                        }
                     }
                 }
             };
@@ -1211,6 +1225,36 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::ChatList(chat_action(out, result, |chat| {
                 chat_list::Event::Unarchived { chat }
             })));
+        }
+        Effect::SettleChat { chat_id } => {
+            let result = client.chat_settle(chat_id).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::ChatSettled { chat }
+            })));
+        }
+        Effect::UnsettleChat { chat_id } => {
+            let result = client.chat_unsettle(chat_id).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::ChatUnsettled { chat }
+            })));
+        }
+        Effect::SetAutoSettle {
+            chat_id,
+            auto_settle,
+        } => {
+            let result = client.chat_set_auto_settle(chat_id, auto_settle).await;
+            out.send(Event::ChatList(chat_action(out, result, |chat| {
+                chat_list::Event::Updated { chat }
+            })));
+        }
+        Effect::ResolveChatHits { ids } => {
+            let mut chats = Vec::new();
+            for id in ids {
+                if let Ok(Some(item)) = client.chat_get(id).await {
+                    chats.push(item.chat);
+                }
+            }
+            out.send(Event::ChatList(chat_list::Event::HitsResolved { chats }));
         }
         Effect::MarkChatRead { chat_id } => {
             let result = client.chat_mark_read(chat_id).await;
