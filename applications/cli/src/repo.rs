@@ -1,5 +1,6 @@
-//! `ot repo add|list|clone|new|publish`: register a folder as a repository, list the registered
-//! ones, clone one, start a new project, or publish a local-only one to a forge.
+//! `ot repo add|list|clone|new|publish|owners|remote-list`: register a folder as a repository, list
+//! the registered ones, clone one, start a new project, publish a local-only one to a forge, or
+//! list what a forge's signed-in account can see.
 //!
 //! All are thin clients over the `repository.*` methods. The daemon resolves the folder (any
 //! folder inside a git repository, or a linked worktree), so `add` only makes the path absolute.
@@ -14,7 +15,7 @@ use anyhow::{Context, bail};
 use clap::{Args as ClapArgs, Subcommand};
 use ot_client::domain::{
     AddedFolder, CloneEvent, CloneStart, CloneState, CloneStatus, ForgeKind, NewProjectRemote,
-    PublishStep, PublishedRepository, Repository,
+    OwnerKind, PublishStep, PublishedRepository, RemoteOwner, RemoteRepository, Repository,
 };
 use ot_client::{Client, ClientError, Conflict, OtApiClient};
 
@@ -37,6 +38,51 @@ pub(crate) enum Action {
     /// Publish a local-only repository: create its remote on a forge, add `origin`, push the
     /// default branch. Acts on the repository whose checkout holds the current folder (or PATH).
     Publish(PublishArgs),
+    /// List where the forge's signed-in account can create repositories: its own namespace
+    /// first, then organizations, groups or workspaces (Azure DevOps: `organization/project`).
+    /// The first column is what `ot repo new --remote <forge> --owner` and
+    /// `ot repo remote-list --owner` take.
+    Owners(OwnersArgs),
+    /// List the repositories the forge's signed-in account can see (at most 50, in the forge's
+    /// order). The first column is the `owner/name` that `ot repo clone` takes.
+    RemoteList(RemoteListArgs),
+}
+
+#[derive(Debug, ClapArgs)]
+pub(crate) struct OwnersArgs {
+    #[command(flatten)]
+    at: Where,
+    /// The forge (github, gitlab, bitbucket, forgejo or azureDevOps). Default: github.
+    #[arg(long, value_name = "KIND", value_parser = parse_forge)]
+    forge: Option<ForgeKind>,
+    /// The host of a self-hosted forge.
+    #[arg(long, value_name = "HOST")]
+    host: Option<String>,
+    /// The owners as a JSON array.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, ClapArgs)]
+pub(crate) struct RemoteListArgs {
+    #[command(flatten)]
+    at: Where,
+    /// The forge (github, gitlab, bitbucket, forgejo or azureDevOps). Default: github.
+    #[arg(long, value_name = "KIND", value_parser = parse_forge)]
+    forge: Option<ForgeKind>,
+    /// The host of a self-hosted forge.
+    #[arg(long, value_name = "HOST")]
+    host: Option<String>,
+    /// Only this owner's repositories, as `ot repo owners` prints it. Default: what the forge
+    /// lists for the signed-in account, which on GitHub is your own repositories only.
+    #[arg(long, value_name = "OWNER")]
+    owner: Option<String>,
+    /// Only repositories whose `owner/name` holds every one of these words.
+    #[arg(long, value_name = "WORDS")]
+    query: Option<String>,
+    /// The repositories as a JSON array.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, ClapArgs)]
@@ -117,7 +163,7 @@ pub(crate) struct PublishArgs {
 
 /// An RPC error as its human message alone (no `ErrorObject { .. }` debug dump, no repeat under
 /// "Caused by"), without the daemon's `invalid input: ` prefix. Other errors pass through.
-fn rpc_error(err: ClientError) -> anyhow::Error {
+pub(crate) fn rpc_error(err: ClientError) -> anyhow::Error {
     match err {
         ClientError::Call(call) => {
             let message = call.message();
@@ -183,6 +229,8 @@ pub(crate) fn run(action: Action) -> anyhow::Result<()> {
             Action::Clone(args) => clone(&args).await,
             Action::New(args) => new(&args).await,
             Action::Publish(args) => publish(&args).await,
+            Action::Owners(args) => owners(&args).await,
+            Action::RemoteList(args) => remote_list(&args).await,
         }
     })
 }
@@ -312,6 +360,91 @@ fn print_cloned(added: &AddedFolder) {
             .as_deref()
             .unwrap_or_else(|| remote_of(&added.repository))
     );
+}
+
+async fn owners(args: &OwnersArgs) -> anyhow::Result<()> {
+    let kind = args.forge.unwrap_or(ForgeKind::GitHub);
+    let client = connect(&args.at.socket()?).await?;
+    let owners = client
+        .source_control_list_owners(kind, args.host.clone())
+        .await
+        .map_err(rpc_error)?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&owners)?);
+        return Ok(());
+    }
+    if owners.is_empty() {
+        println!("No owners on {}.", kind.as_str());
+        return Ok(());
+    }
+    let width = owners.iter().map(|o| o.id.len()).max().unwrap_or(0);
+    for owner in &owners {
+        println!("{}", owner_line(owner, width));
+    }
+    Ok(())
+}
+
+/// One owner: its id, padded, then whose it is and its display name when that differs.
+fn owner_line(owner: &RemoteOwner, width: usize) -> String {
+    let kind = match owner.kind {
+        OwnerKind::Personal => "personal",
+        OwnerKind::Org => "org",
+    };
+    let line = format!("{:<width$}  {kind:<8}", owner.id);
+    if owner.display == owner.id {
+        line.trim_end().to_owned()
+    } else {
+        format!("{line}  {}", owner.display)
+    }
+}
+
+async fn remote_list(args: &RemoteListArgs) -> anyhow::Result<()> {
+    let kind = args.forge.unwrap_or(ForgeKind::GitHub);
+    let client = connect(&args.at.socket()?).await?;
+    let repositories = client
+        .source_control_list_remote_repositories(
+            kind,
+            args.host.clone(),
+            args.owner.clone(),
+            args.query.clone(),
+        )
+        .await
+        .map_err(rpc_error)?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&repositories)?);
+        return Ok(());
+    }
+    if repositories.is_empty() {
+        println!("No repositories match on {}.", kind.as_str());
+        return Ok(());
+    }
+    let width = repositories
+        .iter()
+        .map(|r| full_name(r).len())
+        .max()
+        .unwrap_or(0);
+    for repository in &repositories {
+        println!("{}", remote_line(repository, width));
+    }
+    Ok(())
+}
+
+fn full_name(repository: &RemoteRepository) -> String {
+    format!("{}/{}", repository.owner, repository.name)
+}
+
+/// One repository: `owner/name`, padded, its visibility and its web page.
+fn remote_line(repository: &RemoteRepository, width: usize) -> String {
+    let visibility = if repository.private {
+        "private"
+    } else {
+        "public"
+    };
+    format!(
+        "{:<width$}  {visibility:<7}  {}",
+        full_name(repository),
+        repository.web_url
+    )
 }
 
 async fn list(args: &ListArgs) -> anyhow::Result<()> {
@@ -701,4 +834,53 @@ fn print_published(published: &PublishedRepository) {
         println!("Web:        {url}");
     }
     println!("Branch:     {}", published.branch);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owner(id: &str, display: &str, kind: OwnerKind) -> RemoteOwner {
+        RemoteOwner {
+            id: id.to_owned(),
+            display: display.to_owned(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn an_owner_line_leads_with_the_id_the_other_commands_take() {
+        assert_eq!(
+            owner_line(&owner("octocat", "octocat", OwnerKind::Personal), 10),
+            "octocat     personal"
+        );
+        assert_eq!(
+            owner_line(&owner("acme/web", "Acme Web", OwnerKind::Org), 10),
+            "acme/web    org       Acme Web"
+        );
+    }
+
+    #[test]
+    fn a_remote_line_leads_with_owner_and_name() {
+        let repository = RemoteRepository {
+            owner: "acme".to_owned(),
+            name: "api".to_owned(),
+            clone_url_ssh: "git@github.com:acme/api.git".to_owned(),
+            clone_url_https: "https://github.com/acme/api.git".to_owned(),
+            web_url: "https://github.com/acme/api".to_owned(),
+            private: true,
+            default_branch: "main".to_owned(),
+        };
+        assert_eq!(
+            remote_line(&repository, 10),
+            "acme/api    private  https://github.com/acme/api"
+        );
+    }
+
+    #[test]
+    fn forges_parse_case_blind_with_azure_as_a_shorthand() {
+        assert_eq!(parse_forge("GitHub"), Ok(ForgeKind::GitHub));
+        assert_eq!(parse_forge("azure"), Ok(ForgeKind::AzureDevOps));
+        assert!(parse_forge("svn").is_err());
+    }
 }

@@ -767,7 +767,10 @@ fn absolute(path: &str) -> String {
 }
 
 /// A repository by id, or by resolving a path inside one of its checkouts.
-async fn repository_id(client: &impl OtApiClient, repo: &str) -> anyhow::Result<RepositoryId> {
+pub(crate) async fn repository_id(
+    client: &impl OtApiClient,
+    repo: &str,
+) -> anyhow::Result<RepositoryId> {
     if let Ok(id) = repo.parse::<RepositoryId>() {
         return Ok(id);
     }

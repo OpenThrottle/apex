@@ -1,7 +1,7 @@
 //! `ot`: the command-line tool.
 //!
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
-//! `ot thread` drives chats from a shell (plan 01a23a7f). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
+//! `ot thread` drives chats from a shell (plan 01a23a7f). `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
 
 mod cli_tools;
 mod daemon;
@@ -13,6 +13,7 @@ mod path;
 mod phone_access;
 mod project;
 mod repo;
+mod settings;
 mod thread;
 mod thread_changes;
 mod triage;
@@ -109,6 +110,12 @@ enum Command {
     /// Show the worktree settings that apply to a folder: where new worktrees go and their branch
     /// prefix (OT plan 4ae66d2c). The `ot-worktree` skill reads them with `--field`.
     WorktreeSettings(worktree_settings::Args),
+    /// Read and change the daemon's settings (`repositories.location`, the forges, source
+    /// control, issues), globally or for one repository: get, set, clear or list them.
+    Settings {
+        #[command(subcommand)]
+        action: settings::Action,
+    },
     /// Drop a removed worktree's checkout record, or with `--check` ask whether an unsettled run
     /// still works in it (OT plan f2995bf7). The `ot-worktree` skill's destroy calls it.
     WorktreeDeregister(worktree_deregister::Args),
@@ -199,6 +206,7 @@ fn main() -> anyhow::Result<()> {
             code => std::process::exit(i32::from(code)),
         },
         Command::WorktreeSettings(args) => worktree_settings::run(&args),
+        Command::Settings { action } => settings::run(action),
         Command::WorktreeDeregister(args) => worktree_deregister::run(&args),
         Command::Mcp(args) => mcp::run(args),
         Command::Uninstall(args) => uninstall::run(&args),
