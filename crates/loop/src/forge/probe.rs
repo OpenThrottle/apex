@@ -22,8 +22,13 @@ use tokio::process::Command;
 /// How long an answer is reused before the CLI is asked again.
 pub const CACHE_TTL: Duration = Duration::from_secs(30);
 
-/// How long one CLI invocation may take (`az` is slow to start).
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one CLI invocation may take (`az` is slow to start). Tests run stub scripts, which a
+/// loaded machine can take far longer than that to start, so there it only guards against a hang.
+const COMMAND_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(120)
+} else {
+    Duration::from_secs(10)
+};
 
 /// `fj` older than this is not supported.
 const FJ_MIN: Version = Version(0, 6, 0);

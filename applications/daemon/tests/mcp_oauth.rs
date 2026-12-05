@@ -358,8 +358,16 @@ async fn http_get(url: &str) -> anyhow::Result<(String, Option<String>)> {
 }
 
 /// Go through the browser's part of a sign-in: open the authorize URL, follow its redirect to
-/// otd's loopback listener, and wait until the instance is connected.
+/// otd's loopback listener, and wait until the instance is connected with the new tokens.
 async fn sign_in(client: &Client, fake: &FakeServer) -> anyhow::Result<McpInstanceState> {
+    // The listener answers the browser before otd exchanges the code, so on a second sign-in the
+    // old `Connected` status is still there for a moment: wait for it to change.
+    let before = linear(client)
+        .await?
+        .instance
+        .auth
+        .oauth()
+        .map(|o| o.status.clone());
     let started = client.mcp_oauth_start(named("linear")?).await?;
     assert!(
         started
@@ -378,10 +386,8 @@ async fn sign_in(client: &Client, fake: &FakeServer) -> anyhow::Result<McpInstan
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let state = linear(client).await?;
-        if matches!(
-            state.instance.auth.oauth().map(|o| &o.status),
-            Some(McpOAuthStatus::Connected { .. })
-        ) {
+        let status = state.instance.auth.oauth().map(|o| &o.status);
+        if matches!(status, Some(McpOAuthStatus::Connected { .. })) && status != before.as_ref() {
             return Ok(state);
         }
         anyhow::ensure!(tokio::time::Instant::now() < deadline, "never connected");

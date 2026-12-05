@@ -9,6 +9,10 @@ use ot_agents::SecretValue;
 use ot_chat::apps::{AppError, McpApps, ServerSpec};
 use serde_json::{Map, Value, json};
 
+/// How long the apps client waits on a server. It only guards against a hang: a loaded machine
+/// has taken over 30 s to start the example and answer.
+const PATIENCE: Duration = Duration::from_secs(120);
+
 /// The example server: built here (a no-op when it is current), since a test does not build its
 /// package's examples on its own. Cargo reports where it put the executable.
 fn server_bin() -> anyhow::Result<PathBuf> {
@@ -80,7 +84,7 @@ fn apps() -> McpApps {
         .tls_backend_preconfigured(tls)
         .build()
         .expect("a plain client builds");
-    McpApps::new(http, Duration::from_secs(20))
+    McpApps::new(http, PATIENCE)
 }
 
 /// The bearer token the HTTP demo requires.
@@ -220,7 +224,7 @@ async fn an_unstartable_or_remote_server_is_refused() -> anyhow::Result<()> {
         matches!(&refused, Err(AppError::Unreachable(text)) if !text.contains("secret")),
         "{refused:?}"
     );
-    let no_client = McpApps::without_http(Duration::from_secs(5))
+    let no_client = McpApps::without_http(PATIENCE)
         .resolve(&unreachable, cwd.path(), "remote", "t", None)
         .await;
     assert!(

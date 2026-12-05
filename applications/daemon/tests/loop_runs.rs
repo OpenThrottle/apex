@@ -262,7 +262,7 @@ async fn start(client: &Client, plan: &Plan) -> anyhow::Result<PlanRun> {
 }
 
 async fn wait_until_settled(client: &Client, id: RunId) -> anyhow::Result<PlanRun> {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + common::PATIENCE;
     loop {
         let run = client.run_get(id).await?.context("run gone")?;
         if run.status.is_settled() {
@@ -510,7 +510,7 @@ async fn a_cancel_request_stops_the_run_at_the_next_task_boundary() -> anyhow::R
     )
     .await?;
     let run = start(&client, &plan).await?;
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + common::PATIENCE;
     while !scratch.fake.join("validating").is_file() {
         ensure!(Instant::now() < deadline, "validation never started");
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -561,7 +561,7 @@ esac"##,
     let (plan, tasks) = loop_plan(&client, &repository, &["First", "Second"], None).await?;
     let run = start(&client, &plan).await?;
 
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + common::PATIENCE;
     while !scratch.fake.join("pid").is_file() {
         ensure!(Instant::now() < deadline, "the second task never started");
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -1190,7 +1190,7 @@ printf 'x\n' > x.txt; cat "$FAKE/success.out""#,
 
     // The logs are written in the background: stop the daemon cleanly so they are flushed.
     let _ = client.system_shutdown().await;
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + common::PATIENCE;
     let log_bytes = loop {
         let bytes = all_bytes(&logs).unwrap_or_default();
         if holds(&bytes, "imported MCP servers") || Instant::now() > deadline {
@@ -1217,7 +1217,7 @@ async fn a_cancel_request_kills_the_agent_mid_turn_and_stashes_the_task() -> any
     let (plan, tasks) = loop_plan(&client, &repository, &["Hang", "Later"], None).await?;
     let run = start(&client, &plan).await?;
 
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + common::PATIENCE;
     while !scratch.fake.join("started").is_file() {
         ensure!(Instant::now() < deadline, "the agent never started");
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -1226,7 +1226,8 @@ async fn a_cancel_request_kills_the_agent_mid_turn_and_stashes_the_task() -> any
     client.run_request_cancel(run.id).await?;
     let run = wait_until_settled(&client, run.id).await?;
     assert!(
-        requested.elapsed() < Duration::from_secs(10),
+        // The agent sleeps for 60 s: well under that, the cancel did not wait for it.
+        requested.elapsed() < Duration::from_secs(30),
         "took {:?}",
         requested.elapsed()
     );

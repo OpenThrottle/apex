@@ -114,7 +114,7 @@ impl Daemon {
             .context("spawning otd")?;
         let stdout = child.stdout.take().context("no stdout")?;
         let mut lines = BufReader::new(stdout).lines();
-        let ready = tokio::time::timeout(Duration::from_secs(20), lines.next_line())
+        let ready = tokio::time::timeout(PATIENCE, lines.next_line())
             .await
             .context("otd did not get ready in time")??
             .context("otd exited before it was ready")?;
