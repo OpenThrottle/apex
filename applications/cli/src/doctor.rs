@@ -50,6 +50,20 @@ struct Gathered {
     mcp: Option<McpStatus>,
 }
 
+/// The embedding model `otd` searches with, and where its files come from.
+const MODEL_NAME: &str = "nomic-embed-text-v1.5";
+const MODEL_SOURCE: &str = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5";
+
+/// The missing-model warning: what is missing, what it costs, and how to supply it. Nothing in
+/// apex downloads the model yet, so the fix is by hand.
+fn model_missing(dir: &str) -> String {
+    format!(
+        "the embedding model ({MODEL_NAME}) is not in {dir}, so search is full-text only; put \
+         onnx/model_quantized.onnx and tokenizer.json from {MODEL_SOURCE} in that folder (keeping \
+         the onnx/ subfolder), or point OTD_MODEL_DIR at a folder that has them, then restart otd"
+    )
+}
+
 fn findings(info: Option<&DaemonInfo>, socket: &Path, gathered: &Gathered) -> Findings {
     let mut found = Findings::default();
     match info {
@@ -99,10 +113,7 @@ fn daemon_findings(found: &mut Findings, info: &DaemonInfo, socket: &Path, agent
         ));
     }
     if !info.model.present {
-        found.warnings.push(format!(
-            "the embedding model is not in {}; search is full-text only",
-            info.model.dir
-        ));
+        found.warnings.push(model_missing(&info.model.dir));
     }
     // Agents and `git` are found on the daemon's PATH, so a PATH that did not come from the login
     // shell is the first suspect for a missing one.
@@ -987,6 +998,31 @@ mod tests {
         let warning = daemon_found(&daemon, &missing_claude()).warnings.join("\n");
         assert!(warning.contains("exited with an error"), "{warning}");
         assert!(warning.contains("work without a terminal"), "{warning}");
+    }
+
+    #[test]
+    fn a_missing_model_names_its_files_where_to_get_them_and_the_override() {
+        let mut daemon = info(PathSource::LoginShell, true, true);
+        daemon.model.present = false;
+        daemon.model.dir = "/models/nomic".to_owned();
+        let found = daemon_found(&daemon, &[]);
+        let warning = found.warnings.join("\n");
+        for part in [
+            "nomic-embed-text-v1.5",
+            "/models/nomic",
+            "full-text only",
+            "onnx/model_quantized.onnx",
+            "tokenizer.json",
+            "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5",
+            "OTD_MODEL_DIR",
+            "restart otd",
+        ] {
+            assert!(warning.contains(part), "{part:?} missing from {warning}");
+        }
+        assert!(found.problems.is_empty(), "{:?}", found.problems);
+
+        daemon.model.present = true;
+        assert!(daemon_found(&daemon, &[]).warnings.is_empty());
     }
 
     #[test]
