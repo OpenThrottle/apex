@@ -13,14 +13,14 @@ use ot_client::domain::{
     ChatTurn, ChatTurnId, Checkout, CheckoutId, CheckoutKind, CloneStart, CloneStatus,
     CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind, IdQuery,
     JobId, MAX_AVATAR_BYTES, McpField, McpScope, NewProject, NewProjectRemote, NewSchedule, Note,
-    NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanListItem, PlanPatch, PlanRun,
-    Project, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch, PublishedRepository,
-    QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
-    RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleSpec, SearchHit, SearchMode,
-    SearchResults, SearchSource, SettingsScope, Task, TaskId, TurnEdit, UnixMillis, UsageEntry,
-    UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch, project_color_for,
-    resolve_worktree_settings,
+    NoteId, OutputChunk, Patch, PermissionChoice, Plan, PlanId, PlanLatestRun, PlanListItem,
+    PlanMessage, PlanPatch, PlanRun, PlanSort, Project, ProjectFolder, ProjectFolderId, ProjectId,
+    ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository,
+    RepositoryId, RepositoryPatch, RunId, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun,
+    ScheduleSpec, SearchHit, SearchMode, SearchResults, SearchSource, SettingsScope, Task, TaskId,
+    TurnEdit, UnixMillis, UsageEntry, UsageRange, WorkStatus, WorkspaceImport, WorktreeCommandKind,
+    WorktreeCommands, WorktreeOverrides, WorktreeSettings, WorktreeSettingsPatch,
+    project_color_for, resolve_worktree_settings,
 };
 use ot_client::{
     AgentSessionChange, Base64Bytes, Change, ChangesBase, ChatChanges, ChatSent, ChatSession,
@@ -47,6 +47,7 @@ mod actions;
 mod chat;
 mod issues;
 pub use issues::DEMO_ISSUE_LOGIN;
+mod loop_queue;
 mod mcp;
 mod model;
 mod multi_repo;
@@ -91,6 +92,7 @@ struct State {
     tasks: Vec<Task>,
     runs: Vec<PlanRun>,
     output: Vec<OutputChunk>,
+    messages: Vec<PlanMessage>,
     notes: Vec<Note>,
     events: Vec<TaskStatusChanged>,
     /// Events up to this id were dropped: a cursor below it is too old.
@@ -151,6 +153,8 @@ struct State {
     schedule: scheduling::ScheduleState,
     /// Project actions and their terminals (plan 69db36ec).
     actions_state: actions::ActionState,
+    /// The loop queue.
+    loop_queue: loop_queue::LoopQueueFake,
     /// MCP servers (OT plan c95247a4).
     mcp: mcp::McpState,
     /// Source control settings and forge logins.
@@ -372,6 +376,7 @@ impl MemoryDaemon {
                     tasks: Vec::new(),
                     runs: Vec::new(),
                     output: Vec::new(),
+                    messages: Vec::new(),
                     notes: Vec::new(),
                     events: Vec::new(),
                     compacted_through: 0,
@@ -425,6 +430,7 @@ impl MemoryDaemon {
                     multi: multi_repo::MultiRepoState::default(),
                     schedule: scheduling::ScheduleState::default(),
                     actions_state: actions::ActionState::default(),
+                    loop_queue: loop_queue::LoopQueueFake::default(),
                     mcp: mcp::McpState::default(),
                     source_control: source_control::SourceControlState::default(),
                     issues: issues::IssuesState::default(),
@@ -1095,6 +1101,11 @@ impl MemoryDaemon {
         state.watchers.retain(|w| w.send(event.clone()).is_ok());
     }
 
+    /// Leave a message on a plan, as the daemon has it (for tests and the demo).
+    pub fn add_message(&self, message: PlanMessage) {
+        self.state().messages.push(message);
+    }
+
     /// Append one chunk of output to a plan.
     pub fn append_output(&self, plan_id: PlanId, task_id: Option<TaskId>, content: &str) {
         let mut state = self.state();
@@ -1293,32 +1304,80 @@ impl AppClient for MemoryDaemon {
         Ok(self.model_subscribe_now())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn plan_page(
         &self,
         after: Option<Cursor>,
         limit: Option<u32>,
         statuses: Option<Vec<WorkStatus>>,
         project_id: Option<ProjectId>,
+        title: Option<String>,
+        sort: Option<PlanSort>,
+        no_project: bool,
     ) -> Fallible<PlanPage> {
         self.reach()?;
         self.inner.plan_pages.fetch_add(1, Ordering::SeqCst);
-        let after = after
-            .map(|cursor| cursor.decode::<PlanId>())
-            .transpose()
-            .map_err(|err| ClientFailure::new(FailureKind::Other, err.to_string()))?;
+        let sort = sort.unwrap_or_default();
+        fn bad(err: impl std::fmt::Display) -> ClientFailure {
+            ClientFailure::new(FailureKind::Other, err.to_string())
+        }
         let limit = plan_page_limit(limit) as usize;
         let state = self.state();
-        let mut plans: Vec<&Plan> = state
+        let needle = title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_lowercase);
+        let matching: Vec<&Plan> = state
             .plans
             .iter()
-            .filter(|p| statuses.as_ref().is_none_or(|s| s.contains(&p.status)))
             .filter(|p| project_id.is_none_or(|id| p.project_id == Some(id)))
-            .filter(|p| after.is_none_or(|key| (p.created_at, p.id) < key))
+            .filter(|p| !no_project || p.project_id.is_none())
+            .filter(|p| {
+                needle
+                    .as_ref()
+                    .is_none_or(|n| p.title.to_lowercase().contains(n))
+            })
             .collect();
-        plans.sort_by_key(|p| std::cmp::Reverse((p.created_at, p.id)));
+        // The sort key of a plan, ascending for a title and descending for the times.
+        let key = |p: &Plan| -> (String, i64, PlanId) {
+            match sort {
+                PlanSort::Created => (String::new(), p.created_at.0, p.id),
+                PlanSort::Updated => (String::new(), p.updated_at.0, p.id),
+                PlanSort::Title => (p.title.to_lowercase(), 0, p.id),
+            }
+        };
+        let mut plans: Vec<&Plan> = matching
+            .iter()
+            .copied()
+            .filter(|p| statuses.as_ref().is_none_or(|s| s.contains(&p.status)))
+            .collect();
+        match sort {
+            PlanSort::Title => plans.sort_by_key(|p| key(p)),
+            _ => plans.sort_by_key(|p| std::cmp::Reverse(key(p))),
+        }
+        if let Some(cursor) = after {
+            let past: Box<dyn Fn(&Plan) -> bool> = match sort {
+                PlanSort::Title => {
+                    let (title, id) = cursor.decode_title::<PlanId>().map_err(bad)?;
+                    let at = (title.to_lowercase(), 0, id);
+                    Box::new(move |p| key(p) > at)
+                }
+                _ => {
+                    let (at, id) = cursor.decode::<PlanId>().map_err(bad)?;
+                    let at = (String::new(), at.0, id);
+                    Box::new(move |p| key(p) < at)
+                }
+            };
+            plans.retain(|p| past(p));
+        }
         let next = (plans.len() > limit)
             .then(|| plans[limit - 1])
-            .map(|p| Cursor::new(p.created_at, p.id));
+            .map(|p| match sort {
+                PlanSort::Title => Cursor::for_title(&p.title, p.id),
+                PlanSort::Created => Cursor::new(p.created_at, p.id),
+                PlanSort::Updated => Cursor::new(p.updated_at, p.id),
+            });
         plans.truncate(limit);
         let items = plans
             .into_iter()
@@ -1329,14 +1388,25 @@ impl AppClient for MemoryDaemon {
                     .filter(|t| t.plan_id == plan.id)
                     .collect();
                 tasks.sort_by_key(|t| (t.sort_order, t.created_at, t.id));
+                let latest_run = state
+                    .runs
+                    .iter()
+                    .filter(|r| r.plan_id == plan.id)
+                    .max_by_key(|r| (r.created_at, r.id))
+                    .map(|r| PlanLatestRun {
+                        status: r.status,
+                        branch: r.branch.clone(),
+                    });
                 PlanListItem {
                     plan: plan.clone(),
                     tasks: tasks.iter().map(|t| (t.id, t.status)).collect(),
+                    task_titles: tasks.iter().map(|t| t.title.clone()).collect(),
+                    latest_run,
                 }
             })
             .collect();
         let mut counts: Vec<(WorkStatus, u32)> = Vec::new();
-        for plan in &state.plans {
+        for plan in matching {
             match counts.iter_mut().find(|(s, _)| *s == plan.status) {
                 Some((_, n)) => *n += 1,
                 None => counts.push((plan.status, 1)),
@@ -1465,6 +1535,23 @@ impl AppClient for MemoryDaemon {
         Ok(run.clone())
     }
 
+    async fn run_settle(
+        &self,
+        id: RunId,
+        status: RunStatus,
+        reason: Option<String>,
+    ) -> Fallible<PlanRun> {
+        self.reach()?;
+        let mut state = self.state();
+        Self::settle(&mut state, id, status, reason.as_deref());
+        state
+            .runs
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "run not found"))
+    }
+
     async fn output_list(
         &self,
         plan_id: PlanId,
@@ -1481,6 +1568,46 @@ impl AppClient for MemoryDaemon {
             .take(usize::try_from(limit).unwrap_or(usize::MAX))
             .cloned()
             .collect())
+    }
+
+    async fn task_output_list(
+        &self,
+        plan_id: PlanId,
+        task_id: TaskId,
+        limit: i64,
+    ) -> Fallible<Vec<OutputChunk>> {
+        self.reach()?;
+        Ok(self
+            .state()
+            .output
+            .iter()
+            .filter(|c| c.plan_id == plan_id && c.task_id == Some(task_id))
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .cloned()
+            .collect())
+    }
+
+    async fn message_list(&self, plan_id: PlanId) -> Fallible<Vec<PlanMessage>> {
+        self.reach()?;
+        Ok(self
+            .state()
+            .messages
+            .iter()
+            .filter(|m| m.plan_id == plan_id)
+            .cloned()
+            .collect())
+    }
+
+    async fn task_set_status(&self, id: TaskId, status: WorkStatus) -> Fallible<Task> {
+        self.reach()?;
+        let mut state = self.state();
+        Self::move_task(&mut state, id, status);
+        state
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+            .ok_or_else(|| ClientFailure::new(FailureKind::NotFound, "task not found"))
     }
 
     async fn resolve_ids(&self, query: String, limit: Option<u32>) -> Fallible<Vec<IdMatch>> {
@@ -2944,6 +3071,49 @@ impl AppClient for MemoryDaemon {
     async fn agents_refresh(&self) -> Fallible<Vec<AgentStatus>> {
         self.reach()?;
         Ok(self.agents_now())
+    }
+
+    async fn loop_queue_get(&self) -> Fallible<ot_client::LoopQueue> {
+        self.loop_queue_get_now()
+    }
+
+    async fn loop_queue_add(&self, plan_ids: Vec<PlanId>) -> Fallible<ot_client::LoopQueue> {
+        self.loop_queue_add_now(plan_ids)
+    }
+
+    async fn loop_queue_remove(&self, plan_id: PlanId) -> Fallible<ot_client::LoopQueue> {
+        self.loop_queue_remove_now(plan_id)
+    }
+
+    async fn loop_queue_reorder(&self, plan_ids: Vec<PlanId>) -> Fallible<ot_client::LoopQueue> {
+        self.loop_queue_reorder_now(plan_ids)
+    }
+
+    async fn loop_queue_retry(&self, plan_id: PlanId) -> Fallible<ot_client::LoopQueue> {
+        self.loop_queue_retry_now(plan_id)
+    }
+
+    async fn loop_queue_clear_finished(&self) -> Fallible<ot_client::LoopQueue> {
+        self.loop_queue_clear_finished_now()
+    }
+
+    async fn loop_queue_update_settings(
+        &self,
+        patch: ot_client::LoopQueueSettingsPatch,
+    ) -> Fallible<ot_client::LoopQueue> {
+        self.loop_queue_settings_now(patch)
+    }
+
+    async fn loop_queue_start(&self) -> Fallible<ot_client::LoopQueue> {
+        self.loop_queue_command_now(ot_client::domain::QueueCommand::Start)
+    }
+
+    async fn loop_queue_pause(&self) -> Fallible<ot_client::LoopQueue> {
+        self.loop_queue_command_now(ot_client::domain::QueueCommand::Pause)
+    }
+
+    async fn loop_queue_stop(&self) -> Fallible<ot_client::LoopQueue> {
+        self.loop_queue_command_now(ot_client::domain::QueueCommand::Stop)
     }
 
     async fn path_get(&self) -> Fallible<ot_client::PathInfo> {

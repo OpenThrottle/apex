@@ -1,0 +1,56 @@
+//! Property rows: a titled list of label / value pairs for an inspector, drawn from app-core's
+//! generic [`PropertyRowView`]s. A value can be toned, muted, a time, a link, or just a key cap
+//! (a shortcut hint). The task screen uses it; so can any other detail screen.
+
+use dioxus::prelude::*;
+use ot_app_core::{Intent, PropertyRowView};
+
+use crate::common::{date_time, send, tone};
+
+/// `rows` under a small `title`.
+#[component]
+pub fn Properties(title: String, rows: Vec<PropertyRowView>) -> Element {
+    if rows.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        section { class: "props", aria_label: "{title}",
+            h2 { class: "props-title", "{title}" }
+            for (at , row) in rows.iter().enumerate() {
+                PropertyRow { key: "{at}", row: row.clone() }
+            }
+        }
+    }
+}
+
+#[component]
+fn PropertyRow(row: PropertyRowView) -> Element {
+    let value = match row.at_ms {
+        Some(ms) => date_time(ms),
+        None => row.value.clone(),
+    };
+    let class = if row.muted {
+        "props-value muted".to_owned()
+    } else if row.tone == ot_app_core::Tone::Neutral {
+        "props-value".to_owned()
+    } else {
+        format!("props-value toned {}", tone(row.tone))
+    };
+    rsx! {
+        div { class: "props-row",
+            span { class: "props-label", "{row.label}" }
+            if let Some(intent) = row.link.clone() {
+                button {
+                    class: "link props-link",
+                    onclick: move |_| send(Intent::clone(&intent)),
+                    "{value}"
+                }
+            } else if !value.is_empty() {
+                span { class: "{class}", "{value}" }
+            }
+            if let Some(key) = &row.key {
+                kbd { class: "keycap", "{key}" }
+            }
+        }
+    }
+}

@@ -1,18 +1,18 @@
 //! The plan detail: fields, ordered tasks, runs, start and cancel.
 
 use dioxus::prelude::*;
-use ot_app_core::{Intent, PlanDetailView, PlanProjectEditView, RunConfigView};
+use ot_app_core::{Intent, PlanDetailView, PlanProjectEditView, PlanTab, RunConfigView};
 
 use crate::badge::{Badge, BadgeSize};
-use crate::common::{ActionButton, Dot, Empty, Field, Pill, Progress, date_time, send};
+use crate::common::{ActionButton, Dot, Empty, Field, Pill, date_time, send};
 use crate::composer::Picker;
 use crate::inspector::DetailLayout;
 use crate::markdown::Markdown;
+use crate::popover_list::UnderlineTabs;
 use crate::shell::ScreenBanner;
 
 #[component]
 pub fn DetailScreen(view: PlanDetailView, online: bool) -> Element {
-    let plan_id = view.plan_id.clone();
     rsx! {
         DetailLayout {
             open: view.inspector_open,
@@ -21,105 +21,128 @@ pub fn DetailScreen(view: PlanDetailView, online: bool) -> Element {
             inspector: rsx! {
                 Inspector { view: view.clone() }
             },
-            div { class: "screen",
+            div { class: "screen plan-detail",
                 ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
-                section { class: "card pad",
-                    div { class: "title-row",
-                        h2 { class: "h2", "{view.title}" }
-                        Pill { label: view.status_label.clone(), tone: view.tone }
-                    }
-                    div { class: "subtitle", "{view.subtitle}" }
-                    if let Some(summary) = &view.summary {
-                        p { class: "para", "{summary}" }
-                    }
-                    if let Some(doc) = &view.description_doc {
-                        Markdown { doc: doc.clone(), references: view.references.clone() }
-                    }
-                    Progress { value: view.progress, tone: view.tone }
-                    div { class: "actions",
-                        ActionButton {
-                            label: "Start run",
-                            primary: true,
-                            enabled: view.can_start_run,
-                            reason: view.start_disabled_reason.clone(),
-                            onclick: move |()| send(Intent::StartRun),
+                PlanHeader { view: view.clone() }
+                UnderlineTabs {
+                    label: "Plan sections",
+                    tabs: view.tabs.clone(),
+                    onpick: move |index: usize| {
+                        if let Some(tab) = PlanTab::at(index) {
+                            send(Intent::SetPlanTab { tab });
                         }
-                        ActionButton {
-                            label: "Cancel run",
-                            enabled: view.can_cancel_run,
-                            reason: view.cancel_disabled_reason.clone(),
-                            onclick: move |()| send(Intent::CancelRun),
-                        }
-                        if view.active_run_id.is_some() {
-                            {
-                                let plan_id = plan_id.clone();
-                                rsx! {
-                                    button { class: "btn", onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: None }), "Open live run" }
-                                }
+                    },
+                }
+                match view.tab {
+                    PlanTab::Tasks => rsx! {
+                        TasksTab { view: view.clone() }
+                    },
+                    PlanTab::Brief => rsx! {
+                        BriefTab { view: view.clone() }
+                    },
+                    PlanTab::Runs => rsx! {
+                        RunsTab { view: view.clone() }
+                    },
+                    PlanTab::Output => rsx! {
+                        OutputTab { view: view.clone() }
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// The title and status, the meta line and one progress segment per task.
+#[component]
+fn PlanHeader(view: PlanDetailView) -> Element {
+    rsx! {
+        section { class: "plan-head",
+            div { class: "title-row",
+                h2 { class: "h2", "{view.title}" }
+                if !view.pill_label.is_empty() {
+                    Pill { label: view.pill_label.clone(), tone: view.pill_tone }
+                }
+            }
+            div { class: "plan-meta",
+                for (at , item) in view.meta.iter().enumerate() {
+                    span { key: "{at}", "{item}" }
+                }
+                if view.updated_at_ms > 0 {
+                    span { "Updated {date_time(view.updated_at_ms)}" }
+                }
+            }
+            if !view.segments.is_empty() {
+                div { class: "plan-progress",
+                    div { class: "segments", role: "img", aria_label: "{view.progress_label}",
+                        for (at , segment) in view.segments.iter().enumerate() {
+                            span {
+                                key: "{at}",
+                                class: if segment.filled { "segment filled {crate::common::tone(segment.tone)}" } else { "segment" },
+                                title: "{segment.label}",
                             }
                         }
                     }
+                    span { class: "plan-progress-label", "{view.progress_label}" }
                 }
-                h3 { class: "section", "Tasks" }
-                if view.tasks.is_empty() {
-                    Empty { text: "This plan has no tasks yet" }
-                } else {
-                    ol { class: "card list",
-                        for task in view.tasks.iter() {
+            }
+        }
+    }
+}
+
+/// The tasks under their waves; a banner over them while a run is live or lost contact.
+#[component]
+fn TasksTab(view: PlanDetailView) -> Element {
+    let plan_id = view.plan_id.clone();
+    rsx! {
+        if let Some(banner) = &view.run_banner {
+            {
+                let (plan_id, run_id) = (plan_id.clone(), banner.run_id.clone());
+                rsx! {
+                    div { class: "run-banner {crate::common::tone(banner.tone)}", role: "status",
+                        Dot { tone: banner.tone, active: false }
+                        div { class: "run-banner-text",
+                            div { class: "run-banner-title", "{banner.title}" }
+                            div { class: "row-sub", "{banner.message}" }
+                        }
+                        button {
+                            class: "btn toolbar-btn",
+                            onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: run_id.clone() }),
+                            "{banner.action_label}"
+                        }
+                    }
+                }
+            }
+        }
+        if view.task_groups.iter().all(|g| g.rows.is_empty()) {
+            Empty { text: "This plan has no tasks yet" }
+        } else {
+            div { class: "task-groups",
+                for (at , group) in view.task_groups.iter().enumerate() {
+                    section { key: "{at}", class: "task-group",
+                        if group.header.is_some() || group.note.is_some() {
+                            div { class: "wave-head",
+                                span { class: "wave-title", "{group.header.clone().unwrap_or_default()}" }
+                                span { "{group.note.clone().unwrap_or_default()}" }
+                            }
+                        }
+                        for task in group.rows.iter() {
                             {
                                 let (plan_id, task_id) = (plan_id.clone(), task.id.clone());
                                 rsx! {
-                                    li { key: "{task.id}",
-                                        button {
-                                            class: "row",
-                                            onclick: move |_| send(Intent::OpenTask { plan_id: plan_id.clone(), task_id: task_id.clone() }),
-                                            Dot { tone: task.tone, active: task.is_active }
-                                            div { class: "row-main",
-                                                div { class: "row-title", "{task.title}" }
-                                                if let Some(excerpt) = &task.description_excerpt {
-                                                    div { class: "row-sub clamp", "{excerpt}" }
-                                                }
+                                    button {
+                                        key: "{task.id}",
+                                        class: if task.stalled { "task-row stalled" } else { "task-row" },
+                                        onclick: move |_| send(Intent::OpenTask { plan_id: plan_id.clone(), task_id: task_id.clone() }),
+                                        Dot { tone: task.tone, active: task.is_active }
+                                        span { class: "task-num", "{task.number}" }
+                                        span { class: "task-text",
+                                            span { class: "task-title", "{task.title}" }
+                                            if let Some(excerpt) = &task.excerpt {
+                                                span { class: "task-desc", "{excerpt}" }
                                             }
-                                            span { class: "row-status {crate::common::tone(task.tone)}", "{task.status_label}" }
-                                            div { class: "row-trailing", "›" }
                                         }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                h3 { class: "section", "Runs" }
-                if view.runs.is_empty() {
-                    Empty { text: "No runs yet" }
-                } else {
-                    ul { class: "card list",
-                        for run in view.runs.iter() {
-                            {
-                                let (plan_id, run_id) = (plan_id.clone(), run.id.clone());
-                                rsx! {
-                                    li { key: "{run.id}",
-                                        button {
-                                            class: "row",
-                                            onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
-                                            Dot { tone: run.tone, active: run.is_active }
-                                            div { class: "row-main",
-                                                div { class: "row-title", "{run.status_label} · {run.driver}" }
-                                                div { class: "row-sub",
-                                                    "{date_time(run.created_at_ms)}"
-                                                    if let Some(branch) = &run.branch {
-                                                        " · {branch}"
-                                                    }
-                                                    if let Some(pr) = run.pr_number {
-                                                        " · PR #{pr}"
-                                                    }
-                                                }
-                                                if let Some(reason) = &run.settled_reason {
-                                                    div { class: "row-sub clamp", "{reason}" }
-                                                }
-                                            }
-                                            div { class: "row-trailing", "›" }
-                                        }
+                                        span { class: "task-category", "{task.category.clone().unwrap_or_default()}" }
+                                        span { class: "row-status {crate::common::tone(task.tone)}", "{task.status_label}" }
                                     }
                                 }
                             }
@@ -131,11 +154,129 @@ pub fn DetailScreen(view: PlanDetailView, online: bool) -> Element {
     }
 }
 
-/// The details of the plan, beside the description: the fields, the project and its picker, and
-/// which agent runs it. A column on a wide window, a sheet on a narrow one.
+/// The plan's description, in Markdown.
+#[component]
+fn BriefTab(view: PlanDetailView) -> Element {
+    rsx! {
+        if view.summary.is_none() && view.description_doc.is_none() {
+            Empty { text: "This plan has no description" }
+        } else {
+            section { class: "card pad",
+                if let Some(summary) = &view.summary {
+                    p { class: "para", "{summary}" }
+                }
+                if let Some(doc) = &view.description_doc {
+                    Markdown { doc: doc.clone(), references: view.references.clone() }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RunsTab(view: PlanDetailView) -> Element {
+    let plan_id = view.plan_id.clone();
+    rsx! {
+        if view.runs.is_empty() {
+            Empty { text: "No runs yet" }
+        } else {
+            ul { class: "card list",
+                for run in view.runs.iter() {
+                    {
+                        let (plan_id, run_id) = (plan_id.clone(), run.id.clone());
+                        rsx! {
+                            li { key: "{run.id}",
+                                button {
+                                    class: "row",
+                                    onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
+                                    Dot { tone: run.tone, active: run.is_active }
+                                    div { class: "row-main",
+                                        div { class: "row-title", "{run.status_label} · {run.driver}" }
+                                        div { class: "row-sub",
+                                            "{date_time(run.created_at_ms)}"
+                                            if let Some(branch) = &run.branch {
+                                                " · {branch}"
+                                            }
+                                            if let Some(pr) = run.pr_number {
+                                                " · PR #{pr}"
+                                            }
+                                        }
+                                        if let Some(reason) = &run.settled_reason {
+                                            div { class: "row-sub clamp", "{reason}" }
+                                        }
+                                    }
+                                    div { class: "row-trailing", "›" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A plan's output is each run's: this points at the newest run, where it streams.
+#[component]
+fn OutputTab(view: PlanDetailView) -> Element {
+    let plan_id = view.plan_id.clone();
+    rsx! {
+        if let Some(run) = &view.latest_run {
+            {
+                let (plan_id, run_id) = (plan_id.clone(), run.id.clone());
+                rsx! {
+                    section { class: "card pad",
+                        p { class: "para", "The agent's output is recorded per run. The newest one is {run.status_label}." }
+                        div { class: "actions",
+                            button {
+                                class: "btn",
+                                onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
+                                "Open output"
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Empty { text: "No output yet: run the plan to see it here" }
+        }
+    }
+}
+
+/// The details of the plan, beside the tasks: what the next run uses, the latest run, then the
+/// properties. A column on a wide window, a sheet on a narrow one.
 #[component]
 fn Inspector(view: PlanDetailView) -> Element {
+    let plan_id = view.plan_id.clone();
     rsx! {
+        RunConfig { config: view.run_config.clone() }
+        if let Some(run) = &view.latest_run {
+            {
+                let (plan_id, run_id) = (plan_id.clone(), run.id.clone());
+                rsx! {
+                    h3 { class: "section", "Latest run" }
+                    button {
+                        class: "card pad run-card",
+                        onclick: move |_| send(Intent::OpenRun { plan_id: plan_id.clone(), run_id: Some(run_id.clone()) }),
+                        span { class: "run-card-head",
+                            Dot { tone: run.tone, active: run.is_active }
+                            span { class: "run-card-status {crate::common::tone(run.tone)}", "{run.status_label}" }
+                            span { class: "row-sub", "{date_time(run.created_at_ms)}" }
+                        }
+                        span { class: "row-sub",
+                            "{run.driver}"
+                            if let Some(model) = &run.model {
+                                " · {model}"
+                            }
+                        }
+                        if let Some(branch) = &run.branch {
+                            span { class: "row-sub mono", "{branch}" }
+                        }
+                    }
+                }
+            }
+        }
+        h3 { class: "section", "Properties" }
         div { class: "fields",
             Field { label: "Author", value: view.author.clone() }
             Field { label: "Category", value: view.category.clone() }
@@ -149,7 +290,12 @@ fn Inspector(view: PlanDetailView) -> Element {
                         Badge { badge: project.badge.clone(), size: BadgeSize::Small }
                         "{project.name}"
                     } else {
-                        span { class: "muted", "No project" }
+                        ActionButton {
+                            label: "Add to a project",
+                            enabled: view.can_change_project && view.project_edit.is_none(),
+                            reason: view.change_project_disabled_reason.clone(),
+                            onclick: move |()| send(Intent::ChangePlanProject),
+                        }
                     }
                 }
             }
@@ -159,27 +305,9 @@ fn Inspector(view: PlanDetailView) -> Element {
             Field { label: "Created", value: date_time(view.created_at_ms) }
             Field { label: "Updated", value: date_time(view.updated_at_ms) }
         }
-        div { class: "actions",
-            button {
-                class: "btn",
-                r#type: "button",
-                onclick: {
-                    let plan_id = view.plan_id.clone();
-                    move |_| crate::common::copy(&plan_id, "plan id")
-                },
-                "Copy plan id"
-            }
-            ActionButton {
-                label: "Change project",
-                enabled: view.can_change_project && view.project_edit.is_none(),
-                reason: view.change_project_disabled_reason.clone(),
-                onclick: move |()| send(Intent::ChangePlanProject),
-            }
-        }
         if let Some(edit) = &view.project_edit {
             ProjectPicker { edit: edit.clone() }
         }
-        RunConfig { config: view.run_config.clone() }
     }
 }
 
@@ -295,7 +423,7 @@ fn Check(shown: bool) -> Element {
 fn RunConfig(config: RunConfigView) -> Element {
     let disabled = !config.can_edit;
     rsx! {
-        h3 { class: "section", "Run configuration" }
+        h3 { class: "section", "Next run" }
         section { class: "card pad",
             div { class: "fields",
                 label { class: "field",

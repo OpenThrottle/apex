@@ -495,7 +495,9 @@ async fn plan_page_walks_every_plan_over_the_socket_and_refuses_a_bad_cursor() -
     let mut walked = Vec::new();
     let mut after = None;
     loop {
-        let page = client.plan_page(after, Some(2), None, None).await?;
+        let page = client
+            .plan_page(after, Some(2), None, None, None, None, None)
+            .await?;
         assert!(page.page.items.len() <= 2);
         assert_eq!(
             page.counts,
@@ -521,13 +523,23 @@ async fn plan_page_walks_every_plan_over_the_socket_and_refuses_a_bad_cursor() -
     );
 
     let blocked = client
-        .plan_page(None, None, Some(vec![WorkStatus::Blocked]), None)
+        .plan_page(
+            None,
+            None,
+            Some(vec![WorkStatus::Blocked]),
+            None,
+            None,
+            None,
+            None,
+        )
         .await?;
     assert_eq!(blocked.page.items.len(), 1);
     assert_eq!(blocked.page.next, None);
 
     let bad: Cursor = serde_json::from_value(json!("not-a-cursor"))?;
-    let refused = client.plan_page(Some(bad), None, None, None).await;
+    let refused = client
+        .plan_page(Some(bad), None, None, None, None, None, None)
+        .await;
     assert!(is_code(&refused, codes::INVALID), "{refused:?}");
     Ok(())
 }

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::{Frames, detail, plans, run, search};
 use ot_app_core::client::AppClient;
-use ot_app_core::domain::{PlanId, RunStatus, WorkStatus};
+use ot_app_core::domain::{PlanId, PlanSort, RunStatus, WorkStatus};
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::{
@@ -115,10 +115,22 @@ fn plan_id_titled(view: &ot_app_core::PlansView, title: &str) -> anyhow::Result<
         .ok_or_else(|| anyhow::anyhow!("no plan {title}"))
 }
 
+/// The list opens on Active plans by last update: show every plan by creation instead, which is
+/// what these tests count and order. Sent before the connection is up, it only sets the list.
+fn show_every_plan_newest_first(controller: &Controller) {
+    controller.intent(Intent::SetPlanFilter {
+        filter: PlanFilter::All,
+    });
+    controller.intent(Intent::SetPlanSort {
+        sort: PlanSort::Created,
+    });
+}
+
 #[tokio::test]
 async fn browse_plans_open_a_plan_start_its_run_and_watch_it_finish() -> anyhow::Result<()> {
     let daemon = MemoryDaemon::new(quick_demo());
     let (controller, frames) = start(&daemon, options(None));
+    show_every_plan_newest_first(&controller);
 
     let view = frames
         .until("the plans list", |v| {
@@ -181,9 +193,14 @@ async fn browse_plans_open_a_plan_start_its_run_and_watch_it_finish() -> anyhow:
     let finished = run(&view).ok_or_else(|| anyhow::anyhow!("run"))?;
     assert_eq!(finished.banner.as_deref(), Some("Run complete"));
     assert!(!finished.log_lines.is_empty());
-    assert!(
-        finished.log_lines.iter().any(|l| l.contains("→ Done")),
-        "task status lines"
+    let done_blocks = finished
+        .blocks
+        .iter()
+        .filter(|b| b.task_id.is_some() && b.status_label.as_deref() == Some("Done"))
+        .count();
+    assert_eq!(
+        done_blocks, 3,
+        "each task's block header carries its status"
     );
 
     // Back to the list: the plan is completed and its progress is full.
@@ -207,6 +224,7 @@ async fn browse_plans_open_a_plan_start_its_run_and_watch_it_finish() -> anyhow:
 async fn the_list_loads_a_page_at_a_time_and_a_filter_pages_on_the_daemon() -> anyhow::Result<()> {
     let daemon = MemoryDaemon::new(quick_demo());
     let (controller, frames) = start(&daemon, options(None));
+    show_every_plan_newest_first(&controller);
 
     let view = frames
         .until("the first page", |v| {
@@ -217,8 +235,8 @@ async fn the_list_loads_a_page_at_a_time_and_a_filter_pages_on_the_daemon() -> a
     assert_eq!(list.rows.len(), 100, "one page");
     assert_eq!(
         daemon.plan_page_calls(),
-        1,
-        "the first open is one plan.page call"
+        2,
+        "the first open is one plan.page call for the list and one for the sidebar's live plans"
     );
     assert_eq!(list.total, 350, "the total is every plan");
     assert!(list.has_more && list.can_load_more);
@@ -254,7 +272,7 @@ async fn the_list_loads_a_page_at_a_time_and_a_filter_pages_on_the_daemon() -> a
             .all(|w| w[0].created_at_ms >= w[1].created_at_ms),
         "newest first across pages"
     );
-    assert_eq!(daemon.plan_page_calls(), 4, "one call a page");
+    assert_eq!(daemon.plan_page_calls(), 5, "one call a page");
 
     // A plan created mid-scroll leaves the loaded pages as they are and appears on refresh.
     let now = ot_app_core::domain::UnixMillis::now();
@@ -1506,6 +1524,7 @@ async fn a_repository_detail_shows_checkouts_busy_state_projects_and_renames() -
 async fn plan_rows_carry_the_project_badge_and_the_list_filters_by_project() -> anyhow::Result<()> {
     let daemon = MemoryDaemon::new(quick_demo());
     let (controller, frames) = start(&daemon, options(None));
+    show_every_plan_newest_first(&controller);
     let view = frames
         .until("badges on the plans", |v| {
             plans(v).is_some_and(|p| {

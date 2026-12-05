@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT status AS \"status!\", count(*) AS \"n!: i64\" FROM plans\n               WHERE (?1 IS NULL OR project_id = ?1)\n               GROUP BY status ORDER BY status",
+  "query": "SELECT status AS \"status!\", count(*) AS \"n!: i64\" FROM plans\n               WHERE (?1 IS NULL OR project_id = ?1)\n                 AND (NOT ?3 OR project_id IS NULL)\n                 AND (?2 IS NULL OR title LIKE ?2 ESCAPE '\\')\n               GROUP BY status ORDER BY status",
   "describe": {
     "columns": [
       {
@@ -22,12 +22,12 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 3
     },
     "nullable": [
       false,
       false
     ]
   },
-  "hash": "fc9256305e9a29b8f3c02437853b7b221ee0d5afef219e27d308d20099e38272"
+  "hash": "06ad25939034e43deca4f1610081eb3244e4ab2befffc61d214419e8047a0d5f"
 }

@@ -28,6 +28,7 @@ mod error;
 mod events;
 mod ids;
 mod ledger;
+mod loop_queue;
 mod mcp;
 mod messages;
 mod notes;
@@ -71,6 +72,7 @@ pub use chats::{
 pub use db::open_pool;
 pub use error::{ProjectActionRefusal, Refusal, ScheduleGuard, StoreError};
 pub use events::{EVENT_RETENTION_DAYS, FeedFilter, FeedRead};
+pub use loop_queue::{INTERRUPTED_REASON, QueueEntryStart};
 pub use mcp::{McpEnablements, McpImportRecord, McpImportRow, McpLookup, McpRowPatch, NewMcpRow};
 pub use oauth_clients::OauthClient;
 pub use ot_api::domain;
@@ -78,7 +80,7 @@ pub use ot_api::{
     Change, CleanupAction, CleanupPolicy, EntityChanged, ProjectSummary, RunTarget,
     RunTargetSource, WorktreeCleanupEntry, WorktreeCleanupEvent,
 };
-pub use plans::PlanPageRows;
+pub use plans::{PlanKey, PlanPageQuery, PlanPageRows};
 pub use projects::ProjectAvatar;
 pub use repositories::RemoteSet;
 pub use runs::{NewRun, UnmergedRunPullRequest};

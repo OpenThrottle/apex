@@ -16,16 +16,16 @@ use ot_api::domain::{
     MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan,
     NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note,
     NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
-    PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectAction, ProjectActionId,
-    ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch,
-    PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
-    ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillName, SkillScope,
-    SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
-    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
-    WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
-    describe_in_zone,
+    PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind,
+    ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository,
+    Repository, RepositoryId, RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId,
+    RunMcpServer, RunSkill, RunStatus, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId,
+    ScheduleRunTrigger, ScheduleSpec, SearchResults, SearchSource, SessionId, SettingKey,
+    SettingsScope, SkillName, SkillScope, SkillVisibility, Task, TaskDraft, TaskId, TaskPatch,
+    TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
+    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
+    activity_window, derive_title, describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
@@ -33,26 +33,27 @@ use ot_api::{
     Cursor, DaemonInfo, DelegateTarget, DirectoryListing, FeedKind, FeedPage, FileSearchParams,
     FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, IdMatch, IssueCredentialStatus,
     IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus, LocalEndpointConfig,
-    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, McpCatalogEntry, McpImportPick,
-    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
-    ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree, OtApiServer, Page, PairedDevice,
-    PairedDevices, PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage,
-    ProjectAvatar, ProjectSummary, PrunedBranch, ResolvedItem, RpcResult, RunTarget,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
-    ScheduledWorktreeSize, SessionActivity, SessionContext, SessionCost, SessionSettings,
-    SessionTarget, SessionToolCall, SettingEntry, SourceControlStatus, TerminalId, TerminalSummary,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UsageSummary, Uuid,
-    WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
-    WorktreeSettingsState, chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit,
-    id_resolve_limit, item_resolve_ids, plan_page_limit, schedule_runs_limit,
+    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopQueue, LoopQueueSettingsPatch,
+    McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
+    McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
+    ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewMcpInstance, NewWorktree,
+    OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
+    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
+    ResolvedItem, RpcResult, RunTarget, ScheduleListChanged, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, ScheduledWorktree, ScheduledWorktreeSize, SessionActivity, SessionContext,
+    SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
+    SourceControlStatus, TerminalId, TerminalSummary, TextGenConfig, TextGenState, TextGenTest,
+    TextGenUpdate, TurnSettings, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
+    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState,
+    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
+    item_resolve_ids, plan_page_limit, schedule_runs_limit,
 };
 use ot_chat::apps::{AppError, ServerSpec, server_spec};
 use ot_git::Git;
 use ot_loop::{LoopError, ReapError, ReapMode, SearchError, StartOptions};
 use ot_store::{
-    ChatStreamItem, FeedFilter, ProjectActionRefusal, Refusal as StoreRefusal, ScheduleGuard,
-    StoreError,
+    ChatStreamItem, FeedFilter, PlanKey, PlanPageQuery, ProjectActionRefusal,
+    Refusal as StoreRefusal, ScheduleGuard, StoreError,
 };
 use tokio::sync::broadcast::error::RecvError;
 
@@ -181,6 +182,7 @@ fn refusal_error(refusal: StoreRefusal) -> ApiError {
                 max: u32::try_from(max).unwrap_or(u32::MAX),
             })
         }
+        StoreRefusal::LoopQueue(refusal) => ApiError::Conflict(Conflict::LoopQueue(refusal)),
         StoreRefusal::Schedule(err) => crate::scheduling::schedule_error(err),
         StoreRefusal::ScheduleGuard(guard) => match guard {
             ScheduleGuard::KeyRequired => ApiError::Invalid(guard.to_string()),
@@ -1186,22 +1188,41 @@ impl OtApiServer for Service {
         limit: Option<u32>,
         statuses: Option<Vec<WorkStatus>>,
         project_id: Option<ProjectId>,
+        title: Option<String>,
+        sort: Option<PlanSort>,
+        no_project: Option<bool>,
     ) -> RpcResult<PlanPage> {
-        let after = after.map(|cursor| cursor.decode::<PlanId>()).transpose()?;
+        let sort = sort.unwrap_or_default();
+        let after = after
+            .map(|cursor| match sort {
+                PlanSort::Title => cursor
+                    .decode_title::<PlanId>()
+                    .map(|(title, id)| PlanKey::Title(title, id)),
+                PlanSort::Created | PlanSort::Updated => cursor
+                    .decode::<PlanId>()
+                    .map(|(at, id)| PlanKey::At(at, id)),
+            })
+            .transpose()?;
         let rows = self
             .store
-            .page_plans(
+            .query_plans(PlanPageQuery {
                 after,
-                plan_page_limit(limit),
-                statuses.as_deref(),
+                limit: plan_page_limit(limit),
+                statuses,
                 project_id,
-            )
+                no_project: no_project.unwrap_or(false),
+                title,
+                sort,
+            })
             .await
             .map_err(store_error)?;
         Ok(PlanPage {
             page: Page {
                 items: rows.items,
-                next: rows.next.map(|(at, id)| Cursor::new(at, id)),
+                next: rows.next.map(|key| match key {
+                    PlanKey::At(at, id) => Cursor::new(at, id),
+                    PlanKey::Title(title, id) => Cursor::for_title(&title, id),
+                }),
             },
             counts: rows.counts,
         })
@@ -1294,6 +1315,7 @@ impl OtApiServer for Service {
             model,
             branch,
             driver,
+            ..StartOptions::default()
         };
         self.runs.start(plan_id, options).await.map_err(loop_error)
     }
@@ -1395,6 +1417,67 @@ impl OtApiServer for Service {
 
     async fn run_get(&self, id: RunId) -> RpcResult<Option<PlanRun>> {
         self.runs.get(id).await.map_err(loop_error)
+    }
+
+    async fn loop_queue_get(&self) -> RpcResult<LoopQueue> {
+        self.store.loop_queue().await.map_err(store_error)
+    }
+
+    async fn loop_queue_add(&self, plan_ids: Vec<PlanId>) -> RpcResult<LoopQueue> {
+        self.store
+            .loop_queue_add(&plan_ids)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn loop_queue_remove(&self, plan_id: PlanId) -> RpcResult<LoopQueue> {
+        self.store
+            .loop_queue_remove(plan_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn loop_queue_reorder(&self, plan_ids: Vec<PlanId>) -> RpcResult<LoopQueue> {
+        self.store
+            .loop_queue_reorder(&plan_ids)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn loop_queue_retry(&self, plan_id: PlanId) -> RpcResult<LoopQueue> {
+        self.store
+            .loop_queue_retry(plan_id)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn loop_queue_clear_finished(&self) -> RpcResult<LoopQueue> {
+        self.store
+            .loop_queue_clear_finished()
+            .await
+            .map_err(store_error)
+    }
+
+    async fn loop_queue_update_settings(
+        &self,
+        patch: LoopQueueSettingsPatch,
+    ) -> RpcResult<LoopQueue> {
+        self.store
+            .loop_queue_update_settings(patch)
+            .await
+            .map_err(store_error)
+    }
+
+    async fn loop_queue_start(&self) -> RpcResult<LoopQueue> {
+        self.store.loop_queue_start().await.map_err(store_error)
+    }
+
+    async fn loop_queue_pause(&self) -> RpcResult<LoopQueue> {
+        self.store.loop_queue_pause().await.map_err(store_error)
+    }
+
+    async fn loop_queue_stop(&self) -> RpcResult<LoopQueue> {
+        self.store.loop_queue_stop().await.map_err(store_error)
     }
 
     async fn session_begin_task(

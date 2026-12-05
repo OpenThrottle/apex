@@ -369,6 +369,9 @@ async fn get_project_plans(shared: Arc<Shared>, args: ProjectPlansArgs) -> ToolR
                 Some(ot_client::PLAN_PAGE_MAX),
                 None,
                 Some(project_id),
+                None,
+                None,
+                None,
             )
             .await?;
         items.extend(page.page.items);

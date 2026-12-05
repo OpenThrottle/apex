@@ -1,14 +1,23 @@
-//! The live run: status, tasks and the streaming log.
+//! The run: a facts strip, the shared task rail and the output grouped by task. The title-bar
+//! toolbar (breadcrumb, Copy output, Open worktree, Resume or Cancel) comes from app-core's
+//! `AppView::toolbar`, so this screen draws only its body.
 
 use dioxus::prelude::*;
-use ot_app_core::{Intent, RunView, Tone};
+use ot_app_core::{
+    BlockNoticeView, FactView, Intent, OutputBlockView, OutputLineView, RunView, Tone,
+};
 
-use crate::common::{ActionButton, Dot, Pill, Progress, copy, send};
+use crate::common::{Dot, Modal, Pill, Wide, send};
 use crate::shell::ScreenBanner;
+use crate::task_rail::TaskRail;
+
+/// How far from the bottom (in pixels) the output may be and still count as "at the bottom".
+const BOTTOM_SLACK: f64 = 24.0;
 
 #[component]
 pub fn RunScreen(view: RunView) -> Element {
-    let first_line = view.log_hidden;
+    let wide: Wide = use_context();
+    let wide = wide.0();
     let (live_label, live_tone) = if view.is_live {
         ("Live", Tone::Success)
     } else {
@@ -16,75 +25,272 @@ pub fn RunScreen(view: RunView) -> Element {
     };
     rsx! {
         div { class: "screen run",
-            section { class: "card pad",
-                div { class: "title-row",
-                    h2 { class: "h2", "{view.title}" }
-                    Pill { label: view.run_status_label.clone(), tone: view.run_tone }
-                    Pill { label: live_label, tone: live_tone }
-                }
-                div { class: "subtitle", "{view.subtitle}" }
-                if let Some(detail) = &view.run_detail {
-                    div { class: "subtitle", "{detail}" }
-                }
-                if let Some(account) = &view.billed_account {
-                    div { class: "subtitle", "Billed to {account}" }
-                }
-                Progress { value: view.progress, tone: view.run_tone }
-                div { class: "actions",
-                    ActionButton {
-                        label: "Run plan",
-                        primary: true,
-                        enabled: view.can_start,
-                        reason: view.start_disabled_reason.clone(),
-                        onclick: move |()| send(Intent::StartRun),
-                    }
-                    ActionButton {
-                        label: "Cancel run",
-                        enabled: view.can_cancel,
-                        reason: view.cancel_disabled_reason.clone(),
-                        onclick: move |()| send(Intent::CancelRun),
-                    }
-                    if !view.log_lines.is_empty() {
-                        button {
-                            class: "btn",
-                            r#type: "button",
-                            onclick: {
-                                let output = view.log_lines.join("\n");
-                                move |_| copy(&output, "output")
-                            },
-                            "Copy output"
-                        }
-                    }
-                    if let Some(error) = &view.banner && view.banner_tone == Tone::Danger {
-                        button {
-                            class: "btn",
-                            r#type: "button",
-                            onclick: {
-                                let error = error.clone();
-                                move |_| copy(&error, "error")
-                            },
-                            "Copy error"
-                        }
-                    }
+            div { class: "run-status",
+                Pill { label: view.run_status_label.clone(), tone: view.run_tone }
+                Pill { label: live_label, tone: live_tone }
+                if view.loading {
+                    span { class: "run-status-note", "Loading…" }
                 }
             }
             ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
-            ul { class: "card list tasks",
-                for task in view.tasks.iter() {
-                    li { key: "{task.id}", class: "row static compact",
-                        Dot { tone: task.tone, active: task.is_active }
-                        span { class: "row-title", "{task.title}" }
-                        span { class: "row-status {crate::common::tone(task.tone)}", "{task.status_label}" }
+            Facts { facts: view.facts.clone() }
+            div { class: "run-body",
+                TaskRail {
+                    view: view.rail.clone(),
+                    title: "Tasks",
+                    open: view.rail_open,
+                    onclose: move |()| send(Intent::SetRunRailOpen { open: false }),
+                    onselect: move |task_id: String| send(Intent::SelectRunTask { task_id }),
+                    head: None,
+                }
+                Output { view: view.clone(), wide }
+            }
+        }
+        if let Some(close_out) = &view.close_out {
+            Modal {
+                title: close_out.heading.clone(),
+                small: true,
+                onclose: move |()| send(Intent::CancelCloseOutRun),
+                footer: rsx! {
+                    button {
+                        class: "btn",
+                        disabled: close_out.closing,
+                        onclick: move |_| send(Intent::CancelCloseOutRun),
+                        "{close_out.cancel_label}"
+                    }
+                    for choice in close_out.choices.iter() {
+                        {
+                            let intent = choice.intent.clone();
+                            rsx! {
+                                button {
+                                    key: "{choice.label}",
+                                    class: "btn",
+                                    disabled: !choice.enabled(),
+                                    title: choice.disabled_reason.clone().unwrap_or_default(),
+                                    onclick: move |_| send(intent.clone()),
+                                    "{choice.label}"
+                                }
+                            }
+                        }
+                    }
+                },
+                p { class: "para", "{close_out.message}" }
+            }
+        }
+    }
+}
+
+/// The strip of facts under the toolbar.
+#[component]
+fn Facts(facts: Vec<FactView>) -> Element {
+    rsx! {
+        dl { class: "run-facts",
+            for fact in facts.iter() {
+                div { key: "{fact.label}", class: "run-fact",
+                    dt { class: "run-fact-label", "{fact.label}" }
+                    dd {
+                        class: if fact.tone != Tone::Neutral { "run-fact-value {crate::common::tone(fact.tone)} toned" } else if fact.muted { "run-fact-value muted" } else if fact.mono { "run-fact-value mono" } else { "run-fact-value" },
+                        if let Some(url) = &fact.url {
+                            {
+                                let url = url.clone();
+                                rsx! {
+                                    button {
+                                        class: "link run-fact-link",
+                                        onclick: move |_| send(Intent::OpenUrl { url: url.clone() }),
+                                        "{fact.value}"
+                                    }
+                                }
+                            }
+                        } else {
+                            "{fact.value}"
+                        }
+                    }
+                    if let Some(detail) = &fact.detail {
+                        dd { class: "run-fact-detail", "{detail}" }
                     }
                 }
             }
-            div { class: "log",
-                // Reversed: the container is column-reverse, so the newest line sits at the bottom.
-                for (n, line) in view.log_lines.iter().enumerate().rev() {
-                    div { key: "{first_line + n as u64}", class: "log-line", "{line}" }
+        }
+    }
+}
+
+/// The output pane: its controls, then a block per task.
+#[component]
+fn Output(view: RunView, wide: bool) -> Element {
+    let follow = view.follow;
+    let shown = view.log_lines.len();
+    // Keep the newest line in view while Follow is on: after every render that changes the lines,
+    // and when Follow is switched on.
+    use_effect(use_reactive!(|follow, shown| {
+        if follow {
+            document::eval(
+                "const el = document.getElementById('run-output'); if (el) el.scrollTop = el.scrollHeight;",
+            );
+        }
+        let _ = shown;
+    }));
+    let plan_id = view.plan_id.clone();
+    rsx! {
+        section { class: "run-output", aria_label: "Run output",
+            div { class: "run-output-bar",
+                if !wide {
+                    button {
+                        class: "btn run-bar-btn",
+                        onclick: move |_| send(Intent::SetRunRailOpen { open: true }),
+                        "Tasks"
+                    }
                 }
+                span { class: "run-output-title", "Output" }
+                div { class: "segmented run-scope", role: "group", aria_label: "Output of",
+                    button {
+                        class: if view.task_only { "seg" } else { "seg selected" },
+                        aria_pressed: "{!view.task_only}",
+                        onclick: move |_| send(Intent::SetRunTaskOnly { task_only: false }),
+                        "All tasks"
+                    }
+                    button {
+                        class: if view.task_only { "seg selected" } else { "seg" },
+                        aria_pressed: "{view.task_only}",
+                        disabled: !view.can_scope_task,
+                        title: if view.can_scope_task { "" } else { "Select a task in the list" },
+                        onclick: move |_| send(Intent::SetRunTaskOnly { task_only: true }),
+                        "{view.task_scope_label}"
+                    }
+                }
+                label { class: "run-find",
+                    input {
+                        class: "run-find-input",
+                        r#type: "search",
+                        aria_label: "Find in output",
+                        placeholder: "Find in output",
+                        value: "{view.find}",
+                        oninput: move |e| send(Intent::SetRunFind { query: e.value() }),
+                    }
+                    if !view.find.is_empty() {
+                        span { class: "run-find-count", "{view.find_matches}" }
+                    }
+                }
+                button {
+                    class: if follow { "btn run-bar-btn pressed" } else { "btn run-bar-btn" },
+                    aria_pressed: "{follow}",
+                    onclick: move |_| send(Intent::SetRunFollow { follow: !follow }),
+                    "Follow"
+                }
+            }
+            div {
+                id: "run-output",
+                class: "run-output-scroll",
+                onscroll: move |e| {
+                    let data = e.data();
+                    let from_bottom = f64::from(data.scroll_height()) - f64::from(data.client_height())
+                        - data.scroll_top();
+                    // Scrolling up leaves Follow; only a user's scroll can move away from the bottom.
+                    if follow && from_bottom > BOTTOM_SLACK {
+                        send(Intent::SetRunFollow { follow: false });
+                    }
+                },
                 if view.log_hidden > 0 {
-                    div { class: "log-hidden", "… {view.log_hidden} earlier lines" }
+                    div { class: "run-hidden", "… {view.log_hidden} earlier lines" }
+                }
+                for block in view.blocks.iter() {
+                    Block {
+                        key: "{block.task_id.clone().unwrap_or_default()}{block.heading}",
+                        plan_id: plan_id.clone(),
+                        block: block.clone(),
+                    }
+                }
+                if let Some(message) = &view.output_message {
+                    div { class: "empty", "{message}" }
+                }
+            }
+        }
+    }
+}
+
+/// One task's output under its header; a task with none says so in the header.
+#[component]
+fn Block(plan_id: String, block: OutputBlockView) -> Element {
+    let stalled = block.notice.is_some();
+    rsx! {
+        article { class: if stalled { "run-block stalled" } else { "run-block" },
+            header { class: "run-block-head",
+                if block.task_id.is_some() {
+                    Dot { tone: block.tone, active: block.is_active }
+                }
+                if let Some(task_id) = &block.task_id {
+                    {
+                        let task_id = task_id.clone();
+                        rsx! {
+                            button {
+                                class: "run-block-title",
+                                onclick: move |_| send(Intent::OpenTask {
+                                    plan_id: plan_id.clone(),
+                                    task_id: task_id.clone(),
+                                }),
+                                "{block.heading}"
+                            }
+                        }
+                    }
+                } else {
+                    span { class: "run-block-title plain", "{block.heading}" }
+                }
+                if let Some(empty) = &block.empty_label {
+                    span { class: "run-block-empty", "{empty}" }
+                }
+                if let Some(status) = &block.status_label {
+                    span { class: "run-block-status {crate::common::tone(block.tone)}", "{status}" }
+                }
+            }
+            if let Some(notice) = &block.notice {
+                Notice { notice: notice.clone() }
+            }
+            if !block.lines.is_empty() {
+                div { class: "run-block-lines",
+                    for (at , line) in block.lines.iter().enumerate() {
+                        Line { key: "{at}", line: line.clone() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn Line(line: OutputLineView) -> Element {
+    rsx! {
+        div { class: "run-line",
+            for (at , segment) in line.segments.iter().enumerate() {
+                if segment.hit {
+                    mark { key: "{at}", "{segment.text}" }
+                } else {
+                    span { key: "{at}", "{segment.text}" }
+                }
+            }
+        }
+    }
+}
+
+/// The stalled task's reason and the way to resume it.
+#[component]
+fn Notice(notice: BlockNoticeView) -> Element {
+    rsx! {
+        div { class: "run-notice {crate::common::tone(notice.tone)}",
+            div { class: "run-notice-text",
+                span { class: "run-notice-title", "{notice.title}" }
+                span { class: "run-notice-message", "{notice.message}" }
+            }
+            if let Some(action) = &notice.action {
+                {
+                    let intent = action.intent.clone();
+                    rsx! {
+                        button {
+                            class: "btn",
+                            disabled: !action.enabled(),
+                            title: action.disabled_reason.clone().unwrap_or_default(),
+                            onclick: move |_| send(intent.clone()),
+                            "{action.label}"
+                        }
+                    }
                 }
             }
         }

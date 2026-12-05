@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use ot_api::domain::{
-    NewPlan, NewPlanTag, Plan, PlanDraft, PlanId, PlanListItem, PlanPatch, PlanTag, ProjectId,
-    TaskId, UnixMillis, WorkStatus, check_tag,
+    NewPlan, NewPlanTag, Plan, PlanDraft, PlanId, PlanLatestRun, PlanListItem, PlanPatch, PlanSort,
+    PlanTag, ProjectId, RunStatus, TaskId, UnixMillis, WorkStatus, check_tag,
 };
 use serde_json::Value;
 use sqlx::SqliteConnection;
@@ -63,18 +63,62 @@ impl TryFrom<PlanRow> for Plan {
     }
 }
 
+/// Where a plan page continues from: the last row's sort key and id. Which variant a page
+/// returns follows its [`PlanSort`]; passing the other kind back is a bug of the caller's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlanKey {
+    /// `(created_at, id)` or `(updated_at, id)`, for a time sort.
+    At(UnixMillis, PlanId),
+    /// `(title, id)`, for a title sort.
+    Title(String, PlanId),
+}
+
+/// What [`Store::query_plans`] asks for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlanPageQuery {
+    /// Start after this row of the sort; `None` starts at the top.
+    pub after: Option<PlanKey>,
+    /// At most this many plans.
+    pub limit: u32,
+    /// Only plans in one of these statuses; `None` keeps every status.
+    pub statuses: Option<Vec<WorkStatus>>,
+    pub project_id: Option<ProjectId>,
+    /// Only plans with no project (alongside a `project_id` nothing matches).
+    pub no_project: bool,
+    /// Only plans whose title contains this, ignoring case; blank keeps every plan.
+    pub title: Option<String>,
+    pub sort: PlanSort,
+}
+
 /// One page of the plans list, from [`Store::page_plans`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanPageRows {
-    /// The page's plans, newest first, each with its tasks' statuses in run order.
+    /// The page's plans in the query's sort, each with its tasks' statuses and titles in run
+    /// order and its newest run.
     pub items: Vec<PlanListItem>,
-    /// The key to pass as `after` for the next page: the last row's `(created_at, id)`. `None`
-    /// on the last page.
-    pub next: Option<(UnixMillis, PlanId)>,
-    /// Plans per status across the whole table (or the whole project when paging one), whatever
-    /// the status filter; statuses with none are left
-    /// out. Ordered by status name.
+    /// The key to pass as `after` for the next page: the last row's. `None` on the last page.
+    pub next: Option<PlanKey>,
+    /// Plans per status across the whole table (or the project and title filter), whatever the
+    /// status filter; statuses with none are left out. Ordered by status name.
     pub counts: Vec<(WorkStatus, u32)>,
+}
+
+/// `needle` as a `LIKE` pattern matching any title that contains it (`\` escapes `%` and `_`);
+/// `None` for a blank needle.
+fn title_pattern(needle: Option<&str>) -> Option<String> {
+    let needle = needle?.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let mut pattern = String::from("%");
+    for c in needle.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern.push('%');
+    Some(pattern)
 }
 
 /// Check the project and repository a plan is about to have (ADR-25): each must exist, and when
@@ -314,24 +358,46 @@ impl Store {
         .collect()
     }
 
-    /// One page of plans, newest first (`created_at DESC, id DESC`, as [`Store::list_plans`]),
-    /// starting after the key `after` and at most `limit` long, optionally only those whose
-    /// status is in `statuses` and only those in the project `project_id`. Keyset paging: a plan created between two page loads sorts before
-    /// the first page, so it neither repeats a row nor opens a gap in the pages after it.
-    ///
-    /// The page's tasks come from one query, not one per plan, and the counts from one
-    /// `GROUP BY`. All three read one snapshot.
+    /// One page of plans, newest created first (`created_at DESC, id DESC`, as
+    /// [`Store::list_plans`]): [`Store::query_plans`] with that sort and no title filter.
     pub async fn page_plans(
         &self,
-        after: Option<(UnixMillis, PlanId)>,
+        after: Option<PlanKey>,
         limit: u32,
         statuses: Option<&[WorkStatus]>,
         project_id: Option<ProjectId>,
     ) -> Result<PlanPageRows, StoreError> {
-        // No key starts before every row: no id sorts above "~" (ids are lower-case hex).
-        let (after_at, after_id) = after.map_or((i64::MAX, "~".to_owned()), |(at, id)| {
-            (at.0, id.to_string())
-        });
+        self.query_plans(PlanPageQuery {
+            after,
+            limit,
+            statuses: statuses.map(<[WorkStatus]>::to_vec),
+            project_id,
+            no_project: false,
+            title: None,
+            sort: PlanSort::Created,
+        })
+        .await
+    }
+
+    /// One page of plans in `query.sort`, starting after the key `query.after` and at most
+    /// `query.limit` long. Keyset paging: under a created sort a plan created between two page
+    /// loads sorts before the first page, so it neither repeats a row nor opens a gap in the
+    /// pages after it. (Under an updated or title sort a plan that changes meanwhile can move
+    /// across the boundary.) Filtering and sorting happen here, not over loaded rows, because the
+    /// list pages: a client holding one page cannot know what the next ones hold.
+    ///
+    /// The page's tasks and latest runs come from one query each, not one per plan, and the
+    /// counts from one `GROUP BY`. All of them read one snapshot.
+    pub async fn query_plans(&self, query: PlanPageQuery) -> Result<PlanPageRows, StoreError> {
+        let PlanPageQuery {
+            after,
+            limit,
+            statuses,
+            project_id,
+            no_project,
+            title,
+            sort,
+        } = query;
         let statuses = statuses.map(|statuses| {
             serde_json::Value::from(
                 statuses
@@ -342,38 +408,123 @@ impl Store {
             .to_string()
         });
         let project_id = project_id.map(|id| id.to_string());
+        let title = title_pattern(title.as_deref());
         // One row more than asked for says whether there is a next page.
         let fetch = i64::from(limit) + 1;
         let limit = usize::try_from(limit).map_err(StoreError::corrupt)?;
 
+        // The key columns of the sort's first row: no key starts before every row (no id sorts
+        // above "~": ids are lower-case hex).
+        let (after_at, after_title, after_id) = match (&after, sort) {
+            (Some(PlanKey::At(at, id)), PlanSort::Created | PlanSort::Updated) => {
+                (at.0, None, id.to_string())
+            }
+            (Some(PlanKey::Title(title, id)), PlanSort::Title) => {
+                (i64::MAX, Some(title.clone()), id.to_string())
+            }
+            (Some(_), _) => {
+                return Err(StoreError::Invalid(
+                    "the page key is of another sort".to_owned(),
+                ));
+            }
+            (None, _) => (i64::MAX, None, "~".to_owned()),
+        };
+
         // A deferred transaction: the reads below share one snapshot and take no write lock.
         let mut tx = self.pool.begin().await?;
-        let mut plans = sqlx::query_as!(
-            PlanRow,
-            r#"SELECT id AS "id!", title AS "title!", description, status AS "status!",
-                      author AS "author!", category AS "category!", summary,
-                      created_at AS "created_at!", updated_at AS "updated_at!", completed_at,
-                      assignee, run_config_json, job_run_hooks_json, repository_id, project_id
-               FROM plans
-               WHERE (created_at, id) < (?1, ?2)
-                 AND (?3 IS NULL OR status IN (SELECT value FROM json_each(?3)))
-                 AND (?5 IS NULL OR project_id = ?5)
-               ORDER BY created_at DESC, id DESC
-               LIMIT ?4"#,
-            after_at,
-            after_id,
-            statuses,
-            fetch,
-            project_id,
-        )
-        .fetch_all(&mut *tx)
-        .await?
+        let mut plans = match sort {
+            PlanSort::Created => {
+                sqlx::query_as!(
+                    PlanRow,
+                    r#"SELECT id AS "id!", title AS "title!", description, status AS "status!",
+                              author AS "author!", category AS "category!", summary,
+                              created_at AS "created_at!", updated_at AS "updated_at!",
+                              completed_at, assignee, run_config_json, job_run_hooks_json,
+                              repository_id, project_id
+                       FROM plans
+                       WHERE (created_at, id) < (?1, ?2)
+                         AND (?3 IS NULL OR status IN (SELECT value FROM json_each(?3)))
+                         AND (?5 IS NULL OR project_id = ?5)
+                         AND (NOT ?7 OR project_id IS NULL)
+                         AND (?6 IS NULL OR title LIKE ?6 ESCAPE '\')
+                       ORDER BY created_at DESC, id DESC
+                       LIMIT ?4"#,
+                    after_at,
+                    after_id,
+                    statuses,
+                    fetch,
+                    project_id,
+                    title,
+                    no_project,
+                )
+                .fetch_all(&mut *tx)
+                .await?
+            }
+            PlanSort::Updated => {
+                sqlx::query_as!(
+                    PlanRow,
+                    r#"SELECT id AS "id!", title AS "title!", description, status AS "status!",
+                              author AS "author!", category AS "category!", summary,
+                              created_at AS "created_at!", updated_at AS "updated_at!",
+                              completed_at, assignee, run_config_json, job_run_hooks_json,
+                              repository_id, project_id
+                       FROM plans
+                       WHERE (updated_at, id) < (?1, ?2)
+                         AND (?3 IS NULL OR status IN (SELECT value FROM json_each(?3)))
+                         AND (?5 IS NULL OR project_id = ?5)
+                         AND (NOT ?7 OR project_id IS NULL)
+                         AND (?6 IS NULL OR title LIKE ?6 ESCAPE '\')
+                       ORDER BY updated_at DESC, id DESC
+                       LIMIT ?4"#,
+                    after_at,
+                    after_id,
+                    statuses,
+                    fetch,
+                    project_id,
+                    title,
+                    no_project,
+                )
+                .fetch_all(&mut *tx)
+                .await?
+            }
+            PlanSort::Title => {
+                sqlx::query_as!(
+                    PlanRow,
+                    r#"SELECT id AS "id!", title AS "title!", description, status AS "status!",
+                              author AS "author!", category AS "category!", summary,
+                              created_at AS "created_at!", updated_at AS "updated_at!",
+                              completed_at, assignee, run_config_json, job_run_hooks_json,
+                              repository_id, project_id
+                       FROM plans
+                       WHERE (?1 IS NULL OR (lower(title), id) > (lower(?1), ?2))
+                         AND (?3 IS NULL OR status IN (SELECT value FROM json_each(?3)))
+                         AND (?5 IS NULL OR project_id = ?5)
+                         AND (NOT ?7 OR project_id IS NULL)
+                         AND (?6 IS NULL OR title LIKE ?6 ESCAPE '\')
+                       ORDER BY lower(title) ASC, id ASC
+                       LIMIT ?4"#,
+                    after_title,
+                    after_id,
+                    statuses,
+                    fetch,
+                    project_id,
+                    title,
+                    no_project,
+                )
+                .fetch_all(&mut *tx)
+                .await?
+            }
+        }
         .into_iter()
         .map(Plan::try_from)
         .collect::<Result<Vec<_>, _>>()?;
         let next = if plans.len() > limit {
             plans.truncate(limit);
-            plans.last().map(|plan| (plan.created_at, plan.id))
+            plans.last().map(|plan| match sort {
+                PlanSort::Created => PlanKey::At(plan.created_at, plan.id),
+                PlanSort::Updated => PlanKey::At(plan.updated_at, plan.id),
+                PlanSort::Title => PlanKey::Title(plan.title.clone(), plan.id),
+            })
         } else {
             None
         };
@@ -385,9 +536,10 @@ impl Store {
                 .collect::<Vec<_>>(),
         )
         .to_string();
-        let mut tasks: HashMap<PlanId, Vec<(TaskId, WorkStatus)>> = HashMap::new();
+        let mut tasks: HashMap<PlanId, Vec<(TaskId, WorkStatus, String)>> = HashMap::new();
         for row in sqlx::query!(
-            r#"SELECT plan_id AS "plan_id!", id AS "id!", status AS "status!" FROM tasks
+            r#"SELECT plan_id AS "plan_id!", id AS "id!", status AS "status!", title AS "title!"
+               FROM tasks
                WHERE plan_id IN (SELECT value FROM json_each(?1))
                ORDER BY plan_id, sort_order, created_at, id"#,
             ids,
@@ -398,14 +550,43 @@ impl Store {
             let plan_id: PlanId = row.plan_id.parse().map_err(StoreError::corrupt)?;
             let id: TaskId = row.id.parse().map_err(StoreError::corrupt)?;
             let status: WorkStatus = row.status.parse().map_err(StoreError::corrupt)?;
-            tasks.entry(plan_id).or_default().push((id, status));
+            tasks
+                .entry(plan_id)
+                .or_default()
+                .push((id, status, row.title));
+        }
+
+        // Oldest first, so the newest run of a plan is the one left in the map.
+        let mut runs: HashMap<PlanId, PlanLatestRun> = HashMap::new();
+        for row in sqlx::query!(
+            r#"SELECT plan_id AS "plan_id!", status AS "status!", branch FROM plan_runs
+               WHERE plan_id IN (SELECT value FROM json_each(?1))
+               ORDER BY created_at, id"#,
+            ids,
+        )
+        .fetch_all(&mut *tx)
+        .await?
+        {
+            let plan_id: PlanId = row.plan_id.parse().map_err(StoreError::corrupt)?;
+            let status: RunStatus = row.status.parse().map_err(StoreError::corrupt)?;
+            runs.insert(
+                plan_id,
+                PlanLatestRun {
+                    status,
+                    branch: row.branch,
+                },
+            );
         }
 
         let counts = sqlx::query!(
             r#"SELECT status AS "status!", count(*) AS "n!: i64" FROM plans
                WHERE (?1 IS NULL OR project_id = ?1)
+                 AND (NOT ?3 OR project_id IS NULL)
+                 AND (?2 IS NULL OR title LIKE ?2 ESCAPE '\')
                GROUP BY status ORDER BY status"#,
             project_id,
+            title,
+            no_project,
         )
         .fetch_all(&mut *tx)
         .await?
@@ -421,9 +602,14 @@ impl Store {
 
         let items = plans
             .into_iter()
-            .map(|plan| PlanListItem {
-                tasks: tasks.remove(&plan.id).unwrap_or_default(),
-                plan,
+            .map(|plan| {
+                let rows = tasks.remove(&plan.id).unwrap_or_default();
+                PlanListItem {
+                    tasks: rows.iter().map(|(id, status, _)| (*id, *status)).collect(),
+                    task_titles: rows.into_iter().map(|(_, _, title)| title).collect(),
+                    latest_run: runs.remove(&plan.id),
+                    plan,
+                }
             })
             .collect();
         Ok(PlanPageRows {

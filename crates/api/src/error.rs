@@ -1,7 +1,9 @@
 //! Application errors and their JSON-RPC codes.
 
 use jsonrpsee::types::{ErrorObject, ErrorObjectOwned};
-use ot_domain::{ChatId, ChatTurnId, PlanId, ProjectId, PublishStep, Repository, RepositoryId};
+use ot_domain::{
+    ChatId, ChatTurnId, LoopQueueRefusal, PlanId, ProjectId, PublishStep, Repository, RepositoryId,
+};
 use serde::{Deserialize, Serialize};
 
 /// Application error codes, in the JSON-RPC server-defined range.
@@ -49,6 +51,9 @@ pub mod codes {
     pub const CHAT_BUSY: i32 = -32027;
     /// The chat is archived, so it takes no new turn until it is unarchived (`chat.unarchive`).
     pub const CHAT_ARCHIVED: i32 = -32028;
+    /// The loop queue's rules refused the request: `data` is a [`Conflict::LoopQueue`] whose
+    /// `kind` names the rule.
+    pub const LOOP_QUEUE_REFUSED: i32 = -32029;
     pub const INVALID: i32 = -32602;
     pub const INTERNAL: i32 = -32603;
 }
@@ -178,6 +183,10 @@ pub enum Conflict {
     /// The project has as many repositories linked as it may.
     #[error("a project may have at most {max} repositories; unlink one first")]
     ProjectRepositoryCapReached { max: u32 },
+    /// The loop queue's rules refused the request (an illegal state change, a plan already
+    /// queued, an entry that is no longer queued, …).
+    #[error("{0}")]
+    LoopQueue(LoopQueueRefusal),
 }
 
 /// Why a primary checkout cannot be used.
@@ -265,6 +274,7 @@ impl Conflict {
             Self::ProjectFolderCapReached { .. } | Self::ProjectRepositoryCapReached { .. } => {
                 codes::PROJECT_CAP_REACHED
             }
+            Self::LoopQueue(_) => codes::LOOP_QUEUE_REFUSED,
         }
     }
 
@@ -407,6 +417,16 @@ mod tests {
         assert_eq!(Conflict::from_error(&object), Some(conflict));
         let plain: ErrorObjectOwned = ApiError::Invalid("x".to_owned()).into();
         assert_eq!(Conflict::from_error(&plain), None);
+    }
+
+    #[test]
+    fn a_loop_queue_refusal_round_trips_through_the_error_object() {
+        let conflict = Conflict::LoopQueue(LoopQueueRefusal::AlreadyQueued {
+            plan_id: PlanId::new_v7(),
+        });
+        let object: ErrorObjectOwned = ApiError::Conflict(conflict.clone()).into();
+        assert_eq!(object.code(), codes::LOOP_QUEUE_REFUSED);
+        assert_eq!(Conflict::from_error(&object), Some(conflict));
     }
 
     #[test]

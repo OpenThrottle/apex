@@ -66,6 +66,30 @@ pub const DEFAULT_DRIVER: &str = "claude";
 pub(crate) struct PlanRunPayload {
     pub(crate) plan_id: PlanId,
     pub(crate) run_id: RunId,
+    /// What the start asked of the run beyond its row, kept in the job so a resumed attempt
+    /// runs the same way. Absent in jobs queued before these existed.
+    #[serde(default, skip_serializing_if = "RunOverrides::is_empty")]
+    pub(crate) overrides: RunOverrides,
+}
+
+/// A start's asks that the `plan_runs` row does not record: the effort its turns use, the branch
+/// the worktree starts from and the pull request targets, and whether the pull request must be a
+/// draft.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RunOverrides {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) base_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) draft: bool,
+}
+
+impl RunOverrides {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 /// What a loop call can fail with.
@@ -89,6 +113,15 @@ pub struct StartOptions {
     pub branch: Option<String>,
     /// Defaults to the plan's `run_config` `run.driver`, then [`DEFAULT_DRIVER`].
     pub driver: Option<String>,
+    /// The effort every turn uses unless the plan's `run_config` pins `run.effort`; it beats the
+    /// routed one. `None` keeps those.
+    pub effort: Option<String>,
+    /// The branch the run's worktree starts from and its pull request targets, instead of the
+    /// repository's default branch: the loop queue's stacking (a local branch an earlier run
+    /// made, used as it is, never fetched). `None` keeps the default branch.
+    pub base_branch: Option<String>,
+    /// Open the pull request as a draft whatever the forge settings say.
+    pub draft: bool,
 }
 
 /// Starting and reading plan runs.
@@ -120,12 +153,21 @@ impl PlanRuns {
             .driver
             .or_else(|| configured_driver(plan.run_config.as_ref()))
             .unwrap_or_else(|| DEFAULT_DRIVER.to_owned());
+        let overrides = RunOverrides {
+            effort: options.effort,
+            base_branch: options.base_branch,
+            draft: options.draft,
+        };
         let model = options
             .model
             .or_else(|| configured_model(plan.run_config.as_ref()));
         let run_id = RunId::new_v7();
-        let payload =
-            serde_json::to_value(PlanRunPayload { plan_id, run_id }).map_err(JobsError::from)?;
+        let payload = serde_json::to_value(PlanRunPayload {
+            plan_id,
+            run_id,
+            overrides,
+        })
+        .map_err(JobsError::from)?;
         let mut tx = self.store.begin().await?;
         let job = self.jobs.enqueue_in(&mut tx, PLAN_RUN, &payload).await?;
         let run = self
@@ -153,5 +195,34 @@ impl PlanRuns {
 
     pub async fn get(&self, id: RunId) -> Result<Option<PlanRun>, LoopError> {
         Ok(self.store.get_run(id).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_payload_without_overrides_still_reads_and_writes_none() -> Result<(), serde_json::Error> {
+        let (plan_id, run_id) = (PlanId::new_v7(), RunId::new_v7());
+        let old = serde_json::json!({ "planId": plan_id, "runId": run_id });
+        let payload: PlanRunPayload = serde_json::from_value(old.clone())?;
+        assert_eq!(payload.overrides, RunOverrides::default());
+        assert_eq!(serde_json::to_value(&payload)?, old);
+        let stacked = PlanRunPayload {
+            plan_id,
+            run_id,
+            overrides: RunOverrides {
+                base_branch: Some("ot/first-0123abcd".to_owned()),
+                draft: true,
+                ..RunOverrides::default()
+            },
+        };
+        let json = serde_json::to_value(&stacked)?;
+        assert_eq!(json["overrides"]["baseBranch"], "ot/first-0123abcd");
+        assert_eq!(json["overrides"]["draft"], true);
+        let back: PlanRunPayload = serde_json::from_value(json)?;
+        assert_eq!(back.overrides, stacked.overrides);
+        Ok(())
     }
 }

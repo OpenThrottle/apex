@@ -172,6 +172,18 @@ work, lookups are skipped). Activating an enabled row closes the palette and sen
 current screen's view, so a new command never needs a view change. Recents (plans and tasks opened from
 anywhere, commands run from the palette) live in `commander-prefs.json` beside the offline cache.
 
+The route toolbar (plan 5d8063eb) is `AppView::toolbar`, a `RouteToolbarView` the plan, run and task
+screens supply: draw its `breadcrumb` (ancestors send their `Intent`), `secondary` actions, `menus`, a
+`stepper` (N of M with previous and next), the `more` ⋯ menu and the `primary` action, a split button
+when `primary.menu` is not empty. Every action carries its `disabled_reason`; a UI never decides one.
+
+The Loop queue panel (plan 5d8063eb) is `PlansView::loop_queue`, a `LoopQueuePanelView` beside the plans
+list: numbered `cards` (stack base, task progress, Draft PR link, View run), `segments`, `settings`, the `start`,
+`pause` and `stop` actions with their disabled reasons, and `confirm_stop` while Stop loop is being confirmed. Every change goes through `Intent::LoopQueue { input }` (`Add`, `Remove`,
+`MoveUp`, `MoveDown`, `Move { plan_id, before }` for a drop, the settings inputs, `Start`, `Pause`,
+`RequestStop` then `ConfirmStop` or `CancelStop`, `Retry`, `ClearFinished`); a drag is only a shortcut for
+one of them. The panel follows `loop.queueChanged` from any client.
+
 Toasts (plan f0d67eeb) are `AppView::toasts` (a `Vec<ToastView>`, newest first, at most three) and
 `toast_overflow` ("+N more"). Draw each from its `tone`, `title`, `body`, `actions` (`ToastActionView { id,
 label }`), a close button when `dismissible`, and a progress bar from `remaining_ms` / `total_ms` (`None`

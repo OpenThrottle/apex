@@ -1,10 +1,10 @@
 //! Plans and tasks against a real SQLite file.
 
 use ot_api::domain::{
-    NewPlan, NewPlanTag, NewTask, Patch, PlanDraft, PlanId, PlanPatch, TaskDraft, TaskPatch,
-    WorkStatus,
+    NewPlan, NewPlanTag, NewTask, Patch, PlanDraft, PlanId, PlanPatch, PlanSort, TaskDraft,
+    TaskPatch, WorkStatus,
 };
-use ot_store::{Store, StoreError};
+use ot_store::{PlanKey, PlanPageQuery, Store, StoreError};
 
 async fn store() -> anyhow::Result<(tempfile::TempDir, Store)> {
     let dir = tempfile::tempdir()?;
@@ -545,5 +545,273 @@ async fn the_status_filter_pages_only_matching_plans() -> anyhow::Result<()> {
         9,
         "counts ignore the filter"
     );
+    Ok(())
+}
+
+fn named(title: &str, project: Option<ot_api::domain::ProjectId>) -> NewPlan {
+    NewPlan {
+        project_id: project,
+        ..new_plan(title)
+    }
+}
+
+/// Every plan title of a query, walked `limit` at a time.
+async fn walk_titles(
+    store: &Store,
+    limit: u32,
+    title: Option<&str>,
+    sort: PlanSort,
+) -> anyhow::Result<Vec<String>> {
+    let mut titles = Vec::new();
+    let mut after = None;
+    loop {
+        let page = store
+            .query_plans(PlanPageQuery {
+                after,
+                limit,
+                title: title.map(str::to_owned),
+                sort,
+                ..PlanPageQuery::default()
+            })
+            .await?;
+        titles.extend(page.items.into_iter().map(|item| item.plan.plan_title()));
+        match page.next {
+            Some(next) => after = Some(next),
+            None => return Ok(titles),
+        }
+    }
+}
+
+trait PlanTitle {
+    fn plan_title(self) -> String;
+}
+
+impl PlanTitle for ot_api::domain::Plan {
+    fn plan_title(self) -> String {
+        self.title
+    }
+}
+
+#[tokio::test]
+async fn a_title_sort_pages_a_to_z_ignoring_case_and_ties() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    for title in ["banana", "Apple", "cherry", "apple", "Banana: split"] {
+        store.create_plan(new_plan(title)).await?;
+    }
+    let titles = walk_titles(&store, 2, None, PlanSort::Title).await?;
+    assert_eq!(titles.len(), 5, "every plan once");
+    let lowered: Vec<_> = titles.iter().map(|t| t.to_lowercase()).collect();
+    let mut sorted = lowered.clone();
+    sorted.sort();
+    assert_eq!(lowered, sorted);
+    assert_eq!(titles.last().map(String::as_str), Some("cherry"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_updated_sort_puts_the_latest_edit_first_and_pages_without_repeats() -> anyhow::Result<()>
+{
+    let (_dir, store) = store().await?;
+    let mut ids = Vec::new();
+    for title in ["a", "b", "c", "d"] {
+        ids.push(store.create_plan(new_plan(title)).await?.id);
+        tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    }
+    store
+        .update_plan(
+            ids[0],
+            PlanPatch {
+                summary: Patch::Set("touched".to_owned()),
+                ..PlanPatch::default()
+            },
+        )
+        .await?;
+    let titles = walk_titles(&store, 3, None, PlanSort::Updated).await?;
+    assert_eq!(titles, ["a", "d", "c", "b"]);
+    let created = walk_titles(&store, 3, None, PlanSort::Created).await?;
+    assert_eq!(created, ["d", "c", "b", "a"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_title_filter_matches_a_substring_ignoring_case_and_taking_wildcards_literally()
+-> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    for title in [
+        "Rust rebuild",
+        "rusty nail",
+        "100% done",
+        "a_b",
+        "axb",
+        "plain",
+    ] {
+        store.create_plan(new_plan(title)).await?;
+    }
+    let mut rust = walk_titles(&store, 1, Some("RUST"), PlanSort::Title).await?;
+    rust.sort();
+    assert_eq!(rust, ["Rust rebuild", "rusty nail"]);
+    assert_eq!(
+        walk_titles(&store, 10, Some("%"), PlanSort::Title).await?,
+        ["100% done"]
+    );
+    assert_eq!(
+        walk_titles(&store, 10, Some("a_b"), PlanSort::Title).await?,
+        ["a_b"],
+        "an underscore is not a wildcard"
+    );
+    assert_eq!(
+        walk_titles(&store, 10, Some("  "), PlanSort::Title)
+            .await?
+            .len(),
+        6,
+        "blank is no filter"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn counts_follow_the_project_and_the_title_but_not_the_status_filter() -> anyhow::Result<()> {
+    use ot_api::domain::NewProject;
+    let (_dir, store) = store().await?;
+    let apex = store
+        .create_project(NewProject {
+            name: "apex".to_owned(),
+            ..NewProject::default()
+        })
+        .await?
+        .project;
+    store
+        .create_plans(vec![
+            PlanDraft {
+                plan: named("search one", Some(apex.id)),
+                status: Some(WorkStatus::Blocked),
+                summary: None,
+            },
+            PlanDraft {
+                plan: named("search two", Some(apex.id)),
+                status: Some(WorkStatus::Pending),
+                summary: None,
+            },
+            PlanDraft {
+                plan: named("other", Some(apex.id)),
+                status: Some(WorkStatus::Pending),
+                summary: None,
+            },
+            PlanDraft {
+                plan: named("search elsewhere", None),
+                status: Some(WorkStatus::Blocked),
+                summary: None,
+            },
+        ])
+        .await?;
+    let query = |project, title: Option<&str>, statuses| PlanPageQuery {
+        limit: 10,
+        project_id: project,
+        title: title.map(str::to_owned),
+        statuses,
+        ..PlanPageQuery::default()
+    };
+    let total = |counts: &[(WorkStatus, u32)]| counts.iter().map(|(_, n)| n).sum::<u32>();
+
+    let all = store.query_plans(query(None, None, None)).await?;
+    assert_eq!(total(&all.counts), 4);
+    let in_apex = store.query_plans(query(Some(apex.id), None, None)).await?;
+    assert_eq!(total(&in_apex.counts), 3);
+    let searched = store
+        .query_plans(query(
+            Some(apex.id),
+            Some("search"),
+            Some(vec![WorkStatus::Blocked]),
+        ))
+        .await?;
+    assert_eq!(
+        searched.counts,
+        [(WorkStatus::Blocked, 1), (WorkStatus::Pending, 1)],
+        "project and title narrow the counts, the status filter does not"
+    );
+    assert_eq!(searched.items.len(), 1);
+
+    let unassigned = store
+        .query_plans(PlanPageQuery {
+            no_project: true,
+            ..query(None, None, None)
+        })
+        .await?;
+    assert_eq!(total(&unassigned.counts), 1, "counts follow the filter");
+    assert_eq!(unassigned.items.len(), 1);
+    assert_eq!(unassigned.items[0].plan.project_id, None);
+    let none_in_apex = store
+        .query_plans(PlanPageQuery {
+            no_project: true,
+            ..query(Some(apex.id), None, None)
+        })
+        .await?;
+    assert!(none_in_apex.items.is_empty());
+    let paged = store
+        .query_plans(PlanPageQuery {
+            no_project: true,
+            limit: 1,
+            ..query(None, None, None)
+        })
+        .await?;
+    assert_eq!(paged.next, None, "a keyset page of the filter ends with it");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_row_carries_its_task_titles_and_newest_run() -> anyhow::Result<()> {
+    use ot_api::domain::RunStatus;
+    let (_dir, store) = store().await?;
+    let plan = store.create_plan(new_plan("p")).await?;
+    let bare = store.create_plan(new_plan("bare")).await?;
+    store.create_task(new_task(plan.id, "first task")).await?;
+    store.create_task(new_task(plan.id, "second task")).await?;
+    let old = store
+        .register_run(plan.id, "claude".into(), None, "plan/old".to_owned())
+        .await?;
+    store
+        .settle_run(old.id, RunStatus::Failed, None, None, None)
+        .await?;
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    store
+        .register_run(plan.id, "claude".into(), None, "plan/new".to_owned())
+        .await?;
+
+    let page = store
+        .query_plans(PlanPageQuery {
+            limit: 10,
+            ..PlanPageQuery::default()
+        })
+        .await?;
+    let item = |id| page.items.iter().find(|i| i.plan.id == id);
+    let row = item(plan.id).ok_or_else(|| anyhow::anyhow!("row"))?;
+    assert_eq!(row.task_titles, ["first task", "second task"]);
+    assert_eq!(row.tasks.len(), 2);
+    let run = row
+        .latest_run
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("run"))?;
+    assert_eq!(
+        (run.status, run.branch.as_deref()),
+        (RunStatus::InProgress, Some("plan/new"))
+    );
+    let bare = item(bare.id).ok_or_else(|| anyhow::anyhow!("row"))?;
+    assert_eq!((bare.latest_run.clone(), bare.task_titles.len()), (None, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cursor_of_another_sort_is_refused() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let plan = store.create_plan(new_plan("p")).await?;
+    let result = store
+        .query_plans(PlanPageQuery {
+            after: Some(PlanKey::Title("p".to_owned(), plan.id)),
+            limit: 5,
+            sort: PlanSort::Created,
+            ..PlanPageQuery::default()
+        })
+        .await;
+    assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
     Ok(())
 }

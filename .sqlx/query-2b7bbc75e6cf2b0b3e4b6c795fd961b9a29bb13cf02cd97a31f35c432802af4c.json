@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE loop_queue_entries\n             SET branch = coalesce(?2, branch), pr_number = coalesce(?3, pr_number),\n                 pr_url = coalesce(?4, pr_url), updated_at = ?5\n             WHERE plan_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "2b7bbc75e6cf2b0b3e4b6c795fd961b9a29bb13cf02cd97a31f35c432802af4c"
+}

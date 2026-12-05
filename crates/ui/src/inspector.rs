@@ -21,12 +21,17 @@ pub fn DetailLayout(
     dock: DockView,
     online: bool,
     inspector: Element,
+    /// A column before the main one (the task rail); the layout only places it.
+    rail: Option<Element>,
     children: Element,
 ) -> Element {
     let wide: Wide = use_context();
     let wide = wide.0();
     rsx! {
         div { class: if wide { "detail-layout wide" } else { "detail-layout" },
+            if let Some(rail) = rail {
+                {rail}
+            }
             div { class: "detail-column",
                 div { class: "detail-main", {children} }
                 Dock { dock: dock.clone(), online }

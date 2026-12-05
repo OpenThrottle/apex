@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM loop_queue_entries WHERE state IN ('DONE', 'FAILED', 'SKIPPED')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "1d8f9577b8fac4fab8a7106221baac37db9790ce2d560873fdc0a374118a49f8"
+}

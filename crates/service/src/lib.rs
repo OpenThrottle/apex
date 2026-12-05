@@ -22,6 +22,7 @@ mod host_fs;
 mod issues;
 mod local_discovery;
 mod local_models;
+mod loop_queue_runner;
 mod mcp;
 mod mcp_import;
 mod model_fetch;
@@ -74,6 +75,7 @@ use crate::scheduler::SchedulerState;
 pub use clone::REPOSITORY_CLONE;
 pub use folders::{add_folder, register_folder};
 pub use local_models::KEY_REF as LOCAL_MODELS_KEY_REF;
+pub use loop_queue_runner::STOPPED_REASON;
 pub use model_fetch::{MODEL_FETCH, ModelFileSpec, ModelSource};
 pub use ot_agents::mcp::BuiltinMcp;
 use ot_agents::mcp::McpContext;
@@ -217,6 +219,9 @@ pub struct Config {
     /// The text-generation choice used until one is saved (plan 01a23a7f). `Off` here, so tests
     /// and embedders never run an agent for a title; `otd` passes `Automatic`.
     pub textgen_default: ot_api::TextGenMode,
+    /// How often the loop queue's runner looks for its running entry's run to settle, besides
+    /// at once on every queue change.
+    pub loop_queue_poll: Duration,
 }
 
 /// Which transcripts the usage scan reads.
@@ -294,6 +299,7 @@ impl Default for Config {
             power: ot_power::system(),
             file_index: ot_file_index::RegistryConfig::default(),
             textgen_default: ot_api::TextGenMode::Off,
+            loop_queue_poll: Duration::from_secs(2),
         }
     }
 }
@@ -403,6 +409,9 @@ pub struct Service {
     schedule_changed: Arc<Notify>,
     /// What the scheduler remembers between ticks.
     scheduler: Arc<Mutex<SchedulerState>>,
+    /// The loop queue runner's keep-awake hold while the queue works; its lock keeps the
+    /// runner's steps from overlapping.
+    loop_queue_awake: Arc<tokio::sync::Mutex<Option<ot_power::Awake>>>,
     /// Where MCP server secrets live, how the built-in instance runs and who refreshes OAuth
     /// tokens (OT plan c95247a4).
     mcp: McpContext,
@@ -539,6 +548,7 @@ impl Service {
             agent_clients_changed: broadcast::channel(64).0,
             schedule_changed: Arc::new(Notify::new()),
             scheduler: Arc::new(Mutex::new(SchedulerState::default())),
+            loop_queue_awake: Arc::default(),
             mcp,
             oauth,
             clones: clone::Clones::default(),
@@ -901,6 +911,11 @@ impl Service {
         let reap_worker = Worker::new(self.jobs.clone(), handler, self.config.worker).with_kinds(
             KindFilter::Only(vec![WORKTREE_REAP.to_owned(), PR_WATCH.to_owned()]),
         );
+        // Before anything is claimed: a loop entry a restart interrupted is marked and its run
+        // settled, so the orphan release below never resumes it.
+        if let Err(err) = self.recover_loop_queue().await {
+            tracing::warn!(%err, "could not recover the loop queue after the start");
+        }
         // Neither has claimed anything yet, so this releases only what a dead daemon left.
         let released = self.jobs.release_orphans(worker.owner()).await?;
         if released > 0 {
@@ -941,6 +956,8 @@ impl Service {
         let settle_shutdown = shutdown.clone();
         let settle_service = self.clone();
         let mut usage_stop_watch = shutdown.clone();
+        let loop_queue_shutdown = shutdown.clone();
+        let loop_queue_service = self.clone();
         Ok(tokio::spawn(async move {
             tokio::join!(
                 run_lanes(chat_workers, chat_shutdown),
@@ -965,6 +982,7 @@ impl Service {
                 service.sweep_loop(sweep_shutdown),
                 settle_service.auto_settle_loop(settle_shutdown),
                 wake_service.search_wake_loop(wake_shutdown),
+                loop_queue_service.loop_queue_loop(loop_queue_shutdown),
                 async move {
                     if scheduler_service.config.run_scheduler {
                         scheduler_service.scheduler_loop(scheduler_shutdown).await;

@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use ot_client::domain::{
     AgentStatus, ChatAccess, ChatAttention, ChatId, ChatTurnId, Checkout, CheckoutId, Destination,
-    DriverCapabilities, IntervalUnit, MisfirePolicy, PermissionChoice, PlanId, PlanRun, ProjectId,
-    Repository, RepositoryId, RunId, ScheduleId, TaskId, UsageRange, Weekday,
+    DriverCapabilities, IntervalUnit, MisfirePolicy, PermissionChoice, PlanId, PlanRun, PlanSort,
+    ProjectId, Repository, RepositoryId, RunId, ScheduleId, TaskId, UsageRange, Weekday,
+    WorkStatus,
 };
 use ot_client::{
     Change, ChatSent, EntityChanged, ProjectSummary, ScheduleListItem, TaskStatusChanged,
@@ -45,6 +46,7 @@ use crate::dock::Dock;
 use crate::effect::Effect;
 use crate::issue_settings::IssueSettingsInput;
 use crate::issues::{self, IssuesInput, IssuesScreen, IssuesView};
+use crate::loop_queue::{self, LoopModel, LoopQueueInput};
 use crate::mcp_settings::{self, McpInput};
 use crate::model_fetch::{self, ModelFetch};
 use crate::notifications::NotifyPrefs;
@@ -59,6 +61,7 @@ use crate::repositories::{
     RepositoryDetailView,
 };
 use crate::rewind::RewindInput;
+use crate::route_toolbar::RouteToolbarView;
 use crate::run_screen::{self, POLL_INTERVAL, RunScreen, RunView};
 use crate::schedule_detail::{self, ScheduleDetailScreen, ScheduleDetailView};
 use crate::schedule_editor::{self, ScheduleEditorScreen, ScheduleEditorView, ScheduleKind};
@@ -67,8 +70,10 @@ use crate::scheduled_worktrees;
 use crate::search::{self, DEBOUNCE, SearchScreen, SearchView};
 use crate::session_commands::SessionCommand;
 use crate::settings::{self, SettingsPage, SettingsPageEntry, SettingsScreen, SettingsView};
+use crate::sidebar::{self, LivePlanView, LivePlans};
 use crate::source_control::{self, SourceControlInput};
 use crate::task::{self, StepDirection, TaskDetailView};
+use crate::task_panel::{self, TaskPanel, TaskTab};
 use crate::terminal::{self, TerminalBuffers, TerminalPanelView, Terminals};
 use crate::thread_repositories::ThreadRepositoriesInput;
 use crate::toasts::ToastView;
@@ -209,6 +214,28 @@ pub enum Intent {
     SetPlanProjectFilter {
         project_id: Option<String>,
     },
+    /// On the plans list: show only the plans with no project (`false`: every project's again).
+    SetPlanNoProjectFilter {
+        no_project: bool,
+    },
+    /// On the plans list: show only plans whose title contains `title`, ignoring case (blank:
+    /// every plan).
+    SetPlanTitleFilter {
+        title: String,
+    },
+    /// On the plans list: order the plans by `sort`.
+    SetPlanSort {
+        sort: PlanSort,
+    },
+    /// On the plans list: group the rows under their headers, or list them flat.
+    SetPlansGrouped {
+        grouped: bool,
+    },
+    /// A list row's Resume: open the plan and, once it has loaded, do what its Run plan button
+    /// does (same checks, same reasons). Where the run is blocked the plan stays open, showing why.
+    ResumePlan {
+        plan_id: String,
+    },
     /// Push a project's detail.
     OpenProject {
         project_id: String,
@@ -299,6 +326,11 @@ pub enum Intent {
     },
     RemoveProjectAvatar,
     SaveProject,
+    /// On the plan detail: show a tab (Tasks, Brief, Runs, Output). It is kept while a task is
+    /// open and Back returns.
+    SetPlanTab {
+        tab: crate::plan_layout::PlanTab,
+    },
     /// On the plan detail: open the project picker.
     ChangePlanProject,
     /// In the picker: choose a project (`None`: no project). The repository follows it.
@@ -312,6 +344,10 @@ pub enum Intent {
     /// In the picker: save the project and repository together.
     SavePlanProject,
     CancelPlanProject,
+    /// On the plans list: the Loop queue panel's controls, and a plan row's Add to loop queue.
+    LoopQueue {
+        input: LoopQueueInput,
+    },
     /// On the plans list: load the next page (the view's `can_load_more` says whether it would
     /// do anything; it is ignored otherwise).
     LoadMorePlans,
@@ -339,6 +375,15 @@ pub enum Intent {
     StartRun,
     /// On the plan detail or the run screen: ask the active run to stop.
     CancelRun,
+    /// On the run screen: ask to close out a run left open (the view shows `close_out`).
+    CloseOutRun,
+    /// On the run screen's close-out confirmation: settle the run as this status (`COMPLETED`,
+    /// `CANCELLED` or `FAILED`).
+    CloseOutRunAs {
+        status: String,
+    },
+    /// On the run screen: dismiss the close-out confirmation.
+    CancelCloseOutRun,
     /// The query box changed (every keystroke): searches after a pause.
     SetQuery {
         query: String,
@@ -852,6 +897,50 @@ pub enum Intent {
         text: String,
         label: String,
     },
+    // ----- the run screen (plans UX round) -----
+    /// A row of the run's task rail: show that task's output only, and close the narrow sheet.
+    SelectRunTask {
+        task_id: String,
+    },
+    /// The output switch: the selected task only, or All tasks.
+    SetRunTaskOnly {
+        task_only: bool,
+    },
+    /// The find-in-output box's text.
+    SetRunFind {
+        query: String,
+    },
+    /// Follow the newest output on or off (the user scrolling up turns it off).
+    SetRunFollow {
+        follow: bool,
+    },
+    /// Open or close the run's task rail sheet on a narrow window.
+    SetRunRailOpen {
+        open: bool,
+    },
+    /// Open or close the task screen's rail sheet on a narrow window.
+    SetTaskRailOpen {
+        open: bool,
+    },
+    /// Pick the task screen's Output, Summary or Messages tab.
+    SetTaskTab {
+        tab: TaskTab,
+    },
+    /// Move a task to a status by hand. `status` is the wire form (`PENDING`, `IN_PROGRESS`, …),
+    /// and only the statuses the task screen's menu offers are taken; anything else is ignored.
+    SetTaskStatus {
+        task_id: String,
+        status: String,
+    },
+    /// Copy the output as the run screen shows it for the current switch and find text.
+    CopyRunOutput,
+    /// Open a terminal in the run's worktree.
+    OpenRunWorktree,
+    /// Open a web link (the run's pull request) in the browser. Only links
+    /// `markdown::is_safe_link` accepts are opened.
+    OpenUrl {
+        url: String,
+    },
     /// Raise a fixed set of sample toasts, one of each kind plus one waiting behind them
     /// (`OT_APP_TOASTS=sample`, for screenshots of both apps).
     ShowSampleToasts,
@@ -1003,8 +1092,13 @@ pub enum Event {
         generation: u64,
     },
     Plans(plans::Event),
+    /// The sidebar's live plans (see [`crate::sidebar`]).
+    LivePlans(sidebar::Event),
+    /// The Loop queue panel (see [`crate::loop_queue`]).
+    LoopQueue(loop_queue::Event),
     Detail(detail::Event),
     Run(run_screen::Event),
+    TaskPanel(task_panel::Event),
     Search(search::Event),
     Usage(usage::Event),
     Settings(settings::Event),
@@ -1334,6 +1428,9 @@ pub struct AppView {
     pub tab: Tab,
     /// The tabs to list, in display order.
     pub tabs: Vec<TabEntry>,
+    /// The plans to list under Plans in the sidebar: up to [`crate::LIVE_PLANS_SHOWN`] that are
+    /// running, blocked or out of contact, plans that need you first.
+    pub live_plans: Vec<LivePlanView>,
     /// `Intent::Back` does something: a screen is stacked on the tab's root. It drives the
     /// navigation bar's back button, which goes up the stack, never across tabs.
     pub can_go_back: bool,
@@ -1368,6 +1465,9 @@ pub struct AppView {
     pub toasts: Vec<ToastView>,
     /// How many more are waiting behind them: "+N more".
     pub toast_overflow: u32,
+    /// The screen's route toolbar, for the header: breadcrumb, actions and the primary action.
+    /// `None` keeps the header's plain title (only the plan detail supplies one so far).
+    pub toolbar: Option<RouteToolbarView>,
 }
 
 /// The app model.
@@ -1379,8 +1479,16 @@ pub struct App {
     /// Earlier stacks, newest last, for `Intent::HistoryBack`; see [`History`].
     history: History,
     plans: PlansScreen,
+    /// The plans under Plans in the sidebar: running, blocked or out of contact.
+    live_plans: LivePlans,
+    /// The Loop queue panel beside the plans list.
+    loop_queue: LoopModel,
     detail: Option<PlanDetailScreen>,
+    /// A plan whose Run plan to press once its detail has loaded (`Intent::ResumePlan`).
+    resume: Option<PlanId>,
     run: Option<RunScreen>,
+    /// The task screen's tab, rail sheet, and what it loaded of the task on screen.
+    task_panel: TaskPanel,
     search: SearchScreen,
     usage: UsageScreen,
     settings: SettingsScreen,
@@ -1583,8 +1691,12 @@ impl App {
             stack: vec![Route::Plans],
             history: History::default(),
             plans,
+            live_plans: LivePlans::default(),
+            loop_queue: LoopModel::default(),
             detail: None,
+            resume: None,
             run: None,
+            task_panel: TaskPanel::default(),
             settings,
             dictation_usage,
             dictation_model,
@@ -1654,6 +1766,8 @@ impl App {
 
     fn set_online(&mut self, online: bool) {
         self.plans.set_online(online);
+        self.live_plans.set_online(online);
+        self.loop_queue.set_online(online);
         if let Some(detail) = &mut self.detail {
             detail.set_online(online);
         }
@@ -1702,6 +1816,7 @@ impl App {
         let deleted = deleted_route(&event);
         self.history.moved = false;
         let mut effects = self.apply(event);
+        effects.extend(self.start_resumed());
         self.resolve_toasts(&mut effects);
         self.dock_after_event();
         effects.extend(self.actions_sync());
@@ -1719,6 +1834,30 @@ impl App {
         effects
     }
 
+    /// Press Run plan for a plan a list row asked to resume, once its detail has loaded. Leaving
+    /// the plan, or the plan failing to load, drops the request.
+    fn start_resumed(&mut self) -> Vec<Effect> {
+        let Some(id) = self.resume else {
+            return Vec::new();
+        };
+        let on_top = matches!(self.stack.last(), Some(Route::Detail(top)) if *top == id);
+        let Some(screen) = self.detail.as_mut().filter(|d| on_top && d.plan_id() == id) else {
+            self.resume = None;
+            return Vec::new();
+        };
+        match screen.load_state() {
+            detail::LoadState::Loading => Vec::new(),
+            detail::LoadState::Failed => {
+                self.resume = None;
+                Vec::new()
+            }
+            detail::LoadState::Ready => {
+                self.resume = None;
+                screen.update(detail::Event::StartTapped)
+            }
+        }
+    }
+
     fn apply(&mut self, event: Event) -> Vec<Effect> {
         let watched = self.watch_event(&event);
         let mut effects = match event {
@@ -1731,6 +1870,8 @@ impl App {
                 Vec::new()
             }
             Event::Plans(event) => self.plans.update(event),
+            Event::LivePlans(event) => self.live_plans.update(event),
+            Event::LoopQueue(event) => self.loop_queue.update(event),
             Event::Detail(event) => {
                 let mut effects = self
                     .detail
@@ -1740,6 +1881,29 @@ impl App {
                 effects
             }
             Event::Run(event) => self.run.as_mut().map_or_else(Vec::new, |r| r.update(event)),
+            Event::TaskPanel(task_panel::Event::StatusSet {
+                plan_id,
+                task_id,
+                status,
+            }) => {
+                self.task_panel.update(task_panel::Event::StatusSet {
+                    plan_id,
+                    task_id,
+                    status,
+                });
+                if let Some(detail) = self.detail.as_mut() {
+                    detail.update(detail::Event::TaskStatus {
+                        plan_id,
+                        task_id,
+                        status,
+                    });
+                }
+                Vec::new()
+            }
+            Event::TaskPanel(event) => {
+                self.task_panel.update(event);
+                Vec::new()
+            }
             Event::Actions(event) => self.actions_event(event),
             Event::Terminal(event) => self.terminals.update(event),
             Event::Search(event) => {
@@ -2136,6 +2300,8 @@ impl App {
     /// nothing changes unseen between the snapshot and the first event.
     fn reload(&mut self) -> Vec<Effect> {
         let mut effects = self.plans.update(plans::Event::Refresh);
+        effects.extend(self.live_plans.update(sidebar::Event::Refresh));
+        effects.extend(self.loop_queue.update(loop_queue::Event::Refresh));
         if let Some(detail) = self
             .detail
             .as_mut()
@@ -2431,6 +2597,37 @@ impl App {
         effects
     }
 
+    /// `Intent::SetTaskStatus`: only for the task on screen, only to a status its menu offers, and
+    /// not while offline.
+    fn set_task_status(&mut self, task_id: &str, status: &str) -> Vec<Effect> {
+        let Some(&Route::Task {
+            plan_id,
+            task_id: shown,
+        }) = self.stack.last()
+        else {
+            return Vec::new();
+        };
+        let (Ok(task_id), Ok(status)) = (task_id.parse::<TaskId>(), status.parse::<WorkStatus>())
+        else {
+            return Vec::new();
+        };
+        let current = self
+            .detail
+            .as_ref()
+            .filter(|d| d.plan_id() == plan_id)
+            .and_then(|d| d.tasks().iter().find(|t| t.id == task_id))
+            .map(|t| t.status);
+        let allowed = current.is_some_and(|c| task::status_choices(c).contains(&status));
+        if task_id != shown || !allowed || !self.online() {
+            return Vec::new();
+        }
+        vec![Effect::SetTaskStatus {
+            plan_id,
+            task_id,
+            status,
+        }]
+    }
+
     fn status_changed(&mut self, change: &TaskStatusChanged) -> Vec<Effect> {
         self.cursor = Some(
             self.cursor
@@ -2441,6 +2638,15 @@ impl App {
             task_id: change.task_id,
             status: change.status,
         });
+        // The loop queue's running entry shows its task position.
+        let queue_effects = self.loop_queue.update(loop_queue::Event::RunMoved);
+        // The sidebar's live plans follow every task, whichever screen is open.
+        let mut effects = self.live_plans.update(sidebar::Event::TaskStatus {
+            plan_id: change.plan_id,
+            task_id: change.task_id,
+            status: change.status,
+        });
+        effects.extend(queue_effects);
         if let Some(detail) = &mut self.detail {
             detail.update(detail::Event::TaskStatus {
                 plan_id: change.plan_id,
@@ -2455,7 +2661,12 @@ impl App {
                 status: change.status,
             });
         }
-        vec![Effect::Persist]
+        if self.task_panel.task() == Some((change.plan_id, change.task_id)) {
+            // The task on screen moved: its output and messages may have too.
+            effects.extend(self.task_panel.refresh());
+        }
+        effects.push(Effect::Persist);
+        effects
     }
 
     /// The agent CLIs arrived (or could not): every screen that picks a driver or lists them.
@@ -2467,6 +2678,7 @@ impl App {
                 path,
             } => {
                 self.agent_setup = Some((agents.clone(), capabilities.clone()));
+                self.loop_queue.set_agent_setup(&agents, &capabilities);
                 let mut effects = self
                     .composer
                     .update(composer::Event::AgentsLoaded(agents.clone()));
@@ -2580,7 +2792,19 @@ impl App {
         }
         // Nor is a plan's runs changing outside their lifecycle (a pull request merged).
         if let Change::PlanRunsChanged(_) = event.change {
-            return vec![Effect::Persist];
+            // A run that went stale or ended moves a plan in or out of the sidebar's live list.
+            let mut effects = self.live_plans.update(sidebar::Event::Refresh);
+            // A run settling emits no queue event: the running entry's progress comes from here.
+            effects.extend(self.loop_queue.update(loop_queue::Event::RunMoved));
+            effects.push(Effect::Persist);
+            return effects;
+        }
+        // Nor is the loop queue: the Plans panel reads `loopQueue.get`, so a loop another client
+        // started or changed shows here.
+        if event.change == Change::LoopQueueChanged {
+            let mut effects = self.loop_queue.update(loop_queue::Event::Refresh);
+            effects.push(Effect::Persist);
+            return effects;
         }
         let mut effects = vec![Effect::LoadCatalog, Effect::Persist];
         if matches!(
@@ -2603,7 +2827,8 @@ impl App {
             | Change::McpServersChanged
             | Change::SkillsChanged
             | Change::ProjectActionsChanged(_)
-            | Change::PlanRunsChanged(_) => (None, None),
+            | Change::PlanRunsChanged(_)
+            | Change::LoopQueueChanged => (None, None),
             Change::ScheduleChanged(id)
             | Change::ScheduleDeleted(id)
             | Change::ScheduleRunChanged(id) => {
@@ -2779,6 +3004,25 @@ impl App {
     }
 
     /// An intent for the plan's detail (its project picker), when it is on top.
+    /// The run screen, while it is the screen on top.
+    fn run_on_top(&self) -> Option<&RunScreen> {
+        match self.stack.last() {
+            Some(Route::Run { plan_id, .. }) => {
+                self.run.as_ref().filter(|r| r.plan_id() == *plan_id)
+            }
+            _ => None,
+        }
+    }
+
+    fn run_event(&mut self, event: run_screen::Event) -> Vec<Effect> {
+        match (self.stack.last(), self.run.as_mut()) {
+            (Some(Route::Run { plan_id, .. }), Some(screen)) if screen.plan_id() == *plan_id => {
+                screen.update(event)
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn detail_intent(&mut self, event: detail::Event) -> Vec<Effect> {
         match (self.stack.last(), self.detail.as_mut()) {
             (Some(Route::Detail(id)), Some(screen)) if screen.plan_id() == *id => {
@@ -2881,7 +3125,7 @@ impl App {
                         if let Some(top) = self.stack.last_mut() {
                             *top = route;
                         }
-                        Vec::new()
+                        self.task_panel.open(plan_id, task_id)
                     }
                     _ => {
                         self.stack.push(route);
@@ -3051,9 +3295,33 @@ impl App {
                     Some(Err(_)) => return Vec::new(),
                     None => None,
                 };
-                self.plans.update(plans::Event::SetProject(project))
+                let mut effects = project.map_or_else(Vec::new, |id| {
+                    self.commander.record_project(&id.to_string())
+                });
+                effects.extend(self.plans.update(plans::Event::SetProject(project)));
+                effects
             }
+            Intent::SetPlanNoProjectFilter { no_project } => {
+                self.plans.update(plans::Event::SetNoProject(no_project))
+            }
+            Intent::SetPlanTitleFilter { title } => {
+                self.plans.update(plans::Event::SetTitle(title))
+            }
+            Intent::SetPlanSort { sort } => self.plans.update(plans::Event::SetSort(sort)),
+            Intent::SetPlansGrouped { grouped } => {
+                self.plans.update(plans::Event::SetGrouped(grouped))
+            }
+            Intent::ResumePlan { plan_id } => match plan_id.parse() {
+                Ok(id) => {
+                    let mut effects = self.intent(Intent::OpenPlan { plan_id });
+                    self.resume = Some(id);
+                    effects.extend(self.start_resumed());
+                    effects
+                }
+                Err(_) => Vec::new(),
+            },
             Intent::LoadMorePlans => self.plans.update(plans::Event::LoadMore),
+            Intent::LoopQueue { input } => self.loop_queue.update(loop_queue::Event::Input(input)),
             Intent::SetShowArchivedRepositories { show } => {
                 self.repositories.update(ListEvent::SetShowArchived(show))
             }
@@ -3114,6 +3382,7 @@ impl App {
             }
             Intent::RemoveProjectAvatar => self.editor_intent(project_editor::Event::RemoveAvatar),
             Intent::SaveProject => self.editor_intent(project_editor::Event::SaveTapped),
+            Intent::SetPlanTab { tab } => self.detail_intent(detail::Event::TabPicked(tab)),
             Intent::ChangePlanProject => self.detail_intent(detail::Event::ChangeProjectTapped),
             Intent::PickPlanProject { project_id } => {
                 match project_id.map(|text| text.parse::<ProjectId>()) {
@@ -3153,6 +3422,47 @@ impl App {
                     .map_or_else(Vec::new, |r| r.update(run_screen::Event::CancelTapped)),
                 _ => Vec::new(),
             },
+            Intent::CloseOutRun => self.run_event(run_screen::Event::CloseOutTapped),
+            Intent::CloseOutRunAs { status } => match status.parse() {
+                Ok(status) => self.run_event(run_screen::Event::CloseOutChosen(status)),
+                Err(_) => Vec::new(),
+            },
+            Intent::CancelCloseOutRun => self.run_event(run_screen::Event::CloseOutDismissed),
+            Intent::SelectRunTask { task_id } => match task_id.parse() {
+                Ok(id) => self.run_event(run_screen::Event::TaskSelected(id)),
+                Err(_) => Vec::new(),
+            },
+            Intent::SetRunTaskOnly { task_only } => {
+                self.run_event(run_screen::Event::ScopeSet { task_only })
+            }
+            Intent::SetRunFind { query } => self.run_event(run_screen::Event::FindChanged(query)),
+            Intent::SetRunFollow { follow } => self.run_event(run_screen::Event::FollowSet(follow)),
+            Intent::SetRunRailOpen { open } => self.run_event(run_screen::Event::RailOpenSet(open)),
+            Intent::SetTaskRailOpen { open } => {
+                self.task_panel.set_rail_open(open);
+                Vec::new()
+            }
+            Intent::SetTaskTab { tab } => {
+                self.task_panel.set_tab(tab);
+                Vec::new()
+            }
+            Intent::SetTaskStatus { task_id, status } => self.set_task_status(&task_id, &status),
+            Intent::CopyRunOutput => {
+                let text = self.run_on_top().map(RunScreen::output_text);
+                text.filter(|t| !t.is_empty())
+                    .map_or_else(Vec::new, |t| copy_text_effects(t, "output"))
+            }
+            Intent::OpenRunWorktree => {
+                let checkout = self.run_on_top().and_then(RunScreen::checkout_id);
+                checkout.map_or_else(Vec::new, |id| self.terminals.open_shell(Some(id)))
+            }
+            Intent::OpenUrl { url } => {
+                if crate::markdown::is_safe_link(&url) {
+                    vec![Effect::OpenUrl { url }]
+                } else {
+                    Vec::new()
+                }
+            }
             Intent::SetQuery { query } => {
                 self.update(Event::Search(search::Event::QueryChanged(query)))
             }
@@ -3941,8 +4251,19 @@ impl App {
     /// The screen on top of the stack came into view: build it if needed and let it refresh.
     fn enter(&mut self) -> Vec<Effect> {
         match self.stack.last().cloned() {
-            Some(Route::Plans) => self.plans.update(plans::Event::Opened),
-            Some(Route::Detail(plan_id) | Route::Task { plan_id, .. }) => {
+            Some(Route::Plans) => {
+                let mut effects = self.plans.update(plans::Event::Opened);
+                effects.extend(self.loop_queue.update(loop_queue::Event::Refresh));
+                if self.online() && !self.loop_queue.agents_loaded() {
+                    // The panel's Run with choices.
+                    effects.push(Effect::LoadAgents);
+                }
+                effects
+            }
+            Some(route @ (Route::Detail(_) | Route::Task { .. })) => {
+                let (Route::Detail(plan_id) | Route::Task { plan_id, .. }) = route else {
+                    return Vec::new();
+                };
                 if self.detail.as_ref().map(PlanDetailScreen::plan_id) != Some(plan_id) {
                     self.remember();
                     let mut screen = PlanDetailScreen::new(plan_id);
@@ -3962,6 +4283,9 @@ impl App {
                     .as_mut()
                     .map_or_else(Vec::new, |d| d.update(detail::Event::Opened));
                 effects.extend(self.enter_dock(plan_id));
+                if let Route::Task { task_id, .. } = route {
+                    effects.extend(self.task_panel.open(plan_id, task_id));
+                }
                 effects
             }
             Some(Route::Run { plan_id, run_id }) => {
@@ -3972,6 +4296,7 @@ impl App {
                 if !same {
                     self.remember();
                     let mut screen = RunScreen::new(plan_id, run_id, self.config.poll_interval);
+                    screen.set_clock(self.config.clock.clone());
                     if let Some(snapshot) = self.cache.runs.iter().find(|s| {
                         s.plan_id == plan_id
                             && run_id.is_none_or(|id| s.run.as_ref().is_some_and(|r| r.id == id))
@@ -4198,14 +4523,14 @@ impl App {
         effects
     }
 
-    /// The count the tab shows, from what the app already holds: the plans' totals across every
-    /// status (the Plans list's "All"), the chats and schedules the lists show by default
+    /// The count the tab shows, from what the app already holds: the plans not finished or dropped
+    /// (the Plans list's "Active"), the chats and schedules the lists show by default
     /// (not archived or deleted), the projects, and the repositories not archived (what the
     /// list shows until "show archived" is on). Zero and unknown draw nothing.
     fn tab_count(&self, tab: Tab) -> Option<u32> {
         let count = |n: usize| u32::try_from(n).ok();
         match tab {
-            Tab::Plans => Some(self.plans.total()),
+            Tab::Plans => Some(self.plans.active_total()),
             Tab::Chats => self.chat_list.count(),
             Tab::Scheduled => self.scheduled.count(),
             Tab::Projects => count(self.catalog.projects().len()),
@@ -4246,6 +4571,7 @@ impl App {
         AppView {
             toasts,
             toast_overflow,
+            live_plans: self.live_plans.view(),
             settings_pages: if tab == Tab::Settings {
                 SettingsPage::entries(self.settings.page())
             } else {
@@ -4271,6 +4597,25 @@ impl App {
             window_title: self.window_title(),
             terminal_panel: self.terminal_panel_view(),
             action_chords: self.action_chords(),
+            toolbar: self.toolbar_view(),
+        }
+    }
+
+    /// [`AppView::toolbar`]: the plan detail's or the run's, while it is on top.
+    fn toolbar_view(&self) -> Option<RouteToolbarView> {
+        match self.stack.last() {
+            Some(Route::Detail(id)) => self
+                .detail
+                .as_ref()
+                .filter(|d| d.plan_id() == *id)
+                .map(PlanDetailScreen::toolbar),
+            Some(Route::Run { .. }) => self.run_on_top().map(RunScreen::toolbar),
+            Some(Route::Task { plan_id, task_id }) => self
+                .detail
+                .as_ref()
+                .filter(|d| d.plan_id() == *plan_id)
+                .map(|d| task::toolbar(d, *task_id)),
+            _ => None,
         }
     }
 
@@ -4309,7 +4654,13 @@ impl App {
         match &route {
             Route::Plans => (
                 ScreenView::Plans {
-                    view: self.plans.view_in(&self.catalog),
+                    view: {
+                        let mut view = self
+                            .plans
+                            .view_in(&self.catalog, &self.commander.prefs().projects);
+                        self.loop_queue.decorate(&mut view);
+                        view
+                    },
                 },
                 "Plans".to_owned(),
             ),
@@ -4325,8 +4676,10 @@ impl App {
             }
             Route::Task { plan_id, task_id } => {
                 let mut view = match self.detail.as_ref().filter(|d| d.plan_id() == *plan_id) {
-                    Some(screen) => task::view(screen, *task_id),
-                    None => task::view(&PlanDetailScreen::new(*plan_id), *task_id),
+                    Some(screen) => task::view(screen, *task_id, &self.task_panel),
+                    None => {
+                        task::view(&PlanDetailScreen::new(*plan_id), *task_id, &self.task_panel)
+                    }
                 };
                 view.inspector_open = self.composer.inspector_open(self.width);
                 view.dock = self.dock_view(*plan_id, Some(*task_id));
@@ -4643,6 +4996,37 @@ mod tests {
     }
 
     #[test]
+    fn open_url_opens_web_links_only_and_run_intents_off_the_run_screen_do_nothing() {
+        let mut app = app();
+        let web = "https://example.com/pr/1".to_owned();
+        assert_eq!(
+            intent(&mut app, Intent::OpenUrl { url: web.clone() }),
+            [Effect::OpenUrl { url: web }]
+        );
+        for url in ["file:///etc/passwd", "javascript:alert(1)"] {
+            assert!(
+                intent(
+                    &mut app,
+                    Intent::OpenUrl {
+                        url: url.to_owned()
+                    }
+                )
+                .is_empty()
+            );
+        }
+        for stray in [
+            Intent::CopyRunOutput,
+            Intent::OpenRunWorktree,
+            Intent::SetRunFind {
+                query: "x".to_owned(),
+            },
+            Intent::SetRunFollow { follow: false },
+        ] {
+            assert!(intent(&mut app, stray).is_empty());
+        }
+    }
+
+    #[test]
     fn plans_loading_has_no_problem_and_a_failed_refresh_is_a_warning_with_a_retry() {
         let mut app = app();
         let generation = |effects: &[Effect]| {
@@ -4724,6 +5108,54 @@ mod tests {
                 Tab::Usage,
                 Tab::Settings,
             ]
+        );
+    }
+
+    #[test]
+    fn the_no_project_filter_loads_only_plans_without_a_project_and_all_projects_clears_it() {
+        let mut app = app();
+        app.update(Event::StatusSubscribed);
+        let loaded = |effects: &[Effect]| {
+            effects.iter().find_map(|e| match e {
+                Effect::LoadPlans {
+                    project_id,
+                    no_project,
+                    ..
+                } => Some((*project_id, *no_project)),
+                _ => None,
+            })
+        };
+        let effects = app.update(Event::Intent(Intent::SetPlanNoProjectFilter {
+            no_project: true,
+        }));
+        assert_eq!(loaded(&effects), Some((None, true)));
+        assert!(
+            matches!(&app.view().screen, ScreenView::Plans { view } if view.no_project_filter && view.project_filter.is_none())
+        );
+        let effects = app.update(Event::Intent(Intent::SetPlanProjectFilter {
+            project_id: None,
+        }));
+        assert_eq!(loaded(&effects), Some((None, false)));
+    }
+
+    #[test]
+    fn picking_a_project_in_the_plans_list_is_remembered_as_recent() {
+        let mut app = app();
+        let id = ProjectId::new_v7().to_string();
+        let effects = app.update(Event::Intent(Intent::SetPlanProjectFilter {
+            project_id: Some(id.clone()),
+        }));
+        assert!(effects.iter().any(
+            |e| matches!(e, Effect::SaveCommanderPrefs { prefs } if prefs.projects == [id.clone()])
+        ));
+        let effects = app.update(Event::Intent(Intent::SetPlanProjectFilter {
+            project_id: None,
+        }));
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, Effect::SaveCommanderPrefs { .. })),
+            "All projects is not a recent"
         );
     }
 
@@ -4844,6 +5276,8 @@ mod tests {
         let [newer, older] = [2, 1].map(|created| plans::PlanSnapshot {
             plan: plan("p", WorkStatus::Pending, created),
             tasks: Vec::new(),
+            task_titles: Vec::new(),
+            latest_run: None,
         });
         let next = ot_client::Cursor::new(newer.plan.created_at, newer.plan.id);
         app.update(plans_loaded(0, false, vec![newer], Some(next.clone())));
@@ -4851,8 +5285,11 @@ mod tests {
         assert_eq!(
             intent(&mut app, Intent::LoadMorePlans),
             [Effect::LoadPlans {
-                filter: PlanFilter::All,
+                filter: PlanFilter::Active,
                 project_id: None,
+                no_project: false,
+                title: String::new(),
+                sort: PlanSort::Updated,
                 after: Some(next),
                 generation: 0,
             }]
@@ -4879,6 +5316,9 @@ mod tests {
                 Effect::LoadPlans {
                     filter: PlanFilter::Blocked,
                     project_id: None,
+                    no_project: false,
+                    title: String::new(),
+                    sort: PlanSort::Updated,
                     after: None,
                     generation: 2,
                 }
@@ -5131,9 +5571,11 @@ mod tests {
         let snapshot = |status, created| plans::PlanSnapshot {
             plan: plan("p", status, created),
             tasks: Vec::new(),
+            task_titles: Vec::new(),
+            latest_run: None,
         };
 
-        // Plans: every plan, whatever its status (the list's "All").
+        // Plans: the active ones (the list's "Active"), not the total.
         app.update(plans_loaded(
             1,
             false,
@@ -5144,7 +5586,7 @@ mod tests {
             ],
             None,
         ));
-        assert_eq!(count_of(&app, Tab::Plans), Some(3));
+        assert_eq!(count_of(&app, Tab::Plans), Some(1));
 
         // Projects and repositories: archived repositories are not listed by default.
         let kept = repository("kept", false);
@@ -5362,6 +5804,62 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebars_live_plans_load_and_follow_tasks_from_any_screen() {
+        let mut app = App::new(AppConfig::default(), None, 0);
+        app.update(Event::Connection(ConnectionEvent::Connected));
+        app.update(Event::StatusSubscribed);
+        app.update(Event::Intent(Intent::OpenTab { tab: Tab::Usage }));
+        let mut running = plans::PlanSnapshot {
+            plan: plan("live", WorkStatus::InProgress, 1),
+            tasks: Vec::new(),
+            task_titles: Vec::new(),
+            latest_run: None,
+        };
+        let task_id = TaskId::new_v7();
+        running.tasks = vec![
+            (task_id, WorkStatus::InProgress),
+            (TaskId::new_v7(), WorkStatus::Pending),
+        ];
+        running.task_titles = vec![String::new(); 2];
+        let plan_id = running.plan.id;
+        app.update(Event::LivePlans(sidebar::Event::Loaded {
+            generation: 1,
+            page: ot_client::PlanPage {
+                page: ot_client::Page {
+                    items: vec![running],
+                    next: None,
+                },
+                counts: Vec::new(),
+            },
+        }));
+        let view = app.view();
+        assert_eq!(view.tab, Tab::Usage);
+        assert_eq!(view.live_plans.len(), 1);
+        assert_eq!(view.live_plans[0].note, "0/2");
+        // A task finishing on the stream updates the row and reads the list again.
+        let effects = app.update(Event::StatusChanged(TaskStatusChanged {
+            event_id: 1,
+            plan_id,
+            task_id,
+            status: WorkStatus::Completed,
+            at: ot_client::domain::UnixMillis(0),
+        }));
+        assert!(effects.contains(&Effect::LoadLivePlans { generation: 2 }));
+        assert_eq!(app.view().live_plans[0].note, "1/2");
+        // A plan's runs changing (a run went stale) reads it again too, once the read lands.
+        assert!(
+            app.update(Event::EntityChanged(EntityChanged {
+                event_id: 2,
+                change: Change::PlanRunsChanged(plan_id),
+                at: ot_client::domain::UnixMillis(0),
+            }))
+            .iter()
+            .all(|e| *e != Effect::LoadLivePlans { generation: 3 }),
+            "folded into the read in flight"
+        );
+    }
+
+    #[test]
     fn connecting_subscribes_from_the_cursor_and_the_stream_triggers_the_reload() {
         let mut app = App::new(AppConfig::default(), None, 0);
         assert_eq!(app.view().connection.status, ConnectionStatus::Connecting);
@@ -5371,17 +5869,20 @@ mod tests {
         );
         let effects = app.update(Event::StatusSubscribed);
         assert_eq!(
-            effects[..2],
-            [
-                Effect::LoadPlans {
-                    filter: PlanFilter::All,
-                    project_id: None,
-                    after: None,
-                    generation: 1,
-                },
-                Effect::LoadCatalog,
-            ]
+            effects[0],
+            Effect::LoadPlans {
+                filter: PlanFilter::Active,
+                project_id: None,
+                no_project: false,
+                title: String::new(),
+                sort: PlanSort::Updated,
+                after: None,
+                generation: 1,
+            }
         );
+        // The sidebar's live plans and the catalog load whatever screen is on top.
+        assert!(effects.contains(&Effect::LoadLivePlans { generation: 1 }));
+        assert!(effects.contains(&Effect::LoadCatalog));
         // The terminal list is followed from the first connection.
         assert!(effects.contains(&Effect::SubscribeTerminals {
             generation: 1,
@@ -5594,8 +6095,16 @@ mod tests {
 
         assert_eq!(
             intent(&mut app, open_task(&tasks[0])),
-            [Effect::LoadPlan { plan_id: p.id }, Effect::LoadAgents],
-            "opening refreshes the plan it reads from"
+            [
+                Effect::LoadPlan { plan_id: p.id },
+                Effect::LoadAgents,
+                Effect::LoadTaskPanel {
+                    plan_id: p.id,
+                    task_id: tasks[0].id,
+                    generation: 1,
+                }
+            ],
+            "opening refreshes the plan it reads from and loads the task's panel"
         );
         let view = app.view();
         assert_eq!((screen_name(&app), view.tab), ("task", Tab::Plans));
@@ -5605,17 +6114,22 @@ mod tests {
         };
         assert_eq!(shown.next_task_id, Some(tasks[1].id.to_string()));
 
-        assert_eq!(
-            intent(&mut app, open_task(&tasks[1])),
-            [],
-            "the next task of the same plan needs no reload"
+        assert!(
+            intent(&mut app, open_task(&tasks[1]))
+                .iter()
+                .all(|e| matches!(e, Effect::LoadTaskPanel { .. })),
+            "the next task of the same plan needs no plan reload, only its own panel"
         );
         assert_eq!(app.view().title, "task 2");
         assert_eq!(
             intent(&mut app, Intent::Refresh),
             [Effect::LoadPlan { plan_id: p.id }, Effect::LoadAgents]
         );
-        assert_eq!(intent(&mut app, open_task(&tasks[2])), []);
+        assert!(
+            intent(&mut app, open_task(&tasks[2]))
+                .iter()
+                .all(|e| matches!(e, Effect::LoadTaskPanel { .. }))
+        );
         assert_eq!(app.view().title, "task 3");
         intent(&mut app, Intent::Back);
         assert_eq!(
@@ -5673,10 +6187,11 @@ mod tests {
         // From every position, → reaches the next and ← the previous, wrapping at the ends.
         for (i, from) in tasks.iter().enumerate() {
             open_task(&mut app, p.id, from.id);
-            assert_eq!(
-                step(&mut app, StepDirection::Next),
-                [],
-                "stepping needs no reload"
+            assert!(
+                step(&mut app, StepDirection::Next)
+                    .iter()
+                    .all(|e| matches!(e, Effect::LoadTaskPanel { .. })),
+                "stepping needs no plan reload, only the task's panel"
             );
             assert_eq!(on(&app), tasks[(i + 1) % 4].id.to_string());
             intent(&mut app, Intent::Back);
@@ -5741,7 +6256,12 @@ mod tests {
             [
                 Effect::LoadPlan { plan_id: p.id },
                 Effect::LoadAgents,
-                Effect::LoadPlanChat { plan_id: p.id }
+                Effect::LoadPlanChat { plan_id: p.id },
+                Effect::LoadTaskPanel {
+                    plan_id: p.id,
+                    task_id: t.id,
+                    generation: 1,
+                }
             ]
         );
         assert_eq!(app.view().title, "Loading…");
@@ -5886,6 +6406,8 @@ mod tests {
             vec![plans::PlanSnapshot {
                 plan: p.clone(),
                 tasks: vec![(t.id, t.status)],
+                task_titles: vec![t.title.clone()],
+                latest_run: None,
             }],
             None,
         ));
@@ -5914,6 +6436,8 @@ mod tests {
             vec![plans::PlanSnapshot {
                 plan: p,
                 tasks: Vec::new(),
+                task_titles: Vec::new(),
+                latest_run: None,
             }],
             None,
         ));
@@ -6620,6 +7144,82 @@ mod tests {
         intent(&mut app, Intent::SetSidebarHidden { hidden: false });
         intent(&mut app, Intent::SetSidebarHidden { hidden: false });
         assert!(!app.view().sidebar_hidden);
+    }
+
+    #[test]
+    fn a_status_is_set_only_for_the_task_on_screen_to_a_status_its_menu_offers() {
+        let mut app = app();
+        let p = plan("Spikes", WorkStatus::InProgress, 1);
+        let t = task(p.id, 1, WorkStatus::Pending);
+        open_plan(&mut app, p.id);
+        app.update(Event::Detail(detail::Event::Loaded {
+            plan_id: p.id,
+            plan: Some(p.clone()),
+            tasks: vec![t.clone()],
+            runs: Vec::new(),
+        }));
+        open_task(&mut app, p.id, t.id);
+        let set = |app: &mut App, task_id: &str, status: &str| {
+            intent(
+                app,
+                Intent::SetTaskStatus {
+                    task_id: task_id.to_owned(),
+                    status: status.to_owned(),
+                },
+            )
+        };
+        assert_eq!(
+            set(&mut app, &t.id.to_string(), "COMPLETED"),
+            [Effect::SetTaskStatus {
+                plan_id: p.id,
+                task_id: t.id,
+                status: WorkStatus::Completed,
+            }]
+        );
+        assert!(
+            set(&mut app, &t.id.to_string(), "PENDING").is_empty(),
+            "no change to offer"
+        );
+        assert!(
+            set(&mut app, &t.id.to_string(), "PROMOTED").is_empty(),
+            "not in the menu"
+        );
+        assert!(set(&mut app, &TaskId::new_v7().to_string(), "COMPLETED").is_empty());
+        app.update(Event::TaskPanel(task_panel::Event::StatusSet {
+            plan_id: p.id,
+            task_id: t.id,
+            status: WorkStatus::Completed,
+        }));
+        let ScreenView::TaskDetail { view } = app.view().screen else {
+            panic!("expected the task screen");
+        };
+        assert_eq!(view.status_label, "Done");
+    }
+
+    #[test]
+    fn the_plan_tab_survives_opening_a_task_and_going_back() {
+        let mut app = app();
+        let (plan_id, task_id) = (PlanId::new_v7(), TaskId::new_v7());
+        let tab = |app: &App| match app.view().screen {
+            ScreenView::PlanDetail { view } => view.tab,
+            other => panic!("not a plan: {other:?}"),
+        };
+        open_plan(&mut app, plan_id);
+        assert_eq!(tab(&app), crate::PlanTab::Tasks);
+        assert!(app.view().toolbar.is_some());
+        intent(
+            &mut app,
+            Intent::SetPlanTab {
+                tab: crate::PlanTab::Runs,
+            },
+        );
+        open_task(&mut app, plan_id, task_id);
+        assert!(
+            app.view().toolbar.is_some_and(|t| t.primary.is_none()),
+            "the task has its own toolbar, with no Run plan"
+        );
+        intent(&mut app, Intent::Back);
+        assert_eq!(tab(&app), crate::PlanTab::Runs);
     }
 
     #[test]
@@ -7654,6 +8254,80 @@ mod tests {
         app.update(Event::Detail(detail::Event::StartFailed {
             failure: ClientFailure::new(FailureKind::Other, "daemon refused"),
         }));
+    }
+
+    #[test]
+    fn resume_opens_the_plan_and_starts_it_once_loaded() {
+        let mut app = app();
+        let a = plan("A", WorkStatus::InProgress, 1);
+        // Nothing starts before the plan has loaded.
+        let effects = intent(
+            &mut app,
+            Intent::ResumePlan {
+                plan_id: a.id.to_string(),
+            },
+        );
+        assert!(!effects.iter().any(|e| matches!(e, Effect::StartRun { .. })));
+        let effects = app.update(Event::Detail(detail::Event::Loaded {
+            plan_id: a.id,
+            plan: Some(a.clone()),
+            tasks: vec![task(a.id, 1, WorkStatus::Pending)],
+            runs: Vec::new(),
+        }));
+        assert!(effects.contains(&Effect::StartRun { plan_id: a.id }));
+        // Only once.
+        let effects = app.update(Event::Detail(detail::Event::Refresh));
+        assert!(!effects.iter().any(|e| matches!(e, Effect::StartRun { .. })));
+    }
+
+    #[test]
+    fn resume_on_a_plan_with_nothing_to_run_stays_on_the_plan_without_starting() {
+        let mut app = app();
+        let a = plan("A", WorkStatus::InProgress, 1);
+        intent(
+            &mut app,
+            Intent::ResumePlan {
+                plan_id: a.id.to_string(),
+            },
+        );
+        let effects = app.update(Event::Detail(detail::Event::Loaded {
+            plan_id: a.id,
+            plan: Some(a.clone()),
+            tasks: Vec::new(),
+            runs: Vec::new(),
+        }));
+        assert!(!effects.iter().any(|e| matches!(e, Effect::StartRun { .. })));
+        assert!(matches!(app.view().screen, ScreenView::PlanDetail { .. }));
+    }
+
+    #[test]
+    fn leaving_before_the_plan_loads_drops_a_resume() {
+        let mut app = app();
+        let a = plan("A", WorkStatus::InProgress, 1);
+        intent(
+            &mut app,
+            Intent::ResumePlan {
+                plan_id: a.id.to_string(),
+            },
+        );
+        intent(&mut app, Intent::Back);
+        load_detail(&mut app, &a);
+        let effects = app.update(Event::Detail(detail::Event::Refresh));
+        assert!(!effects.iter().any(|e| matches!(e, Effect::StartRun { .. })));
+    }
+
+    #[test]
+    fn grouping_is_a_preference_that_loads_nothing() {
+        let mut app = app();
+        assert!(app.plans.view().grouped);
+        let effects = intent(&mut app, Intent::SetPlansGrouped { grouped: false });
+        assert!(
+            effects
+                .iter()
+                .all(|e| !matches!(e, Effect::LoadPlans { .. }))
+        );
+        let view = app.plans.view();
+        assert!(!view.grouped && view.groups.is_empty());
     }
 
     #[test]

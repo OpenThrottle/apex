@@ -2,8 +2,9 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AppView, ConnectionAction, ConnectionView, Control, Intent, ScreenProblem, ScreenView,
-    SessionActionView, SettingsPageEntry, StepDirection, Tab, TabEntry, Tone, WidthClass,
+    AppView, ConnectionAction, ConnectionView, Control, Intent, LivePlanView, PrimaryActionView,
+    RouteToolbarView, ScreenProblem, ScreenView, SessionActionView, SettingsPageEntry,
+    StepDirection, Tab, TabEntry, Tone, ToolbarActionView, ToolbarMenuView, WidthClass,
 };
 
 use crate::chat::ChatScreen;
@@ -11,6 +12,7 @@ use crate::chat_list::{ChatListScreen, open_chat};
 use crate::common::{Banner, Dot, Icon, Wide, control_tooltip, send};
 use crate::drawer::{Drawer, DrawerSheet};
 use crate::scheduled::ScheduledLayout;
+use crate::stepper::Stepper;
 use crate::{commander, detail, issues, plans, projects, run, search, settings, task, usage};
 use ot_app_core::{ChatListView, ChatView};
 
@@ -23,7 +25,8 @@ await new Promise(() => {});
 ";
 
 /// Cmd/Ctrl+N, Cmd/Ctrl+Shift+M, Esc, the history keys (Cmd+Left/Right on macOS,
-/// Alt+Left/Right elsewhere) and, on the task screen, the plain left and right arrows, which the
+/// Alt+Left/Right elsewhere) and, on the task screen, the plain left and right arrows (and K and J),
+/// which the
 /// page reports and `Hotkeys` acts on. The history keys are left alone in text fields and the
 /// palette, where they move the caret, and when the history has nowhere to go (`window.otHistory`,
 /// which `Hotkeys` keeps current). The task screen's keys are plain presses outside any text field,
@@ -57,7 +60,8 @@ document.addEventListener('keydown', (event) => {
   }
   const task = document.querySelector('[data-task-keys]');
   if (task && plain && !typing(event.target) && !document.querySelector('.cmd-panel')) {
-    const step = { ArrowLeft: 'previous', ArrowRight: 'next' }[event.key];
+    // K and J step like the arrows (the inspector lists them), unless a field has the keyboard.
+    const step = { ArrowLeft: 'previous', ArrowRight: 'next', k: 'previous', j: 'next' }[event.key];
     if (step && task.dataset['step' + step[0].toUpperCase() + step.slice(1)] === 'true') {
       event.preventDefault();
       dioxus.send(step);
@@ -323,7 +327,13 @@ pub fn Shell(view: AppView) -> Element {
                 can_dictate,
                 dock_expanded,
             }
-            TabBar { selected: view.tab, tabs: view.tabs.clone(), settings_pages: view.settings_pages.clone() }
+            TabBar {
+                selected: view.tab,
+                tabs: view.tabs.clone(),
+                live_plans: view.live_plans.clone(),
+                connection: view.connection.clone(),
+                settings_pages: view.settings_pages.clone(),
+            }
             div { class: "main",
                 Header {
                     sidebar_hidden: view.sidebar_hidden,
@@ -335,6 +345,7 @@ pub fn Shell(view: AppView) -> Element {
                     session_actions,
                     terminal_open: view.terminal_panel.open,
                     terminal_running: view.terminal_panel.running_count,
+                    toolbar: view.toolbar.clone(),
                 }
                 ConnectionRow { problem: view.problem.clone(), connection: view.connection.clone() }
                 div { class: "{content_class}",
@@ -400,6 +411,9 @@ fn Header(
     session_actions: Option<Vec<SessionActionView>>,
     terminal_open: bool,
     terminal_running: u32,
+    /// A screen's route toolbar: breadcrumb, secondary actions and the primary action. The
+    /// breadcrumb replaces the plain `title`; the plan detail supplies one.
+    toolbar: Option<RouteToolbarView>,
 ) -> Element {
     let sidebar = if sidebar_hidden {
         Control::ShowSidebar
@@ -424,7 +438,11 @@ fn Header(
             if can_go_back {
                 button { class: "back", aria_label: "Back", onclick: move |_| send(Intent::Back), "‹" }
             }
-            h1 { class: "title", "{title}" }
+            if let Some(toolbar) = toolbar {
+                RouteToolbar { toolbar, title }
+            } else {
+                h1 { class: "title", "{title}" }
+            }
             if let Some(actions) = session_actions {
                 crate::chat::SessionMenu { actions }
             }
@@ -484,40 +502,372 @@ fn Header(
     }
 }
 
+/// The route toolbar: the breadcrumb (or the plain title when the screen has none), then the
+/// secondary actions and the primary action, which may be split into an action and a menu. Every
+/// click sends the [`Intent`] the view carries.
 #[component]
-fn TabBar(selected: Tab, tabs: Vec<TabEntry>, settings_pages: Vec<SettingsPageEntry>) -> Element {
+fn RouteToolbar(toolbar: RouteToolbarView, title: String) -> Element {
     rsx! {
-        nav { class: "tabs",
-            div { class: "brand", "OpenThrottle" }
-            for entry in tabs {
-                TabButton {
-                    key: "{tab_label(entry.tab)}",
-                    tab: entry.tab,
-                    selected,
-                    label: tab_label(entry.tab),
-                    icon: tab_icon(entry.tab),
-                    count: entry.count,
+        if let Some(crumbs) = &toolbar.breadcrumb {
+            nav { class: "breadcrumb", aria_label: "Breadcrumb",
+                ol {
+                    for (at , crumb) in crumbs.ancestors.iter().enumerate() {
+                        li { key: "{at}",
+                            button {
+                                class: "crumb",
+                                onclick: {
+                                    let intent = crumb.intent.clone();
+                                    move |_| send(intent.clone())
+                                },
+                                "{crumb.label}"
+                            }
+                            span { class: "crumb-sep", aria_hidden: "true", "/" }
+                        }
+                    }
+                    li { class: "crumb-current", aria_current: "page",
+                        h1 { class: "title", "{crumbs.current}" }
+                    }
                 }
             }
-            // Settings' pages, only while it is selected (empty otherwise).
-            if !settings_pages.is_empty() {
-                div { class: "tab-subitems", role: "group", aria_label: "Settings pages",
-                    for entry in settings_pages {
-                        {
-                            let page = entry.page;
-                            rsx! {
-                                button {
-                                    key: "{entry.label}",
-                                    class: if entry.selected { "tab-sub selected" } else { "tab-sub" },
-                                    aria_current: if entry.selected { "page" } else { "false" },
-                                    onclick: move |_| send(Intent::OpenSettingsPage { page }),
-                                    "{entry.label}"
+        } else {
+            h1 { class: "title", "{title}" }
+        }
+        if let Some(stepper) = toolbar.stepper.clone() {
+            Stepper { stepper }
+        }
+        for (at , action) in toolbar.secondary.iter().enumerate() {
+            button {
+                key: "{at}",
+                class: "btn toolbar-btn",
+                disabled: !action.enabled(),
+                title: action.disabled_reason.clone().unwrap_or_default(),
+                onclick: {
+                    let intent = action.intent.clone();
+                    move |_| send(intent.clone())
+                },
+                "{action.label}"
+            }
+        }
+        for (at , menu) in toolbar.menus.iter().enumerate() {
+            ChoiceMenu { key: "{at}", menu: menu.clone() }
+        }
+        if !toolbar.more.is_empty() {
+            MoreMenu { entries: toolbar.more.clone() }
+        }
+        if let Some(primary) = toolbar.primary {
+            PrimaryButton { primary }
+        }
+    }
+}
+
+/// A button that shows the current choice (a task's status, in its tone) and opens a menu of the
+/// others. Closes like the other toolbar menus.
+#[component]
+fn ChoiceMenu(menu: ToolbarMenuView) -> Element {
+    let mut open = use_signal(|| false);
+    let blocked = menu.disabled_reason.is_some();
+    rsx! {
+        div {
+            class: "split-btn",
+            onkeydown: move |event| {
+                if *open.peek() && event.key() == Key::Escape {
+                    event.prevent_default();
+                    open.set(false);
+                }
+            },
+            button {
+                class: "btn toolbar-btn choice-btn",
+                aria_haspopup: "menu",
+                aria_expanded: "{open()}",
+                disabled: blocked,
+                title: menu.disabled_reason.clone().unwrap_or_default(),
+                onclick: move |_| open.toggle(),
+                Dot { tone: menu.tone, active: false }
+                "{menu.label}"
+                span { aria_hidden: "true", "\u{25be}" }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div { class: "menu split-menu", role: "menu",
+                    for (at , entry) in menu.entries.iter().enumerate() {
+                        button {
+                            key: "{at}",
+                            role: "menuitem",
+                            disabled: !entry.enabled(),
+                            title: entry.disabled_reason.clone().unwrap_or_default(),
+                            onclick: {
+                                let intent = entry.intent.clone();
+                                move |_| {
+                                    open.set(false);
+                                    send(intent.clone());
+                                }
+                            },
+                            "{entry.label}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The ⋯ button after the secondary actions: a menu of the less common actions, each with its
+/// disabled reason as the tooltip. It closes on Escape, on a click outside and after a pick.
+#[component]
+fn MoreMenu(entries: Vec<ToolbarActionView>) -> Element {
+    let mut open = use_signal(|| false);
+    rsx! {
+        div {
+            class: "split-btn",
+            onkeydown: move |event| {
+                if *open.peek() && event.key() == Key::Escape {
+                    event.prevent_default();
+                    open.set(false);
+                }
+            },
+            button {
+                class: "btn toolbar-btn",
+                aria_label: "More actions",
+                aria_haspopup: "menu",
+                aria_expanded: "{open()}",
+                onclick: move |_| open.toggle(),
+                span { aria_hidden: "true", "\u{22ef}" }
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div { class: "menu split-menu", role: "menu",
+                    for (at , entry) in entries.iter().enumerate() {
+                        button {
+                            key: "{at}",
+                            role: "menuitem",
+                            disabled: !entry.enabled(),
+                            title: entry.disabled_reason.clone().unwrap_or_default(),
+                            onclick: {
+                                let intent = entry.intent.clone();
+                                move |_| {
+                                    open.set(false);
+                                    send(intent.clone());
+                                }
+                            },
+                            "{entry.label}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The primary action; with a menu, a split button whose chevron opens the alternatives. The menu
+/// closes on Escape, on a click outside and after a pick; Up and Down move between its entries.
+#[component]
+fn PrimaryButton(primary: PrimaryActionView) -> Element {
+    let mut open = use_signal(|| false);
+    let split = primary.is_split();
+    let action = primary.action.clone();
+    rsx! {
+        div {
+            class: if split { "split-btn" } else { "split-btn single" },
+            onkeydown: move |event| {
+                if *open.peek() && event.key() == Key::Escape {
+                    event.prevent_default();
+                    open.set(false);
+                }
+            },
+            button {
+                class: "btn primary toolbar-btn",
+                disabled: !action.enabled(),
+                title: action.disabled_reason.clone().unwrap_or_default(),
+                onclick: {
+                    let intent = action.intent.clone();
+                    move |_| send(intent.clone())
+                },
+                "{action.label}"
+            }
+            if split {
+                button {
+                    class: "btn primary toolbar-btn split-more",
+                    aria_label: "More {action.label} options",
+                    aria_haspopup: "menu",
+                    aria_expanded: "{open()}",
+                    onclick: move |_| open.toggle(),
+                    span { aria_hidden: "true", "\u{25be}" }
+                }
+            }
+            if split && open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div {
+                    class: "menu split-menu",
+                    role: "menu",
+                    onkeydown: move |event| {
+                        let step = match event.key() {
+                            Key::ArrowDown => "nextElementSibling",
+                            Key::ArrowUp => "previousElementSibling",
+                            _ => return,
+                        };
+                        event.prevent_default();
+                        document::eval(&format!("document.activeElement?.{step}?.focus();"));
+                    },
+                    for (at , entry) in primary.menu.iter().enumerate() {
+                        button {
+                            key: "{at}",
+                            role: "menuitem",
+                            disabled: !entry.enabled(),
+                            title: entry.disabled_reason.clone().unwrap_or_default(),
+                            onmounted: move |event| async move {
+                                if at == 0 {
+                                    let _ = event.set_focus(true).await;
+                                }
+                            },
+                            onclick: {
+                                let intent = entry.intent.clone();
+                                move |_| {
+                                    open.set(false);
+                                    send(intent.clone());
+                                }
+                            },
+                            "{entry.label}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The tabs under the "Work" heading, in order.
+const WORK_TABS: [Tab; 3] = [Tab::Chats, Tab::Scheduled, Tab::Issues];
+/// The tabs under the "Library" heading, in order.
+const LIBRARY_TABS: [Tab; 4] = [Tab::Projects, Tab::Repositories, Tab::Search, Tab::Usage];
+
+/// The key that opens the commander, as the sidebar's jump field shows it.
+const fn jump_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘K"
+    } else {
+        "Ctrl K"
+    }
+}
+
+/// The sidebar: a jump field that opens the commander, Plans first with the live plans nested
+/// under it, then the Work and Library sections, and Settings with the connection state at the
+/// foot. On a narrow window the same buttons are the bottom bar, without the extras.
+#[component]
+fn TabBar(
+    selected: Tab,
+    tabs: Vec<TabEntry>,
+    live_plans: Vec<LivePlanView>,
+    connection: ConnectionView,
+    settings_pages: Vec<SettingsPageEntry>,
+) -> Element {
+    let button = |tab: Tab| {
+        let count = tabs.iter().find(|e| e.tab == tab).and_then(|e| e.count);
+        rsx! {
+            TabButton {
+                key: "{tab_label(tab)}",
+                tab,
+                selected,
+                label: tab_label(tab),
+                icon: tab_icon(tab),
+                count,
+            }
+        }
+    };
+    rsx! {
+        nav { class: "tabs", aria_label: "Primary",
+            div { class: "brand", "OpenThrottle" }
+            button {
+                class: "tab-jump",
+                title: "Jump to a plan, a thread or a command",
+                onclick: move |_| send(Intent::OpenCommander),
+                svg {
+                    class: "tab-icon",
+                    view_box: "0 0 24 24",
+                    fill: "none",
+                    stroke: "currentColor",
+                    stroke_width: "2",
+                    stroke_linecap: "round",
+                    path { d: "{tab_icon(Tab::Search)}" }
+                }
+                span { class: "tab-jump-label", "Jump to…" }
+                span { class: "tab-jump-key mono", "{jump_hint()}" }
+            }
+            div { class: "tab-section",
+                {button(Tab::Plans)}
+                if !live_plans.is_empty() {
+                    div { class: "live-plans", role: "group", aria_label: "Live plans",
+                        for plan in live_plans {
+                            LivePlanButton { key: "{plan.id}", plan }
+                        }
+                    }
+                }
+            }
+            div { class: "tab-section", role: "group", aria_label: "Work",
+                div { class: "tab-heading", "Work" }
+                for tab in WORK_TABS {
+                    {button(tab)}
+                }
+            }
+            div { class: "tab-section", role: "group", aria_label: "Library",
+                div { class: "tab-heading", "Library" }
+                for tab in LIBRARY_TABS {
+                    {button(tab)}
+                }
+            }
+            div { class: "tab-foot",
+                {button(Tab::Settings)}
+                // Settings' pages, only while it is selected (empty otherwise).
+                if !settings_pages.is_empty() {
+                    div { class: "tab-subitems", role: "group", aria_label: "Settings pages",
+                        for entry in settings_pages {
+                            {
+                                let page = entry.page;
+                                rsx! {
+                                    button {
+                                        key: "{entry.label}",
+                                        class: if entry.selected { "tab-sub selected" } else { "tab-sub" },
+                                        aria_current: if entry.selected { "page" } else { "false" },
+                                        onclick: move |_| send(Intent::OpenSettingsPage { page }),
+                                        "{entry.label}"
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                div { class: "tab-connection", title: connection.detail.clone().unwrap_or_default(),
+                    Dot { tone: connection.tone, active: false }
+                    span { "{connection.label}" }
+                }
             }
+        }
+    }
+}
+
+/// One live plan under Plans: a tone dot, the title and a short note. It opens the plan, or its
+/// run when contact was lost.
+#[component]
+fn LivePlanButton(plan: LivePlanView) -> Element {
+    let note_class = if plan.needs_you {
+        "live-note needs-you"
+    } else {
+        "live-note"
+    };
+    let (id, opens_run) = (plan.id.clone(), plan.opens_run);
+    rsx! {
+        button {
+            class: "live-plan",
+            title: "{plan.title}: {plan.detail}",
+            onclick: move |_| {
+                if opens_run {
+                    send(Intent::OpenRun { plan_id: id.clone(), run_id: None });
+                } else {
+                    send(Intent::OpenPlan { plan_id: id.clone() });
+                }
+            },
+            Dot { tone: plan.tone, active: false }
+            span { class: "live-title", "{plan.title}" }
+            span { class: "{note_class}", "{plan.note}" }
         }
     }
 }

@@ -6,9 +6,10 @@ use std::time::Duration;
 use ot_client::domain::{
     ChatGroupId, ChatId, ChatTurnId, CheckoutId, DeviceId, ForgeKind, IssueFilter,
     IssueTrackerKind, JobId, McpField, McpInstanceId, McpScope, McpTransport, NewIssue,
-    NewProjectRemote, PermissionChoice, PlanId, ProjectActionId, ProjectFolderId, ProjectId,
-    QuestionAnswers, RepositoryId, RunId, ScheduleId, ScheduleRunId, ScheduleSpec, SettingKey,
-    SettingsScope, SkillName, SkillScope, UsageRange, WorktreeCommandKind, WorktreeSettingsPatch,
+    NewProjectRemote, PermissionChoice, PlanId, PlanSort, ProjectActionId, ProjectFolderId,
+    ProjectId, QuestionAnswers, RepositoryId, RunId, RunStatus, ScheduleId, ScheduleRunId,
+    ScheduleSpec, SettingKey, SettingsScope, SkillName, SkillScope, TaskId, UsageRange, WorkStatus,
+    WorktreeCommandKind, WorktreeSettingsPatch,
 };
 use ot_client::{
     ChangesBase, Cursor, ForgeCredentialUpdate, IssueCredentialUpdate, McpImportPick,
@@ -45,8 +46,27 @@ pub enum Effect {
         filter: PlanFilter,
         /// Only this project's plans.
         project_id: Option<ProjectId>,
+        /// Only plans with no project.
+        no_project: bool,
+        /// Only plans whose title contains this, ignoring case; blank is every plan.
+        title: String,
+        sort: PlanSort,
         after: Option<Cursor>,
         generation: u64,
+    },
+    /// The plans the sidebar lists as live (`IN_PROGRESS` and `BLOCKED`, newest first), whatever
+    /// the Plans list shows. `generation` is echoed back, so an answer that was overtaken is dropped.
+    LoadLivePlans {
+        generation: u64,
+    },
+    /// `loopQueue.get`, for the Loop queue panel. `generation` is echoed back, so an answer that
+    /// was overtaken is dropped.
+    LoadLoopQueue {
+        generation: u64,
+    },
+    /// One write to the loop queue; its answer is the whole queue.
+    WriteLoopQueue {
+        write: crate::loop_queue::LoopQueueWrite,
     },
     /// Every project and every repository, archived ones included: the catalog the badges, names
     /// and pickers read.
@@ -198,6 +218,26 @@ pub enum Effect {
     CancelRun {
         plan_id: PlanId,
         run_id: RunId,
+    },
+    /// Read one task's output chunks and the plan's messages (the task screen's panel). Reports
+    /// `Event::TaskPanel` with `Loaded` or `LoadFailed`, carrying `generation` back.
+    LoadTaskPanel {
+        plan_id: PlanId,
+        task_id: TaskId,
+        generation: u64,
+    },
+    /// Move one task to `status` (`task.update`). The daemon's status event then reaches every
+    /// screen; a refusal reports `Event::TaskPanel` with `StatusFailed`.
+    SetTaskStatus {
+        plan_id: PlanId,
+        task_id: TaskId,
+        status: WorkStatus,
+    },
+    /// Close out a run left open: `run.settle` as `status`, with no commit or pull request.
+    /// Reports `run_screen::Event::ClosedOut` or `CloseOutFailed`.
+    CloseOutRun {
+        run_id: RunId,
+        status: RunStatus,
     },
     /// After `delay`, read the plan's output above `after` and the run's current state. A timer
     /// effect: the model polls by asking for the next one.
