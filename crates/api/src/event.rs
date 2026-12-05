@@ -45,6 +45,9 @@ pub enum Change {
     /// A repository's project actions were created, edited, deleted or reordered; refetch
     /// `actions.list` for it.
     ProjectActionsChanged(RepositoryId),
+    /// A run of this plan changed outside its own lifecycle (its pull request merged, OT plan
+    /// 700f39eb); refetch the plan's runs.
+    PlanRunsChanged(PlanId),
 }
 
 /// A [`Change`] as recorded in the durable `events` table, in the same transaction as the write.
@@ -213,6 +216,21 @@ mod tests {
         assert_eq!(json["eventId"], 7);
         assert!(json["chatId"].is_string());
         assert_eq!(serde_json::from_value::<FeedEvent>(json)?, event);
+        Ok(())
+    }
+
+    #[test]
+    fn a_plan_runs_change_round_trips_on_the_wire() -> Result<(), serde_json::Error> {
+        let plan_id = PlanId::new_v7();
+        let event = EntityChanged {
+            event_id: 3,
+            change: Change::PlanRunsChanged(plan_id),
+            at: UnixMillis(1),
+        };
+        let json = serde_json::to_value(event)?;
+        assert_eq!(json["change"]["kind"], "planRunsChanged");
+        assert_eq!(json["change"]["id"], plan_id.to_string());
+        assert_eq!(serde_json::from_value::<EntityChanged>(json)?, event);
         Ok(())
     }
 

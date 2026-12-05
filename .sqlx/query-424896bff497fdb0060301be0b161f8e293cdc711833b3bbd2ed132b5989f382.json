@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", kind AS \"kind!\", entity_id, at AS \"at!\"\n               FROM events\n               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%' OR kind LIKE 'mcp.%')\n               ORDER BY id\n               LIMIT ?2",
+  "query": "SELECT id AS \"id!\", kind AS \"kind!\", entity_id, at AS \"at!\"\n               FROM events\n               WHERE id > ?1 AND (kind LIKE 'project.%' OR kind LIKE 'repository.%' OR kind LIKE 'schedule.%' OR kind LIKE 'settings.%' OR kind LIKE 'mcp.%' OR kind = 'plan.runsChanged')\n               ORDER BY id\n               LIMIT ?2",
   "describe": {
     "columns": [
       {
@@ -58,5 +58,5 @@
       false
     ]
   },
-  "hash": "ba5e08a87642a48badf714c9475bdbf0505c2326ac7483931e5bc2ee91164c33"
+  "hash": "424896bff497fdb0060301be0b161f8e293cdc711833b3bbd2ed132b5989f382"
 }

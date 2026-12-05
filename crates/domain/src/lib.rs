@@ -112,7 +112,7 @@ pub use plan::{
     NewPlan, NewPlanTag, Plan, PlanDraft, PlanListItem, PlanPatch, PlanTag, TagDimension, TagError,
     TagSource, check_tag,
 };
-pub use pr_url::{TurnPrUrl, last_pr_url};
+pub use pr_url::{TurnPrUrl, last_pr_url, pr_number};
 pub use project::{
     Abbreviation, AvatarMime, MAX_AVATAR_BYTES, NewProject, Project, ProjectColor, ProjectPatch,
     ProjectValueError, derive_abbreviation, project_color_for, project_palette,

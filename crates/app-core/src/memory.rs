@@ -573,6 +573,8 @@ impl MemoryDaemon {
                         .then_some(UnixMillis(started + hour / 2)),
                     head_sha: None,
                     pr_number: *pr,
+                    pr_url: None,
+                    pr_merged_at: None,
                     settled_reason: reason.map(str::to_owned),
                     job_id: None,
                     agent_account: Some(demo_account()),
@@ -1111,6 +1113,31 @@ impl MemoryDaemon {
         state.output.push(chunk);
     }
 
+    /// Mark the chat's pull request at `url` merged, as otd's `pr_watch` does when the forge says
+    /// so, and send the chat on the list stream (OT plan 700f39eb). A pull request already merged,
+    /// or one the chat does not have, changes nothing.
+    pub fn merge_chat_pull_request(&self, chat_id: ChatId, url: &str) {
+        self.state().chat.mark_pull_request_merged(chat_id, url);
+    }
+
+    /// Mark a settled run's pull request merged at `url`, as otd's `pr_watch` does, and publish
+    /// `PlanRunsChanged` for its plan. A run with no pull request number, or already merged,
+    /// changes nothing.
+    pub fn merge_run_pull_request(&self, run_id: RunId, url: &str) {
+        let mut state = self.state();
+        let Some(run) = state
+            .runs
+            .iter_mut()
+            .find(|r| r.id == run_id && r.pr_number.is_some() && r.pr_merged_at.is_none())
+        else {
+            return;
+        };
+        run.pr_url = Some(url.to_owned());
+        run.pr_merged_at = Some(UnixMillis::now());
+        let plan_id = run.plan_id;
+        Self::publish(&mut state, Change::PlanRunsChanged(plan_id));
+    }
+
     /// End a run, as the executor would.
     pub fn settle_run(&self, run_id: RunId, status: RunStatus, reason: Option<&str>) {
         let mut state = self.state();
@@ -1168,6 +1195,8 @@ impl MemoryDaemon {
                 settled_at: None,
                 head_sha: None,
                 pr_number: None,
+                pr_url: None,
+                pr_merged_at: None,
                 settled_reason: None,
                 job_id: None,
                 agent_account: None,

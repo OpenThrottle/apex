@@ -195,7 +195,12 @@ after a baseline): "Pull request opened" when a known chat's first pull request 
 for the chat on screen); a plan run that was seen open and settles (sticky error with Copy of the reason on a
 failure; app-core polls the runs it knows are open with `Effect::PollOutput` under `u64::MAX`, since no stream
 event says a run settled, and learns of one from a loaded detail or run screen, a started run, or a task going
-`InProgress`); and a scheduled run that settles by the notification rules, raised beside `Effect::Notify`.
+`InProgress`); "Pull request merged" (OT plan 700f39eb) for a chat's or a plan run's pull request, whose signal
+is otd's `pr_watch` job asking the forge every two minutes: a chat's rides the chat-list stream
+(`ChatPullRequest::merged_at`) and toasts when a known chat's pull request seen unmerged comes back merged, even
+on screen (then without "Open chat"); a run's is `Change::PlanRunsChanged`, on which app-core reads that plan's
+runs once if it has seen one with an unmerged pull request, and toasts with "Open run" when it comes back
+merged; and a scheduled run that settles by the notification rules, raised beside `Effect::Notify`.
 app-core raises the schedule toast whatever the app's focus; Swift's `ScheduleNotifier.willPresent` returns no
 banner while the app is active so the user gets the toast, not both. A shell does nothing for any of them.
 A failed user action that left its screen as it was (a toggle or save refused, a run that would not start,

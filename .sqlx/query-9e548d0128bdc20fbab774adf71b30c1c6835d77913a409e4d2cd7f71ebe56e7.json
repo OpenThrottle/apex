@@ -1,0 +1,57 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT plan_runs.id AS \"id!\", plan_runs.plan_id AS \"plan_id!\",\n                      plan_runs.pr_number AS \"pr_number!\",\n                      coalesce(repository_checkouts.repository_id, plans.repository_id) AS \"repository_id?: String\"\n               FROM plan_runs\n               JOIN plans ON plans.id = plan_runs.plan_id\n               LEFT JOIN repository_checkouts ON repository_checkouts.id = plan_runs.checkout_id\n               WHERE plan_runs.settled_at IS NOT NULL AND plan_runs.settled_at >= ?1\n                 AND plan_runs.pr_number IS NOT NULL AND plan_runs.pr_merged_at IS NULL\n               ORDER BY plan_runs.settled_at, plan_runs.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "plan_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "plan_id"
+          }
+        }
+      },
+      {
+        "name": "pr_number!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "pr_number"
+          }
+        }
+      },
+      {
+        "name": "repository_id?: String",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "9e548d0128bdc20fbab774adf71b30c1c6835d77913a409e4d2cd7f71ebe56e7"
+}

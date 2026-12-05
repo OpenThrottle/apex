@@ -60,7 +60,7 @@ const SAMPLE_FOR: Duration = Duration::from_secs(120);
 /// The demo's first seeded chat, which the sample "Open chat" button opens.
 const SAMPLE_CHAT: &str = "00000000-0000-7000-8000-0000000103e9";
 
-/// One toast of each kind, oldest first, so three show and one waits behind them
+/// One toast of each kind, oldest first, so three show and two wait behind them
 /// (`Intent::ShowSampleToasts`, for screenshots).
 pub(super) fn sample_toasts() -> Vec<Effect> {
     let mut pr = Toast::success("Pull request opened")
@@ -73,8 +73,19 @@ pub(super) fn sample_toasts() -> Vec<Effect> {
             },
             true,
         );
+    let mut merged = Toast::success("Pull request merged")
+        .with_body("openthrottle/apex#68")
+        .with_duration(ToastDuration::After(SAMPLE_FOR))
+        .with_action(
+            "Open PR",
+            ToastAction::OpenUrl {
+                url: "https://github.com/openthrottle/apex/pull/68".to_owned(),
+            },
+            true,
+        );
     if let Ok(chat_id) = SAMPLE_CHAT.parse::<ChatId>() {
         pr = pr.with_link("Open chat", ToastLink::Chat(chat_id));
+        merged = merged.with_link("Open chat", ToastLink::Chat(chat_id));
     }
     vec![
         Effect::Toast(
@@ -86,6 +97,7 @@ pub(super) fn sample_toasts() -> Vec<Effect> {
                 .with_duration(ToastDuration::After(SAMPLE_FOR)),
         ),
         Effect::Toast(pr),
+        Effect::Toast(merged),
         Effect::Toast(Toast::error(
             "Could not update the schedule",
             "that time has already passed: a one-off schedule cannot be turned back on after its time",

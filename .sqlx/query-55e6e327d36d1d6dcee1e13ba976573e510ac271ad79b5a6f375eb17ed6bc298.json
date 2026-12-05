@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat_id AS \"chat_id!\", repository_id AS \"repository_id!\", url AS \"url!\", number,\n                  merged_at\n           FROM chat_pull_requests\n           WHERE chat_id IN (SELECT value FROM json_each(?1))\n           ORDER BY created_at, repository_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "url!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "url"
+          }
+        }
+      },
+      {
+        "name": "number",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "merged_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "merged_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "55e6e327d36d1d6dcee1e13ba976573e510ac271ad79b5a6f375eb17ed6bc298"
+}

@@ -30,6 +30,15 @@ pub fn last_pr_url(text: &str) -> Option<String> {
     found
 }
 
+/// The number of the GitHub pull request at `url` (`…/pull/<n>`), if it is one.
+#[must_use]
+pub fn pr_number(url: &str) -> Option<i64> {
+    if !is_pr_url(url) {
+        return None;
+    }
+    url.trim_end_matches('/').rsplit('/').next()?.parse().ok()
+}
+
 fn is_pr_url(url: &str) -> bool {
     let Some(path) = url.strip_prefix("https://github.com/") else {
         return false;
@@ -100,6 +109,14 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_pull_request_url_names_its_number() {
+        assert_eq!(pr_number("https://github.com/o/r/pull/42"), Some(42));
+        assert_eq!(pr_number("https://github.com/o/r/pull/42/"), Some(42));
+        assert_eq!(pr_number("https://github.com/o/r/issues/42"), None);
+        assert_eq!(pr_number("https://gitlab.com/o/r/-/merge_requests/4"), None);
+    }
 
     #[test]
     fn the_last_pr_url_wins() {

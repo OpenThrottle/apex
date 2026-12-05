@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, plan_id, driver, model, branch, checkout, checkout_id, status, attempts,\n                cancel_requested_at, last_heartbeat_at, created_at, updated_at, settled_at,\n                head_sha, pr_number, settled_reason, job_id\n         FROM plan_runs WHERE id = ?1",
+  "query": "UPDATE plan_runs\n                   SET status = 'STALE', settled_at = ?1, updated_at = ?1,\n                       settled_reason = 'no heartbeat for ' || (?2 / 1000) || 's'\n                   WHERE status IN ('QUEUED', 'IN_PROGRESS') AND job_id IS NULL\n                     AND coalesce(last_heartbeat_at, created_at) < ?3\n                   RETURNING id AS \"id!\", plan_id AS \"plan_id!\", driver AS \"driver!\", model AS \"model?\", branch AS \"branch?\",\n                             checkout AS \"checkout?\", checkout_id AS \"checkout_id?\", status AS \"status!\", attempts AS \"attempts!\",\n                             cancel_requested_at AS \"cancel_requested_at?\",\n                         last_heartbeat_at AS \"last_heartbeat_at?\", created_at AS \"created_at!\",\n                             updated_at AS \"updated_at!\", settled_at AS \"settled_at?\", head_sha AS \"head_sha?\",\n                         pr_number AS \"pr_number?\",\n                             settled_reason AS \"settled_reason?\", job_id AS \"job_id?\",\n                         pr_url AS \"pr_url?\", pr_merged_at AS \"pr_merged_at?\"",
   "describe": {
     "columns": [
       {
-        "name": "id",
+        "name": "id!",
         "ordinal": 0,
         "type_info": "Text",
         "origin": {
@@ -15,7 +15,7 @@
         }
       },
       {
-        "name": "plan_id",
+        "name": "plan_id!",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
@@ -26,7 +26,7 @@
         }
       },
       {
-        "name": "driver",
+        "name": "driver!",
         "ordinal": 2,
         "type_info": "Text",
         "origin": {
@@ -37,7 +37,7 @@
         }
       },
       {
-        "name": "model",
+        "name": "model?",
         "ordinal": 3,
         "type_info": "Text",
         "origin": {
@@ -48,7 +48,7 @@
         }
       },
       {
-        "name": "branch",
+        "name": "branch?",
         "ordinal": 4,
         "type_info": "Text",
         "origin": {
@@ -59,7 +59,7 @@
         }
       },
       {
-        "name": "checkout",
+        "name": "checkout?",
         "ordinal": 5,
         "type_info": "Text",
         "origin": {
@@ -70,7 +70,7 @@
         }
       },
       {
-        "name": "checkout_id",
+        "name": "checkout_id?",
         "ordinal": 6,
         "type_info": "Text",
         "origin": {
@@ -81,7 +81,7 @@
         }
       },
       {
-        "name": "status",
+        "name": "status!",
         "ordinal": 7,
         "type_info": "Text",
         "origin": {
@@ -92,7 +92,7 @@
         }
       },
       {
-        "name": "attempts",
+        "name": "attempts!",
         "ordinal": 8,
         "type_info": "Integer",
         "origin": {
@@ -103,7 +103,7 @@
         }
       },
       {
-        "name": "cancel_requested_at",
+        "name": "cancel_requested_at?",
         "ordinal": 9,
         "type_info": "Integer",
         "origin": {
@@ -114,7 +114,7 @@
         }
       },
       {
-        "name": "last_heartbeat_at",
+        "name": "last_heartbeat_at?",
         "ordinal": 10,
         "type_info": "Integer",
         "origin": {
@@ -125,7 +125,7 @@
         }
       },
       {
-        "name": "created_at",
+        "name": "created_at!",
         "ordinal": 11,
         "type_info": "Integer",
         "origin": {
@@ -136,7 +136,7 @@
         }
       },
       {
-        "name": "updated_at",
+        "name": "updated_at!",
         "ordinal": 12,
         "type_info": "Integer",
         "origin": {
@@ -147,7 +147,7 @@
         }
       },
       {
-        "name": "settled_at",
+        "name": "settled_at?",
         "ordinal": 13,
         "type_info": "Integer",
         "origin": {
@@ -158,7 +158,7 @@
         }
       },
       {
-        "name": "head_sha",
+        "name": "head_sha?",
         "ordinal": 14,
         "type_info": "Text",
         "origin": {
@@ -169,7 +169,7 @@
         }
       },
       {
-        "name": "pr_number",
+        "name": "pr_number?",
         "ordinal": 15,
         "type_info": "Integer",
         "origin": {
@@ -180,7 +180,7 @@
         }
       },
       {
-        "name": "settled_reason",
+        "name": "settled_reason?",
         "ordinal": 16,
         "type_info": "Text",
         "origin": {
@@ -191,7 +191,7 @@
         }
       },
       {
-        "name": "job_id",
+        "name": "job_id?",
         "ordinal": 17,
         "type_info": "Text",
         "origin": {
@@ -200,10 +200,32 @@
             "name": "job_id"
           }
         }
+      },
+      {
+        "name": "pr_url?",
+        "ordinal": 18,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "pr_url"
+          }
+        }
+      },
+      {
+        "name": "pr_merged_at?",
+        "ordinal": 19,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_runs",
+            "name": "pr_merged_at"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 3
     },
     "nullable": [
       false,
@@ -211,14 +233,16 @@
       false,
       true,
       true,
-      true,
-      true,
+      false,
+      false,
       false,
       false,
       true,
       true,
       false,
       false,
+      true,
+      true,
       true,
       true,
       true,
@@ -226,5 +250,5 @@
       true
     ]
   },
-  "hash": "d48a8265071e88830b66756db9d155ee52f6c19ed91947d368a4c3c56b4888b7"
+  "hash": "2698403d00aabd3777e1251c99ff034c48e8698e3fe97f34139bc5433e03199a"
 }

@@ -17,6 +17,7 @@ struct PullRequestRow {
     repository_id: String,
     url: String,
     number: Option<i64>,
+    merged_at: Option<i64>,
 }
 
 impl TryFrom<PullRequestRow> for ChatPullRequest {
@@ -27,6 +28,7 @@ impl TryFrom<PullRequestRow> for ChatPullRequest {
             repository_id: row.repository_id.parse().map_err(StoreError::corrupt)?,
             url: row.url,
             number: row.number,
+            merged_at: row.merged_at.map(UnixMillis),
         })
     }
 }
@@ -38,7 +40,7 @@ pub(crate) async fn pull_requests_in(
 ) -> Result<Vec<ChatPullRequest>, StoreError> {
     sqlx::query_as!(
         PullRequestRow,
-        r#"SELECT repository_id AS "repository_id!", url AS "url!", number
+        r#"SELECT repository_id AS "repository_id!", url AS "url!", number, merged_at
            FROM chat_pull_requests WHERE chat_id = ?1
            ORDER BY created_at, repository_id"#,
         chat_id,
@@ -56,7 +58,8 @@ pub(crate) async fn pull_requests_of(
     chat_ids_json: &str,
 ) -> Result<Vec<(String, ChatPullRequest)>, StoreError> {
     let rows = sqlx::query!(
-        r#"SELECT chat_id AS "chat_id!", repository_id AS "repository_id!", url AS "url!", number
+        r#"SELECT chat_id AS "chat_id!", repository_id AS "repository_id!", url AS "url!", number,
+                  merged_at
            FROM chat_pull_requests
            WHERE chat_id IN (SELECT value FROM json_each(?1))
            ORDER BY created_at, repository_id"#,
@@ -70,6 +73,7 @@ pub(crate) async fn pull_requests_of(
                 repository_id: row.repository_id,
                 url: row.url,
                 number: row.number,
+                merged_at: row.merged_at,
             })?;
             Ok((row.chat_id, pull_request))
         })
@@ -77,6 +81,7 @@ pub(crate) async fn pull_requests_of(
 }
 
 /// Insert or replace the row for `(chat, repository)`; true when it is new or its address changed.
+/// A new address is a new pull request, so it clears the recorded merge.
 async fn upsert_in(
     conn: &mut SqliteConnection,
     chat_id: &str,
@@ -96,6 +101,7 @@ async fn upsert_in(
         "INSERT INTO chat_pull_requests (chat_id, repository_id, url, number, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?5)
          ON CONFLICT (chat_id, repository_id) DO UPDATE SET
+             merged_at = CASE WHEN url = excluded.url THEN merged_at END,
              url = excluded.url,
              number = excluded.number,
              updated_at = excluded.updated_at",
@@ -233,6 +239,78 @@ impl Store {
         }
         Ok(chat)
     }
+
+    /// Chats' pull requests with no recorded merge, last updated at or after `since`, oldest
+    /// first: what the `pr_watch` job (OT plan 700f39eb) asks the forge about. Deleted chats are
+    /// left out.
+    pub async fn unmerged_chat_pull_requests(
+        &self,
+        since: UnixMillis,
+    ) -> Result<Vec<UnmergedChatPullRequest>, StoreError> {
+        let rows = sqlx::query!(
+            r#"SELECT chat_pull_requests.chat_id AS "chat_id!",
+                      chat_pull_requests.repository_id AS "repository_id!",
+                      chat_pull_requests.url AS "url!", chat_pull_requests.number
+               FROM chat_pull_requests
+               JOIN chats ON chats.id = chat_pull_requests.chat_id
+               WHERE chat_pull_requests.merged_at IS NULL
+                 AND chat_pull_requests.updated_at >= ?1
+                 AND chats.deleted_at IS NULL
+               ORDER BY chat_pull_requests.updated_at, chat_pull_requests.chat_id,
+                        chat_pull_requests.repository_id"#,
+            since.0,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(UnmergedChatPullRequest {
+                    chat_id: row.chat_id.parse().map_err(StoreError::corrupt)?,
+                    repository_id: row.repository_id.parse().map_err(StoreError::corrupt)?,
+                    url: row.url,
+                    number: row.number,
+                })
+            })
+            .collect()
+    }
+
+    /// Record that the chat's pull request in `repository_id` merged at `at`. Once only, and only
+    /// while the row still holds `url`: a row since replaced by another pull request, or whose
+    /// merge is already recorded, is left alone. Publishes the chat as changed when this call
+    /// recorded the merge, and returns whether it did.
+    pub async fn set_chat_pr_merged(
+        &self,
+        chat_id: ChatId,
+        repository_id: RepositoryId,
+        url: &str,
+        at: UnixMillis,
+    ) -> Result<bool, StoreError> {
+        let (chat, repository) = (chat_id.to_string(), repository_id.to_string());
+        let done = sqlx::query!(
+            "UPDATE chat_pull_requests SET merged_at = ?4
+             WHERE chat_id = ?1 AND repository_id = ?2 AND url = ?3 AND merged_at IS NULL",
+            chat,
+            repository,
+            url,
+            at.0,
+        )
+        .execute(&self.pool)
+        .await?;
+        let recorded = done.rows_affected() == 1;
+        if recorded {
+            self.publish_chat_changed(chat_id).await;
+        }
+        Ok(recorded)
+    }
+}
+
+/// A chat's pull request the forge has not yet been seen to merge (OT plan 700f39eb).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnmergedChatPullRequest {
+    pub chat_id: ChatId,
+    pub repository_id: RepositoryId,
+    pub url: String,
+    pub number: Option<i64>,
 }
 
 /// Copy `source`'s pull requests onto `target` (a fork keeps the links of the chat it came from).
@@ -243,8 +321,9 @@ pub(crate) async fn copy_pull_requests_in(
     target: &str,
 ) -> Result<(), StoreError> {
     sqlx::query!(
-        "INSERT INTO chat_pull_requests (chat_id, repository_id, url, number, created_at, updated_at)
-         SELECT ?2, repository_id, url, number, created_at, updated_at
+        "INSERT INTO chat_pull_requests
+             (chat_id, repository_id, url, number, merged_at, created_at, updated_at)
+         SELECT ?2, repository_id, url, number, merged_at, created_at, updated_at
          FROM chat_pull_requests WHERE chat_id = ?1",
         source,
         target,

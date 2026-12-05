@@ -59,6 +59,10 @@ pub struct FakeForge {
     opened: Mutex<BTreeMap<(PathBuf, String), FakePullRequest>>,
     /// What `pull_request_status` answers, by branch; a branch not here has no pull request.
     statuses: Mutex<BTreeMap<String, PullRequestStatus>>,
+    /// What `pull_request` answers, by number; a number not here is an open pull request.
+    numbered: Mutex<BTreeMap<i64, PullRequest>>,
+    /// Every number `pull_request` was asked about, in order.
+    asked: Mutex<Vec<i64>>,
     /// Whether the forge cannot be asked at all, as with no `gh` installed.
     unreachable: bool,
     /// Every body edit, in order: the number and the new body.
@@ -80,6 +84,8 @@ impl FakeForge {
             log,
             opened: Mutex::default(),
             statuses: Mutex::default(),
+            numbered: Mutex::default(),
+            asked: Mutex::default(),
             unreachable: false,
             edits: Mutex::default(),
             refuse_edits: AtomicBool::new(false),
@@ -89,7 +95,8 @@ impl FakeForge {
         }
     }
 
-    /// A fake whose `pull_request_status` always fails, as with no `gh` installed.
+    /// A fake whose `pull_request_status` and `pull_request` always fail, as with no `gh`
+    /// installed.
     #[must_use]
     pub fn unreachable() -> Self {
         Self {
@@ -114,6 +121,35 @@ impl FakeForge {
                 },
             );
         }
+    }
+
+    /// Make pull request `number` answer `state` at `url` when asked by number.
+    pub fn set_numbered_pull_request(
+        &self,
+        number: i64,
+        state: PullRequestState,
+        url: impl Into<String>,
+    ) {
+        if let Ok(mut numbered) = self.numbered.lock() {
+            let merge_sha = (state == PullRequestState::Merged).then(|| format!("{number:040x}"));
+            numbered.insert(
+                number,
+                PullRequest {
+                    state,
+                    merge_sha,
+                    url: url.into(),
+                },
+            );
+        }
+    }
+
+    /// Every number `pull_request` was asked about so far, in order.
+    #[must_use]
+    pub fn asked(&self) -> Vec<i64> {
+        self.asked
+            .lock()
+            .map(|asked| asked.clone())
+            .unwrap_or_default()
     }
 
     /// Every pull request body edit so far, in order: the number and the new body.
@@ -223,11 +259,24 @@ impl Forge for FakeForge {
         _cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<PullRequest, ForgeError>> {
         Box::pin(async move {
-            Ok(PullRequest {
+            if let Ok(mut asked) = self.asked.lock() {
+                asked.push(number);
+            }
+            if self.unreachable {
+                return Err(ForgeError::Failed(
+                    "the fake forge is unreachable".to_owned(),
+                ));
+            }
+            let scripted = self
+                .numbered
+                .lock()
+                .ok()
+                .and_then(|numbered| numbered.get(&number).cloned());
+            Ok(scripted.unwrap_or_else(|| PullRequest {
                 state: PullRequestState::Open,
                 merge_sha: None,
                 url: format!("https://fake.invalid/pull/{number}"),
-            })
+            }))
         })
     }
 

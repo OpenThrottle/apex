@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_pull_requests SET merged_at = ?4\n             WHERE chat_id = ?1 AND repository_id = ?2 AND url = ?3 AND merged_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "7c79e36a9e90af011cde35e7e6a6d8067304c3aa992b51fdf6a86601f1395bce"
+}

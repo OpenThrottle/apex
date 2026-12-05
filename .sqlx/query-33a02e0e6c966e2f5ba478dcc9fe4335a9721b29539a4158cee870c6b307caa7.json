@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_pull_requests\n             (chat_id, repository_id, url, number, merged_at, created_at, updated_at)\n         SELECT ?2, repository_id, url, number, merged_at, created_at, updated_at\n         FROM chat_pull_requests WHERE chat_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "33a02e0e6c966e2f5ba478dcc9fe4335a9721b29539a4158cee870c6b307caa7"
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT repository_id AS \"repository_id!\", url AS \"url!\", number\n           FROM chat_pull_requests WHERE chat_id = ?1\n           ORDER BY created_at, repository_id",
+  "query": "SELECT repository_id AS \"repository_id!\", url AS \"url!\", number, merged_at\n           FROM chat_pull_requests WHERE chat_id = ?1\n           ORDER BY created_at, repository_id",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,17 @@
             "name": "number"
           }
         }
+      },
+      {
+        "name": "merged_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "chat_pull_requests",
+            "name": "merged_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -43,8 +54,9 @@
     "nullable": [
       false,
       false,
+      true,
       true
     ]
   },
-  "hash": "a57950a0fbe48f459d56750c5af16c2871bdf2a86d47dcc7979994e6ea4798a1"
+  "hash": "d50cc1b5c4a9586c71c4b49973e20c95cbb627b4a63179f9e41c9480e2588bce"
 }
