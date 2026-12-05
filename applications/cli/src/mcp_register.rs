@@ -142,14 +142,13 @@ impl Client {
         let env: Vec<String> = token
             .map(|token| vec!["--env".to_owned(), format!("{AGENT_TOKEN_ENV}={token}")])
             .unwrap_or_default();
-        let mut args: Vec<String> = match self {
-            Self::Claude => ["mcp", "add", "--scope", "user"].map(str::to_owned).into(),
-            Self::Codex => ["mcp", "add", SERVER].map(str::to_owned).into(),
-        };
-        args.extend(env);
+        // The name comes first: `claude mcp add` takes `--env <env...>`, which would swallow a name
+        // that followed it. The `--` before the command is what ends the list.
+        let mut args: Vec<String> = ["mcp", "add", SERVER].map(str::to_owned).into();
         if self == Self::Claude {
-            args.push(SERVER.to_owned());
+            args.extend(["--scope", "user"].map(str::to_owned));
         }
+        args.extend(env);
         args.extend(["--".to_owned(), command]);
         args
     }
@@ -1226,7 +1225,7 @@ esac
         let (claude_token, codex_token) = (&tokens.issued[0].1, &tokens.issued[1].1);
         assert!(
             f.log("claude").contains(&format!(
-                "mcp add --scope user --env OT_MCP_TOKEN={claude_token} openthrottle-apex -- \
+                "mcp add openthrottle-apex --scope user --env OT_MCP_TOKEN={claude_token} -- \
                  {expected} PATH={effective}"
             )),
             "{}",
