@@ -4,7 +4,7 @@
 //! Both read the repositories from the app's [`Catalog`]; the detail adds the checkouts it loads
 //! itself (`checkout.list`), with their busy state.
 
-use ot_client::domain::{Checkout, CheckoutKind, Repository, RepositoryId, RepositoryPatch};
+use ot_client::domain::{Checkout, Repository, RepositoryId, RepositoryPatch};
 
 use crate::actions::{self, ActionsSettingsView};
 use crate::add_repository::{AddActionView, AddRepositoryView, add_actions};
@@ -12,7 +12,7 @@ use crate::app::Intent;
 use crate::badge::{ProjectBadge, ProjectRefView, badge_of};
 use crate::catalog::Catalog;
 use crate::client::ClientFailure;
-use crate::common::{OFFLINE_REASON, Tone, count_of};
+use crate::common::{OFFLINE_REASON, Tone, checkout_kind_label, checkout_kind_rank, count_of};
 use crate::effect::Effect;
 use crate::mcp_settings::McpRepositoryView;
 use crate::publish::{self, Publish, PublishInput, PublishView};
@@ -228,7 +228,7 @@ pub struct CheckoutRowView {
     pub id: String,
     pub name: String,
     pub path: String,
-    /// "Primary" or "Worktree".
+    /// "Primary", "Clone" or "Worktree".
     pub kind_label: String,
     pub branch: Option<String>,
     /// A run that has not settled works in it.
@@ -485,19 +485,15 @@ impl RepositoryDetailScreen {
 
     pub(crate) fn view(&self, catalog: &Catalog) -> RepositoryDetailView {
         let repository = catalog.repository(self.repository_id);
-        let checkouts: Vec<CheckoutRowView> = self
-            .checkouts
-            .iter()
-            .flatten()
+        let mut ordered: Vec<&Checkout> = self.checkouts.iter().flatten().collect();
+        ordered.sort_by_key(|c| (checkout_kind_rank(c.kind), c.path.as_str()));
+        let checkouts: Vec<CheckoutRowView> = ordered
+            .into_iter()
             .map(|c| CheckoutRowView {
                 id: c.id.to_string(),
                 name: c.display_name.clone(),
                 path: c.path.clone(),
-                kind_label: match c.kind {
-                    CheckoutKind::Primary => "Primary",
-                    CheckoutKind::Worktree => "Worktree",
-                }
-                .to_owned(),
+                kind_label: checkout_kind_label(c.kind).to_owned(),
                 branch: c.branch.clone(),
                 busy: c.busy,
             })
@@ -568,7 +564,7 @@ impl RepositoryDetailScreen {
 
 #[cfg(test)]
 mod tests {
-    use ot_client::domain::{CheckoutId, UnixMillis, project_palette};
+    use ot_client::domain::{CheckoutId, CheckoutKind, UnixMillis, project_palette};
 
     use super::*;
 
@@ -705,6 +701,44 @@ mod tests {
         let view = screen.view(&catalog, true);
         assert_eq!(view.rows.len(), 2);
         assert!(view.rows.iter().any(|r| r.name == "old" && r.archived));
+    }
+
+    #[test]
+    fn a_second_clone_is_labelled_and_listed_after_the_primary() {
+        let r = repo("apex");
+        let mut screen = RepositoryDetailScreen::new(r.id);
+        screen.set_online(true);
+        let at = |path: &str, kind: CheckoutKind| Checkout {
+            path: path.to_owned(),
+            display_name: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            kind,
+            ..checkout(r.id, false)
+        };
+        screen.update(
+            Event::CheckoutsLoaded {
+                repository_id: r.id,
+                checkouts: vec![
+                    at("/code/a-worktree", CheckoutKind::Worktree),
+                    at("/code/b-scratch", CheckoutKind::Clone),
+                    at("/code/c-apex", CheckoutKind::Primary),
+                ],
+            },
+            Some(&r),
+        );
+        let view = screen.view(&catalog(vec![r.clone()]));
+        let rows: Vec<_> = view
+            .checkouts
+            .iter()
+            .map(|c| (c.name.as_str(), c.kind_label.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("c-apex", "Primary"),
+                ("b-scratch", "Clone"),
+                ("a-worktree", "Worktree"),
+            ]
+        );
     }
 
     #[test]

@@ -740,10 +740,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failing_child_is_a_warning_not_an_error() {
+    async fn a_second_clone_of_a_remote_joins_as_a_clone() {
+        // This used to be the store's refusal and a warning (plan 450b05c3 lets it in).
         let fx = fixture().await;
         repo(&fx.root, "alpha");
-        // A second clone of alpha's remote is refused by the store: a warning.
         let twin = repo(&fx.root, "twin");
         git(
             &twin,
@@ -755,8 +755,18 @@ mod tests {
             ],
         );
         let report = fx.scan().await;
-        assert_eq!(report.linked, 1, "{report:?}");
-        assert_eq!(report.warnings.len(), 1, "{report:?}");
+        assert!(report.warnings.is_empty(), "{report:?}");
+        // Two checkouts of one repository, which the project links once.
+        assert_eq!((report.registered, report.linked), (2, 1), "{report:?}");
+        let kind = fx
+            .store
+            .list_checkouts(None)
+            .await
+            .expect("checkouts")
+            .into_iter()
+            .find(|checkout| checkout.path == twin.to_string_lossy())
+            .map(|checkout| checkout.kind);
+        assert_eq!(kind, Some(ot_api::domain::CheckoutKind::Clone));
     }
 
     #[tokio::test]

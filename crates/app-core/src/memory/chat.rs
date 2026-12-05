@@ -510,7 +510,7 @@ fn demo_repository_id(repo: u128) -> RepositoryId {
 
 fn checkout(n: u128, repo: u128, kind: CheckoutKind, name: &str, branch: &str) -> Checkout {
     let folder = match kind {
-        CheckoutKind::Primary => format!("/Users/demo/Development/{name}"),
+        CheckoutKind::Primary | CheckoutKind::Clone => format!("/Users/demo/Development/{name}"),
         CheckoutKind::Worktree => {
             let parent = match repo {
                 1 => "apex",
@@ -663,6 +663,8 @@ impl MemoryDaemon {
             checkout(6, 2, CheckoutKind::Worktree, "feature", "feat/billing"),
             // docs-site is archived, so this one falls into the picker's "Other" group.
             checkout(7, 3, CheckoutKind::Primary, "docs-site", "main"),
+            // A second, independent clone of apex: a target, never branched from.
+            checkout(8, 1, CheckoutKind::Clone, "apex-scratch", "spike/notes"),
         ];
         let apex = chat.checkouts[0].id;
         let worktree = chat.checkouts[1].id;

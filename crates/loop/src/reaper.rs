@@ -425,8 +425,12 @@ impl Reaper {
         now: UnixMillis,
         cancel: &CancellationToken,
     ) -> Result<Result<Guarded, String>, ReapError> {
-        if checkout.kind != CheckoutKind::Worktree {
-            return Ok(Err("a primary checkout is never removed".to_owned()));
+        match checkout.kind {
+            CheckoutKind::Worktree => {}
+            CheckoutKind::Primary => {
+                return Ok(Err("a primary checkout is never removed".to_owned()));
+            }
+            CheckoutKind::Clone => return Ok(Err("a clone is never removed".to_owned())),
         }
         if !checkout.managed {
             return Ok(Err("the daemon did not create this worktree".to_owned()));

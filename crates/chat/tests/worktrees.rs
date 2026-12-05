@@ -248,6 +248,51 @@ async fn a_remote_base_is_fetched_and_the_worktree_registered_everywhere() -> an
 }
 
 #[tokio::test]
+async fn a_second_clone_is_never_branched_from() -> anyhow::Result<()> {
+    let w = World::new(true).await?;
+    // A second clone of the same remote, at a path that sorts before the primary.
+    let clone = w.dir.path().canonicalize()?.join("a-clone");
+    git(
+        w.dir.path(),
+        &[
+            "clone",
+            "-q",
+            w.origin.to_str().context("path")?,
+            clone.to_str().context("path")?,
+        ],
+    )?;
+    w.store
+        .register_checkout(NewCheckout {
+            repository_id: w.repository,
+            kind: CheckoutKind::Clone,
+            path: clone.to_string_lossy().into_owned(),
+            branch: Some("main".to_owned()),
+            display_name: None,
+            foreign_skill_injection_enabled: false,
+            managed: false,
+        })
+        .await?;
+
+    let schedule = w.schedule(None).await?;
+    let (turn, request) = w.fire(&schedule, 0).await?;
+    let checkout = w.make_worktree(&turn, &request).await?;
+    // The worktree belongs to the primary's repository, and the clone has none.
+    let common = git(
+        Path::new(&checkout.path),
+        &["rev-parse", "--git-common-dir"],
+    )?;
+    assert_eq!(Path::new(&common), w.primary.join(".git"));
+    assert_eq!(
+        git(&clone, &["worktree", "list", "--porcelain"])?
+            .lines()
+            .filter(|l| l.starts_with("worktree "))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_local_base_branch_is_used_as_is() -> anyhow::Result<()> {
     let w = World::new(true).await?;
     git(&w.primary, &["checkout", "-q", "-b", "develop"])?;

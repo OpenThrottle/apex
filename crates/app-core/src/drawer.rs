@@ -205,11 +205,7 @@ pub(crate) fn environment_row_of(
 ) -> EnvironmentRow {
     EnvironmentRow {
         name: name.to_owned(),
-        kind_label: match kind {
-            CheckoutKind::Primary => "Primary",
-            CheckoutKind::Worktree => "Worktree",
-        }
-        .to_owned(),
+        kind_label: crate::common::checkout_kind_label(kind).to_owned(),
         path: abbreviate_home(path, home),
         branch: branch.map(str::to_owned),
         is_working_directory,

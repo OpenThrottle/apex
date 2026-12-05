@@ -524,3 +524,62 @@ async fn a_second_primary_checkout_is_refused() -> anyhow::Result<()> {
     primary_at(&store, &repo, "/w/app").await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_second_clone_of_a_registered_remote_joins_as_a_clone() -> anyhow::Result<()> {
+    let (_dir, store) = store().await?;
+    let remote = |url: &str| NewRepository {
+        name: "app".to_owned(),
+        remote_url: Some(url.to_owned()),
+        ..NewRepository::default()
+    };
+    let (repo, first) = store
+        .register_folder(remote("git@github.com:org/app.git"), "/w/b-app", None)
+        .await?;
+    assert_eq!(first.kind, CheckoutKind::Primary);
+    // A clone at a path that sorts first: lookups still find the one primary.
+    let (same, clone) = store
+        .register_folder(
+            remote("https://github.com/org/app"),
+            "/w/a-scratch",
+            Some("spike".to_owned()),
+        )
+        .await?;
+    assert_eq!(same.id, repo.id);
+    assert_eq!(clone.kind, CheckoutKind::Clone);
+    assert_eq!(clone.branch.as_deref(), Some("spike"));
+    assert_eq!(primaries(&store, &repo).await?, ["/w/b-app"]);
+    assert_eq!(
+        store
+            .list_checkouts(Some(repo.id))
+            .await?
+            .into_iter()
+            .find(|c| c.kind == CheckoutKind::Primary)
+            .map(|c| c.id),
+        Some(first.id)
+    );
+    // A third clone joins the same way, and registering one again is unchanged.
+    let (_, third) = store
+        .register_folder(remote("https://github.com/org/app.git"), "/w/c-other", None)
+        .await?;
+    assert_eq!(third.kind, CheckoutKind::Clone);
+    let (_, again) = store
+        .register_folder(remote("https://github.com/org/app"), "/w/a-scratch", None)
+        .await?;
+    assert_eq!((again.id, again.kind), (clone.id, CheckoutKind::Clone));
+    // A path inside the clone resolves to the clone, not the primary.
+    assert_eq!(
+        store
+            .resolve_checkout("/w/a-scratch/src/lib.rs")
+            .await?
+            .map(|r| r.checkout.id),
+        Some(clone.id)
+    );
+    // A clone is the user's own, so it can be deregistered; the primary stays.
+    assert_eq!(
+        store.deregister_checkout("/w/a-scratch").await?.id,
+        clone.id
+    );
+    assert_eq!(primaries(&store, &repo).await?, ["/w/b-app"]);
+    Ok(())
+}

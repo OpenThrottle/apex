@@ -1409,12 +1409,12 @@ impl ComposerScreen {
                 .collect();
             members.sort_by(|a, b| {
                 (
-                    a.kind != CheckoutKind::Primary,
+                    crate::common::checkout_kind_rank(a.kind),
                     a.display_name.to_lowercase(),
                     &a.path,
                 )
                     .cmp(&(
-                        b.kind != CheckoutKind::Primary,
+                        crate::common::checkout_kind_rank(b.kind),
                         b.display_name.to_lowercase(),
                         &b.path,
                     ))
@@ -2030,6 +2030,32 @@ mod tests {
             repositories: vec![apex],
         });
         (screen, checkouts)
+    }
+
+    #[test]
+    fn a_second_clone_is_a_target_listed_after_the_primary() {
+        let mut screen = ComposerScreen::new(ChatPrefs::default());
+        screen.set_online(true);
+        screen.update(Event::LoadSetup);
+        let apex = repository("apex", Some("https://github.com/OpenThrottle/apex"), false);
+        let clone = checkout_in(apex.id, "apex-scratch", CheckoutKind::Clone);
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![caps()],
+            checkouts: vec![
+                checkout_in(apex.id, "a-wt", CheckoutKind::Worktree),
+                clone.clone(),
+                checkout_in(apex.id, "main", CheckoutKind::Primary),
+            ],
+            repositories: vec![apex],
+        });
+        let v = screen.view(false);
+        assert_eq!(labels(&v), ["main", "apex-scratch", "a-wt"]);
+        let choice = &v.target_groups[0].choices[1];
+        assert_eq!(choice.kind, "clone");
+        assert_eq!(choice.detail, "clone · b-apex-scratch");
+        assert!(!choice.is_primary_checkout);
+        assert!(choice.can_toggle);
+        assert_eq!(choice.id, clone.id.to_string());
     }
 
     fn labels(v: &ComposerView) -> Vec<&str> {
