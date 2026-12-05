@@ -27,10 +27,11 @@ use ot_client::{
     FieldError, FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate,
     IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus,
     McpCatalogEntry, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
-    McpInstanceState, McpOAuthStarted, McpSecretSaved, NewMcpInstance, OtApiClient, Page,
-    PairingInvite, PathInfo, PathUpdate, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
-    ProjectSummary, RepoActionResult, ResolvedItem, RewindConfirm, RewindPreview, RewindResult,
-    ScheduleListChanged, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
+    McpInstanceState, McpOAuthStarted, McpSecretSaved, ModelFetchEvent, ModelFetchStart,
+    ModelStatus, NewMcpInstance, OtApiClient, Page, PairingInvite, PathInfo, PathUpdate,
+    PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult,
+    ResolvedItem, RewindConfirm, RewindPreview, RewindResult, ScheduleListChanged,
+    ScheduleListItem, SchedulePreview, ScheduleRunStarted, ScheduledWorktree,
     ScheduledWorktreeSize, SettingEntry, ShipMessages, SourceControlStatus, TaskStatusChanged,
     TerminalEvent, TerminalId, TerminalOutput, TerminalSummary, TurnSettings, UsageSummary,
     WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeRemoval,
@@ -170,6 +171,11 @@ pub type ChatStream = mpsc::UnboundedReceiver<ChatStreamEvent>;
 /// One clone job's live events (`repository.subscribeClone`): a snapshot first, then progress and
 /// output, then one last finished, failed or cancelled. The channel closing means the stream ended.
 pub type CloneStream = mpsc::UnboundedReceiver<CloneEvent>;
+
+/// The embedding model download's live events (`model.subscribeFetch`): a snapshot first, then
+/// progress, then one last finished, failed or cancelled. The channel closing means the stream
+/// ended.
+pub type ModelFetchStream = mpsc::UnboundedReceiver<ModelFetchEvent>;
 
 /// The sidebar's live changes. The channel closing means the stream ended.
 pub type ChatListStream = mpsc::UnboundedReceiver<ChatListItem>;
@@ -377,6 +383,14 @@ pub trait AppClient: Send + Sync + 'static {
         &self,
         update: PhoneAccessUpdate,
     ) -> impl Future<Output = Fallible<PhoneAccess>> + Send;
+    /// The embedding model on disk and any download of it (`model.status`).
+    fn model_status(&self) -> impl Future<Output = Fallible<ModelStatus>> + Send;
+    /// Download the embedding model as a daemon job, or join the one running (`model.fetch`).
+    fn model_fetch(&self) -> impl Future<Output = Fallible<ModelFetchStart>> + Send;
+    /// Stop the download (`model.fetchCancel`).
+    fn model_fetch_cancel(&self) -> impl Future<Output = Fallible<ModelStatus>> + Send;
+    /// Follow the download (`model.subscribeFetch`).
+    fn subscribe_model_fetch(&self) -> impl Future<Output = Fallible<ModelFetchStream>> + Send;
     /// The background text generation setting, providers and recent generations.
     fn textgen(&self) -> impl Future<Output = Fallible<ot_client::TextGenState>> + Send;
     /// Change the text generation choice and/or save or delete a key. Only a local client may.
@@ -1432,6 +1446,33 @@ impl AppClient for ot_client::Client {
 
     async fn phone_access(&self) -> Fallible<PhoneAccess> {
         OtApiClient::phone_access_get(self).await.map_err(failure)
+    }
+
+    async fn model_status(&self) -> Fallible<ModelStatus> {
+        OtApiClient::model_status(self).await.map_err(failure)
+    }
+
+    async fn model_fetch(&self) -> Fallible<ModelFetchStart> {
+        OtApiClient::model_fetch(self).await.map_err(failure)
+    }
+
+    async fn model_fetch_cancel(&self) -> Fallible<ModelStatus> {
+        OtApiClient::model_fetch_cancel(self).await.map_err(failure)
+    }
+
+    async fn subscribe_model_fetch(&self) -> Fallible<ModelFetchStream> {
+        let mut events = OtApiClient::model_subscribe_fetch(self)
+            .await
+            .map_err(failure)?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(Ok(event)) = events.next().await {
+                if tx.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(rx)
     }
 
     async fn set_phone_access(&self, update: PhoneAccessUpdate) -> Fallible<PhoneAccess> {

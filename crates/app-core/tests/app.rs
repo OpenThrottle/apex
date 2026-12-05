@@ -12,8 +12,8 @@ use ot_app_core::domain::{PlanId, RunStatus, WorkStatus};
 use ot_app_core::driver::{self, Controller, Demo, Options, ViewSink};
 use ot_app_core::memory::MemoryDaemon;
 use ot_app_core::{
-    AppConfig, ConnectionStatus, Intent, OFFLINE_REASON, PlanFilter, ScreenView, SettingsPage, Tab,
-    Tone,
+    AppConfig, ConnectionStatus, Intent, ModelDownloadState, OFFLINE_REASON, PlanFilter,
+    ScreenView, SettingsPage, Tab, Tone,
 };
 
 fn quick_demo() -> Demo {
@@ -412,6 +412,116 @@ async fn search_debounces_groups_hits_and_flags_the_lexical_fallback() -> anyhow
     assert_eq!(settings.search_mode.as_deref(), Some("Keyword only"));
     assert!(settings.devices.is_empty());
     assert_eq!(settings.socket_path, "memory");
+    Ok(())
+}
+
+/// The download the keyword-only notice offers, through the real driver: missing, then a download
+/// with progress, then installed, after which the notice is gone and Settings says so.
+#[tokio::test]
+async fn the_model_downloads_from_the_keyword_only_notice() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    daemon.set_model_present(false);
+    daemon.set_lexical(Some("the embedding model is not installed".to_owned()));
+    let (controller, frames) = start(&daemon, options(None));
+    frames.until("online", |v| v.connection.online).await?;
+    controller.intent(Intent::OpenTab { tab: Tab::Search });
+    controller.intent(Intent::SetQuery {
+        query: "search".to_owned(),
+    });
+    let download = |v: &ot_app_core::AppView| search(v).and_then(|s| s.model_download.clone());
+    let view = frames
+        .until("the offer", |v| {
+            download(v).is_some_and(|m| m.state == ModelDownloadState::Missing)
+        })
+        .await?;
+    let offer = download(&view).ok_or_else(|| anyhow::anyhow!("offer"))?;
+    assert!(offer.can_download);
+    assert_eq!(offer.download_label, "Download model (138 MB)");
+
+    controller.intent(Intent::DownloadModel);
+    frames
+        .until("downloading", |v| {
+            download(v).is_some_and(|m| m.state == ModelDownloadState::Downloading)
+        })
+        .await?;
+    while daemon.model_fetch_calls() == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    daemon.model_progress("downloading", 69_000_000, 138_000_000);
+    let view = frames
+        .until("half way", |v| {
+            download(v).is_some_and(|m| m.percent == Some(50))
+        })
+        .await?;
+    let running = download(&view).ok_or_else(|| anyhow::anyhow!("running"))?;
+    assert_eq!(running.status_label, "Downloading 50%");
+    assert_eq!(running.detail.as_deref(), Some("69.0 MB of 138.0 MB"));
+    assert!(running.can_cancel);
+
+    daemon.set_lexical(None);
+    daemon.finish_model_fetch();
+    frames
+        .until("the notice gone", |v| {
+            search(v).is_some_and(|s| s.lexical_notice.is_none() && s.model_download.is_none())
+        })
+        .await?;
+    controller.intent(Intent::OpenTab { tab: Tab::Settings });
+    let view = frames
+        .until("installed in settings", |v| {
+            matches!(&v.screen, ScreenView::Settings { view }
+                if view.model.state == ModelDownloadState::Present)
+        })
+        .await?;
+    let ScreenView::Settings { view: settings } = view.screen else {
+        anyhow::bail!("settings");
+    };
+    assert_eq!(settings.model.status_label, "Installed · 138.4 MB");
+    Ok(())
+}
+
+/// A download that fails shows why and a Retry, which starts it again.
+#[tokio::test]
+async fn a_failed_model_download_can_be_retried() -> anyhow::Result<()> {
+    let daemon = MemoryDaemon::new(quick_demo());
+    daemon.set_model_present(false);
+    let (controller, frames) = start(&daemon, options(None));
+    frames.until("online", |v| v.connection.online).await?;
+    controller.intent(Intent::OpenTab { tab: Tab::Settings });
+    let model = |v: &ot_app_core::AppView| match &v.screen {
+        ScreenView::Settings { view } => Some(view.model.clone()),
+        _ => None,
+    };
+    frames
+        .until("missing", |v| {
+            model(v).is_some_and(|m| m.state == ModelDownloadState::Missing)
+        })
+        .await?;
+    controller.intent(Intent::DownloadModel);
+    while daemon.model_fetch_calls() == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    daemon.fail_model_fetch("could not reach huggingface.co");
+    let view = frames
+        .until("failed", |v| {
+            model(v).is_some_and(|m| m.state == ModelDownloadState::Failed)
+        })
+        .await?;
+    let failed = model(&view).ok_or_else(|| anyhow::anyhow!("model"))?;
+    assert_eq!(
+        failed.detail.as_deref(),
+        Some("could not reach huggingface.co")
+    );
+    assert_eq!(failed.download_label, "Retry");
+    controller.intent(Intent::DownloadModel);
+    while daemon.model_fetch_calls() < 2 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    daemon.finish_model_fetch();
+    frames
+        .until("installed", |v| {
+            model(v).is_some_and(|m| m.state == ModelDownloadState::Present)
+        })
+        .await?;
     Ok(())
 }
 

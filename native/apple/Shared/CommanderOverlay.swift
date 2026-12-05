@@ -180,6 +180,7 @@ struct CommanderOverlay: View {
         if view.searchModeNote != nil || view.stale {
             OTVStack(alignment: .leading, spacing: .xxs) {
                 if let note = view.searchModeNote { Text(note) }
+                if let model = view.modelDownload { ModelDownloadNotice(view: model, send: send) }
                 if view.stale { Text("OpenThrottle is not connected. Commands still work; lookups are skipped.") }
             }
             .otFont(.caption)

@@ -49,6 +49,7 @@
 //! | dictation into the composer | [`dictation::DictationScreen`], inside the composer, run by a [`DictationEngine`] | [`DictationView`] (`ComposerView::dictation`) |
 //! | the engine's speech model | [`dictation_model::DictationModel`], in the app, shared with the composer and settings | [`DictationModelView`] (`DictationView::model`) |
 //! | Settings › Dictation | built by [`dictation_settings::view`] | [`DictationSettingsView`] (`SettingsView::dictation`) |
+//! | the embedding model's download | [`model_fetch::ModelFetch`], in the app | [`ModelDownloadView`] (`SettingsView::model`, and `model_download` on the palette's and Search's keyword-only notice) |
 //! | the ⌘K palette, over any screen | [`commander::CommanderScreen`] | [`CommanderView`] (`AppView::commander`) |
 //!
 //! Chat (ADR-24) has one tab: [`ScreenView::ChatList`] carries the sidebar and, for a wide layout,
@@ -108,6 +109,7 @@ pub mod local_models_settings;
 pub mod mcp_import;
 pub mod mcp_settings;
 pub mod memory;
+pub mod model_fetch;
 pub mod notifications;
 pub mod pairing;
 pub mod plans;
@@ -244,6 +246,7 @@ pub use mcp_settings::{
     McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind, OAUTH_REDIRECT_URL,
     name_problem as mcp_name_problem,
 };
+pub use model_fetch::{ModelDownloadState, ModelDownloadView};
 pub use notifications::{LogNotifier, Notification, Notifier, NotifyPrefs, NotifyScope};
 /// The Markdown tree the views carry (`description_doc`), and `is_safe_link` for opening links.
 pub use ot_charts as charts;

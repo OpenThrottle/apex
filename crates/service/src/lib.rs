@@ -23,6 +23,7 @@ mod local_discovery;
 mod local_models;
 mod mcp;
 mod mcp_import;
+mod model_fetch;
 mod oauth;
 mod pairing;
 pub mod path_env;
@@ -70,6 +71,7 @@ use crate::scheduler::SchedulerState;
 pub use clone::REPOSITORY_CLONE;
 pub use folders::{add_folder, register_folder};
 pub use local_models::KEY_REF as LOCAL_MODELS_KEY_REF;
+pub use model_fetch::{MODEL_FETCH, ModelFileSpec, ModelSource};
 pub use ot_agents::mcp::BuiltinMcp;
 use ot_agents::mcp::McpContext;
 pub use ot_agents::secrets::{MemorySecretStore, SecretStore};
@@ -147,6 +149,9 @@ pub struct Config {
     /// The embedding model's folder (nomic-embed-text-v1.5). Need not exist: search is then
     /// full-text only.
     pub model_dir: PathBuf,
+    /// Where `model.fetch` downloads the model from, and the sizes and checksums it must have.
+    /// The pinned Hugging Face revision unless `OTD_MODEL_URL` (or a test) says otherwise.
+    pub model_source: ModelSource,
     /// How long the embedding model stays in memory without being used.
     pub embedder_idle: Duration,
     /// Where the daemon writes its rotating logs, reported by `system.info`; `None` when it logs
@@ -243,6 +248,7 @@ impl Default for Config {
             forge: ForgeChoice::default(),
             forge_probe_path: None,
             model_dir: default_model_dir(),
+            model_source: ModelSource::default(),
             embedder_idle: Duration::from_secs(10 * 60),
             log_dir: None,
             tls_dir: None,
@@ -372,6 +378,8 @@ pub struct Service {
     oauth: Arc<oauth::McpOAuthFlows>,
     /// The `repository_clone` jobs' progress and results, by job id.
     clones: clone::Clones,
+    /// The embedding model's download: its progress, and the stream of changes to it.
+    model_fetches: model_fetch::ModelFetches,
     /// One lazily built, idle-evicted index per folder, behind `files.search`.
     file_index: ot_file_index::IndexRegistry,
     /// Project actions' terminals, and the events about them.
@@ -499,6 +507,7 @@ impl Service {
             mcp,
             oauth,
             clones: clone::Clones::default(),
+            model_fetches: model_fetch::ModelFetches::default(),
             file_index,
             terminals: actions::Terminals::default(),
             discovery: Arc::new(discovery::Discovery::new(
@@ -797,6 +806,13 @@ impl Service {
                 clones: self.clones.clone(),
                 git: ot_git::Git::new("git"),
             },
+            model_fetches: model_fetch::ModelFetchRunner {
+                fetches: self.model_fetches.clone(),
+                source: self.config.model_source.clone(),
+                dir: self.config.model_dir.clone(),
+                search: self.search.clone(),
+                queue: self.search_queue.clone(),
+            },
         });
         // Two lanes over the one queue: a plan run can take hours, and indexing must not wait
         // behind it, so search jobs have a worker of their own.
@@ -807,6 +823,7 @@ impl Service {
                 WORKTREE_REAP.to_owned(),
                 USAGE_SCAN.to_owned(),
                 REPOSITORY_CLONE.to_owned(),
+                MODEL_FETCH.to_owned(),
             ]));
         // Chat turns get lanes of their own too, so a chat never waits behind a plan run. A turn
         // that waits behind another of its chat (send-now) holds a lane, hence more than one.
@@ -822,6 +839,9 @@ impl Service {
                     .with_kinds(KindFilter::Only(vec![REPOSITORY_CLONE.to_owned()]))
             })
             .collect();
+        // So does the model download: it takes minutes and waits on the network.
+        let model_worker = Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
+            .with_kinds(KindFilter::Only(vec![MODEL_FETCH.to_owned()]));
         // Usage scans get a lane of their own too, so `usage.refresh` never waits behind a run.
         let usage_worker = Worker::new(self.jobs.clone(), Arc::clone(&handler), self.config.worker)
             .with_kinds(KindFilter::Only(vec![USAGE_SCAN.to_owned()]));
@@ -862,6 +882,7 @@ impl Service {
         let scheduler_shutdown = shutdown.clone();
         let scheduler_service = self.clone();
         let clone_shutdown = shutdown.clone();
+        let model_shutdown = shutdown.clone();
         let usage_shutdown = shutdown.clone();
         let usage_tick_shutdown = shutdown.clone();
         let usage_service = self.clone();
@@ -870,6 +891,7 @@ impl Service {
             tokio::join!(
                 run_lanes(chat_workers, chat_shutdown),
                 run_lanes(clone_workers, clone_shutdown),
+                model_worker.run(model_shutdown),
                 usage_worker.run(usage_shutdown),
                 usage_service.usage_scan_loop(usage_tick_shutdown),
                 async move {

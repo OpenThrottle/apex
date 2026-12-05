@@ -263,6 +263,19 @@ pub fn authorize_url(endpoint: &str, request: &AuthorizeRequest<'_>) -> Result<S
     Ok(url.into())
 }
 
+/// rustls over the ring provider with the platform's certificate verifier.
+fn tls_config() -> Result<rustls::ClientConfig, OAuthError> {
+    use rustls_platform_verifier::BuilderVerifierExt as _;
+    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|err| OAuthError::Setup(err.to_string()))?
+    .with_platform_verifier()
+    .map_err(|err| OAuthError::Setup(err.to_string()))?
+    .with_no_client_auth())
+}
+
 /// The daemon's HTTPS client: rustls over the ring provider with the platform's certificate
 /// verifier, at most 5 redirects, and an OpenThrottle user agent. Each request gives up after
 /// `timeout`. Cheap to clone; build it once and share it.
@@ -270,18 +283,28 @@ pub fn authorize_url(endpoint: &str, request: &AuthorizeRequest<'_>) -> Result<S
 /// # Errors
 /// [`OAuthError::Setup`] when TLS cannot be set up.
 pub fn https_client(timeout: Duration) -> Result<reqwest::Client, OAuthError> {
-    use rustls_platform_verifier::BuilderVerifierExt as _;
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|err| OAuthError::Setup(err.to_string()))?
-    .with_platform_verifier()
-    .map_err(|err| OAuthError::Setup(err.to_string()))?
-    .with_no_client_auth();
     reqwest::Client::builder()
-        .tls_backend_preconfigured(tls)
+        .tls_backend_preconfigured(tls_config()?)
         .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .user_agent(concat!("OpenThrottle/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|err| OAuthError::Setup(err.to_string()))
+}
+
+/// [`https_client`] for large downloads: no limit on a whole request, only on connecting and on
+/// the silence between two reads.
+///
+/// # Errors
+/// [`OAuthError::Setup`] when TLS cannot be set up.
+pub fn download_client(
+    connect_timeout: Duration,
+    read_timeout: Duration,
+) -> Result<reqwest::Client, OAuthError> {
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(tls_config()?)
+        .connect_timeout(connect_timeout)
+        .read_timeout(read_timeout)
         .redirect(reqwest::redirect::Policy::limited(5))
         .user_agent(concat!("OpenThrottle/", env!("CARGO_PKG_VERSION")))
         .build()

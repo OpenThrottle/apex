@@ -1,13 +1,14 @@
 //! `ot`: the command-line tool.
 //!
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
-//! `ot thread` drives chats from a shell (plan 01a23a7f). `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
+//! `ot thread` drives chats from a shell (plan 01a23a7f). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12). `ot import v1` copies v1's data in (ADR-18). `ot triage` drafts a bug report for review (plan 01a23a7f).
 
 mod cli_tools;
 mod daemon;
 mod doctor;
 mod mcp;
 mod mcp_register;
+mod model;
 mod pair;
 mod path;
 mod phone_access;
@@ -116,6 +117,12 @@ enum Command {
         #[command(subcommand)]
         action: settings::Action,
     },
+    /// The embedding model that powers semantic search: show whether it is installed, download it
+    /// (`ot model fetch`, checked against pinned checksums), or stop a download.
+    Model {
+        #[command(subcommand)]
+        action: model::Action,
+    },
     /// Drop a removed worktree's checkout record, or with `--check` ask whether an unsettled run
     /// still works in it (OT plan f2995bf7). The `ot-worktree` skill's destroy calls it.
     WorktreeDeregister(worktree_deregister::Args),
@@ -207,6 +214,7 @@ fn main() -> anyhow::Result<()> {
         },
         Command::WorktreeSettings(args) => worktree_settings::run(&args),
         Command::Settings { action } => settings::run(action),
+        Command::Model { action } => model::run(action),
         Command::WorktreeDeregister(args) => worktree_deregister::run(&args),
         Command::Mcp(args) => mcp::run(args),
         Command::Uninstall(args) => uninstall::run(&args),

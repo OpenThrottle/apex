@@ -8,6 +8,7 @@ use ot_client::domain::{PlanId, SearchMode, SearchResults, SearchSource, TaskId}
 use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
+use crate::model_fetch::ModelDownloadView;
 
 /// How long typing must pause before the query is sent.
 pub const DEBOUNCE: Duration = Duration::from_millis(250);
@@ -125,6 +126,9 @@ pub struct SearchView {
     /// Set when the answer was full-text only (the embedding model is not available): the
     /// banner to show above the results.
     pub lexical_notice: Option<String>,
+    /// With `lexical_notice`, when the model is missing: its download (see [`crate::model_fetch`]).
+    /// The app fills it in.
+    pub model_download: Option<ModelDownloadView>,
     /// What to show instead of results: a prompt, "no results".
     pub empty_message: Option<String>,
     pub banner: Option<String>,
@@ -292,6 +296,7 @@ impl SearchScreen {
             groups,
             hit_count,
             lexical_notice,
+            model_download: None,
             empty_message,
             banner_tone: if self.error.is_some() {
                 Tone::Danger

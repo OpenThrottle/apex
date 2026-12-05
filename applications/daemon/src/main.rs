@@ -11,8 +11,8 @@ use clap::Parser;
 use ot_service::TextGenMode;
 use ot_service::path_env;
 use ot_service::{
-    BuiltinMcp, Config, ForgeChoice, HookConfig, Listeners, MemorySecretStore, SecretStore,
-    Service, TcpListen,
+    BuiltinMcp, Config, ForgeChoice, HookConfig, Listeners, MemorySecretStore, ModelSource,
+    SecretStore, Service, TcpListen,
 };
 use tokio::sync::watch;
 
@@ -79,6 +79,11 @@ struct Args {
     /// files, search is full-text only.
     #[arg(long, env = "OTD_MODEL_DIR")]
     model_dir: Option<PathBuf>,
+    /// Where `model.fetch` downloads the model from: files are requested at `<url>/<file>`.
+    /// Default: the pinned Hugging Face revision. The files are still checked against their
+    /// compiled-in SHA-256s.
+    #[arg(long, env = "OTD_MODEL_URL")]
+    model_url: Option<String>,
     /// Drop the embedding model from memory after this long without a search or an indexing pass,
     /// in milliseconds. It loads again on the next use.
     #[arg(long, default_value_t = 10 * 60 * 1_000)]
@@ -395,6 +400,10 @@ async fn run(
             TextGenMode::Automatic
         },
         ..Config::default()
+    };
+    let config = Config {
+        model_source: ModelSource::pinned(args.model_url.as_deref()),
+        ..config
     };
     let config = match args.model_dir {
         Some(model_dir) => Config {

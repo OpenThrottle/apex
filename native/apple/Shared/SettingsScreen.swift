@@ -184,6 +184,7 @@ private struct SettingsPageForm: View {
             if let note = view.searchNote {
                 Text(note).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
+            ModelDownloadRows(view: view.model, send: send)
         }
         SettingsFormSection("Offline cache") {
             LabeledContent("Path") {

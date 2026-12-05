@@ -52,6 +52,9 @@
 //!   the changes panel and a new chat's worktree popover (screenshots; the demo's multi-repository thread is `…0107d0`, its turns `…010834`
 //!   and `…010835`).
 //! - `OT_APP_TOASTS=sample` raises one toast of each kind plus one waiting behind them (screenshots).
+//! - `OT_DEMO_MODEL=missing|downloading|failed` stages the embedding model's download in the demo: search
+//!   answers keyword-only, and the palette notice and Settings › General › Search offer the download
+//!   (screenshots).
 //! - `OT_DEMO_AUTOSTART`, `OT_DEMO_LINES_PER_SECOND`, `OT_DEMO_START_ON_RUN` shape the demo.
 
 #[cfg(all(

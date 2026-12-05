@@ -21,6 +21,7 @@ use crate::commander_prefs::{CommanderPrefs, RecentEntity, RecentEntityKind};
 use crate::common::{OFFLINE_REASON, Tone, work_label};
 use crate::control_tip::Control;
 use crate::effect::Effect;
+use crate::model_fetch::ModelDownloadView;
 use crate::plans::PlanFilter;
 use crate::search::lexical_notice;
 use crate::settings::SettingsPage;
@@ -116,6 +117,9 @@ pub struct CommanderView {
     pub search_pending: bool,
     /// Set when the search hits are keyword-only (the embedding model is not available).
     pub search_mode_note: Option<String>,
+    /// With `search_mode_note`, when the model is missing: its download (see
+    /// [`crate::model_fetch`]). The app fills it in.
+    pub model_download: Option<ModelDownloadView>,
     /// The daemon is unreachable: commands work, lookups are skipped.
     pub stale: bool,
 }
@@ -516,6 +520,7 @@ impl CommanderScreen {
             id_lookup_pending: self.ids_pending,
             search_pending: self.search_pending,
             search_mode_note,
+            model_download: None,
             stale: !self.online,
         }
     }

@@ -26,20 +26,20 @@ use ot_client::{
     ChatTurnsPage, Conflict, Cursor, DirectoryListing, EntityChanged, FileKind, FileMatch,
     FileSearchParams, FileSearchResult, IdMatch, McpCatalogEntry, McpImportPick, McpImportScan,
     McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
-    McpSecretSaved, NewMcpInstance, Page, PhoneAccess, PhoneAccessUpdate, PlanPage, ProjectAvatar,
-    ProjectSummary, RepoActionResult, ResolvedItem, ResolvedKind, RewindConfirm, RewindPreview,
-    RewindResult, ScheduleListItem, SchedulePreview, ScheduleRunStarted, ShipMessages,
-    TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState, cleanup_log_limit,
-    id_resolve_limit, plan_page_limit,
+    McpSecretSaved, ModelFetchStart, ModelStatus, NewMcpInstance, Page, PhoneAccess,
+    PhoneAccessUpdate, PlanPage, ProjectAvatar, ProjectSummary, RepoActionResult, ResolvedItem,
+    ResolvedKind, RewindConfirm, RewindPreview, RewindResult, ScheduleListItem, SchedulePreview,
+    ScheduleRunStarted, ShipMessages, TaskStatusChanged, TurnSettings, UsageSummary, WakeSetting,
+    WakeSettingUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreeSettingsState,
+    cleanup_log_limit, id_resolve_limit, plan_page_limit,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::client::{
     AppClient, ChatListStream, ChatStream, ClientFailure, CloneSource, CloneStream, Connector,
-    EntityStream, FailureKind, Fallible, PublishTarget, ScheduleListStream, StatusStream,
-    TerminalEventStream, TerminalOutputStream,
+    EntityStream, FailureKind, Fallible, ModelFetchStream, PublishTarget, ScheduleListStream,
+    StatusStream, TerminalEventStream, TerminalOutputStream,
 };
 
 mod actions;
@@ -47,6 +47,7 @@ mod chat;
 mod issues;
 pub use issues::DEMO_ISSUE_LOGIN;
 mod mcp;
+mod model;
 mod multi_repo;
 mod onboarding;
 pub use onboarding::DemoOnboarding;
@@ -157,6 +158,8 @@ struct State {
     issues: issues::IssuesState,
     /// The host folder browser, forge pickers, clone jobs and publishing.
     onboarding: onboarding::OnboardingState,
+    /// The embedding model and its download.
+    model: model::ModelState,
     /// Agent usage, one entry per model call (plan ed3dae8b).
     usage: Vec<UsageEntry>,
     usage_scanned_at: Option<UnixMillis>,
@@ -425,6 +428,7 @@ impl MemoryDaemon {
                     source_control: source_control::SourceControlState::default(),
                     issues: issues::IssuesState::default(),
                     onboarding: onboarding::OnboardingState::default(),
+                    model: model::ModelState::default(),
                     usage: Vec::new(),
                     usage_scanned_at: None,
                     usage_refreshes: 0,
@@ -466,6 +470,7 @@ impl MemoryDaemon {
         if demo.autostart {
             daemon.start_simulated_run(daemon.bench_plan_id(), None, None);
         }
+        daemon.stage_model(std::env::var("OT_DEMO_MODEL").ok().as_deref());
         daemon
     }
 
@@ -1236,6 +1241,26 @@ fn snippet(text: &str) -> String {
 impl AppClient for MemoryDaemon {
     async fn ping(&self) -> Fallible<()> {
         self.reach()
+    }
+
+    async fn model_status(&self) -> Fallible<ModelStatus> {
+        self.reach()?;
+        Ok(self.state().model.status.clone())
+    }
+
+    async fn model_fetch(&self) -> Fallible<ModelFetchStart> {
+        self.reach()?;
+        self.model_fetch_now()
+    }
+
+    async fn model_fetch_cancel(&self) -> Fallible<ModelStatus> {
+        self.reach()?;
+        Ok(self.model_cancel_now())
+    }
+
+    async fn subscribe_model_fetch(&self) -> Fallible<ModelFetchStream> {
+        self.reach()?;
+        Ok(self.model_subscribe_now())
     }
 
     async fn plan_page(

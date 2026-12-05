@@ -17,6 +17,7 @@ use ot_app_core::{
 };
 
 use crate::common::{Pill, send};
+use crate::model_download::ModelDownloadNotice;
 
 /// Cmd+K on macOS, Ctrl+K elsewhere, in the capture phase on the window.
 const HOTKEY_LISTENER: &str = r"
@@ -307,6 +308,9 @@ pub fn Commander(view: CommanderView) -> Element {
                         }
                         if let Some(note) = &view.search_mode_note {
                             div { "{note}" }
+                        }
+                        if let Some(model) = &view.model_download {
+                            ModelDownloadNotice { view: model.clone() }
                         }
                     }
                 }

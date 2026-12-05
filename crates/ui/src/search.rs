@@ -4,6 +4,7 @@ use dioxus::prelude::*;
 use ot_app_core::{Intent, SearchView, Tone};
 
 use crate::common::{Banner, Empty, send};
+use crate::model_download::ModelDownloadNotice;
 use crate::shell::ScreenBanner;
 
 #[component]
@@ -37,6 +38,9 @@ pub fn SearchScreen(view: SearchView) -> Element {
             }
             if let Some(notice) = &view.lexical_notice {
                 Banner { text: notice.clone(), tone: Tone::Warning }
+            }
+            if let Some(model) = &view.model_download {
+                ModelDownloadNotice { view: model.clone() }
             }
             if let Some(message) = &view.empty_message {
                 Empty { text: message.clone() }
