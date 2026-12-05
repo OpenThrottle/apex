@@ -524,6 +524,12 @@ impl Service {
         Ok(self.announce(terminal, meta))
     }
 
+    /// Stops every running terminal and waits for them, for the daemon's shutdown: a terminal
+    /// left running keeps its blocking PTY reader alive, and with it the process.
+    pub async fn stop_terminals(&self) {
+        self.terminals.registry.stop_all().await;
+    }
+
     pub(crate) fn terminals_list_impl(&self) -> Vec<TerminalSummary> {
         let listed = self.terminals.registry.list();
         // Forget what the registry pruned.
