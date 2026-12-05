@@ -201,13 +201,13 @@ fn TopBar(view: IssuesView) -> Element {
 #[component]
 fn Notices(view: IssuesView) -> Element {
     rsx! {
-        if let Some(unavailable) = &view.unavailable {
+        if let Some(unavailable) = view.unavailable.clone() {
             div { class: "issues-notice",
                 Banner { text: unavailable.message.clone(), tone: Tone::Warning }
                 button {
                     r#type: "button",
                     class: "btn",
-                    onclick: |_| input(IssuesInput::OpenSettings),
+                    onclick: move |_| input(unavailable.action.clone()),
                     "{unavailable.action_label}"
                 }
             }

@@ -295,6 +295,26 @@ private enum SidebarItem: Hashable {
     case settingsPage(SettingsPage)
 }
 
+/// Sends a click on the row that is already selected. `List(selection:)` calls its setter only
+/// when the selection changes, so without this, clicking Plans on a plan detail (which sits under
+/// Plans and keeps it selected) never reaches app-core, which pops back to the tab's root.
+private struct Reselect: ViewModifier {
+    let item: SidebarItem
+    let selected: SidebarItem?
+    let select: (SidebarItem?) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded {
+                // A click on another row is the List's own selection change; sending it here too
+                // would open the tab twice.
+                if selected == item { select(item) }
+            })
+    }
+}
+
 /// The sidebar: the tabs, with Settings' pages under it while it is selected.
 private struct SidebarTabs: View, Equatable {
     let tabs: [TabEntry]
@@ -326,6 +346,7 @@ private struct SidebarTabs: View, Equatable {
                 }
                 .otFont(.body)
                 .accessibilityElement(children: .combine)
+                .modifier(Reselect(item: .tab(tab), selected: selected, select: select))
                 .tag(SidebarItem.tab(tab))
                 if tab == .settings {
                     // Empty unless Settings is selected (app-core's `settingsPages`).
@@ -371,8 +392,8 @@ private struct ChatDetail: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let connection = model.view?.connection, list.stale || connection.banner != nil {
-                ConnectionBannerView(stale: list.stale, connection: connection, send: model.send)
+            if let connection = model.view?.connection, connection.banner != nil {
+                ConnectionBannerView(problem: nil, connection: connection, send: model.send)
                     .otPadding([.horizontal, .top], .lg)
             }
             if let chat {
@@ -435,7 +456,7 @@ private struct PhoneShell: View {
 }
 #endif
 
-/// Title, back button, connection pill and stale banner around the current screen.
+/// Title, back button, connection pill and banner around the current screen.
 struct ScreenContainer: View {
     @ObservedObject var model: AppModel
 
@@ -444,9 +465,9 @@ struct ScreenContainer: View {
             Group {
                 if let view = model.view {
                     VStack(spacing: 0) {
-                        if view.screen.stale || view.connection.banner != nil {
+                        if view.problem != nil || view.connection.banner != nil {
                             ConnectionBannerView(
-                                stale: view.screen.stale, connection: view.connection, send: model.send
+                                problem: view.problem, connection: view.connection, send: model.send
                             )
                             .otPadding([.horizontal, .top], .lg)
                         }

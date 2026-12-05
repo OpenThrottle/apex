@@ -12,12 +12,14 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+ot-git.workspace = true
 ot-schedule.workspace = true
 ot-search.workspace = true
 ot-store.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

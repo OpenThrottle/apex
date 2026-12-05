@@ -34,8 +34,12 @@ await new Promise(() => {});
 
 /// Scrolls the selected row into view.
 const SCROLL_SELECTED: &str = r"
-const row = document.querySelector('.cmd-row.selected');
-if (row) row.scrollIntoView({ block: 'nearest' });
+// Wait for the webview to paint the new rows: the eval can run before the diff lands, when
+// `.selected` is still on the old row or on none.
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  const row = document.querySelector('.cmd-row.selected');
+  if (row) row.scrollIntoView({ block: 'nearest' });
+}));
 ";
 
 /// Two toggles closer than this are one key press seen twice.
@@ -147,7 +151,7 @@ fn Row(row: CommanderRowView, selected: bool) -> Element {
         row.disabled_reason.clone().or_else(|| row.subtitle.clone())
     };
     rsx! {
-        li { key: "{row.id}",
+        li {
             div {
                 class: "{class}",
                 role: "option",
@@ -212,16 +216,17 @@ fn Group(group: CommanderGroupView, selected: Option<String>) -> Element {
 /// The open palette over a dimmed backdrop.
 #[component]
 pub fn Commander(view: CommanderView) -> Element {
-    let selected = view.selected.clone();
-    use_effect(use_reactive!(|selected| {
-        let _ = &selected;
-        document::eval(SCROLL_SELECTED);
-    }));
     let rows: Vec<String> = view
         .groups
         .iter()
         .flat_map(|g| g.rows.iter().map(|r| r.id.clone()))
         .collect();
+    // Also keyed on the rows: results arriving rebuild the list and the selected row can move.
+    let selected = (view.selected.clone(), rows.clone());
+    use_effect(use_reactive!(|selected| {
+        let _ = &selected;
+        document::eval(SCROLL_SELECTED);
+    }));
     rsx! {
         div { class: "cmd-overlay",
             div { class: "cmd-backdrop", onclick: move |_| send(Intent::CloseCommander) }

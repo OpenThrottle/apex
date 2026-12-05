@@ -1088,10 +1088,17 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::ChatList(event));
         }
         Effect::DeleteChat { chat_id } => {
-            let result = client.chat_delete(chat_id).await;
-            out.send(Event::ChatList(chat_action(out, result, |chat| {
-                chat_list::Event::Deleted { chat }
-            })));
+            let event = match client.chat_delete(chat_id).await {
+                Ok(chat) => chat_list::Event::Deleted { chat },
+                Err(failure) => {
+                    out.failed(&failure);
+                    chat_list::Event::DeleteFailed {
+                        chat_id,
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::ChatList(event));
         }
         Effect::RestoreChat { chat_id } => {
             let result = client.chat_restore(chat_id).await;

@@ -425,6 +425,37 @@ fn NewGroupField() -> Element {
     }
 }
 
+/// Opens the row menu upward when it would run past the window or its scroll container. A
+/// `ResizeObserver` re-fits it when the "Move to group" submenu expands inside it.
+const FIT_MENU: &str = r"
+requestAnimationFrame(() => {
+  const menu = document.querySelector('.chat-row.menu-open .menu');
+  if (!menu || menu.dataset.fit) return;
+  menu.dataset.fit = '1';
+  const row = menu.parentElement;
+  let bounds = { top: 0, bottom: window.innerHeight };
+  for (let el = row.parentElement; el; el = el.parentElement) {
+    const overflow = getComputedStyle(el).overflowY;
+    if (overflow === 'auto' || overflow === 'scroll') {
+      const r = el.getBoundingClientRect();
+      bounds = { top: Math.max(bounds.top, r.top), bottom: Math.min(bounds.bottom, r.bottom) };
+      break;
+    }
+  }
+  const fit = () => {
+    menu.classList.remove('up');
+    const r = menu.getBoundingClientRect();
+    if (r.bottom <= bounds.bottom) return;
+    const rowTop = row.getBoundingClientRect().top;
+    const below = bounds.bottom - r.top;
+    const above = rowTop - bounds.top;
+    if (above > below) menu.classList.add('up');
+  };
+  fit();
+  new ResizeObserver(fit).observe(menu);
+});
+";
+
 #[component]
 fn ChatRow(
     row: ChatRowView,
@@ -444,6 +475,11 @@ fn ChatRow(
         class.push_str(" menu-open");
     }
     let now = now_ms();
+    use_effect(use_reactive!(|menu_open| {
+        if menu_open {
+            document::eval(FIT_MENU);
+        }
+    }));
     rsx! {
         li {
             class: "{class}",
@@ -563,7 +599,7 @@ fn MenuItem(chat_id: String, action: RowActionView, menu: Signal<Option<String>>
                 disabled: !action.enabled,
                 onclick: move |_| expanded.toggle(),
                 span { class: "menu-label", "{action.label}" }
-                span { class: "menu-shortcut", if *expanded.read() { "▾" } else { "▸" } }
+                span { class: "menu-shortcut chevron", aria_hidden: "true", if *expanded.read() { "▾" } else { "▸" } }
             }
             if *expanded.read() {
                 div { class: "submenu", role: "menu",

@@ -9,7 +9,13 @@ struct PlansScreen: View {
     var body: some View {
         ScrollView {
             OTVStack(alignment: .leading, spacing: .md) {
-                if let banner = view.banner { Banner(text: banner, tone: view.bannerTone) }
+                if view.loading && !view.rows.isEmpty {
+                    // A refresh over rows already on screen: a quiet line, not a banner.
+                    OTHStack(spacing: .sm) {
+                        ProgressView().controlSize(.small)
+                        Text("Updating…").otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                    }
+                }
                 FilterChips(chips: view.filters, send: send)
                 if !view.projects.isEmpty || view.projectFilter != nil {
                     ProjectFilter(view: view, send: send)

@@ -1338,6 +1338,96 @@ mod tests {
         assert_eq!(screen.view(&cmds).selected.as_deref(), Some("fallback"));
     }
 
+    fn note_hit(id: &str, title: &str) -> SearchHit {
+        SearchHit {
+            source: SearchSource::Note,
+            id: id.to_owned(),
+            plan_id: None,
+            task_id: None,
+            title: title.to_owned(),
+            snippet: String::new(),
+            score: 1.0,
+            similarity: None,
+            text_rank: None,
+            vector_rank: None,
+        }
+    }
+
+    fn answer(screen: &mut CommanderScreen, token: u64, hits: Vec<SearchHit>) {
+        screen.update(
+            Event::SearchAnswered {
+                generation: token,
+                results: SearchResults {
+                    mode: SearchMode::Lexical,
+                    reason: None,
+                    hits,
+                },
+            },
+            &commands(true),
+        );
+    }
+
+    fn row_keys(screen: &CommanderScreen) -> Vec<String> {
+        screen
+            .view(&commands(true))
+            .groups
+            .iter()
+            .flat_map(|g| g.rows.iter().map(|r| r.id.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn selection_walks_every_row_across_groups_and_survives_a_results_refresh() {
+        let mut screen = open(true);
+        let cmds = commands(true);
+        let token = debounce_token(&type_query(&mut screen, "ref")).unwrap_or_default();
+        screen.update(Event::DebounceElapsed { token }, &cmds);
+        answer(
+            &mut screen,
+            token,
+            vec![note_hit("n1", "Refactor notes"), note_hit("n2", "Refs")],
+        );
+
+        let view = screen.view(&cmds);
+        assert!(view.groups.len() >= 2, "commands and search results");
+        let keys = row_keys(&screen);
+        let unique: std::collections::HashSet<_> = keys.iter().collect();
+        assert_eq!(unique.len(), keys.len(), "row ids are unique across groups");
+        assert!(keys.contains(&"search:n1".to_owned()));
+
+        // Down visits every row once, in order, and exactly one row is selected each time.
+        assert_eq!(view.selected.as_ref(), keys.first());
+        for expected in keys.iter().skip(1).chain(keys.first()) {
+            screen.update(Event::MoveSelection(1), &cmds);
+            let view = screen.view(&cmds);
+            assert_eq!(view.selected.as_ref(), Some(expected));
+        }
+        // Up from the top wraps to the last row.
+        screen.update(Event::MoveSelection(-1), &cmds);
+        assert_eq!(screen.view(&cmds).selected.as_ref(), keys.last());
+
+        // A refresh that keeps the selected search row keeps the selection on it.
+        screen.update(Event::MoveSelection(0), &cmds);
+        while screen.view(&cmds).selected.as_deref() != Some("search:n2") {
+            screen.update(Event::MoveSelection(1), &cmds);
+        }
+        answer(
+            &mut screen,
+            token,
+            vec![note_hit("n3", "Another"), note_hit("n2", "Refs")],
+        );
+        assert_eq!(screen.view(&cmds).selected.as_deref(), Some("search:n2"));
+
+        // A refresh that drops it never leaves the selection dangling: it lands on a real row.
+        answer(&mut screen, token, vec![note_hit("n3", "Another")]);
+        let selected = screen.view(&cmds).selected;
+        assert!(selected.is_some_and(|key| row_keys(&screen).contains(&key)));
+        // And Down still moves from there.
+        screen.update(Event::MoveSelection(1), &cmds);
+        let selected = screen.view(&cmds).selected;
+        assert!(selected.is_some_and(|key| row_keys(&screen).contains(&key)));
+    }
+
     #[test]
     fn a_disabled_row_is_selectable_but_does_not_activate() {
         let cmds = catalogue(&Context {

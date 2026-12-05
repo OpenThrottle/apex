@@ -151,6 +151,16 @@ pub fn clone_url_host(url: &str) -> Option<String> {
     )
 }
 
+/// The project path a remote names on its host: `owner/name` for `git@github.com:owner/name.git`,
+/// `group/sub/name` on GitLab. `None` for a remote with no path or text that is not a remote.
+#[must_use]
+pub fn remote_project_path(url: &str) -> Option<String> {
+    let normalized = normalize_remote_url(url)?;
+    let rest = normalized.strip_prefix("https://")?;
+    let path = rest.split_once('/')?.1;
+    (!path.is_empty()).then(|| path.to_owned())
+}
+
 /// The `(owner, name)` a clone of `url` is filed under by default. The name is the last path
 /// segment without `.git`; the owner is the segments before it (a GitLab subgroup or an Azure
 /// DevOps project joined with `-`, the `_git` marker dropped), so it is always one folder name.
@@ -267,6 +277,28 @@ pub enum CloneStart {
 
 #[cfg(test)]
 mod tests {
+    use super::remote_project_path;
+
+    #[test]
+    fn a_remotes_project_path_is_the_same_in_every_spelling() {
+        for raw in [
+            "git@github.com:Acme/app.git",
+            "https://github.com/Acme/app",
+            "ssh://git@github.com/Acme/app.git",
+        ] {
+            assert_eq!(
+                remote_project_path(raw).as_deref(),
+                Some("Acme/app"),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            remote_project_path("https://gitlab.com/g/sub/app.git").as_deref(),
+            Some("g/sub/app")
+        );
+        assert_eq!(remote_project_path("not a remote"), None);
+    }
+
     use super::*;
 
     #[test]

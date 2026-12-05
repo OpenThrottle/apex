@@ -274,6 +274,11 @@ pub enum Event {
         chat_id: ChatId,
     },
     UndoTapped,
+    /// The delete of `chat_id` failed: its row comes back.
+    DeleteFailed {
+        chat_id: ChatId,
+        message: Option<String>,
+    },
     /// The undo window of the delete numbered `token` is over.
     UndoExpired {
         token: u64,
@@ -532,6 +537,10 @@ pub struct ChatListScreen {
     error: Option<String>,
     undo: Option<Undo>,
     undo_token: u64,
+    /// Chats deleted from here, each with its row as it was: hidden from the list at once, so no
+    /// refresh, live event or other answer that predates the delete brings one back. An entry
+    /// ends when the delete fails (the row returns) or is undone.
+    deleted: HashMap<ChatId, ChatListItem>,
     utc_offset_secs: i32,
     clock: Clock,
     /// The archived view is showing.
@@ -599,6 +608,7 @@ impl ChatListScreen {
             error: None,
             undo: None,
             undo_token: 0,
+            deleted: HashMap::new(),
             utc_offset_secs: 0,
             clock,
             archived: false,
@@ -798,12 +808,14 @@ impl ChatListScreen {
             running,
             attention,
         });
-        if was_undo {
+        let mut effects = if was_undo {
             self.undo = None;
             Vec::new()
         } else {
             self.offer_undo(&chat, kind)
-        }
+        };
+        effects.extend(self.recount());
+        effects
     }
 
     pub(crate) fn set_online(&mut self, online: bool) {
@@ -902,6 +914,12 @@ impl ChatListScreen {
             return u32::try_from(self.rows.len()).ok();
         }
         self.total
+    }
+
+    /// A recount when our own action changed the default list's rows while they are not all
+    /// loaded: its count then comes from the daemon, which a row coming or going changes.
+    fn recount(&mut self) -> Option<Effect> {
+        (self.archived || self.next.is_some()).then(|| self.count_effect())
     }
 
     fn count_effect(&mut self) -> Effect {
@@ -1035,6 +1053,9 @@ impl ChatListScreen {
         }
         // The stream sends every change: a chat belongs to this view only while it is not deleted
         // and its archived state is the view's.
+        if self.deleted.contains_key(&id) {
+            return;
+        }
         if item.chat.deleted_at.is_some() || item.chat.archived_at.is_some() != self.archived {
             self.rows.retain(|row| row.chat.id != id);
             self.drop_hit(id);
@@ -1537,6 +1558,8 @@ impl ChatListScreen {
                     self.loaded = true;
                     self.rows = page.items;
                 }
+                let deleted = &self.deleted;
+                self.rows.retain(|row| !deleted.contains_key(&row.chat.id));
                 self.sort();
                 let mut effects = self.read_open_chat();
                 // The rows are not the whole default list: ask how long it is.
@@ -1639,7 +1662,29 @@ impl ChatListScreen {
                         "Stop the thread before deleting it",
                     ))];
                 }
+                // Gone at once; the row is kept for a failure, and the daemon's answer offers the
+                // undo.
+                if let Some(index) = self.rows.iter().position(|row| row.chat.id == chat_id) {
+                    let row = self.rows.remove(index);
+                    self.deleted.insert(chat_id, row);
+                }
+                self.drop_hit(chat_id);
+                if self.reading == Some(chat_id) {
+                    self.reading = None;
+                }
                 vec![Effect::DeleteChat { chat_id }]
+            }
+            Event::DeleteFailed { chat_id, message } => {
+                if let Some(row) = self.deleted.remove(&chat_id) {
+                    self.upsert(row);
+                }
+                message
+                    .map(|message| {
+                        Effect::Toast(Toast::error("Could not delete the chat", message))
+                    })
+                    .into_iter()
+                    .chain(self.recount())
+                    .collect()
             }
             Event::UndoTapped => match &mut self.undo {
                 Some(undo) if self.online && !undo.restoring => {
@@ -1672,10 +1717,18 @@ impl ChatListScreen {
             Event::Deleted { chat } => {
                 self.error = None;
                 self.remove(chat.id);
-                self.offer_undo(&chat, UndoKind::Delete)
+                self.deleted.entry(chat.id).or_insert_with(|| ChatListItem {
+                    chat: chat.clone(),
+                    running: false,
+                    attention: ChatAttention::Idle,
+                });
+                let mut effects = self.offer_undo(&chat, UndoKind::Delete);
+                effects.extend(self.recount());
+                effects
             }
             Event::Restored { chat } => {
                 self.error = None;
+                self.deleted.remove(&chat.id);
                 if self
                     .undo
                     .as_ref()
@@ -1688,7 +1741,7 @@ impl ChatListScreen {
                     running: false,
                     attention: ChatAttention::Idle,
                 });
-                Vec::new()
+                self.recount().into_iter().collect()
             }
             Event::ActionFailed { message } => {
                 self.reading = None;
@@ -2087,6 +2140,124 @@ pub(crate) mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn deleting_a_chat_removes_its_row_at_once_and_no_stale_answer_brings_it_back() {
+        let mut screen = screen();
+        let doomed = item("doomed", NOW - 1000, false, false);
+        let id = doomed.chat.id;
+        load(
+            &mut screen,
+            vec![doomed.clone(), item("kept", NOW - 2000, false, false)],
+            None,
+        );
+        let effects = screen.update(Event::DeleteTapped { chat_id: id });
+        assert_eq!(effects, [Effect::DeleteChat { chat_id: id }]);
+        assert!(screen.chat(id).is_none(), "gone before the daemon answers");
+        // A live event or a list that predates the delete does not bring it back.
+        let sub = screen.sub_generation;
+        screen.update(Event::Changed {
+            generation: sub,
+            item: doomed.clone(),
+        });
+        assert!(screen.chat(id).is_none());
+        let generation = screen.generation;
+        screen.update(Event::Loaded {
+            generation,
+            more: false,
+            page: Page {
+                items: vec![doomed.clone()],
+                next: None,
+            },
+        });
+        assert!(screen.chat(id).is_none());
+        // The answer offers the undo; undoing puts the row back.
+        let mut deleted = doomed.chat.clone();
+        deleted.deleted_at = Some(UnixMillis(NOW));
+        let effects = screen.update(Event::Deleted { chat: deleted });
+        assert!(matches!(effects[..], [Effect::ExpireUndo { .. }]));
+        assert_eq!(
+            screen.update(Event::UndoTapped),
+            [Effect::RestoreChat { chat_id: id }]
+        );
+        screen.update(Event::Restored { chat: doomed.chat });
+        assert!(screen.chat(id).is_some());
+        assert!(screen.undo.is_none());
+    }
+
+    #[test]
+    fn a_failed_delete_puts_the_row_back_with_an_error() {
+        let mut screen = screen();
+        let doomed = item("doomed", NOW - 1000, false, false);
+        let id = doomed.chat.id;
+        load(&mut screen, vec![doomed], None);
+        screen.update(Event::DeleteTapped { chat_id: id });
+        assert!(screen.chat(id).is_none());
+        let effects = screen.update(Event::DeleteFailed {
+            chat_id: id,
+            message: Some("nope".to_owned()),
+        });
+        assert!(screen.chat(id).is_some());
+        assert!(matches!(effects[..], [Effect::Toast(_)]), "{effects:?}");
+        assert!(screen.undo.is_none());
+    }
+
+    #[test]
+    fn deleting_or_archiving_and_undoing_on_a_partial_list_recounts_each_step() {
+        fn counts(effects: &[Effect]) -> usize {
+            effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::CountChats { .. }))
+                .count()
+        }
+        let mut screen = screen();
+        let doomed = item("doomed", NOW - HOUR, false, false);
+        let id = doomed.chat.id;
+        let cursor = Cursor::for_chat(false, doomed.chat.updated_at, doomed.chat.id);
+        load(&mut screen, vec![doomed.clone()], Some(cursor));
+        let token = screen.count_token;
+        screen.update(Event::Counted { token, total: 64 });
+        assert_eq!(screen.count(), Some(64));
+
+        screen.update(Event::DeleteTapped { chat_id: id });
+        let mut deleted = doomed.chat.clone();
+        deleted.deleted_at = Some(UnixMillis(NOW));
+        assert_eq!(counts(&screen.update(Event::Deleted { chat: deleted })), 1);
+        let token = screen.count_token;
+        screen.update(Event::Counted { token, total: 63 });
+        screen.update(Event::UndoTapped);
+        // The live change for the restored chat finds it listed already, so this is the recount.
+        assert_eq!(
+            counts(&screen.update(Event::Restored {
+                chat: doomed.chat.clone()
+            })),
+            1
+        );
+        let token = screen.count_token;
+        screen.update(Event::Counted { token, total: 64 });
+        assert_eq!(screen.count(), Some(64));
+
+        let mut archived = doomed.chat.clone();
+        archived.archived_at = Some(UnixMillis(NOW));
+        assert_eq!(
+            counts(&screen.update(Event::Archived { chat: archived })),
+            1
+        );
+        screen.update(Event::UndoTapped);
+        assert_eq!(
+            counts(&screen.update(Event::Unarchived {
+                chat: doomed.chat.clone()
+            })),
+            1
+        );
+
+        screen.update(Event::DeleteTapped { chat_id: id });
+        let effects = screen.update(Event::DeleteFailed {
+            chat_id: id,
+            message: None,
+        });
+        assert_eq!(counts(&effects), 1);
     }
 
     #[test]

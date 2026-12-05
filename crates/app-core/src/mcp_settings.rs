@@ -1754,7 +1754,7 @@ impl McpSettings {
             anchor: ANCHOR.to_owned(),
             intro: "Servers that give agent runs more tools, like GitHub or a database. Turn one on for every repository, or only for some.".to_owned(),
             loaded: self.loaded(),
-            stale: !self.online || self.loading,
+            stale: !self.online,
             can_change: self.block().is_none(),
             disabled_reason: self.block(),
             empty_message,

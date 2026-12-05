@@ -80,7 +80,7 @@ private struct IssueListColumn: View {
                 if let unavailable = view.unavailable {
                     OTVStack(alignment: .leading, spacing: .sm) {
                         Banner(text: unavailable.message, tone: .warning)
-                        Button(unavailable.actionLabel) { input(.openSettings) }
+                        Button(unavailable.actionLabel) { input(unavailable.action) }
                             .buttonStyle(.bordered)
                     }
                 }

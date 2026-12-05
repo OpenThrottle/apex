@@ -129,7 +129,7 @@ impl Service {
         if let Some(id) = repository_id
             && let Some(repository) = self.store.get_repository(id).await.map_err(store_error)?
         {
-            match self.issues.resolve(&repository, Path::new(".")).await {
+            match self.issues.resolve(&repository, Some(Path::new("."))).await {
                 Ok(found) => {
                     let kind = found.kind();
                     resolved_kind = Some(kind);
@@ -249,8 +249,10 @@ impl Service {
         self.credential_status(kind, &site, repository_id)
     }
 
-    /// The tracker `repository_id`'s issues live in. A forge's CLI runs in the primary checkout;
-    /// Linear and Jira need none, so a repository without one on disk can still use them.
+    /// The tracker `repository_id`'s issues live in. GitHub and GitLab name the repository from
+    /// its remote, and Linear and Jira need no folder at all, so a repository with no checkout on
+    /// this Mac (or a broken one) still lists its issues; Azure, Forgejo and a repository with no
+    /// remote run their CLI in the primary checkout, which must be usable.
     async fn tracker_for(
         &self,
         repository_id: RepositoryId,
@@ -263,21 +265,21 @@ impl Service {
         else {
             return Err(ApiError::NotFound(format!("repository {repository_id}")).into());
         };
-        let needs_checkout = self.issues.fake_tracker().is_none()
-            && self
+        let needs_checkout = self.issues.fake_tracker().is_none() && {
+            let kind = self
                 .issues
                 .kind_of(&repository)
                 .await
-                .map_err(issue_error)?
-                .forge()
-                .is_some();
+                .map_err(issue_error)?;
+            ot_issues::TrackerRegistry::needs_checkout(kind, &repository)
+        };
         let dir = if needs_checkout {
-            Path::new(&self.primary_checkout(&repository).await?.path).to_path_buf()
+            Some(Path::new(&self.primary_checkout(&repository).await?.path).to_path_buf())
         } else {
-            std::env::temp_dir()
+            None
         };
         self.issues
-            .resolve(&repository, &dir)
+            .resolve(&repository, dir.as_deref())
             .await
             .map_err(issue_error)
     }
@@ -570,6 +572,184 @@ mod tests {
                 .contains("add an API key"),
             "{status}"
         );
+        Ok(())
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> anyhow::Result<()> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()?;
+        anyhow::ensure!(out.status.success(), "git {args:?}: {out:?}");
+        Ok(())
+    }
+
+    /// A repository registered with `path` as its primary checkout.
+    async fn with_primary(
+        service: &Service,
+        name: &str,
+        remote: &str,
+        path: &std::path::Path,
+    ) -> anyhow::Result<ot_api::domain::Repository> {
+        use ot_api::domain::{CheckoutKind, NewCheckout, NewRepository};
+        let repository = service
+            .store
+            .register_repository(NewRepository {
+                name: name.to_owned(),
+                remote_url: Some(remote.to_owned()),
+                ..NewRepository::default()
+            })
+            .await?;
+        service
+            .store
+            .register_checkout(NewCheckout {
+                repository_id: repository.id,
+                kind: CheckoutKind::Primary,
+                path: path.to_string_lossy().into_owned(),
+                branch: None,
+                display_name: None,
+                foreign_skill_injection_enabled: false,
+                managed: false,
+            })
+            .await?;
+        Ok(repository)
+    }
+
+    fn unusable(err: &jsonrpsee::types::ErrorObjectOwned) -> Option<ot_api::CheckoutProblem> {
+        match ot_api::Conflict::from_error(err)? {
+            ot_api::Conflict::CheckoutUnusable { problem, .. } => Some(problem),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_primary_checkout_must_be_a_git_work_tree_with_the_repositorys_origin()
+    -> anyhow::Result<()> {
+        use ot_api::CheckoutProblem;
+        let dir = tempfile::tempdir()?;
+        let (service, _) = open(dir.path()).await?;
+        let remote = "git@github.com:acme/app.git";
+
+        // The parent folder of a clone: a directory, but not a git repository.
+        let parent = dir.path().join("parent");
+        std::fs::create_dir(&parent)?;
+        let repository = with_primary(&service, "acme/app", remote, &parent).await?;
+        let err = service.primary_checkout(&repository).await.err();
+        let err = err.ok_or_else(|| anyhow::anyhow!("a plain folder was accepted"))?;
+        assert_eq!(unusable(&err), Some(CheckoutProblem::NotGit));
+        assert!(
+            err.message().contains("acme/app") && err.message().contains("parent"),
+            "{}",
+            err.message()
+        );
+
+        // A folder that is gone.
+        let gone = dir.path().join("gone");
+        let repository =
+            with_primary(&service, "acme/gone", "git@github.com:acme/gone.git", &gone).await?;
+        let err = service.primary_checkout(&repository).await.err();
+        assert_eq!(
+            err.as_ref().and_then(unusable),
+            Some(CheckoutProblem::Missing)
+        );
+
+        // A git repository whose origin is another repository.
+        let other = dir.path().join("other");
+        std::fs::create_dir(&other)?;
+        git(&other, &["init", "-q"])?;
+        git(
+            &other,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/else.git",
+            ],
+        )?;
+        let repository = with_primary(
+            &service,
+            "acme/other",
+            "git@github.com:acme/other.git",
+            &other,
+        )
+        .await?;
+        let err = service.primary_checkout(&repository).await.err();
+        assert!(matches!(
+            err.as_ref().and_then(unusable),
+            Some(CheckoutProblem::OriginMismatch { .. })
+        ));
+
+        // The same remote spelled another way is the same repository.
+        let clone = dir.path().join("clone");
+        std::fs::create_dir(&clone)?;
+        git(&clone, &["init", "-q"])?;
+        git(
+            &clone,
+            &["remote", "add", "origin", "https://github.com/acme/ok.git"],
+        )?;
+        let repository =
+            with_primary(&service, "acme/ok", "git@github.com:acme/ok.git", &clone).await?;
+        let found = service.primary_checkout(&repository).await;
+        assert!(found.is_ok(), "{:?}", found.err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_repository_without_a_primary_checkout_says_so() -> anyhow::Result<()> {
+        use ot_api::CheckoutProblem;
+        use ot_api::domain::NewRepository;
+        let dir = tempfile::tempdir()?;
+        let (service, _) = open(dir.path()).await?;
+        let repository = service
+            .store
+            .register_repository(NewRepository {
+                name: "acme/bare".to_owned(),
+                remote_url: Some("git@github.com:acme/bare.git".to_owned()),
+                ..NewRepository::default()
+            })
+            .await?;
+        let err = service.primary_checkout(&repository).await.err();
+        assert_eq!(
+            err.as_ref().and_then(unusable),
+            Some(CheckoutProblem::NoPrimary)
+        );
+        // GitHub needs no checkout to read issues: the tracker resolves anyway.
+        let tracker = service.tracker_for(repository.id).await;
+        assert_eq!(
+            tracker.map(|t| t.kind()).ok(),
+            Some(ot_api::domain::IssueTrackerKind::GitHub)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_tracker_that_reads_the_checkout_refuses_a_bad_one_but_github_does_not()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (service, _) = open(dir.path()).await?;
+        let parent = dir.path().join("parent");
+        std::fs::create_dir(&parent)?;
+        let forgejo = with_primary(
+            &service,
+            "acme/forgejo",
+            "https://codeberg.org/acme/app.git",
+            &parent,
+        )
+        .await?;
+        let err = service.tracker_for(forgejo.id).await.err();
+        assert!(err.as_ref().and_then(unusable).is_some(), "{err:?}");
+        let also_plain = dir.path().join("also-plain");
+        std::fs::create_dir(&also_plain)?;
+        let github = with_primary(
+            &service,
+            "acme/github",
+            "git@github.com:acme/gh.git",
+            &also_plain,
+        )
+        .await?;
+        let tracker = service.tracker_for(github.id).await;
+        assert!(tracker.is_ok(), "{:?}", tracker.err());
         Ok(())
     }
 

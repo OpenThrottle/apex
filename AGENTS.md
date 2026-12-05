@@ -45,8 +45,8 @@ Package names carry an `ot-` prefix (`crates/store` is `ot-store`); the binaries
 domain ← api ← {store, jobs, search, agents} ← {loop, chat, usage} ← service ← daemon
               api ← client ← app-core ← ui ← app
                      ffi ← {app-core, client}          mcp, cli ← client
-      {store, search} ← import ← cli      (the v1 importer, retired at cutover: ADR-18)
-git ← {loop, chat}                 (a leaf: running git and creating worktrees, plan 9be2c046)
+      {store, search, git} ← import ← cli (the v1 importer, retired at cutover: ADR-18)
+git ← {loop, chat, import}               (a leaf: running git and creating worktrees, plan 9be2c046)
 markdown ← {app-core, search}      (a leaf with no internal dependencies, ADR-23)
 oauth ← service                    (the OAuth client otd signs in to MCP servers with, plan c95247a4)
 loop ← issues ← service            (issue trackers: the forges' issues, Linear and Jira Cloud, plan 01a2344c)

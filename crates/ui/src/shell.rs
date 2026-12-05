@@ -2,8 +2,8 @@
 
 use dioxus::prelude::*;
 use ot_app_core::{
-    AppView, ConnectionAction, ConnectionView, Control, Intent, ScreenView, SessionActionView,
-    SettingsPageEntry, StepDirection, Tab, TabEntry, Tone, WidthClass,
+    AppView, ConnectionAction, ConnectionView, Control, Intent, ScreenProblem, ScreenView,
+    SessionActionView, SettingsPageEntry, StepDirection, Tab, TabEntry, Tone, WidthClass,
 };
 
 use crate::chat::ChatScreen;
@@ -230,26 +230,6 @@ pub fn Shell(view: AppView) -> Element {
             | ScreenView::ScheduleDetail { .. }
             | ScreenView::ScheduleEditor { .. }
     );
-    let stale = match &view.screen {
-        ScreenView::Plans { view } => view.stale,
-        ScreenView::PlanDetail { view } => view.stale,
-        ScreenView::TaskDetail { view } => view.stale,
-        ScreenView::Run { view } => view.stale,
-        ScreenView::Projects { view } => view.stale,
-        ScreenView::ProjectDetail { view } => view.stale,
-        ScreenView::ProjectEditor { view } => view.stale,
-        ScreenView::Repositories { view } => view.stale,
-        ScreenView::RepositoryDetail { view } => view.stale,
-        ScreenView::Issues { view } => view.stale,
-        ScreenView::Search { view } => view.stale,
-        ScreenView::Usage { view } => view.stale,
-        ScreenView::Settings { .. } => false,
-        ScreenView::ChatList { view, .. } => view.stale,
-        ScreenView::Chat { list, .. } => list.stale,
-        ScreenView::Scheduled { view } => view.stale,
-        ScreenView::ScheduleDetail { view, .. } => view.stale,
-        ScreenView::ScheduleEditor { view, .. } => view.stale,
-    };
     let mut wide = use_signal(|| true);
     use_context_provider(|| Wide(wide));
     use_future(move || async move {
@@ -356,7 +336,7 @@ pub fn Shell(view: AppView) -> Element {
                     terminal_open: view.terminal_panel.open,
                     terminal_running: view.terminal_panel.running_count,
                 }
-                ConnectionRow { stale, connection: view.connection.clone() }
+                ConnectionRow { problem: view.problem.clone(), connection: view.connection.clone() }
                 div { class: "{content_class}",
                     match view.screen {
                         ScreenView::Plans { view } => rsx! { plans::PlansScreen { view } },
@@ -614,16 +594,26 @@ pub fn ScreenBanner(banner: Option<String>, tone: ot_app_core::Tone) -> Element 
     }
 }
 
-/// The banner over a screen that shows saved data (OT plan 1859ca43), the same one the SwiftUI app
+/// The banner over a screen (OT plan 1859ca43), the same one the SwiftUI app
 /// draws (`ConnectionBanner.swift`). app-core decides the words, the tone, the spinner and the
 /// buttons: a daemon that is starting gets a quiet line with a spinner, one that is down a warning
 /// with a way out.
 #[component]
-fn ConnectionRow(stale: bool, connection: ConnectionView) -> Element {
+fn ConnectionRow(problem: Option<ScreenProblem>, connection: ConnectionView) -> Element {
     let Some(banner) = connection.banner.clone() else {
+        // Loading is no banner. The one thing besides an unreachable daemon: a failed refresh.
         return rsx! {
-            if stale && connection.online {
-                div { class: "stale", "Showing saved data. It has not been refreshed yet." }
+            if let Some(problem) = problem {
+                div { class: "conn-banner {crate::common::tone(problem.tone)}", role: "status",
+                    span { class: "conn-banner-text", "{problem.text}" }
+                    if problem.can_retry {
+                        button {
+                            class: "btn conn-banner-action",
+                            onclick: move |_| send(Intent::Refresh),
+                            "Retry"
+                        }
+                    }
+                }
             }
         };
     };

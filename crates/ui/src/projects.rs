@@ -9,10 +9,14 @@ use ot_app_core::{
 
 use crate::avatar;
 use crate::badge::{Badge, BadgeSize};
-use crate::common::{ActionButton, ConfirmButton, Empty, Pill, seed, send};
+use crate::common::{ActionButton, ConfirmButton, Empty, Icon, Pill, seed, send};
 use crate::plans::PlanRow;
 use crate::repository_sheets::{AddMenu, AddSheet, EmptyActions, PublishButton};
 use crate::shell::ScreenBanner;
+
+/// A folder: the leading glyph of a repository row.
+const ICON_REPOSITORY: &str =
+    "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z";
 
 #[component]
 pub fn ProjectsScreen(view: ProjectsView) -> Element {
@@ -421,9 +425,11 @@ pub fn RepositoriesScreen(view: RepositoriesView) -> Element {
                     for row in view.rows.iter() {
                         {
                             let id = row.id.clone();
+                            let names = row.project_names.join("\n");
                             rsx! {
                                 li { key: "{row.id}",
                                     button { class: "row", onclick: move |_| send(Intent::OpenRepository { repository_id: id.clone() }),
+                                        span { class: "row-lead", Icon { d: ICON_REPOSITORY } }
                                         div { class: "row-main",
                                             div { class: "row-title",
                                                 "{row.name}"
@@ -431,14 +437,20 @@ pub fn RepositoriesScreen(view: RepositoriesView) -> Element {
                                                     span { class: "tag", "Archived" }
                                                 }
                                             }
-                                            if let Some(url) = &row.remote_url {
-                                                div { class: "row-sub", "{url}" }
-                                            }
-                                            div { class: "row-sub", "{row.projects_label}" }
+                                            div { class: "row-sub", "{row.meta}" }
                                         }
-                                        div { class: "badges",
-                                            for badge in row.projects.iter() {
-                                                Badge { badge: badge.clone(), size: BadgeSize::Small }
+                                        if !row.visible_projects.is_empty() {
+                                            div { class: "badge-stack", title: "{names}",
+                                                for (n, badge) in row.visible_projects.iter().enumerate() {
+                                                    span { key: "{n}", class: "badge-ring",
+                                                        Badge { badge: badge.clone(), size: BadgeSize::Small }
+                                                    }
+                                                }
+                                                if row.more_projects > 0 {
+                                                    span { class: "badge-ring",
+                                                        span { class: "badge-more", "+{row.more_projects}" }
+                                                    }
+                                                }
                                             }
                                         }
                                         div { class: "row-trailing", "›" }

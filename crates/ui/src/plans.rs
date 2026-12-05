@@ -5,7 +5,6 @@ use ot_app_core::{Intent, PlanRowView, PlansView};
 
 use crate::badge::{Badge, BadgeSize};
 use crate::common::{Dot, Empty, Progress, send};
-use crate::shell::ScreenBanner;
 
 #[component]
 pub fn PlansScreen(view: PlansView) -> Element {
@@ -16,7 +15,10 @@ pub fn PlansScreen(view: PlansView) -> Element {
         .unwrap_or_default();
     rsx! {
         div { class: "screen",
-            ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
+            if view.loading && !view.rows.is_empty() {
+                // A refresh over rows already on screen: a quiet line, not a banner.
+                div { class: "updating", role: "status", span { class: "spinner", "Updating…" } }
+            }
             div { class: "chips",
                 for chip in view.filters.iter() {
                     {

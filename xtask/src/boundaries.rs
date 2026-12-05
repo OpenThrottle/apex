@@ -51,8 +51,11 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-jobs", &["ot-api"]),
     ("ot-search", &["ot-api", "ot-markdown"]),
     // The v1 importer (ADR-18) writes the SQLite file and its search index directly; retired at
-    // cutover. Only `ot` may use it.
-    ("ot-import", &["ot-store", "ot-search", "ot-schedule"]),
+    // cutover. Only `ot` may use it. It asks git whether each primary checkout is one.
+    (
+        "ot-import",
+        &["ot-store", "ot-search", "ot-schedule", "ot-git"],
+    ),
     ("ot-agents", &["ot-api"]),
     // A folder's paths for `@` mentions: walked with .gitignore, fuzzy-matched, kept live by a watcher.
     ("ot-file-index", &["ot-api"]),

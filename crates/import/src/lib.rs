@@ -30,6 +30,11 @@
 //!    v2's embedder matches at a median cosine of 0.992) go into the search index, and the
 //!    index's dirty mark for each entity is cleared so the daemon does not embed it again.
 //!
+//! A repository has one primary checkout (migration 0046). A v1 primary that is not a git work tree
+//! with the repository's `origin` (v1 let a repository's parent folder be one) is skipped, and when a
+//! repository has several valid ones the first stays primary and the rest are imported as
+//! worktrees; both are reported in the `repository_checkouts` summary.
+//!
 //! Everything but the search index is written in one transaction, so a failed run changes nothing
 //! there; the index is written afterwards, and a failure leaves the dirty marks in place, so
 //! running again (or letting the daemon's `search_index` job run) finishes the work.
@@ -50,6 +55,7 @@
 //! function in `write.rs`; the pure rules are in `rows.rs`.
 
 mod chat;
+mod primaries;
 mod rows;
 mod schedule;
 mod summary;
@@ -62,8 +68,9 @@ use anyhow::Context;
 use ot_store::Store;
 use sqlx::postgres::PgConnectOptions;
 
+pub use primaries::Checkouts;
 pub use summary::{Summary, TableSummary};
-pub use write::import;
+pub use write::{import, import_with};
 
 /// Read v1 through `v1` (read-only) and import it into the SQLite file at `db`, creating and
 /// migrating the file if needed.

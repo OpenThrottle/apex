@@ -3668,6 +3668,7 @@ public struct AppView: Equatable, Hashable {
     public var canGoHistoryBack: Bool
     public var canGoForward: Bool
     public var connection: ConnectionView
+    public var problem: ScreenProblem?
     public var commander: CommanderView?
     public var settingsPages: [SettingsPageEntry]
     public var sidebarHidden: Bool
@@ -3679,7 +3680,7 @@ public struct AppView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(screen: ScreenView, title: String, tab: Tab, tabs: [TabEntry], canGoBack: Bool, canGoHistoryBack: Bool, canGoForward: Bool, connection: ConnectionView, commander: CommanderView?, settingsPages: [SettingsPageEntry], sidebarHidden: Bool, windowTitle: String, terminalPanel: TerminalPanelView, actionChords: [String], toasts: [ToastView], toastOverflow: UInt32) {
+    public init(screen: ScreenView, title: String, tab: Tab, tabs: [TabEntry], canGoBack: Bool, canGoHistoryBack: Bool, canGoForward: Bool, connection: ConnectionView, problem: ScreenProblem?, commander: CommanderView?, settingsPages: [SettingsPageEntry], sidebarHidden: Bool, windowTitle: String, terminalPanel: TerminalPanelView, actionChords: [String], toasts: [ToastView], toastOverflow: UInt32) {
         self.screen = screen
         self.title = title
         self.tab = tab
@@ -3688,6 +3689,7 @@ public struct AppView: Equatable, Hashable {
         self.canGoHistoryBack = canGoHistoryBack
         self.canGoForward = canGoForward
         self.connection = connection
+        self.problem = problem
         self.commander = commander
         self.settingsPages = settingsPages
         self.sidebarHidden = sidebarHidden
@@ -3722,6 +3724,7 @@ public struct FfiConverterTypeAppView: FfiConverterRustBuffer {
                 canGoHistoryBack: FfiConverterBool.read(from: &buf), 
                 canGoForward: FfiConverterBool.read(from: &buf), 
                 connection: FfiConverterTypeConnectionView.read(from: &buf), 
+                problem: FfiConverterOptionTypeScreenProblem.read(from: &buf), 
                 commander: FfiConverterOptionTypeCommanderView.read(from: &buf), 
                 settingsPages: FfiConverterSequenceTypeSettingsPageEntry.read(from: &buf), 
                 sidebarHidden: FfiConverterBool.read(from: &buf), 
@@ -3742,6 +3745,7 @@ public struct FfiConverterTypeAppView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.canGoHistoryBack, into: &buf)
         FfiConverterBool.write(value.canGoForward, into: &buf)
         FfiConverterTypeConnectionView.write(value.connection, into: &buf)
+        FfiConverterOptionTypeScreenProblem.write(value.problem, into: &buf)
         FfiConverterOptionTypeCommanderView.write(value.commander, into: &buf)
         FfiConverterSequenceTypeSettingsPageEntry.write(value.settingsPages, into: &buf)
         FfiConverterBool.write(value.sidebarHidden, into: &buf)
@@ -9266,12 +9270,14 @@ public func FfiConverterTypeIssueTransitionView_lift(_ buf: RustBuffer) throws -
 public struct IssuesUnavailableView: Equatable, Hashable {
     public var message: String
     public var actionLabel: String
+    public var action: IssuesInput
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(message: String, actionLabel: String) {
+    public init(message: String, actionLabel: String, action: IssuesInput) {
         self.message = message
         self.actionLabel = actionLabel
+        self.action = action
     }
 
     
@@ -9291,13 +9297,15 @@ public struct FfiConverterTypeIssuesUnavailableView: FfiConverterRustBuffer {
         return
             try IssuesUnavailableView(
                 message: FfiConverterString.read(from: &buf), 
-                actionLabel: FfiConverterString.read(from: &buf)
+                actionLabel: FfiConverterString.read(from: &buf), 
+                action: FfiConverterTypeIssuesInput.read(from: &buf)
         )
     }
 
     public static func write(_ value: IssuesUnavailableView, into buf: inout [UInt8]) {
         FfiConverterString.write(value.message, into: &buf)
         FfiConverterString.write(value.actionLabel, into: &buf)
+        FfiConverterTypeIssuesInput.write(value.action, into: &buf)
     }
 }
 
@@ -13040,12 +13048,10 @@ public struct PlansView: Equatable, Hashable {
     public var loadingMore: Bool
     public var stale: Bool
     public var emptyMessage: String?
-    public var banner: String?
-    public var bannerTone: Tone
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(rows: [PlanRowView], filters: [FilterChipView], filter: PlanFilter, projects: [ProjectRefView], projectFilter: ProjectRefView?, total: UInt32, loading: Bool, hasMore: Bool, canLoadMore: Bool, loadingMore: Bool, stale: Bool, emptyMessage: String?, banner: String?, bannerTone: Tone) {
+    public init(rows: [PlanRowView], filters: [FilterChipView], filter: PlanFilter, projects: [ProjectRefView], projectFilter: ProjectRefView?, total: UInt32, loading: Bool, hasMore: Bool, canLoadMore: Bool, loadingMore: Bool, stale: Bool, emptyMessage: String?) {
         self.rows = rows
         self.filters = filters
         self.filter = filter
@@ -13058,8 +13064,6 @@ public struct PlansView: Equatable, Hashable {
         self.loadingMore = loadingMore
         self.stale = stale
         self.emptyMessage = emptyMessage
-        self.banner = banner
-        self.bannerTone = bannerTone
     }
 
     
@@ -13089,9 +13093,7 @@ public struct FfiConverterTypePlansView: FfiConverterRustBuffer {
                 canLoadMore: FfiConverterBool.read(from: &buf), 
                 loadingMore: FfiConverterBool.read(from: &buf), 
                 stale: FfiConverterBool.read(from: &buf), 
-                emptyMessage: FfiConverterOptionString.read(from: &buf), 
-                banner: FfiConverterOptionString.read(from: &buf), 
-                bannerTone: FfiConverterTypeTone.read(from: &buf)
+                emptyMessage: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -13108,8 +13110,6 @@ public struct FfiConverterTypePlansView: FfiConverterRustBuffer {
         FfiConverterBool.write(value.loadingMore, into: &buf)
         FfiConverterBool.write(value.stale, into: &buf)
         FfiConverterOptionString.write(value.emptyMessage, into: &buf)
-        FfiConverterOptionString.write(value.banner, into: &buf)
-        FfiConverterTypeTone.write(value.bannerTone, into: &buf)
     }
 }
 
@@ -14753,19 +14753,23 @@ public struct RepositoryRowView: Equatable, Hashable {
     public var remoteUrl: String?
     public var defaultBranch: String?
     public var archived: Bool
-    public var projects: [ProjectBadge]
-    public var projectsLabel: String
+    public var meta: String
+    public var visibleProjects: [ProjectBadge]
+    public var moreProjects: UInt32
+    public var projectNames: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, remoteUrl: String?, defaultBranch: String?, archived: Bool, projects: [ProjectBadge], projectsLabel: String) {
+    public init(id: String, name: String, remoteUrl: String?, defaultBranch: String?, archived: Bool, meta: String, visibleProjects: [ProjectBadge], moreProjects: UInt32, projectNames: [String]) {
         self.id = id
         self.name = name
         self.remoteUrl = remoteUrl
         self.defaultBranch = defaultBranch
         self.archived = archived
-        self.projects = projects
-        self.projectsLabel = projectsLabel
+        self.meta = meta
+        self.visibleProjects = visibleProjects
+        self.moreProjects = moreProjects
+        self.projectNames = projectNames
     }
 
     
@@ -14789,8 +14793,10 @@ public struct FfiConverterTypeRepositoryRowView: FfiConverterRustBuffer {
                 remoteUrl: FfiConverterOptionString.read(from: &buf), 
                 defaultBranch: FfiConverterOptionString.read(from: &buf), 
                 archived: FfiConverterBool.read(from: &buf), 
-                projects: FfiConverterSequenceTypeProjectBadge.read(from: &buf), 
-                projectsLabel: FfiConverterString.read(from: &buf)
+                meta: FfiConverterString.read(from: &buf), 
+                visibleProjects: FfiConverterSequenceTypeProjectBadge.read(from: &buf), 
+                moreProjects: FfiConverterUInt32.read(from: &buf), 
+                projectNames: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -14800,8 +14806,10 @@ public struct FfiConverterTypeRepositoryRowView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.remoteUrl, into: &buf)
         FfiConverterOptionString.write(value.defaultBranch, into: &buf)
         FfiConverterBool.write(value.archived, into: &buf)
-        FfiConverterSequenceTypeProjectBadge.write(value.projects, into: &buf)
-        FfiConverterString.write(value.projectsLabel, into: &buf)
+        FfiConverterString.write(value.meta, into: &buf)
+        FfiConverterSequenceTypeProjectBadge.write(value.visibleProjects, into: &buf)
+        FfiConverterUInt32.write(value.moreProjects, into: &buf)
+        FfiConverterSequenceString.write(value.projectNames, into: &buf)
     }
 }
 
@@ -16737,6 +16745,64 @@ public func FfiConverterTypeSchemeChoiceView_lift(_ buf: RustBuffer) throws -> S
 #endif
 @Sendable public func FfiConverterTypeSchemeChoiceView_lower(_ value: SchemeChoiceView) -> RustBuffer {
     return FfiConverterTypeSchemeChoiceView.lower(value)
+}
+
+
+public struct ScreenProblem: Equatable, Hashable {
+    public var text: String
+    public var tone: Tone
+    public var canRetry: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(text: String, tone: Tone, canRetry: Bool) {
+        self.text = text
+        self.tone = tone
+        self.canRetry = canRetry
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ScreenProblem: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeScreenProblem: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ScreenProblem {
+        return
+            try ScreenProblem(
+                text: FfiConverterString.read(from: &buf), 
+                tone: FfiConverterTypeTone.read(from: &buf), 
+                canRetry: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ScreenProblem, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterTypeTone.write(value.tone, into: &buf)
+        FfiConverterBool.write(value.canRetry, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeScreenProblem_lift(_ buf: RustBuffer) throws -> ScreenProblem {
+    return try FfiConverterTypeScreenProblem.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeScreenProblem_lower(_ value: ScreenProblem) -> RustBuffer {
+    return FfiConverterTypeScreenProblem.lower(value)
 }
 
 
@@ -27072,6 +27138,7 @@ public enum IssuesInput: Equatable, Hashable {
     case submitNewIssue
     case cancelNewIssue
     case openSettings
+    case openRepository
     case linkToChat(chatId: String
     )
     case linkToNewChat
@@ -27146,10 +27213,12 @@ public struct FfiConverterTypeIssuesInput: FfiConverterRustBuffer {
         
         case 19: return .openSettings
         
-        case 20: return .linkToChat(chatId: try FfiConverterString.read(from: &buf)
+        case 20: return .openRepository
+        
+        case 21: return .linkToChat(chatId: try FfiConverterString.read(from: &buf)
         )
         
-        case 21: return .linkToNewChat
+        case 22: return .linkToNewChat
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -27247,13 +27316,17 @@ public struct FfiConverterTypeIssuesInput: FfiConverterRustBuffer {
             writeInt(&buf, Int32(19))
         
         
-        case let .linkToChat(chatId):
+        case .openRepository:
             writeInt(&buf, Int32(20))
+        
+        
+        case let .linkToChat(chatId):
+            writeInt(&buf, Int32(21))
             FfiConverterString.write(chatId, into: &buf)
             
         
         case .linkToNewChat:
-            writeInt(&buf, Int32(21))
+            writeInt(&buf, Int32(22))
         
         }
     }
@@ -33124,6 +33197,30 @@ fileprivate struct FfiConverterOptionTypeScheduleDetailView: FfiConverterRustBuf
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeScheduleDetailView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeScreenProblem: FfiConverterRustBuffer {
+    typealias SwiftType = ScreenProblem?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeScreenProblem.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeScreenProblem.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

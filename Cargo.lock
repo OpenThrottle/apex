@@ -4587,6 +4587,7 @@ name = "ot-import"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "ot-git",
  "ot-schedule",
  "ot-search",
  "ot-store",
@@ -4594,6 +4595,7 @@ dependencies = [
  "sqlx",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 

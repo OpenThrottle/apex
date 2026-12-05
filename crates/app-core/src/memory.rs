@@ -3073,7 +3073,7 @@ impl AppClient for MemoryDaemon {
     }
 }
 
-/// Two projects over three repositories, one of them archived, so the Projects and Repositories
+/// Six projects over three repositories, one of them archived, so the Projects and Repositories
 /// screens have something to show; the first demo plans belong to the first project.
 fn seed_projects(state: &mut State, now: i64) {
     let repository = |n: u128, name: &str, remote: &str, archived: bool| Repository {
@@ -3151,6 +3151,17 @@ fn seed_projects(state: &mut State, now: i64) {
         (platform_id, monorepo_id),
         (platform_id, site_id),
     ]);
+    // A repository in several projects, so the Repositories list shows its capped badge stack.
+    for (n, name) in [
+        (3, "Docs site"),
+        (4, "Mobile apps"),
+        (5, "Design system"),
+        (6, "Release tooling"),
+    ] {
+        let extra = project(n, name, None);
+        state.links.push((extra.id, monorepo_id));
+        state.projects.push(extra);
+    }
     for plan in state.plans.iter_mut().take(8) {
         plan.project_id = Some(rebuild_id);
         plan.repository_id = Some(apex_id.to_string());
