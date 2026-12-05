@@ -1,0 +1,26 @@
+{
+  "data": {
+    "repository": {
+      "milestones": {
+        "nodes": [
+          {
+            "number": 3,
+            "title": "v1.0",
+            "description": "First release",
+            "dueOn": "2026-03-01T00:00:00Z"
+          },
+          {
+            "number": 4,
+            "title": "Later",
+            "description": null,
+            "dueOn": null
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+        }
+      }
+    }
+  }
+}

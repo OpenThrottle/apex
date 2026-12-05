@@ -170,9 +170,9 @@ impl App {
             return Vec::new();
         };
         let Some(checkout_id) = self.primary_checkout(repository_id) else {
-            self.issues
+            return self
+                .issues
                 .link_refused("This repository has no primary checkout to start a chat in");
-            return Vec::new();
         };
         match self.issues.start_link("a new chat".to_owned()) {
             Some((token, _, key)) => vec![Effect::LinkIssueToNewChat {

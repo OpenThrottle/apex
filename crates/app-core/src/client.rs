@@ -7,7 +7,8 @@ use std::sync::Arc;
 use ot_client::PrunedBranch;
 use ot_client::domain::{
     AddedFolder, CloneEvent, CloneStart, CloneStatus, CreatedRepository, DiscoveryReport,
-    ForgeKind, Issue, IssueComment, IssueFilter, IssueSummary, IssueTrackerKind, IssueTransition,
+    ForgeKind, HideReason, Issue, IssueComment, IssueFilter, IssueLabel, IssueMilestone,
+    IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
     JiraProject, JobId, LinearTeam, McpField, McpScope, NewIssue, NewProjectAction,
     NewProjectRemote, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
     ProjectFolderId, PublishedRepository, RemoteOwner, RemoteRepository, SearchSource, SettingKey,
@@ -524,19 +525,130 @@ pub trait AppClient: Send + Sync + 'static {
         repository_id: RepositoryId,
         key: String,
     ) -> impl Future<Output = Fallible<Vec<IssueTransition>>> + Send;
-    /// Make one of those moves, by its id (`issues.transition`); the issue afterwards.
+    /// Make one of those moves, by its id (`issues.transition`); the issue afterwards. A close
+    /// may carry a `reason`, and a duplicate the original's number or key (`duplicate_of`).
     fn issues_transition(
         &self,
         repository_id: RepositoryId,
         key: String,
         transition: String,
+        reason: Option<IssueStateReason>,
+        duplicate_of: Option<String>,
     ) -> impl Future<Output = Fallible<IssueSummary>> + Send;
+    /// The tracker's labels (`issues.labels`); `refresh` skips the daemon's five-minute cache.
+    fn issues_labels(
+        &self,
+        repository_id: RepositoryId,
+        refresh: bool,
+    ) -> impl Future<Output = Fallible<Vec<IssueLabel>>> + Send;
+    /// The people an issue can be assigned to (`issues.assignableUsers`).
+    fn issues_assignable_users(
+        &self,
+        repository_id: RepositoryId,
+        refresh: bool,
+    ) -> impl Future<Output = Fallible<Vec<IssueUser>>> + Send;
+    /// The repository's milestones (`issues.milestones`).
+    fn issues_milestones(
+        &self,
+        repository_id: RepositoryId,
+        refresh: bool,
+    ) -> impl Future<Output = Fallible<Vec<IssueMilestone>>> + Send;
+    /// The tracker's issue types (`issues.types`).
+    fn issues_types(
+        &self,
+        repository_id: RepositoryId,
+        refresh: bool,
+    ) -> impl Future<Output = Fallible<Vec<IssueType>>> + Send;
+    /// Replace an issue's assignees (`issues.setAssignees`, by id or `@me`); the issue afterwards.
+    fn issues_set_assignees(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        assignees: Vec<String>,
+    ) -> impl Future<Output = Fallible<Issue>> + Send;
+    /// Replace an issue's labels (`issues.setLabels`, by name); the issue afterwards.
+    fn issues_set_labels(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        labels: Vec<String>,
+    ) -> impl Future<Output = Fallible<Issue>> + Send;
+    /// Set (or with `None` clear) an issue's type (`issues.setType`).
+    fn issues_set_type(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        type_id: Option<String>,
+    ) -> impl Future<Output = Fallible<Issue>> + Send;
+    /// Set (or with `None` clear) an issue's milestone (`issues.setMilestone`).
+    fn issues_set_milestone(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        milestone_id: Option<String>,
+    ) -> impl Future<Output = Fallible<Issue>> + Send;
     /// File an issue (`issues.create`); the issue as filed.
     fn issues_create(
         &self,
         repository_id: RepositoryId,
         issue: NewIssue,
     ) -> impl Future<Output = Fallible<IssueSummary>> + Send;
+    /// Change an issue's title and/or body (`issues.update`); the issue afterwards.
+    fn issues_update(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        title: Option<String>,
+        body: Option<String>,
+    ) -> impl Future<Output = Fallible<Issue>> + Send;
+    /// Change a comment's body (`issues.updateComment`); the comment afterwards.
+    fn issues_update_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+        body: String,
+    ) -> impl Future<Output = Fallible<IssueComment>> + Send;
+    /// Delete a comment (`issues.deleteComment`).
+    fn issues_delete_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    /// Hide a comment with a reason (`issues.hideComment`).
+    fn issues_hide_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+        reason: HideReason,
+    ) -> impl Future<Output = Fallible<IssueComment>> + Send;
+    /// Show a hidden comment again (`issues.unhideComment`).
+    fn issues_unhide_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+    ) -> impl Future<Output = Fallible<IssueComment>> + Send;
+    /// Pin an issue (`issues.pin`); the issue afterwards.
+    fn issues_pin(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> impl Future<Output = Fallible<Issue>> + Send;
+    /// Unpin an issue (`issues.unpin`); the issue afterwards.
+    fn issues_unpin(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> impl Future<Output = Fallible<Issue>> + Send;
+    /// Delete an issue (`issues.delete`). It cannot be undone.
+    fn issues_delete(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+    ) -> impl Future<Output = Fallible<()>> + Send;
     /// What Settings > Issues shows for a scope (`issues.status`): `None` is All repositories.
     fn issues_status(
         &self,
@@ -1691,6 +1803,82 @@ impl AppClient for ot_client::Client {
             .map_err(failure)
     }
 
+    async fn issues_update(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        title: Option<String>,
+        body: Option<String>,
+    ) -> Fallible<Issue> {
+        OtApiClient::issues_update(self, repository_id, key, title, body)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_update_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+        body: String,
+    ) -> Fallible<IssueComment> {
+        OtApiClient::issues_update_comment(self, repository_id, key, comment_id, body)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_delete_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+    ) -> Fallible<()> {
+        OtApiClient::issues_delete_comment(self, repository_id, key, comment_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_hide_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+        reason: HideReason,
+    ) -> Fallible<IssueComment> {
+        OtApiClient::issues_hide_comment(self, repository_id, key, comment_id, reason)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_unhide_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+    ) -> Fallible<IssueComment> {
+        OtApiClient::issues_unhide_comment(self, repository_id, key, comment_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_pin(&self, repository_id: RepositoryId, key: String) -> Fallible<Issue> {
+        OtApiClient::issues_pin(self, repository_id, key)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_unpin(&self, repository_id: RepositoryId, key: String) -> Fallible<Issue> {
+        OtApiClient::issues_unpin(self, repository_id, key)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_delete(&self, repository_id: RepositoryId, key: String) -> Fallible<()> {
+        OtApiClient::issues_delete(self, repository_id, key)
+            .await
+            .map_err(failure)
+    }
+
     async fn issues_transitions(
         &self,
         repository_id: RepositoryId,
@@ -1706,8 +1894,94 @@ impl AppClient for ot_client::Client {
         repository_id: RepositoryId,
         key: String,
         transition: String,
+        reason: Option<IssueStateReason>,
+        duplicate_of: Option<String>,
     ) -> Fallible<IssueSummary> {
-        OtApiClient::issues_transition(self, repository_id, key, transition)
+        OtApiClient::issues_transition(self, repository_id, key, transition, reason, duplicate_of)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_labels(
+        &self,
+        repository_id: RepositoryId,
+        refresh: bool,
+    ) -> Fallible<Vec<IssueLabel>> {
+        OtApiClient::issues_labels(self, repository_id, Some(refresh))
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_assignable_users(
+        &self,
+        repository_id: RepositoryId,
+        refresh: bool,
+    ) -> Fallible<Vec<IssueUser>> {
+        OtApiClient::issues_assignable_users(self, repository_id, Some(refresh))
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_milestones(
+        &self,
+        repository_id: RepositoryId,
+        refresh: bool,
+    ) -> Fallible<Vec<IssueMilestone>> {
+        OtApiClient::issues_milestones(self, repository_id, Some(refresh))
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_types(
+        &self,
+        repository_id: RepositoryId,
+        refresh: bool,
+    ) -> Fallible<Vec<IssueType>> {
+        OtApiClient::issues_types(self, repository_id, Some(refresh))
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_set_assignees(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        assignees: Vec<String>,
+    ) -> Fallible<Issue> {
+        OtApiClient::issues_set_assignees(self, repository_id, key, assignees)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_set_labels(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        labels: Vec<String>,
+    ) -> Fallible<Issue> {
+        OtApiClient::issues_set_labels(self, repository_id, key, labels)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_set_type(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        type_id: Option<String>,
+    ) -> Fallible<Issue> {
+        OtApiClient::issues_set_type(self, repository_id, key, type_id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn issues_set_milestone(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        milestone_id: Option<String>,
+    ) -> Fallible<Issue> {
+        OtApiClient::issues_set_milestone(self, repository_id, key, milestone_id)
             .await
             .map_err(failure)
     }

@@ -9,11 +9,12 @@ use ot_api::domain::{
     ArtifactKind, Chat, ChatAccess, ChatAgentEvent, ChatAttention, ChatChild, ChatGroup,
     ChatGroupId, ChatId, ChatIssueLink, ChatListItem, ChatTurn, ChatTurnId, Checkout, CheckoutId,
     CheckoutKind, CloneEvent, CloneStart, CloneStatus, CreatedRepository, Device, DeviceId,
-    DiscoveryReport, DriverCapabilities, ForgeKind, IdQuery, Issue, IssueComment, IssueFilter,
-    IssueSummary, IssueTrackerKind, IssueTransition, JiraProject, JobId, LastActivity, LinearTeam,
-    McpField, McpScope, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout,
-    NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository,
-    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice,
+    DiscoveryReport, DriverCapabilities, ForgeKind, HideReason, IdQuery, Issue, IssueComment,
+    IssueFilter, IssueLabel, IssueMilestone, IssueStateReason, IssueSummary, IssueTrackerKind,
+    IssueTransition, IssueType, IssueUser, JiraProject, JobId, LastActivity, LinearTeam, McpField,
+    McpScope, MessageKind, MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue,
+    NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule,
+    NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice,
     PermissionResolvedBy, Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag,
     ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId,
     ProjectFolderKind, ProjectId, ProjectPatch, PublishedRepository, QuestionAnswers, RemoteOwner,
@@ -3172,6 +3173,7 @@ impl OtApiServer for Service {
             .set_setting(scope, key, &value)
             .await
             .map_err(store_error)?;
+        self.drop_issue_candidates_for(scope, key);
         self.setting_entry(scope, key).await
     }
 
@@ -3185,6 +3187,7 @@ impl OtApiServer for Service {
             .clear_setting(scope, key)
             .await
             .map_err(store_error)?;
+        self.drop_issue_candidates_for(scope, key);
         self.setting_entry(scope, key).await
     }
 
@@ -3229,8 +3232,146 @@ impl OtApiServer for Service {
         repository_id: RepositoryId,
         key: String,
         transition: String,
+        reason: Option<IssueStateReason>,
+        duplicate_of: Option<String>,
     ) -> RpcResult<IssueSummary> {
-        Self::issues_transition(self, repository_id, &key, &transition).await
+        Self::issues_transition(
+            self,
+            repository_id,
+            &key,
+            &transition,
+            reason,
+            duplicate_of.as_deref(),
+        )
+        .await
+    }
+
+    async fn issues_labels(
+        &self,
+        repository_id: RepositoryId,
+        refresh: Option<bool>,
+    ) -> RpcResult<Vec<IssueLabel>> {
+        Self::issues_labels(self, repository_id, refresh).await
+    }
+
+    async fn issues_assignable_users(
+        &self,
+        repository_id: RepositoryId,
+        refresh: Option<bool>,
+    ) -> RpcResult<Vec<IssueUser>> {
+        Self::issues_assignable_users(self, repository_id, refresh).await
+    }
+
+    async fn issues_milestones(
+        &self,
+        repository_id: RepositoryId,
+        refresh: Option<bool>,
+    ) -> RpcResult<Vec<IssueMilestone>> {
+        Self::issues_milestones(self, repository_id, refresh).await
+    }
+
+    async fn issues_types(
+        &self,
+        repository_id: RepositoryId,
+        refresh: Option<bool>,
+    ) -> RpcResult<Vec<IssueType>> {
+        Self::issues_types(self, repository_id, refresh).await
+    }
+
+    async fn issues_update(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        title: Option<String>,
+        body: Option<String>,
+    ) -> RpcResult<Issue> {
+        Self::issues_update(self, repository_id, &key, title.as_deref(), body.as_deref()).await
+    }
+
+    async fn issues_update_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+        body: String,
+    ) -> RpcResult<IssueComment> {
+        Self::issues_update_comment(self, repository_id, &key, &comment_id, &body).await
+    }
+
+    async fn issues_delete_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+    ) -> RpcResult<()> {
+        Self::issues_delete_comment(self, repository_id, &key, &comment_id).await
+    }
+
+    async fn issues_hide_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+        reason: HideReason,
+    ) -> RpcResult<IssueComment> {
+        Self::issues_hide_comment(self, repository_id, &key, &comment_id, reason).await
+    }
+
+    async fn issues_unhide_comment(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        comment_id: String,
+    ) -> RpcResult<IssueComment> {
+        Self::issues_unhide_comment(self, repository_id, &key, &comment_id).await
+    }
+
+    async fn issues_pin(&self, repository_id: RepositoryId, key: String) -> RpcResult<Issue> {
+        Self::issues_pin(self, repository_id, &key).await
+    }
+
+    async fn issues_unpin(&self, repository_id: RepositoryId, key: String) -> RpcResult<Issue> {
+        Self::issues_unpin(self, repository_id, &key).await
+    }
+
+    async fn issues_delete(&self, repository_id: RepositoryId, key: String) -> RpcResult<()> {
+        Self::issues_delete(self, repository_id, &key).await
+    }
+
+    async fn issues_set_assignees(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        assignees: Vec<String>,
+    ) -> RpcResult<Issue> {
+        Self::issues_set_assignees(self, repository_id, &key, &assignees).await
+    }
+
+    async fn issues_set_labels(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        labels: Vec<String>,
+    ) -> RpcResult<Issue> {
+        Self::issues_set_labels(self, repository_id, &key, &labels).await
+    }
+
+    async fn issues_set_type(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        type_id: Option<String>,
+    ) -> RpcResult<Issue> {
+        Self::issues_set_type(self, repository_id, &key, type_id.as_deref()).await
+    }
+
+    async fn issues_set_milestone(
+        &self,
+        repository_id: RepositoryId,
+        key: String,
+        milestone_id: Option<String>,
+    ) -> RpcResult<Issue> {
+        Self::issues_set_milestone(self, repository_id, &key, milestone_id.as_deref()).await
     }
 
     async fn issues_create(

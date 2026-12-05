@@ -30,6 +30,7 @@ mod mcp;
 mod model_download;
 mod pairing;
 mod phone;
+mod picker;
 mod plans;
 mod project_folders;
 mod projects;
@@ -64,8 +65,9 @@ pub use ot_app_core::driver;
 use ot_app_core::driver::{Controller, Options, Source, ViewSink};
 pub use ot_app_core::{
     ActionsInput, AddAction, AddRepositoryInput, DictationEngine, DictationSink, Intent,
-    McpImportInput, McpInput, ModelAvailability, ModelSink, PublishInput, RewindInput,
-    SettingsPage, SourceError, Tab, ThreadRepositoriesInput, WidthClass, source_from_env,
+    IssuePickerKind, IssuesInput, McpImportInput, McpInput, ModelAvailability, ModelSink,
+    PublishInput, RewindInput, SettingsPage, SourceError, Tab, ThreadRepositoriesInput, WidthClass,
+    source_from_env,
 };
 pub use repository_sheets::{FolderPanel, PanelFuture, WorkspacePanel};
 pub use shortcuts::{

@@ -21,7 +21,7 @@ pub(crate) const ICON_PIN: &str = "M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3z";
 const ICON_NEW: &str = "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
 const ICON_PLAN: &str = "M4 6h16M4 12h16M4 18h10";
 const ICON_BACK: &str = "M15 18l-6-6 6-6";
-const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
+pub(crate) const ICON_MORE: &str = "M5 12h.01M12 12h.01M19 12h.01";
 const ICON_CHEVRON: &str = "M9 18l6-6-6-6";
 const ICON_NEW_GROUP: &str =
     "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 11v6M9 14h6";

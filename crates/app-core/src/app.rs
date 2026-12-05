@@ -1761,7 +1761,20 @@ impl App {
             Event::Issues(issues::Event::LinkedToChat { token, result }) => {
                 self.issue_linked(token, result)
             }
-            Event::Issues(event) => self.issues.update(event),
+            Event::Issues(event) => {
+                let written = matches!(event, issues::Event::Written { .. });
+                let was_open = written && self.issues.open_issue().is_some();
+                let mut effects = self.issues.update(event);
+                // A deleted issue's screen has nothing left to show: back to the list.
+                if was_open
+                    && self.issues.open_issue().is_none()
+                    && matches!(self.stack.last(), Some(Route::Issue { .. }))
+                {
+                    self.stack.pop();
+                    effects.extend(self.enter());
+                }
+                effects
+            }
             Event::ChatList(event) => {
                 let forked = match &event {
                     chat_list::Event::Forked { chat } => Some(chat.id),
@@ -4985,6 +4998,29 @@ mod tests {
         let effects = intent(&mut app, Intent::Back);
         assert_eq!(effects, [Effect::LoadCatalog], "the list is already read");
         assert_eq!(screen_name(&app), "issues");
+
+        // Deleting the open issue drops its row and returns to the list.
+        intent(
+            &mut app,
+            Intent::Issues {
+                input: IssuesInput::OpenIssue {
+                    key: "7".to_owned(),
+                },
+            },
+        );
+        assert_eq!(screen_name(&app), "issue");
+        app.update(Event::Issues(issues::Event::Written {
+            repository_id: site.id,
+            key: "7".to_owned(),
+            write: issues::IssueWrite::Delete,
+            result: Ok(issues::IssueWritten::Deleted),
+        }));
+        assert_eq!(screen_name(&app), "issues");
+        let ScreenView::Issues { view } = app.view().screen else {
+            panic!("issues");
+        };
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].key, "8");
 
         // The banner's action opens Settings > Issues on that repository.
         let effects = intent(

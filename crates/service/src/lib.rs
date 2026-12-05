@@ -351,6 +351,8 @@ pub struct Service {
     forge_probe: Arc<ot_loop::Probe>,
     /// Which issue tracker each repository's issues live in, and its adapter (OT plan 01a2344c).
     issues: Arc<ot_issues::TrackerRegistry>,
+    /// The pickers' label, user, milestone and type lists, kept five minutes per repository.
+    issue_candidates: Arc<issues::CandidateCache>,
     /// Worktree cleanup (OT plan 4ae66d2c): the `worktree_reap` job's handler, and `worktrees.cleanup*`.
     reaper: Reaper,
     config: Config,
@@ -488,6 +490,7 @@ impl Service {
             forges,
             forge_probe,
             issues,
+            issue_candidates: Arc::default(),
             reaper,
             usage,
             usage_queue,

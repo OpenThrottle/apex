@@ -13,8 +13,8 @@ use std::sync::{Mutex, PoisonError};
 
 use ot_loop::AzureRepo;
 use ot_store::domain::{
-    Issue, IssueComment, IssueFilter, IssueState, IssueStateCategory, IssueStateFilter,
-    IssueSummary, IssueTrackerKind, IssueTransition, NewIssue,
+    Issue, IssueComment, IssueFilter, IssueLabel, IssueState, IssueStateCategory, IssueStateFilter,
+    IssueSummary, IssueTrackerKind, IssueTransition, IssueUser, NewIssue,
 };
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -228,13 +228,13 @@ impl AzureTracker {
             )
             .await?;
         Ok(Issue {
-            summary,
             body: text("System.Description").unwrap_or_default(),
             author: fields
                 .and_then(|f| f.get("System.CreatedBy"))
                 .and_then(identity),
             created_at: text("System.CreatedDate"),
             comments: parse_comments(&parse_json("az", &out)?),
+            ..Issue::new(summary)
         })
     }
 
@@ -273,11 +273,7 @@ impl AzureTracker {
             )
             .await?;
         let recorded: Value = parse_json("az", &out)?;
-        let mut comment = comment_from(&recorded).unwrap_or(IssueComment {
-            author: None,
-            body: String::new(),
-            created_at: None,
-        });
+        let mut comment = comment_from(&recorded).unwrap_or_default();
         if comment.body.is_empty() {
             body.clone_into(&mut comment.body);
         }
@@ -601,6 +597,7 @@ fn parse_states(answer: &Value) -> Vec<IssueState> {
                     Some(IssueState {
                         name: name.to_owned(),
                         category: category_of(category),
+                        reason: None,
                     })
                 })
                 .collect()
@@ -655,6 +652,7 @@ fn comment_from(value: &Value) -> Option<IssueComment> {
             .get("createdDate")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        ..IssueComment::default()
     })
 }
 
@@ -697,18 +695,20 @@ fn summary_from_item(
         state: IssueState {
             name: state_name,
             category,
+            reason: None,
         },
         assignees: fields
             .get("System.AssignedTo")
             .and_then(identity)
             .into_iter()
+            .map(IssueUser::named)
             .collect(),
         labels: text("System.Tags")
             .map(|tags| {
                 tags.split(';')
                     .map(str::trim)
                     .filter(|tag| !tag.is_empty())
-                    .map(str::to_owned)
+                    .map(IssueLabel::named)
                     .collect()
             })
             .unwrap_or_default(),
@@ -849,8 +849,11 @@ esac"#
         assert_eq!(summary.key, "7");
         assert_eq!(summary.title, "Crash on launch");
         assert_eq!(summary.state.category, IssueStateCategory::Started);
-        assert_eq!(summary.assignees, vec!["Alice"]);
-        assert_eq!(summary.labels, vec!["bug", "ui"]);
+        assert_eq!(summary.assignees, vec![IssueUser::named("Alice")]);
+        assert_eq!(
+            summary.labels,
+            vec![IssueLabel::named("bug"), IssueLabel::named("ui")]
+        );
         assert_eq!(
             summary.url,
             "https://dev.azure.com/acme/My%20Proj/_workitems/edit/7"

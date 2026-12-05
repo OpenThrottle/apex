@@ -1,0 +1,39 @@
+{
+  "data": {
+    "repository": {
+      "viewerPermission": "MAINTAIN",
+      "issue": {
+        "number": 7,
+        "title": "Crash on launch",
+        "state": "OPEN",
+        "stateReason": null,
+        "url": "https://github.com/o/r/issues/7",
+        "labels": {
+          "nodes": []
+        },
+        "assignees": {
+          "nodes": []
+        },
+        "comments": {
+          "nodes": [
+            {
+              "id": "IC_three",
+              "databaseId": null,
+              "body": null,
+              "isMinimized": true,
+              "minimizedReason": "OFF_TOPIC",
+              "author": {
+                "login": "carol"
+              }
+            },
+            null
+          ],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "CURSOR2"
+          }
+        }
+      }
+    }
+  }
+}

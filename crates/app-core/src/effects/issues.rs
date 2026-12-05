@@ -34,6 +34,101 @@ const fn repository_of(scope: SettingsScope) -> Option<ot_client::domain::Reposi
     }
 }
 
+/// Make `write` on the issue `key`.
+async fn write_issue<C: AppClient>(
+    client: &C,
+    repository_id: ot_client::domain::RepositoryId,
+    key: &str,
+    write: &issues::IssueWrite,
+) -> Fallible<issues::IssueWritten> {
+    use issues::{IssueWrite, IssueWritten};
+    let key = key.to_owned();
+    Ok(match write {
+        IssueWrite::Edit { title, body } => IssueWritten::Issue(Box::new(
+            client
+                .issues_update(repository_id, key, title.clone(), body.clone())
+                .await?,
+        )),
+        IssueWrite::Pin => {
+            IssueWritten::Issue(Box::new(client.issues_pin(repository_id, key).await?))
+        }
+        IssueWrite::Unpin => {
+            IssueWritten::Issue(Box::new(client.issues_unpin(repository_id, key).await?))
+        }
+        IssueWrite::Delete => {
+            client.issues_delete(repository_id, key).await?;
+            IssueWritten::Deleted
+        }
+        IssueWrite::EditComment { comment_id, body } => IssueWritten::Comment(
+            client
+                .issues_update_comment(repository_id, key, comment_id.clone(), body.clone())
+                .await?,
+        ),
+        IssueWrite::HideComment { comment_id, reason } => IssueWritten::Comment(
+            client
+                .issues_hide_comment(repository_id, key, comment_id.clone(), *reason)
+                .await?,
+        ),
+        IssueWrite::UnhideComment { comment_id } => IssueWritten::Comment(
+            client
+                .issues_unhide_comment(repository_id, key, comment_id.clone())
+                .await?,
+        ),
+        IssueWrite::DeleteComment { comment_id } => {
+            client
+                .issues_delete_comment(repository_id, key, comment_id.clone())
+                .await?;
+            IssueWritten::Deleted
+        }
+        IssueWrite::SetAssignees { assignees } => IssueWritten::Issue(Box::new(
+            client
+                .issues_set_assignees(repository_id, key, assignees.clone())
+                .await?,
+        )),
+        IssueWrite::SetLabels { labels } => IssueWritten::Issue(Box::new(
+            client
+                .issues_set_labels(repository_id, key, labels.clone())
+                .await?,
+        )),
+        IssueWrite::SetType { type_id } => IssueWritten::Issue(Box::new(
+            client
+                .issues_set_type(repository_id, key, type_id.clone())
+                .await?,
+        )),
+        IssueWrite::SetMilestone { milestone_id } => IssueWritten::Issue(Box::new(
+            client
+                .issues_set_milestone(repository_id, key, milestone_id.clone())
+                .await?,
+        )),
+    })
+}
+
+/// Read one kind of picker candidates.
+async fn load_candidates<C: AppClient>(
+    client: &C,
+    repository_id: ot_client::domain::RepositoryId,
+    kind: issues::IssueCandidateKind,
+    refresh: bool,
+) -> Fallible<issues::IssueCandidates> {
+    use issues::{IssueCandidateKind, IssueCandidates};
+    Ok(match kind {
+        IssueCandidateKind::Labels => {
+            IssueCandidates::Labels(client.issues_labels(repository_id, refresh).await?)
+        }
+        IssueCandidateKind::Users => IssueCandidates::Users(
+            client
+                .issues_assignable_users(repository_id, refresh)
+                .await?,
+        ),
+        IssueCandidateKind::Milestones => {
+            IssueCandidates::Milestones(client.issues_milestones(repository_id, refresh).await?)
+        }
+        IssueCandidateKind::Types => {
+            IssueCandidates::Types(client.issues_types(repository_id, refresh).await?)
+        }
+    })
+}
+
 /// Perform one of the issues effects that needs a client.
 pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out) {
     match effect {
@@ -57,7 +152,10 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             repository_id,
             key,
         } => {
-            let result = settle(out, client.issues_get(repository_id, key).await);
+            let result = settle(
+                out,
+                client.issues_get(repository_id, key).await.map(Box::new),
+            );
             browser(out, issues::Event::IssueLoaded { token, result });
         }
         Effect::LoadIssueTransitions {
@@ -92,11 +190,13 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
             repository_id,
             key,
             transition,
+            reason,
+            duplicate_of,
         } => {
             let result = settle(
                 out,
                 client
-                    .issues_transition(repository_id, key.clone(), transition)
+                    .issues_transition(repository_id, key.clone(), transition, reason, duplicate_of)
                     .await,
             );
             browser(
@@ -104,6 +204,25 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 issues::Event::Transitioned {
                     repository_id,
                     key,
+                    result,
+                },
+            );
+        }
+        Effect::LoadIssueCandidates {
+            repository_id,
+            kind,
+            refresh,
+        } => {
+            let result = settle(
+                out,
+                load_candidates(client, repository_id, kind, refresh).await,
+            );
+            browser(
+                out,
+                issues::Event::CandidatesLoaded {
+                    repository_id,
+                    kind,
+                    refresh,
                     result,
                 },
             );
@@ -119,6 +238,22 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 issues::Event::Created {
                     token,
                     repository_id,
+                    result,
+                },
+            );
+        }
+        Effect::WriteIssue {
+            repository_id,
+            key,
+            write,
+        } => {
+            let result = settle(out, write_issue(client, repository_id, &key, &write).await);
+            browser(
+                out,
+                issues::Event::Written {
+                    repository_id,
+                    key,
+                    write,
                     result,
                 },
             );

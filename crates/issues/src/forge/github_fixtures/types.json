@@ -1,0 +1,35 @@
+{
+  "data": {
+    "repository": {
+      "issueTypes": {
+        "nodes": [
+          {
+            "id": "IT_kwDOD3royc4B2mWq",
+            "name": "Task",
+            "description": "A specific piece of work",
+            "color": "YELLOW",
+            "isEnabled": true
+          },
+          {
+            "id": "IT_kwDOD3royc4B2mWr",
+            "name": "Bug",
+            "description": "An unexpected problem or behavior",
+            "color": "RED",
+            "isEnabled": true
+          },
+          {
+            "id": "IT_old",
+            "name": "Retired",
+            "description": "",
+            "color": "GRAY",
+            "isEnabled": false
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "data": {
+    "repository": {
+      "issueTypes": {
+        "nodes": [],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+        }
+      }
+    }
+  }
+}

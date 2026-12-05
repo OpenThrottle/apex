@@ -7,22 +7,57 @@ use std::sync::Arc;
 
 use ot_agents::secrets::SecretStore;
 use ot_store::domain::{
-    Issue, IssueComment, IssueFilter, IssueState, IssueStateCategory, IssueStateFilter,
-    IssueSummary, IssueTrackerKind, IssueTransition, LinearTeam, NewIssue, RepositoryId,
+    Issue, IssueCapabilities, IssueComment, IssueFilter, IssueLabel, IssuePermissions, IssueState,
+    IssueStateCategory, IssueStateFilter, IssueSummary, IssueTrackerKind, IssueTransition,
+    IssueUser, LinearTeam, NewIssue, RepositoryId,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::credentials::{self, TrackerCredential};
-use crate::{BoxFuture, IssueError, IssueTracker, checked_new_issue, comment_body, http};
+use crate::{
+    BoxFuture, IssueError, IssueTracker, checked_assignees, checked_labels, checked_new_issue,
+    comment_body, http,
+};
 
 /// Linear's GraphQL endpoint.
 pub const LINEAR_API_URL: &str = "https://api.linear.app/graphql";
 
 /// The fields every listed issue is read with.
 const SUMMARY_FIELDS: &str = "id identifier title url updatedAt \
-     state { id name type } assignee { displayName } labels { nodes { name } }";
+     state { id name type } assignee { id displayName name avatarUrl } \
+     labels { nodes { name color description } }";
+
+/// Nodes per page of a label or member listing (Linear's largest page is 250).
+const PAGE: u32 = 100;
+
+/// What the Linear adapter can do beyond reading, commenting, moving and filing: the two pickers.
+const CAPABILITIES: IssueCapabilities = IssueCapabilities {
+    edit_issue: false,
+    edit_comment: false,
+    delete_issue: false,
+    delete_comment: false,
+    pin: false,
+    hide_comment: false,
+    set_assignees: true,
+    multiple_assignees: false,
+    set_labels: true,
+    close_reasons: false,
+    issue_types: false,
+    milestones: false,
+};
+
+/// Linear does not report what the viewer may do: its pickers are offered and a refusal surfaces
+/// as the error the tracker gives (OT plan 389a511d, decision b).
+const PERMISSIONS: IssuePermissions = IssuePermissions {
+    can_update: false,
+    can_delete: false,
+    can_minimize: false,
+    can_pin: false,
+    can_set_labels: true,
+    can_set_assignees: true,
+};
 
 /// One team's issues in Linear.
 #[derive(Debug)]
@@ -94,7 +129,35 @@ fn state_of(node: &Value) -> IssueState {
     IssueState {
         name: owned(node, "/name").unwrap_or_default(),
         category: category(text(node, "/type").unwrap_or_default()),
+        reason: None,
     }
+}
+
+/// A Linear user node: the id Linear assigns by, the display name as the login, the full name.
+fn user(node: &Value) -> Option<IssueUser> {
+    let login = owned(node, "/displayName").or_else(|| owned(node, "/name"))?;
+    Some(IssueUser {
+        id: owned(node, "/id").unwrap_or_else(|| login.clone()),
+        name: owned(node, "/name").filter(|name| !name.is_empty() && *name != login),
+        avatar_url: owned(node, "/avatarUrl").filter(|url| !url.is_empty()),
+        login,
+    })
+}
+
+/// A Linear label node: its name, colour (`#rrggbb`) and description.
+fn label(node: &Value) -> Option<IssueLabel> {
+    Some(IssueLabel {
+        name: owned(node, "/name")?,
+        color: owned(node, "/color").filter(|color| !color.is_empty()),
+        description: owned(node, "/description").filter(|text| !text.is_empty()),
+    })
+}
+
+/// Whether `who` is a Linear id (a UUID) rather than a name to look up.
+fn is_id(who: &str) -> bool {
+    who.len() == 36
+        && who.matches('-').count() == 4
+        && who.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
 }
 
 /// An issue node as a summary.
@@ -109,13 +172,13 @@ fn summary(node: &Value) -> Result<IssueSummary, IssueError> {
             .get("state")
             .map(state_of)
             .unwrap_or_else(IssueState::open),
-        assignees: owned(node, "/assignee/displayName").into_iter().collect(),
+        assignees: node.get("assignee").and_then(user).into_iter().collect(),
         labels: node
             .pointer("/labels/nodes")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|label| owned(label, "/name"))
+            .filter_map(label)
             .collect(),
         url: owned(node, "/url").unwrap_or_default(),
         updated_at: owned(node, "/updatedAt"),
@@ -127,6 +190,7 @@ fn comment(node: &Value) -> IssueComment {
         author: owned(node, "/user/displayName"),
         body: owned(node, "/body").unwrap_or_default(),
         created_at: owned(node, "/createdAt"),
+        ..IssueComment::default()
     }
 }
 
@@ -142,11 +206,11 @@ fn issue(node: &Value) -> Result<Issue, IssueError> {
     // RFC 3339 timestamps in one zone sort as text.
     comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
     Ok(Issue {
-        summary: summary(node)?,
         body: owned(node, "/description").unwrap_or_default(),
         author: owned(node, "/creator/displayName"),
         created_at: owned(node, "/createdAt"),
         comments,
+        ..Issue::new(summary(node)?)
     })
 }
 
@@ -292,8 +356,12 @@ impl LinearTracker {
             .ok_or_else(|| IssueError::NotFound(key.to_owned()))
     }
 
-    /// The id of the user an assignee names: `@me` is the signed-in user.
+    /// The id of the user an assignee names: an id as is, `@me` the signed-in user, anything else a
+    /// display name, name or email to look up.
     async fn user_id(&self, who: &str, cancel: &CancellationToken) -> Result<String, IssueError> {
+        if is_id(who) {
+            return Ok(who.to_owned());
+        }
         let (query, variables, pointer) = if who == "@me" {
             (
                 "query { viewer { id } }".to_owned(),
@@ -313,6 +381,123 @@ impl LinearTracker {
         let data = self.graphql(&query, variables, cancel).await?;
         owned(&data, pointer)
             .ok_or_else(|| IssueError::Invalid(format!("Linear has no user {who:?}")))
+    }
+
+    /// Every page of the connection at `pointer` in the answer to `query`, which takes `$after`
+    /// (and whatever else `variables` holds). Stops at the last page.
+    async fn paged(
+        &self,
+        query: &str,
+        variables: Value,
+        pointer: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Value>, IssueError> {
+        let mut nodes = Vec::new();
+        let mut after = Value::Null;
+        loop {
+            let mut vars = variables.clone();
+            vars["after"] = after;
+            let data = self.graphql(query, vars, cancel).await?;
+            let connection = data.pointer(pointer).ok_or_else(|| {
+                IssueError::Unavailable(format!(
+                    "Linear has no team {} that this API key can see: choose another in Issues \
+                     settings",
+                    self.team
+                ))
+            })?;
+            nodes.extend(
+                connection
+                    .get("nodes")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            );
+            let more = connection
+                .pointer("/pageInfo/hasNextPage")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match text(connection, "/pageInfo/endCursor") {
+                Some(cursor) if more => after = json!(cursor),
+                _ => return Ok(nodes),
+            }
+        }
+    }
+
+    /// The labels an issue of the team can carry, each with Linear's id: the team's own and the
+    /// workspace's, to the last page.
+    async fn label_nodes(&self, cancel: &CancellationToken) -> Result<Vec<Value>, IssueError> {
+        self.paged(
+            &format!(
+                "query Labels($team: String!, $after: String) {{ issueLabels(first: {PAGE}, \
+                 after: $after, filter: {{ or: [{{ team: {{ key: {{ eq: $team }} }} }}, \
+                 {{ team: {{ null: true }} }}] }}) {{ nodes {{ id name color description }} \
+                 pageInfo {{ hasNextPage endCursor }} }} }}"
+            ),
+            json!({ "team": self.team }),
+            "/issueLabels",
+            cancel,
+        )
+        .await
+    }
+
+    /// The ids of the labels named `names` (ignoring case), or [`IssueError::Invalid`] naming
+    /// the first the team has none of.
+    async fn label_ids(
+        &self,
+        names: &[String],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, IssueError> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let known = self.label_nodes(cancel).await?;
+        let mut ids: Vec<String> = Vec::new();
+        for wanted in names {
+            let id = known
+                .iter()
+                .find(|label| {
+                    text(label, "/name").is_some_and(|name| name.eq_ignore_ascii_case(wanted))
+                })
+                .and_then(|label| owned(label, "/id"))
+                .ok_or_else(|| {
+                    IssueError::Invalid(format!(
+                        "Linear team {} has no label {wanted:?}",
+                        self.team
+                    ))
+                })?;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// `issueUpdate` on issue `key` with `input`, then the issue as it reads afterwards.
+    async fn update(
+        &self,
+        key: &str,
+        input: Value,
+        cancel: &CancellationToken,
+    ) -> Result<Issue, IssueError> {
+        let node = self.issue_node(key, "id", cancel).await?;
+        let id = owned(&node, "/id").ok_or_else(|| IssueError::NotFound(key.to_owned()))?;
+        let data = self
+            .graphql(
+                "mutation Update($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, \
+                 input: $input) { success } }",
+                json!({ "id": id, "input": input }),
+                cancel,
+            )
+            .await?;
+        if data
+            .pointer("/issueUpdate/success")
+            .and_then(Value::as_bool)
+            == Some(false)
+        {
+            return Err(IssueError::Failed(format!("Linear did not update {key}")));
+        }
+        self.get(key, cancel).await
     }
 
     /// Every Linear team the saved API key can see, for choosing one to bind.
@@ -432,7 +617,86 @@ impl IssueTracker for LinearTracker {
                     cancel,
                 )
                 .await?;
-            issue(&node)
+            Ok(Issue {
+                capabilities: CAPABILITIES,
+                permissions: PERMISSIONS,
+                ..issue(&node)?
+            })
+        })
+    }
+
+    fn capabilities(&self) -> IssueCapabilities {
+        CAPABILITIES
+    }
+
+    fn labels<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssueLabel>, IssueError>> {
+        Box::pin(async move {
+            let mut labels: Vec<IssueLabel> = self
+                .label_nodes(cancel)
+                .await?
+                .iter()
+                .filter_map(label)
+                .collect();
+            labels.sort_by_key(|label| label.name.to_lowercase());
+            Ok(labels)
+        })
+    }
+
+    fn assignable_users<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<IssueUser>, IssueError>> {
+        Box::pin(async move {
+            let nodes = self
+                .paged(
+                    &format!(
+                        "query Members($team: String!, $after: String) {{ teams(filter: {{ key: \
+                         {{ eq: $team }} }}) {{ nodes {{ members(first: {PAGE}, after: $after) \
+                         {{ nodes {{ id displayName name avatarUrl }} \
+                         pageInfo {{ hasNextPage endCursor }} }} }} }} }}"
+                    ),
+                    json!({ "team": self.team }),
+                    "/teams/nodes/0/members",
+                    cancel,
+                )
+                .await?;
+            let mut users: Vec<IssueUser> = nodes.iter().filter_map(user).collect();
+            users.sort_by_key(|user| user.login.to_lowercase());
+            Ok(users)
+        })
+    }
+
+    fn set_labels<'a>(
+        &'a self,
+        key: &'a str,
+        labels: &'a [String],
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move {
+            let ids = self.label_ids(&checked_labels(labels), cancel).await?;
+            self.update(key, json!({ "labelIds": ids }), cancel).await
+        })
+    }
+
+    fn set_assignees<'a>(
+        &'a self,
+        key: &'a str,
+        assignees: &'a [String],
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Issue, IssueError>> {
+        Box::pin(async move {
+            let wanted = checked_assignees(assignees, CAPABILITIES, IssueTrackerKind::Linear)?;
+            // null clears the assignee.
+            let assignee = match wanted.first() {
+                Some(who) if who == "@me" => json!(self.user_id(who, cancel).await?),
+                Some(id) => json!(id),
+                None => Value::Null,
+            };
+            self.update(key, json!({ "assigneeId": assignee }), cancel)
+                .await
         })
     }
 
@@ -458,9 +722,8 @@ impl IssueTracker for LinearTracker {
                 .pointer("/commentCreate/comment")
                 .map(comment)
                 .unwrap_or_else(|| IssueComment {
-                    author: None,
                     body: body.to_owned(),
-                    created_at: None,
+                    ..IssueComment::default()
                 }))
         })
     }
@@ -534,58 +797,13 @@ impl IssueTracker for LinearTracker {
     ) -> BoxFuture<'a, Result<IssueSummary, IssueError>> {
         Box::pin(async move {
             let issue = checked_new_issue(issue)?;
-            if issue.assignees.len() > 1 {
-                return Err(IssueError::Invalid(
-                    "a Linear issue has one assignee".to_owned(),
-                ));
-            }
-            let team = self
-                .team_node("id labels(first: 250) { nodes { id name } }", cancel)
-                .await?;
+            let assignees =
+                checked_assignees(&issue.assignees, CAPABILITIES, IssueTrackerKind::Linear)?;
+            let label_ids = self.label_ids(&issue.labels, cancel).await?;
+            let team = self.team_node("id", cancel).await?;
             let team_id = owned(&team, "/id").ok_or_else(|| {
                 IssueError::Failed("Linear returned a team with no id".to_owned())
             })?;
-            let mut label_ids = Vec::new();
-            if !issue.labels.is_empty() {
-                // A team's labels, plus the workspace's own (which have no team).
-                let workspace = self
-                    .graphql(
-                        "query { issueLabels(first: 250, filter: { team: { null: true } }) \
-                         { nodes { id name } } }",
-                        json!({}),
-                        cancel,
-                    )
-                    .await?;
-                let known: Vec<&Value> = team
-                    .pointer("/labels/nodes")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .chain(
-                        workspace
-                            .pointer("/issueLabels/nodes")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten(),
-                    )
-                    .collect();
-                for wanted in &issue.labels {
-                    let id = known
-                        .iter()
-                        .find(|label| {
-                            text(label, "/name")
-                                .is_some_and(|name| name.eq_ignore_ascii_case(wanted))
-                        })
-                        .and_then(|label| owned(label, "/id"))
-                        .ok_or_else(|| {
-                            IssueError::Invalid(format!(
-                                "Linear team {} has no label {wanted:?}",
-                                self.team
-                            ))
-                        })?;
-                    label_ids.push(id);
-                }
-            }
             let mut input = json!({ "teamId": team_id, "title": issue.title });
             if !issue.body.is_empty() {
                 input["description"] = json!(issue.body);
@@ -593,7 +811,7 @@ impl IssueTracker for LinearTracker {
             if !label_ids.is_empty() {
                 input["labelIds"] = json!(label_ids);
             }
-            if let Some(who) = issue.assignees.first() {
+            if let Some(who) = assignees.first() {
                 input["assigneeId"] = json!(self.user_id(who, cancel).await?);
             }
             let data = self
@@ -721,8 +939,8 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].key, "ENG-1");
         assert_eq!(issues[0].display_key(), "ENG-1");
-        assert_eq!(issues[0].labels, vec!["Bug"]);
-        assert_eq!(issues[0].assignees, vec!["alice"]);
+        assert_eq!(issues[0].labels, vec![IssueLabel::named("Bug")]);
+        assert_eq!(issues[0].assignees, vec![IssueUser::named("alice")]);
         let seen = mock.seen();
         assert_eq!(seen[0].authorization.as_deref(), Some(KEY));
         assert_eq!(
@@ -852,11 +1070,11 @@ mod tests {
     async fn create_resolves_labels_and_the_assignee() -> TestResult {
         let mock = Mock::start(|seen| {
             let query = query_of(seen);
-            if query.contains("teams(filter") {
-                data(json!({ "teams": { "nodes": [{ "id": "team-1",
-                    "labels": { "nodes": [{ "id": "l-bug", "name": "Bug" }] } }] } }))
-            } else if query.contains("issueLabels") {
-                data(json!({ "issueLabels": { "nodes": [{ "id": "l-ui", "name": "UI" }] } }))
+            if query.contains("issueLabels") {
+                data(json!({ "issueLabels": { "nodes": [
+                    { "id": "l-bug", "name": "Bug" }, { "id": "l-ui", "name": "UI" }] } }))
+            } else if query.contains("teams(filter") {
+                data(json!({ "teams": { "nodes": [{ "id": "team-1" }] } }))
             } else if query.contains("viewer") {
                 data(json!({ "viewer": { "id": "user-me" } }))
             } else {
@@ -891,8 +1109,7 @@ mod tests {
     async fn an_unknown_label_files_nothing() -> TestResult {
         let mock = Mock::start(|seen| {
             if query_of(seen).contains("teams(filter") {
-                data(json!({ "teams": { "nodes": [{ "id": "team-1",
-                    "labels": { "nodes": [] } }] } }))
+                data(json!({ "teams": { "nodes": [{ "id": "team-1" }] } }))
             } else {
                 data(json!({ "issueLabels": { "nodes": [] } }))
             }
@@ -916,6 +1133,263 @@ mod tests {
                 .any(|s| query_of(s).contains("issueCreate"))
         );
         Ok(())
+    }
+
+    fn label_page(nodes: Value, next: Option<&str>) -> (u16, String) {
+        data(json!({ "issueLabels": { "nodes": nodes, "pageInfo": {
+            "hasNextPage": next.is_some(), "endCursor": next } } }))
+    }
+
+    #[tokio::test]
+    async fn reads_carry_colours_and_user_ids() -> TestResult {
+        let mock = Mock::start(|_| {
+            let mut issue = node("ENG-3", ("s-todo", "Todo", "unstarted"));
+            issue["assignee"] = json!({ "id": "u-1", "displayName": "alice", "name": "Alice A",
+                "avatarUrl": "https://img/a.png" });
+            issue["labels"] = json!({ "nodes": [
+                { "name": "Bug", "color": "#eb5757", "description": "Broken" }] });
+            data(json!({ "issue": issue }))
+        })
+        .await?;
+        let issue = tracker(&mock)?
+            .get("ENG-3", &CancellationToken::new())
+            .await?;
+        assert_eq!(
+            issue.summary.assignees,
+            vec![IssueUser {
+                id: "u-1".to_owned(),
+                login: "alice".to_owned(),
+                name: Some("Alice A".to_owned()),
+                avatar_url: Some("https://img/a.png".to_owned()),
+            }]
+        );
+        assert_eq!(
+            issue.summary.labels,
+            vec![IssueLabel {
+                name: "Bug".to_owned(),
+                color: Some("#eb5757".to_owned()),
+                description: Some("Broken".to_owned()),
+            }]
+        );
+        assert!(issue.capabilities.set_labels && issue.capabilities.set_assignees);
+        assert!(!issue.capabilities.multiple_assignees && !issue.capabilities.edit_issue);
+        // The tracker reports no permissions, so the pickers are offered (decision b).
+        assert!(issue.permissions.can_set_labels && issue.permissions.can_set_assignees);
+        assert!(!issue.permissions.can_update && !issue.permissions.can_delete);
+        let query = query_of(&mock.seen()[0]);
+        assert!(query.contains("assignee { id displayName name avatarUrl }"));
+        assert!(query.contains("labels { nodes { name color description } }"));
+        Ok(())
+    }
+
+    #[test]
+    fn capabilities_are_the_two_pickers_with_one_assignee() -> TestResult {
+        let tracker = LinearTracker::new(Arc::new(MemorySecretStore::new()), None, "ENG");
+        let caps = tracker.capabilities();
+        assert!(caps.set_labels && caps.set_assignees && !caps.multiple_assignees);
+        assert_eq!(
+            IssueCapabilities {
+                set_labels: false,
+                set_assignees: false,
+                ..caps
+            },
+            IssueCapabilities::default()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn labels_page_to_the_end_across_team_and_workspace() -> TestResult {
+        let mock = Mock::start(|seen| {
+            if seen.json()["variables"]["after"].is_null() {
+                label_page(
+                    json!([{ "id": "l-1", "name": "bug", "color": "#f00", "description": "Broken" }]),
+                    Some("cur-1"),
+                )
+            } else {
+                label_page(json!([{ "id": "l-2", "name": "Alpha", "color": "#0f0" }]), None)
+            }
+        })
+        .await?;
+        let labels = tracker(&mock)?.labels(&CancellationToken::new()).await?;
+        let names: Vec<_> = labels.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "bug"]);
+        assert_eq!(labels[1].description.as_deref(), Some("Broken"));
+        assert_eq!(labels[0].color.as_deref(), Some("#0f0"));
+        let seen = mock.seen();
+        assert_eq!(seen.len(), 2);
+        let query = query_of(&seen[0]);
+        assert!(query.contains("issueLabels") && query.contains("team: { null: true }"));
+        assert_eq!(seen[0].json()["variables"]["team"], json!("ENG"));
+        assert_eq!(seen[1].json()["variables"]["after"], json!("cur-1"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn assignable_users_are_the_teams_members_paged() -> TestResult {
+        let mock = Mock::start(|seen| {
+            let first = seen.json()["variables"]["after"].is_null();
+            let (user, next) = if first {
+                (
+                    json!({ "id": "u-2", "displayName": "bob", "name": "Bob B",
+                    "avatarUrl": "https://img/b.png" }),
+                    Some("m-1"),
+                )
+            } else {
+                (
+                    json!({ "id": "u-1", "displayName": "alice", "name": "alice" }),
+                    None,
+                )
+            };
+            data(
+                json!({ "teams": { "nodes": [{ "members": { "nodes": [user], "pageInfo": {
+                "hasNextPage": next.is_some(), "endCursor": next } } }] } }),
+            )
+        })
+        .await?;
+        let users = tracker(&mock)?
+            .assignable_users(&CancellationToken::new())
+            .await?;
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].id, "u-1");
+        assert_eq!(users[0].name, None, "a name equal to the login is dropped");
+        assert_eq!(users[1].name.as_deref(), Some("Bob B"));
+        assert_eq!(users[1].avatar_url.as_deref(), Some("https://img/b.png"));
+        let seen = mock.seen();
+        assert!(query_of(&seen[0]).contains("members(first: 100, after: $after)"));
+        assert_eq!(seen[0].json()["variables"]["team"], json!("ENG"));
+        assert_eq!(seen[1].json()["variables"]["after"], json!("m-1"));
+        Ok(())
+    }
+
+    fn update_mock(seen: &Seen) -> (u16, String) {
+        let query = query_of(seen);
+        if query.contains("issueLabels") {
+            label_page(
+                json!([{ "id": "l-bug", "name": "Bug" }, { "id": "l-ui", "name": "UI" }]),
+                None,
+            )
+        } else if query.contains("issueUpdate") {
+            data(json!({ "issueUpdate": { "success": true } }))
+        } else if query.contains("description") {
+            data(json!({ "issue": node("ENG-1", ("s-todo", "Todo", "unstarted")) }))
+        } else {
+            data(json!({ "issue": { "id": "uuid-ENG-1" } }))
+        }
+    }
+
+    #[tokio::test]
+    async fn set_labels_sends_the_whole_set_by_id() -> TestResult {
+        let mock = Mock::start(update_mock).await?;
+        let issue = tracker(&mock)?
+            .set_labels(
+                "ENG-1",
+                &["ui".to_owned(), " bug ".to_owned(), "UI".to_owned()],
+                &CancellationToken::new(),
+            )
+            .await?;
+        assert_eq!(issue.summary.key, "ENG-1");
+        assert!(issue.capabilities.set_labels);
+        let seen = mock.seen();
+        let update = seen
+            .iter()
+            .find(|s| query_of(s).contains("issueUpdate"))
+            .ok_or("no update")?;
+        assert_eq!(
+            update.json()["variables"],
+            json!({ "id": "uuid-ENG-1", "input": { "labelIds": ["l-ui", "l-bug"] } })
+        );
+        assert!(
+            query_of(seen.last().ok_or("none")?).contains("description"),
+            "read back"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_labels_can_clear_them() -> TestResult {
+        let mock = Mock::start(update_mock).await?;
+        tracker(&mock)?
+            .set_labels("ENG-1", &[], &CancellationToken::new())
+            .await?;
+        let seen = mock.seen();
+        let update = seen
+            .iter()
+            .find(|s| query_of(s).contains("issueUpdate"))
+            .ok_or("no update")?;
+        assert_eq!(
+            update.json()["variables"]["input"],
+            json!({ "labelIds": [] })
+        );
+        assert!(!seen.iter().any(|s| query_of(s).contains("issueLabels")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_labels_refuses_an_unknown_label_and_sends_no_update() -> TestResult {
+        let mock = Mock::start(update_mock).await?;
+        let err = tracker(&mock)?
+            .set_labels(
+                "ENG-1",
+                &["Bug".to_owned(), "nope".to_owned()],
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(err, Err(IssueError::Invalid(why)) if why.contains("nope")));
+        assert!(
+            !mock
+                .seen()
+                .iter()
+                .any(|s| query_of(s).contains("issueUpdate"))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_assignees_sets_one_or_clears() -> TestResult {
+        let mock = Mock::start(update_mock).await?;
+        let tracker = tracker(&mock)?;
+        let cancel = CancellationToken::new();
+        tracker
+            .set_assignees("ENG-1", &["u-1".to_owned()], &cancel)
+            .await?;
+        tracker.set_assignees("ENG-1", &[], &cancel).await?;
+        let seen = mock.seen();
+        let inputs: Vec<Value> = seen
+            .iter()
+            .filter(|s| query_of(s).contains("issueUpdate"))
+            .map(|s| s.json()["variables"]["input"].clone())
+            .collect();
+        assert_eq!(
+            inputs,
+            [
+                json!({ "assigneeId": "u-1" }),
+                json!({ "assigneeId": null })
+            ]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn set_assignees_refuses_more_than_one() -> TestResult {
+        let mock = Mock::start(update_mock).await?;
+        let err = tracker(&mock)?
+            .set_assignees(
+                "ENG-1",
+                &["u-1".to_owned(), "u-2".to_owned()],
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(err, Err(IssueError::Invalid(_))));
+        assert!(mock.seen().is_empty(), "nothing is sent for a refused set");
+        Ok(())
+    }
+
+    #[test]
+    fn ids_are_told_from_names() {
+        assert!(is_id("0b8f6c1e-1c2d-4e3f-8a9b-0c1d2e3f4a5b"));
+        assert!(!is_id("alice"));
+        assert!(!is_id("@me"));
     }
 
     #[tokio::test]

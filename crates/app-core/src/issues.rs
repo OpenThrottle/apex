@@ -21,23 +21,57 @@
 //!
 //! **Writes.** Nothing is applied optimistically: a transition, a comment or a new issue shows
 //! once the tracker has answered with it, and then updates both the detail and the list row.
+//!
+//! **The "…" menu (OT plan 389a511d).** The open issue and each comment carry an
+//! [`IssueMenuView`]: copy entries (nothing reaches the daemon; send `Intent::CopyText`), then
+//! [`IssueActionView`]s. Quote reply and Reference in a new issue are always there; Edit, Pin,
+//! Hide, Unhide and Delete appear only when the tracker's capability and the viewer's permission
+//! both allow, and a write entry is disabled offline with a reason. Edit swaps the card for an
+//! editor ([`IssueEditView`]); Save waits for the tracker and a failed save keeps the editor.
+//! Delete asks first ([`IssueDeleteView`]). Quote reply bumps [`IssueDetailView::comment_focus`]:
+//! focus the composer whenever it changes while not 0. A failed action raises an error toast.
+//!
+//! **Pickers and close reasons (OT plan 389a511d, [`pickers`]).** Assignees, labels, the issue's
+//! type and milestone, the new-issue sheet's labels and assignees and the list's two filters are
+//! all [`crate::picker::Picker`]s over candidates the tracker lists (`issues.labels` and
+//! friends). `OpenPicker` shows the kept list and reads it again behind it
+//! ([`IssueChoicePickerView::loading`]); the rows are [`IssueChoicePickerView::picker`]. Closing
+//! sends one write with the whole set, only when it changed: assignees and labels show at once
+//! and go back, with an error toast, if the tracker refuses (the one optimistic write); type and
+//! milestone wait for the tracker. A tracker that takes one assignee gets a single-select picker,
+//! and the controls ([`IssueControlView`]) exist only where the tracker's capability and the
+//! viewer's permission allow. Closing an open issue offers Close as completed, as not planned
+//! and as duplicate when the tracker takes reasons; the last asks for the original first
+//! ([`DuplicatePromptView`]).
 
 use ot_client::domain::{
-    Chat, ChatId, Issue, IssueComment, IssueFilter, IssueStateCategory, IssueStateFilter,
-    IssueSummary, IssueTrackerKind, IssueTransition, NewIssue, RepositoryId, SettingsScope,
+    Chat, ChatId, HideReason, Issue, IssueComment, IssueFilter, IssueState, IssueStateCategory,
+    IssueStateFilter, IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, NewIssue,
+    RepositoryId, SettingsScope,
 };
 use ot_client::{CheckoutProblem, Conflict, IssueList};
 use ot_markdown::Document;
 
 use crate::catalog::Catalog;
+use crate::chat_ref::CopyActionView;
 use crate::client::{ClientFailure, FailureKind};
 use crate::common::{Clock, OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 use crate::scheduled::relative_time;
+use crate::toasts::Toast;
 use crate::worktree_settings::{WorktreeScopeGroupView, scope_picker};
 
 /// What "Assigned to me" sends: the signed-in account, on every tracker.
 pub const ASSIGNEE_ME: &str = "@me";
+
+mod pickers;
+
+pub use pickers::{
+    AssignYourselfView, DuplicatePromptView, IssueCandidateKind, IssueCandidates,
+    IssueChoicePickerView, IssueControlView, IssueLabelView, IssueMilestoneView, IssuePickerKind,
+    IssueTypeView, IssueUserView,
+};
+use pickers::{Kept, OpenPicker, Undo};
 
 /// Who the list is filtered to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,14 +98,6 @@ pub enum IssuesInput {
     },
     SetAssigneeMode {
         mode: IssueAssigneeMode,
-    },
-    /// The assignee box was committed (Return or blur); it applies while the mode is Someone.
-    AssigneeCommitted {
-        text: String,
-    },
-    /// The label box was committed. Empty shows every label.
-    LabelCommitted {
-        text: String,
     },
     /// The search box was committed. Empty matches every issue.
     QueryCommitted {
@@ -103,10 +129,6 @@ pub enum IssuesInput {
     SetNewIssueBody {
         text: String,
     },
-    /// Comma-separated labels.
-    SetNewIssueLabels {
-        text: String,
-    },
     /// "Create issue".
     SubmitNewIssue,
     /// "Cancel", Escape or the sheet dismissed.
@@ -124,6 +146,164 @@ pub enum IssuesInput {
     /// The menu's "New chat": create a chat on the repository's primary checkout, link the issue
     /// to it, and open it.
     LinkToNewChat,
+    /// "Quote reply" on the issue (`comment_id` `None`) or a comment: put it, or the part of it
+    /// the user selected, in the comment composer as a Markdown quote and focus the composer.
+    QuoteReply {
+        comment_id: Option<String>,
+        selection: Option<String>,
+    },
+    /// "Reference in a new issue": open the new-issue sheet with the link to the issue, or to the
+    /// comment, in its description.
+    ReferenceInNewIssue {
+        comment_id: Option<String>,
+    },
+    /// "Edit" on the issue (title and body) or on a comment (its body).
+    StartEdit {
+        comment_id: Option<String>,
+    },
+    /// The editor changed: each field is set only when sent. A comment has no title.
+    SetEditDraft {
+        title: Option<String>,
+        body: Option<String>,
+    },
+    /// "Save": send the edit and wait for the tracker.
+    SaveEdit,
+    /// "Cancel" (or Escape) in the editor.
+    CancelEdit,
+    PinIssue,
+    UnpinIssue,
+    /// "Hide" on a comment, with the reason picked from the submenu.
+    HideComment {
+        comment_id: String,
+        reason: HideReason,
+    },
+    UnhideComment {
+        comment_id: String,
+    },
+    /// "Delete" on the issue or a comment: ask first.
+    RequestDelete {
+        comment_id: Option<String>,
+    },
+    /// The confirmation's "Delete".
+    ConfirmDelete,
+    /// The confirmation's "Cancel".
+    CancelDelete,
+    /// Expand or collapse a hidden comment.
+    ToggleHiddenComment {
+        comment_id: String,
+    },
+    /// Open a picker ([`IssueControlView::kind`]): it shows the kept candidates and reads them
+    /// again behind them.
+    OpenPicker {
+        kind: IssuePickerKind,
+    },
+    /// The open picker's search box.
+    SetPickerQuery {
+        text: String,
+    },
+    /// Arrow keys in the open picker: move the highlight by `delta` rows (it wraps).
+    MovePickerHighlight {
+        delta: i32,
+    },
+    /// Check or uncheck a row ([`crate::picker::PickerRowView::id`]).
+    TogglePickerRow {
+        id: String,
+    },
+    /// Return in the open picker: toggle the highlighted row.
+    TogglePickerHighlighted,
+    /// "Clear" in a single-select picker, or uncheck everything.
+    ClearPicker,
+    /// Close the open picker (Escape, a click outside, "Done"): apply what changed.
+    ClosePicker,
+    /// "Assign yourself", on the issue or in the assignee picker.
+    AssignYourself,
+    /// The duplicate prompt's text: the original's number, key or link.
+    SetDuplicateDraft {
+        text: String,
+    },
+    /// "Close as duplicate" in the prompt.
+    SubmitDuplicate,
+    /// "Cancel" in the prompt.
+    CancelDuplicate,
+}
+
+/// A write to the open issue or one of its comments that the tracker answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IssueWrite {
+    /// Change the title and/or body (`issues.update`).
+    Edit {
+        title: Option<String>,
+        body: Option<String>,
+    },
+    Pin,
+    Unpin,
+    Delete,
+    EditComment {
+        comment_id: String,
+        body: String,
+    },
+    HideComment {
+        comment_id: String,
+        reason: HideReason,
+    },
+    UnhideComment {
+        comment_id: String,
+    },
+    DeleteComment {
+        comment_id: String,
+    },
+    /// Replace the assignees (ids, or `@me`).
+    SetAssignees {
+        assignees: Vec<String>,
+    },
+    /// Replace the labels (names).
+    SetLabels {
+        labels: Vec<String>,
+    },
+    /// Set the issue's type, or clear it.
+    SetType {
+        type_id: Option<String>,
+    },
+    /// Set the issue's milestone, or clear it.
+    SetMilestone {
+        milestone_id: Option<String>,
+    },
+}
+
+impl IssueWrite {
+    /// The title of the error toast when it fails.
+    const fn failure_title(&self) -> &'static str {
+        match self {
+            Self::Edit { .. } => "Could not save the issue",
+            Self::Pin => "Could not pin the issue",
+            Self::Unpin => "Could not unpin the issue",
+            Self::Delete => "Could not delete the issue",
+            Self::EditComment { .. } => "Could not save the comment",
+            Self::HideComment { .. } => "Could not hide the comment",
+            Self::UnhideComment { .. } => "Could not unhide the comment",
+            Self::DeleteComment { .. } => "Could not delete the comment",
+            Self::SetAssignees { .. } => "Could not change the assignees",
+            Self::SetLabels { .. } => "Could not change the labels",
+            Self::SetType { .. } => "Could not set the issue type",
+            Self::SetMilestone { .. } => "Could not set the milestone",
+        }
+    }
+
+    const fn is_edit(&self) -> bool {
+        matches!(self, Self::Edit { .. } | Self::EditComment { .. })
+    }
+
+    const fn is_delete(&self) -> bool {
+        matches!(self, Self::Delete | Self::DeleteComment { .. })
+    }
+}
+
+/// What a tracker answers a write with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IssueWritten {
+    Issue(Box<Issue>),
+    Comment(IssueComment),
+    Deleted,
 }
 
 /// The chat an issue was linked to from the browser.
@@ -147,7 +327,7 @@ pub enum Event {
     /// `issues.get` answered for the open issue.
     IssueLoaded {
         token: u64,
-        result: Result<Issue, ClientFailure>,
+        result: Result<Box<Issue>, ClientFailure>,
     },
     /// `issues.transitions` answered for the open issue.
     TransitionsLoaded {
@@ -173,6 +353,21 @@ pub enum Event {
     LinkedToChat {
         token: u64,
         result: Result<LinkedChat, ClientFailure>,
+    },
+    /// A picker's candidates were read (`refresh` echoes the effect: an open picker's read, as
+    /// against the quiet one that decides whether the type and milestone controls exist).
+    CandidatesLoaded {
+        repository_id: RepositoryId,
+        kind: IssueCandidateKind,
+        refresh: bool,
+        result: Result<IssueCandidates, ClientFailure>,
+    },
+    /// The tracker answered an edit, pin, hide or delete.
+    Written {
+        repository_id: RepositoryId,
+        key: String,
+        write: IssueWrite,
+        result: Result<IssueWritten, ClientFailure>,
     },
 }
 
@@ -211,10 +406,10 @@ pub struct IssueRowView {
     /// The tracker's name for the state ("Open", "In Progress").
     pub state_label: String,
     pub state_tone: Tone,
-    pub assignees: Vec<String>,
+    pub assignees: Vec<IssueUserView>,
     /// "octo, mona"; none when nobody is assigned.
     pub assignees_label: Option<String>,
-    pub labels: Vec<String>,
+    pub labels: Vec<IssueLabelView>,
     /// "Updated 2 h ago".
     pub updated_label: Option<String>,
     /// The issue's page on the tracker.
@@ -230,14 +425,96 @@ pub struct IssueTransitionView {
     pub id: String,
     /// "Close", "Move to In Progress".
     pub label: String,
-    /// The state it lands in.
+    /// The state it lands in ("Closed as not planned").
     pub to_label: String,
     pub to_tone: Tone,
+    /// Sending it asks for the original issue first (Close as duplicate): `Transition` opens
+    /// [`IssueDetailView::duplicate_prompt`] instead of closing.
+    pub asks_for_original: bool,
+}
+
+/// One entry of the "…" menu that does something to the issue or a comment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IssueAction {
+    QuoteReply,
+    ReferenceInNewIssue,
+    Edit,
+    Pin,
+    Unpin,
+    /// A submenu: [`IssueActionView::hide_reasons`] are its entries.
+    Hide,
+    Unhide,
+    Delete,
+}
+
+/// A reason in the "Hide" submenu: sends `HideComment { reason }`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HideReasonChoiceView {
+    pub reason: HideReason,
+    /// "Spam", "Off-topic".
+    pub label: String,
+}
+
+/// A menu entry, ready to draw. An entry the viewer may not use is not in the menu; a disabled one
+/// stays, with `disabled_reason`, until it can be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueActionView {
+    pub id: IssueAction,
+    pub label: String,
+    pub destructive: bool,
+    pub enabled: bool,
+    pub disabled_reason: Option<String>,
+    /// The submenu of [`IssueAction::Hide`]; empty for every other entry.
+    pub hide_reasons: Vec<HideReasonChoiceView>,
+}
+
+/// The "…" menu of the issue or of a comment: the copy entries first (the UI sends
+/// `Intent::CopyText { text, label: toast_label }`), then `actions`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IssueMenuView {
+    pub copy_actions: Vec<CopyActionView>,
+    pub actions: Vec<IssueActionView>,
+}
+
+/// The in-place editor that replaces the Markdown card while an edit is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueEditView {
+    /// "Edit issue", "Edit comment".
+    pub heading: String,
+    /// The title being edited; `None` for a comment.
+    pub title: Option<String>,
+    pub body: String,
+    pub save_label: String,
+    pub cancel_label: String,
+    /// Waiting for the tracker: keep the editor and its text.
+    pub saving: bool,
+    /// Save follows this: something changed, the text is not blank, online, nothing in flight.
+    pub can_save: bool,
+    pub save_disabled_reason: Option<String>,
+}
+
+/// The confirmation shown before a delete.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueDeleteView {
+    /// "Delete this issue?", "Delete this comment?".
+    pub heading: String,
+    /// Names what will be deleted and says it cannot be undone.
+    pub message: String,
+    /// "Delete issue", "Delete comment".
+    pub confirm_label: String,
+    pub cancel_label: String,
+    pub deleting: bool,
+    pub can_confirm: bool,
+    pub confirm_disabled_reason: Option<String>,
 }
 
 /// A comment on the open issue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueCommentView {
+    /// The tracker's id for the comment: what the comment inputs take.
+    pub id: String,
+    /// The comment's own link, when the tracker has one.
+    pub url: Option<String>,
     /// "mona", or "Someone" when the tracker does not say.
     pub author: String,
     /// The comment, parsed: render it like any other Markdown.
@@ -246,6 +523,18 @@ pub struct IssueCommentView {
     pub body_text: String,
     /// "2 h ago".
     pub created_label: Option<String>,
+    pub menu: IssueMenuView,
+    /// "Hidden as spam", for a hidden comment: draw it collapsed, with this line.
+    pub hidden_reason: Option<String>,
+    /// A hidden comment is open (`ToggleHiddenComment`); collapsed by default. A comment that is
+    /// not hidden is always expanded.
+    pub expanded: bool,
+    /// "Show hidden comment" or "Collapse"; the button sends `ToggleHiddenComment`.
+    pub expand_label: Option<String>,
+    /// The editor, while this comment is being edited.
+    pub editing: Option<IssueEditView>,
+    /// The confirmation, while this comment is about to be deleted.
+    pub pending_delete: Option<IssueDeleteView>,
 }
 
 /// The open issue.
@@ -256,10 +545,25 @@ pub struct IssueDetailView {
     pub title: String,
     pub state_label: String,
     pub state_tone: Tone,
-    pub assignees: Vec<String>,
+    pub assignees: Vec<IssueUserView>,
     /// "Assigned to octo, mona", or "Nobody assigned".
     pub assignees_label: String,
-    pub labels: Vec<String>,
+    pub labels: Vec<IssueLabelView>,
+    /// The assignee picker's button; none where the tracker or the viewer rules it out.
+    pub assignee_control: Option<IssueControlView>,
+    /// "Assign yourself", while nobody is assigned and the assignee picker works.
+    pub assign_yourself: Option<AssignYourselfView>,
+    /// The label picker's button.
+    pub label_control: Option<IssueControlView>,
+    /// The issue's type, where the tracker has them and it has one.
+    pub issue_type: Option<IssueTypeView>,
+    /// The type picker's button: only while the tracker lists types.
+    pub type_control: Option<IssueControlView>,
+    pub milestone: Option<IssueMilestoneView>,
+    /// The milestone picker's button: only while the repository has milestones.
+    pub milestone_control: Option<IssueControlView>,
+    /// The prompt Close as duplicate opens.
+    pub duplicate_prompt: Option<DuplicatePromptView>,
     pub url: String,
     /// "Open in GitHub": opens `url` in the browser.
     pub open_label: String,
@@ -290,8 +594,6 @@ pub struct IssueDetailView {
     pub transition_disabled_reason: Option<String>,
     /// The id of the move being made.
     pub transitioning: Option<String>,
-    /// Why the last move, or reading the moves, failed.
-    pub transition_error: Option<String>,
     /// The composer's text, as last sent with `SetCommentDraft`.
     pub comment_draft: String,
     /// "Leave a comment".
@@ -302,7 +604,16 @@ pub struct IssueDetailView {
     pub can_comment: bool,
     pub comment_disabled_reason: Option<String>,
     pub comment_sending: bool,
-    pub comment_error: Option<String>,
+    /// Focus the comment composer whenever this changes while not 0 (Quote reply bumps it).
+    pub comment_focus: u64,
+    /// The issue's "…" menu.
+    pub menu: IssueMenuView,
+    /// The issue is pinned.
+    pub pinned: bool,
+    /// The editor for the title and body, while the issue is being edited.
+    pub editing: Option<IssueEditView>,
+    /// The confirmation, while the issue is about to be deleted.
+    pub pending_delete: Option<IssueDeleteView>,
     /// The "Link to chat" menu's button.
     pub link_chat_label: String,
     /// The most recent chats (not archived) working in this issue's repository, newest first,
@@ -320,8 +631,6 @@ pub struct IssueDetailView {
     pub linking_chat: bool,
     /// "Linked to Fix the flaky test" after a link went through.
     pub link_chat_status: Option<String>,
-    /// Why the last link failed.
-    pub link_chat_error: Option<String>,
 }
 
 /// How many chats the "Link to chat" menu offers.
@@ -339,9 +648,14 @@ pub struct NewIssueSheetView {
     pub body: String,
     pub body_placeholder: String,
     pub labels_label: String,
-    /// Comma-separated, as typed.
-    pub labels: String,
-    pub labels_placeholder: String,
+    /// The labels picked, with their colours.
+    pub labels: Vec<IssueLabelView>,
+    /// The label picker's button; none where the tracker has no labels.
+    pub label_control: Option<IssueControlView>,
+    pub assignees_label: String,
+    pub assignees: Vec<IssueUserView>,
+    /// The assignee picker's button.
+    pub assignee_control: Option<IssueControlView>,
     /// "Create issue".
     pub submit_label: String,
     pub cancel_label: String,
@@ -381,12 +695,16 @@ pub struct IssuesView {
     pub tracker_label: Option<String>,
     pub state_choices: Vec<IssueStateChoiceView>,
     pub assignee_choices: Vec<IssueAssigneeChoiceView>,
-    /// The assignee box is shown (the mode is Someone).
-    pub show_assignee_text: bool,
-    pub assignee_text: String,
-    pub assignee_placeholder: String,
-    pub label_text: String,
-    pub label_placeholder: String,
+    /// Who "Assigned to…" filters to, once picked.
+    pub assignee_filter: Option<IssueUserView>,
+    /// The assignee picker's button, while the mode is Someone.
+    pub assignee_control: Option<IssueControlView>,
+    /// The labels the list is filtered to.
+    pub label_filter: Vec<IssueLabelView>,
+    /// The label picker's button.
+    pub label_control: Option<IssueControlView>,
+    /// The open picker (whichever of the screen's it is): draw it as a popover.
+    pub picker: Option<IssueChoicePickerView>,
     pub query: String,
     pub query_placeholder: String,
     /// Any filter differs from the default.
@@ -486,15 +804,37 @@ struct Detail {
     transitions: Vec<IssueTransition>,
     transitions_loading: bool,
     transitioning: Option<String>,
-    transition_error: Option<String>,
     draft: String,
     sending: bool,
-    comment_error: Option<String>,
     /// The link to a chat in flight: its token and the chat's title.
     linking: Option<(u64, String)>,
     /// The title of the chat the issue was last linked to.
     linked_to: Option<String>,
-    link_error: Option<String>,
+    /// The editor that is open: one at a time.
+    editing: Option<Edit>,
+    /// The write in flight: one at a time.
+    working: Option<IssueWrite>,
+    /// What a delete confirmation is asking about: `Some(None)` is the issue.
+    pending_delete: Option<Option<String>>,
+    /// The hidden comments the user opened.
+    expanded: Vec<String>,
+    comment_focus: u64,
+    /// What an optimistic picker write replaced, to put back if the tracker refuses.
+    undo: Option<Undo>,
+    /// The duplicate prompt's draft, while it is open.
+    duplicate: Option<String>,
+}
+
+/// An edit in progress: the issue's title and body, or one comment's body.
+#[derive(Debug)]
+struct Edit {
+    /// `None` is the issue.
+    comment_id: Option<String>,
+    title: String,
+    body: String,
+    /// What it started from, to tell a change.
+    original_title: String,
+    original_body: String,
 }
 
 impl Detail {
@@ -510,7 +850,10 @@ impl Detail {
 struct NewIssueForm {
     title: String,
     body: String,
-    labels: String,
+    /// The label names picked.
+    labels: Vec<String>,
+    /// The ids picked (`@me` for yourself).
+    assignees: Vec<String>,
     token: Option<u64>,
     error: Option<String>,
 }
@@ -526,9 +869,15 @@ pub struct IssuesScreen {
     repository: Option<RepositoryId>,
     state: IssueStateFilter,
     assignee_mode: IssueAssigneeMode,
+    /// The login the list is filtered to while the mode is Someone.
     assignee: String,
-    label: String,
+    /// The label names the list is filtered to.
+    labels: Vec<String>,
     query: String,
+    /// The candidates read so far, per repository.
+    kept: Kept,
+    /// The open picker: one at a time.
+    picker: Option<OpenPicker>,
     next_token: u64,
     list_token: u64,
     loading: bool,
@@ -603,15 +952,70 @@ fn tracker_name(kind: IssueTrackerKind) -> &'static str {
     kind.display_name()
 }
 
-fn split_labels(text: &str) -> Vec<String> {
-    let mut labels: Vec<String> = Vec::new();
-    for label in text.split(',').map(str::trim).filter(|l| !l.is_empty()) {
-        if !labels.iter().any(|l| l.eq_ignore_ascii_case(label)) {
-            labels.push(label.to_owned());
-        }
-    }
-    labels
+/// The logins of `users`, joined for a line of text.
+fn user_names(users: &[ot_client::domain::IssueUser]) -> Vec<String> {
+    users.iter().map(|user| user.login.clone()).collect()
 }
+
+/// An issue's state as its pill reads: a close with a reason says which ("Closed as not
+/// planned"); every other state is the tracker's own name.
+fn state_text(state: &IssueState) -> String {
+    if state.category.is_open() {
+        return state.name.clone();
+    }
+    match state.reason {
+        Some(IssueStateReason::NotPlanned) => "Closed as not planned".to_owned(),
+        Some(IssueStateReason::Duplicate) => "Closed as duplicate".to_owned(),
+        Some(IssueStateReason::Completed) | None => state.name.clone(),
+    }
+}
+
+/// Whether a menu entry is on offer: see [`IssuesScreen::gate`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gate {
+    Hidden,
+    Disabled(&'static str),
+    Enabled,
+}
+
+/// `text` as a Markdown quote: `> ` before each line (`>` before a blank one).
+fn markdown_quote(text: &str) -> String {
+    text.trim()
+        .lines()
+        .map(|line| {
+            let line = line.trim_end();
+            if line.is_empty() {
+                ">".to_owned()
+            } else {
+                format!("> {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// "Off-topic": a hide reason as people say it.
+#[must_use]
+pub const fn hide_reason_label(reason: HideReason) -> &'static str {
+    match reason {
+        HideReason::Spam => "Spam",
+        HideReason::Abuse => "Abuse",
+        HideReason::OffTopic => "Off-topic",
+        HideReason::Outdated => "Outdated",
+        HideReason::Duplicate => "Duplicate",
+        HideReason::Resolved => "Resolved",
+    }
+}
+
+/// Every reason a comment can be hidden for, in menu order.
+const HIDE_REASONS: [HideReason; 6] = [
+    HideReason::Spam,
+    HideReason::Abuse,
+    HideReason::OffTopic,
+    HideReason::Outdated,
+    HideReason::Duplicate,
+    HideReason::Resolved,
+];
 
 impl IssuesScreen {
     #[must_use]
@@ -625,8 +1029,10 @@ impl IssuesScreen {
             state: IssueStateFilter::Open,
             assignee_mode: IssueAssigneeMode::Anyone,
             assignee: String::new(),
-            label: String::new(),
+            labels: Vec::new(),
             query: String::new(),
+            kept: Kept::default(),
+            picker: None,
             next_token: 0,
             list_token: 0,
             loading: false,
@@ -649,6 +1055,7 @@ impl IssuesScreen {
                 detail.transitioning = None;
                 detail.sending = false;
                 detail.linking = None;
+                detail.working = None;
             }
             if let Some(form) = &mut self.new_issue {
                 form.token = None;
@@ -706,6 +1113,7 @@ impl IssuesScreen {
         self.loading = false;
         self.detail = None;
         self.new_issue = None;
+        self.picker = None;
     }
 
     /// The list came on screen (the tab, or Back from an issue): show the picked repository,
@@ -713,6 +1121,7 @@ impl IssuesScreen {
     pub(crate) fn opened(&mut self) -> Vec<Effect> {
         self.opened = true;
         self.detail = None;
+        self.drop_detail_picker();
         let Some(id) = self.repository else {
             return self.pick_default();
         };
@@ -726,6 +1135,7 @@ impl IssuesScreen {
     pub(crate) fn open_repository(&mut self, id: RepositoryId) -> Vec<Effect> {
         self.opened = true;
         self.detail = None;
+        self.drop_detail_picker();
         if self.repository == Some(id) && self.listed_for.as_ref() == Some(&(id, self.filter())) {
             return Vec::new();
         }
@@ -753,7 +1163,7 @@ impl IssuesScreen {
         IssueFilter {
             state: self.state,
             assignee,
-            labels: split_labels(&self.label),
+            labels: self.labels.clone(),
             query: self.query.trim().to_owned(),
             ..IssueFilter::default()
         }
@@ -796,6 +1206,7 @@ impl IssuesScreen {
             .and_then(|l| l.issues.iter().find(|i| i.key == key))
             .cloned();
         let token = token_after(&mut self.next_token);
+        self.drop_detail_picker();
         self.detail = Some(Detail {
             repository_id,
             key: key.to_owned(),
@@ -807,13 +1218,17 @@ impl IssuesScreen {
             transitions: Vec::new(),
             transitions_loading: false,
             transitioning: None,
-            transition_error: None,
             draft: String::new(),
             sending: false,
-            comment_error: None,
             linking: None,
             linked_to: None,
-            link_error: None,
+            editing: None,
+            working: None,
+            pending_delete: None,
+            expanded: Vec::new(),
+            comment_focus: 0,
+            undo: None,
+            duplicate: None,
         });
         effects.extend(self.load_detail());
         effects
@@ -901,9 +1316,13 @@ impl IssuesScreen {
                 match result {
                     Ok(issue) => {
                         let summary = issue.summary.clone();
-                        detail.issue = Some(issue);
+                        let repository_id = detail.repository_id;
+                        self.kept
+                            .learn(repository_id, issue.capabilities, issue.permissions);
+                        detail.issue = Some(*issue);
                         detail.error = None;
                         self.replace_row(&summary);
+                        return self.load_quiet_candidates(repository_id);
                     }
                     Err(failure) => {
                         if let Some(message) = failure.display() {
@@ -921,11 +1340,12 @@ impl IssuesScreen {
                 match result {
                     Ok(transitions) => {
                         detail.transitions = transitions;
-                        detail.transition_error = None;
+                        Vec::new()
                     }
-                    Err(failure) => detail.transition_error = failure.display(),
+                    Err(failure) => {
+                        Toast::action_failed("Could not read the issue's moves", &failure)
+                    }
                 }
-                Vec::new()
             }
             Event::Commented {
                 repository_id,
@@ -943,14 +1363,13 @@ impl IssuesScreen {
                 match result {
                     Ok(comment) => {
                         detail.draft.clear();
-                        detail.comment_error = None;
                         if let Some(issue) = &mut detail.issue {
                             issue.comments.push(comment);
                         }
+                        Vec::new()
                     }
-                    Err(failure) => detail.comment_error = failure.display(),
+                    Err(failure) => Toast::action_failed("Could not post the comment", &failure),
                 }
-                Vec::new()
             }
             Event::Transitioned {
                 repository_id,
@@ -969,14 +1388,23 @@ impl IssuesScreen {
                 match result {
                     Ok(_) => {
                         detail.linked_to = title;
-                        detail.link_error = None;
+                        Vec::new()
                     }
-                    Err(failure) => {
-                        detail.link_error = Some(failure.message);
-                    }
+                    Err(failure) => Toast::action_failed("Could not link the issue", &failure),
                 }
-                Vec::new()
             }
+            Event::CandidatesLoaded {
+                repository_id,
+                kind,
+                refresh,
+                result,
+            } => self.candidates_loaded(repository_id, kind, refresh, result),
+            Event::Written {
+                repository_id,
+                key,
+                write,
+                result,
+            } => self.written(repository_id, &key, &write, result),
             Event::Created {
                 token,
                 repository_id,
@@ -1026,7 +1454,7 @@ impl IssuesScreen {
                     return Vec::new();
                 };
                 detail.transitioning = None;
-                detail.transition_error = None;
+                detail.duplicate = None;
                 match &mut detail.issue {
                     Some(issue) => issue.summary = summary,
                     None => detail.summary = Some(summary),
@@ -1045,11 +1473,107 @@ impl IssuesScreen {
             Err(failure) => {
                 if let Some(detail) = self.detail.as_mut().filter(|_| open) {
                     detail.transitioning = None;
-                    detail.transition_error = failure.display();
                 }
-                Vec::new()
+                Toast::action_failed("Could not change the issue's state", &failure)
             }
         }
+    }
+
+    /// The tracker answered a write to the open issue or one of its comments.
+    fn written(
+        &mut self,
+        repository_id: RepositoryId,
+        key: &str,
+        write: &IssueWrite,
+        result: Result<IssueWritten, ClientFailure>,
+    ) -> Vec<Effect> {
+        let in_list = Some(repository_id) == self.repository;
+        let open = self
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.repository_id == repository_id && d.key == key);
+        let mut undo = None;
+        if open && let Some(detail) = &mut self.detail {
+            if detail.working.as_ref() == Some(write) {
+                detail.working = None;
+            }
+            if write.is_delete() {
+                detail.pending_delete = None;
+            }
+            undo = detail.undo.take_if(|undo| undo.write == *write);
+        }
+        let written = match result {
+            Ok(written) => written,
+            Err(failure) => {
+                // A picker's optimistic change goes back; an editor, with its text, stays.
+                if let Some(undo) = undo {
+                    self.undo(repository_id, key, undo);
+                }
+                return Toast::action_failed(write.failure_title(), &failure);
+            }
+        };
+        match written {
+            IssueWritten::Issue(issue) => {
+                self.kept
+                    .learn(repository_id, issue.capabilities, issue.permissions);
+                if in_list {
+                    self.replace_row(&issue.summary);
+                }
+                if let Some(detail) = self.detail.as_mut().filter(|_| open) {
+                    let mut issue = *issue;
+                    let old = detail.issue.take();
+                    // An issue's own write does not touch its comments.
+                    if let Some(old) = old
+                        && issue.comments.is_empty()
+                    {
+                        issue.comments = old.comments;
+                    }
+                    detail.issue = Some(issue);
+                    if write.is_edit() {
+                        detail.editing = None;
+                    }
+                }
+            }
+            IssueWritten::Comment(comment) => {
+                if let Some(detail) = self.detail.as_mut().filter(|_| open) {
+                    if let Some(slot) = detail
+                        .issue
+                        .as_mut()
+                        .and_then(|i| i.comments.iter_mut().find(|c| c.id == comment.id))
+                    {
+                        *slot = comment;
+                    }
+                    if write.is_edit() {
+                        detail.editing = None;
+                    }
+                    if let IssueWrite::HideComment { comment_id, .. }
+                    | IssueWrite::UnhideComment { comment_id } = write
+                    {
+                        detail.expanded.retain(|id| id != comment_id);
+                    }
+                }
+            }
+            IssueWritten::Deleted => match write {
+                IssueWrite::DeleteComment { comment_id } => {
+                    if let Some(detail) = self.detail.as_mut().filter(|_| open) {
+                        if let Some(issue) = &mut detail.issue {
+                            issue.comments.retain(|c| &c.id != comment_id);
+                        }
+                        detail.expanded.retain(|id| id != comment_id);
+                    }
+                }
+                _ => {
+                    if in_list && let Some(list) = &mut self.list {
+                        list.issues.retain(|i| i.key != key);
+                    }
+                    if open {
+                        // Back to the list; the app pops the issue's screen.
+                        self.detail = None;
+                    }
+                }
+            },
+        }
+        Vec::new()
     }
 
     /// Put the tracker's newer copy of an issue in its list row, where it is listed.
@@ -1100,17 +1624,6 @@ impl IssuesScreen {
                 self.assignee_mode = mode;
                 self.filter_changed()
             }
-            IssuesInput::AssigneeCommitted { text } => {
-                self.assignee = text.trim().to_owned();
-                if !self.assignee.is_empty() {
-                    self.assignee_mode = IssueAssigneeMode::Someone;
-                }
-                self.filter_changed()
-            }
-            IssuesInput::LabelCommitted { text } => {
-                self.label = text.trim().to_owned();
-                self.filter_changed()
-            }
             IssuesInput::QueryCommitted { text } => {
                 self.query = text.trim().to_owned();
                 self.filter_changed()
@@ -1119,7 +1632,7 @@ impl IssuesScreen {
                 self.state = IssueStateFilter::Open;
                 self.assignee_mode = IssueAssigneeMode::Anyone;
                 self.assignee.clear();
-                self.label.clear();
+                self.labels.clear();
                 self.query.clear();
                 self.filter_changed()
             }
@@ -1138,10 +1651,81 @@ impl IssuesScreen {
             | IssuesInput::OpenRepository
             | IssuesInput::LinkToChat { .. }
             | IssuesInput::LinkToNewChat => Vec::new(),
+            IssuesInput::QuoteReply {
+                comment_id,
+                selection,
+            } => self.quote_reply(comment_id.as_deref(), selection.as_deref()),
+            IssuesInput::ReferenceInNewIssue { comment_id } => {
+                self.reference_in_new_issue(comment_id.as_deref())
+            }
+            IssuesInput::StartEdit { comment_id } => self.start_edit(comment_id),
+            IssuesInput::SetEditDraft { title, body } => {
+                if let Some(edit) = self.detail.as_mut().and_then(|d| d.editing.as_mut()) {
+                    if let Some(title) = title
+                        && edit.comment_id.is_none()
+                    {
+                        edit.title = title;
+                    }
+                    if let Some(body) = body {
+                        edit.body = body;
+                    }
+                }
+                Vec::new()
+            }
+            IssuesInput::SaveEdit => self.save_edit(),
+            IssuesInput::CancelEdit => {
+                if let Some(detail) = &mut self.detail
+                    && !detail.working.as_ref().is_some_and(IssueWrite::is_edit)
+                {
+                    detail.editing = None;
+                }
+                Vec::new()
+            }
+            IssuesInput::PinIssue => self.write_if_allowed(IssueAction::Pin, None, IssueWrite::Pin),
+            IssuesInput::UnpinIssue => {
+                self.write_if_allowed(IssueAction::Unpin, None, IssueWrite::Unpin)
+            }
+            IssuesInput::HideComment { comment_id, reason } => self.write_if_allowed(
+                IssueAction::Hide,
+                Some(comment_id.clone()),
+                IssueWrite::HideComment { comment_id, reason },
+            ),
+            IssuesInput::UnhideComment { comment_id } => self.write_if_allowed(
+                IssueAction::Unhide,
+                Some(comment_id.clone()),
+                IssueWrite::UnhideComment { comment_id },
+            ),
+            IssuesInput::RequestDelete { comment_id } => {
+                if self.gate(IssueAction::Delete, comment_id.as_deref()) == Gate::Enabled
+                    && let Some(detail) = &mut self.detail
+                {
+                    detail.pending_delete = Some(comment_id);
+                }
+                Vec::new()
+            }
+            IssuesInput::ConfirmDelete => self.confirm_delete(),
+            IssuesInput::CancelDelete => {
+                if let Some(detail) = &mut self.detail
+                    && !detail.working.as_ref().is_some_and(IssueWrite::is_delete)
+                {
+                    detail.pending_delete = None;
+                }
+                Vec::new()
+            }
+            IssuesInput::ToggleHiddenComment { comment_id } => {
+                if let Some(detail) = &mut self.detail {
+                    match detail.expanded.iter().position(|id| *id == comment_id) {
+                        Some(at) => {
+                            detail.expanded.remove(at);
+                        }
+                        None => detail.expanded.push(comment_id),
+                    }
+                }
+                Vec::new()
+            }
             IssuesInput::SetCommentDraft { text } => {
                 if let Some(detail) = &mut self.detail {
                     detail.draft = text;
-                    detail.comment_error = None;
                 }
                 Vec::new()
             }
@@ -1166,17 +1750,25 @@ impl IssuesScreen {
                 }
                 Vec::new()
             }
-            IssuesInput::SetNewIssueLabels { text } => {
-                if let Some(form) = &mut self.new_issue {
-                    form.labels = text;
-                }
-                Vec::new()
-            }
             IssuesInput::SubmitNewIssue => self.submit_new_issue(),
             IssuesInput::CancelNewIssue => {
                 self.new_issue = None;
+                if self.picker.as_ref().is_some_and(|p| p.kind.is_new_issue()) {
+                    self.picker = None;
+                }
                 Vec::new()
             }
+            input @ (IssuesInput::OpenPicker { .. }
+            | IssuesInput::SetPickerQuery { .. }
+            | IssuesInput::MovePickerHighlight { .. }
+            | IssuesInput::TogglePickerRow { .. }
+            | IssuesInput::TogglePickerHighlighted
+            | IssuesInput::ClearPicker
+            | IssuesInput::ClosePicker
+            | IssuesInput::AssignYourself
+            | IssuesInput::SetDuplicateDraft { .. }
+            | IssuesInput::SubmitDuplicate
+            | IssuesInput::CancelDuplicate) => self.picker_input(input),
         }
     }
 
@@ -1205,7 +1797,6 @@ impl IssuesScreen {
             return Vec::new();
         };
         detail.sending = true;
-        detail.comment_error = None;
         vec![Effect::CommentOnIssue {
             repository_id: detail.repository_id,
             key: detail.key.clone(),
@@ -1231,21 +1822,273 @@ impl IssuesScreen {
         let Some(detail) = &self.detail else {
             return Vec::new();
         };
-        if self.transition_blocked(detail).is_some()
-            || !detail.transitions.iter().any(|t| t.id == id)
-        {
+        if self.transition_blocked(detail).is_some() {
+            return Vec::new();
+        }
+        // "Close as …" is the tracker's one close move, with a reason.
+        let reason = pickers::close_reason_of(id).filter(|_| Self::offers_close_reasons(detail));
+        let move_id = if reason.is_some() { "close" } else { id };
+        if !detail.transitions.iter().any(|t| t.id == move_id) {
             return Vec::new();
         }
         let Some(detail) = &mut self.detail else {
             return Vec::new();
         };
+        if reason == Some(IssueStateReason::Duplicate) {
+            // It needs the original first.
+            detail.duplicate.get_or_insert_with(String::new);
+            return Vec::new();
+        }
         detail.transitioning = Some(id.to_owned());
-        detail.transition_error = None;
         vec![Effect::TransitionIssue {
             repository_id: detail.repository_id,
             key: detail.key.clone(),
-            transition: id.to_owned(),
+            transition: move_id.to_owned(),
+            reason,
+            duplicate_of: None,
         }]
+    }
+
+    /// Whether `action` on the issue (`comment_id` `None`) or a comment is on offer now: left out
+    /// when the tracker or the viewer rules it out, disabled with a reason while a write cannot
+    /// be made, else enabled.
+    fn gate(&self, action: IssueAction, comment_id: Option<&str>) -> Gate {
+        let Some(detail) = &self.detail else {
+            return Gate::Hidden;
+        };
+        let Some(issue) = &detail.issue else {
+            return Gate::Hidden;
+        };
+        let caps = &issue.capabilities;
+        let comment = comment_id.map(|id| issue.comments.iter().find(|c| c.id == id));
+        // A comment that is gone has nothing to act on.
+        if matches!(comment, Some(None)) {
+            return Gate::Hidden;
+        }
+        let comment = comment.flatten();
+        let allowed = match (action, comment) {
+            (IssueAction::Edit, None) => caps.edit_issue && issue.permissions.can_update,
+            (IssueAction::Edit, Some(c)) => caps.edit_comment && c.permissions.can_update,
+            (IssueAction::Pin, None) => caps.pin && issue.permissions.can_pin && !issue.pinned,
+            (IssueAction::Unpin, None) => caps.pin && issue.permissions.can_pin && issue.pinned,
+            (IssueAction::Hide, Some(c)) => {
+                caps.hide_comment && c.permissions.can_minimize && c.minimized.is_none()
+            }
+            (IssueAction::Unhide, Some(c)) => {
+                caps.hide_comment && c.permissions.can_minimize && c.minimized.is_some()
+            }
+            (IssueAction::Delete, None) => caps.delete_issue && issue.permissions.can_delete,
+            (IssueAction::Delete, Some(c)) => caps.delete_comment && c.permissions.can_delete,
+            _ => false,
+        };
+        if !allowed {
+            return Gate::Hidden;
+        }
+        if !self.online {
+            Gate::Disabled(OFFLINE_REASON)
+        } else if detail.working.is_some() {
+            Gate::Disabled("Another change is being made")
+        } else if action == IssueAction::Edit && detail.editing.is_some() {
+            Gate::Disabled("Save or cancel the edit in progress first")
+        } else {
+            Gate::Enabled
+        }
+    }
+
+    fn write_if_allowed(
+        &mut self,
+        action: IssueAction,
+        comment_id: Option<String>,
+        write: IssueWrite,
+    ) -> Vec<Effect> {
+        if self.gate(action, comment_id.as_deref()) != Gate::Enabled {
+            return Vec::new();
+        }
+        self.start_write(write)
+    }
+
+    /// Mark `write` in flight and ask for it.
+    fn start_write(&mut self, write: IssueWrite) -> Vec<Effect> {
+        let Some(detail) = &mut self.detail else {
+            return Vec::new();
+        };
+        detail.working = Some(write.clone());
+        vec![Effect::WriteIssue {
+            repository_id: detail.repository_id,
+            key: detail.key.clone(),
+            write,
+        }]
+    }
+
+    fn start_edit(&mut self, comment_id: Option<String>) -> Vec<Effect> {
+        if self.gate(IssueAction::Edit, comment_id.as_deref()) != Gate::Enabled {
+            return Vec::new();
+        }
+        let Some(detail) = &mut self.detail else {
+            return Vec::new();
+        };
+        let Some(issue) = &detail.issue else {
+            return Vec::new();
+        };
+        let (title, body) = match &comment_id {
+            None => (issue.summary.title.clone(), issue.body.clone()),
+            Some(id) => (
+                String::new(),
+                issue
+                    .comments
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .map(|c| c.body.clone())
+                    .unwrap_or_default(),
+            ),
+        };
+        detail.editing = Some(Edit {
+            comment_id,
+            original_title: title.clone(),
+            original_body: body.clone(),
+            title,
+            body,
+        });
+        Vec::new()
+    }
+
+    /// Why the open editor cannot be saved now.
+    fn save_blocked(&self, detail: &Detail, edit: &Edit) -> Option<&'static str> {
+        if !self.online {
+            Some(OFFLINE_REASON)
+        } else if detail.working.is_some() {
+            Some("Saving the change")
+        } else if edit.comment_id.is_none() && edit.title.trim().is_empty() {
+            Some("An issue needs a title")
+        } else if edit.comment_id.is_some() && edit.body.trim().is_empty() {
+            Some("A comment needs some text")
+        } else if edit.title == edit.original_title && edit.body == edit.original_body {
+            Some("Nothing changed")
+        } else {
+            None
+        }
+    }
+
+    fn save_edit(&mut self) -> Vec<Effect> {
+        let Some(detail) = &self.detail else {
+            return Vec::new();
+        };
+        let Some(edit) = &detail.editing else {
+            return Vec::new();
+        };
+        if self.save_blocked(detail, edit).is_some() {
+            return Vec::new();
+        }
+        let write = match &edit.comment_id {
+            None => IssueWrite::Edit {
+                title: (edit.title != edit.original_title).then(|| edit.title.trim().to_owned()),
+                body: (edit.body != edit.original_body).then(|| edit.body.clone()),
+            },
+            Some(comment_id) => IssueWrite::EditComment {
+                comment_id: comment_id.clone(),
+                body: edit.body.clone(),
+            },
+        };
+        self.start_write(write)
+    }
+
+    fn confirm_delete(&mut self) -> Vec<Effect> {
+        let Some(detail) = &self.detail else {
+            return Vec::new();
+        };
+        let Some(target) = detail.pending_delete.clone() else {
+            return Vec::new();
+        };
+        if self.delete_blocked(detail).is_some() {
+            return Vec::new();
+        }
+        self.start_write(match target {
+            None => IssueWrite::Delete,
+            Some(comment_id) => IssueWrite::DeleteComment { comment_id },
+        })
+    }
+
+    fn delete_blocked(&self, detail: &Detail) -> Option<&'static str> {
+        if !self.online {
+            Some(OFFLINE_REASON)
+        } else if detail.working.is_some() {
+            Some("Deleting")
+        } else {
+            None
+        }
+    }
+
+    /// The text a quote or a "Copy Markdown" takes: a comment's, or the issue's body.
+    fn source_text(detail: &Detail, comment_id: Option<&str>) -> Option<String> {
+        let issue = detail.issue.as_ref()?;
+        match comment_id {
+            None => Some(issue.body.clone()),
+            Some(id) => issue
+                .comments
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.body.clone()),
+        }
+    }
+
+    fn quote_reply(&mut self, comment_id: Option<&str>, selection: Option<&str>) -> Vec<Effect> {
+        let Some(detail) = &mut self.detail else {
+            return Vec::new();
+        };
+        let Some(source) = Self::source_text(detail, comment_id) else {
+            return Vec::new();
+        };
+        let text = selection
+            .filter(|selected| !selected.trim().is_empty())
+            .map_or(source, str::to_owned);
+        if text.trim().is_empty() {
+            return Vec::new();
+        }
+        let quote = markdown_quote(&text);
+        let draft = detail.draft.trim_end();
+        detail.draft = if draft.is_empty() {
+            format!("{quote}\n\n")
+        } else {
+            format!("{draft}\n\n{quote}\n\n")
+        };
+        detail.comment_focus += 1;
+        Vec::new()
+    }
+
+    fn reference_in_new_issue(&mut self, comment_id: Option<&str>) -> Vec<Effect> {
+        let Some(detail) = &self.detail else {
+            return Vec::new();
+        };
+        let url = match comment_id {
+            None => detail.summary().map(|s| s.url.clone()),
+            Some(id) => detail
+                .issue
+                .as_ref()
+                .and_then(|i| i.comments.iter().find(|c| c.id == id))
+                .and_then(|c| c.url.clone())
+                .or_else(|| detail.summary().map(|s| s.url.clone())),
+        };
+        let Some(url) = url.filter(|url| !url.is_empty()) else {
+            return Vec::new();
+        };
+        if self.can_create().is_err() {
+            return Vec::new();
+        }
+        match &mut self.new_issue {
+            Some(form) => {
+                if !form.body.trim().is_empty() {
+                    form.body.push_str("\n\n");
+                }
+                form.body.push_str(&url);
+            }
+            None => {
+                self.new_issue = Some(NewIssueForm {
+                    body: url,
+                    ..NewIssueForm::default()
+                });
+            }
+        }
+        Vec::new()
     }
 
     fn can_create(&self) -> Result<RepositoryId, &'static str> {
@@ -1287,8 +2130,8 @@ impl IssuesScreen {
             issue: NewIssue {
                 title: title.to_owned(),
                 body: form.body.trim().to_owned(),
-                labels: split_labels(&form.labels),
-                assignees: Vec::new(),
+                labels: form.labels.clone(),
+                assignees: form.assignees.clone(),
             },
         }]
     }
@@ -1321,16 +2164,14 @@ impl IssuesScreen {
         let token = token_after(&mut self.next_token);
         let detail = self.detail.as_mut()?;
         detail.linking = Some((token, title));
-        detail.link_error = None;
         detail.linked_to = None;
         Some((token, detail.repository_id, detail.key.clone()))
     }
 
     /// Show why a link could not start (no primary checkout, say).
-    pub(crate) fn link_refused(&mut self, why: &str) {
-        if let Some(detail) = &mut self.detail {
-            detail.link_error = Some(why.to_owned());
-        }
+    #[allow(clippy::unused_self)]
+    pub(crate) fn link_refused(&self, why: &str) -> Vec<Effect> {
+        vec![Effect::Toast(Toast::error("Could not link the issue", why))]
     }
 
     // ----- view -----
@@ -1345,11 +2186,12 @@ impl IssuesScreen {
             key: summary.key.clone(),
             display_key: summary.display_key(),
             title: summary.title.clone(),
-            state_label: summary.state.name.clone(),
+            state_label: state_text(&summary.state),
             state_tone: state_tone(summary.state.category),
-            assignees: summary.assignees.clone(),
-            assignees_label: (!summary.assignees.is_empty()).then(|| summary.assignees.join(", ")),
-            labels: summary.labels.clone(),
+            assignees: summary.assignees.iter().map(IssueUserView::of).collect(),
+            assignees_label: (!summary.assignees.is_empty())
+                .then(|| user_names(&summary.assignees).join(", ")),
+            labels: summary.labels.iter().map(IssueLabelView::of).collect(),
             updated_label: self
                 .ago(summary.updated_at.as_deref())
                 .map(|ago| format!("Updated {ago}")),
@@ -1371,14 +2213,11 @@ impl IssuesScreen {
             .issue
             .iter()
             .flat_map(|i| &i.comments)
-            .map(|c| IssueCommentView {
-                author: c.author.clone().unwrap_or_else(|| "Someone".to_owned()),
-                body: ot_markdown::parse(&c.body),
-                body_text: c.body.clone(),
-                created_label: self.ago(c.created_at.as_deref()),
-            })
+            .map(|c| self.comment_view(detail, c))
             .collect();
-        let assignees = summary.map(|s| s.assignees.clone()).unwrap_or_default();
+        let assignees = summary
+            .map(|s| user_names(&s.assignees))
+            .unwrap_or_default();
         let comment_disabled_reason = self.comment_blocked(detail).map(str::to_owned);
         let transition_disabled_reason = self.transition_blocked(detail).map(str::to_owned);
         let link_disabled_reason = self.link_blocked(detail).map(str::to_owned);
@@ -1386,15 +2225,35 @@ impl IssuesScreen {
             key: detail.key.clone(),
             display_key: summary.map_or_else(|| detail.key.clone(), IssueSummary::display_key),
             title: summary.map(|s| s.title.clone()).unwrap_or_default(),
-            state_label: summary.map(|s| s.state.name.clone()).unwrap_or_default(),
+            state_label: summary.map(|s| state_text(&s.state)).unwrap_or_default(),
             state_tone: summary.map_or(Tone::Neutral, |s| state_tone(s.state.category)),
             assignees_label: if assignees.is_empty() {
                 "Nobody assigned".to_owned()
             } else {
                 format!("Assigned to {}", assignees.join(", "))
             },
-            assignees,
-            labels: summary.map(|s| s.labels.clone()).unwrap_or_default(),
+            assignees: summary
+                .map(|s| s.assignees.iter().map(IssueUserView::of).collect())
+                .unwrap_or_default(),
+            labels: summary
+                .map(|s| s.labels.iter().map(IssueLabelView::of).collect())
+                .unwrap_or_default(),
+            assignee_control: self.control(IssuePickerKind::Assignees),
+            assign_yourself: self.assign_yourself_view(detail),
+            label_control: self.control(IssuePickerKind::Labels),
+            issue_type: detail
+                .issue
+                .as_ref()
+                .and_then(|i| i.issue_type.as_ref())
+                .map(IssueTypeView::of),
+            type_control: self.control(IssuePickerKind::IssueType),
+            milestone: detail
+                .issue
+                .as_ref()
+                .and_then(|i| i.milestone.as_ref())
+                .map(IssueMilestoneView::of),
+            milestone_control: self.control(IssuePickerKind::Milestone),
+            duplicate_prompt: self.duplicate_view(detail),
             url: summary.map(|s| s.url.clone()).unwrap_or_default(),
             open_label: tracker.map_or_else(
                 || "Open in browser".to_owned(),
@@ -1422,28 +2281,22 @@ impl IssuesScreen {
             } else {
                 "Move to…".to_owned()
             },
-            transitions: detail
-                .transitions
-                .iter()
-                .map(|t| IssueTransitionView {
-                    id: t.id.clone(),
-                    label: t.name.clone(),
-                    to_label: t.to.name.clone(),
-                    to_tone: state_tone(t.to.category),
-                })
-                .collect(),
+            transitions: Self::transition_views(detail),
             transitions_loading: detail.transitions_loading,
             can_transition: transition_disabled_reason.is_none(),
             transition_disabled_reason,
             transitioning: detail.transitioning.clone(),
-            transition_error: detail.transition_error.clone(),
             comment_draft: detail.draft.clone(),
             comment_placeholder: "Leave a comment".to_owned(),
             comment_label: "Comment".to_owned(),
             can_comment: comment_disabled_reason.is_none(),
             comment_disabled_reason,
             comment_sending: detail.sending,
-            comment_error: detail.comment_error.clone(),
+            comment_focus: detail.comment_focus,
+            menu: self.issue_menu(detail),
+            pinned: detail.issue.as_ref().is_some_and(|i| i.pinned),
+            editing: self.edit_view(detail, None),
+            pending_delete: self.delete_view(detail, None),
             link_chat_label: "Link to chat".to_owned(),
             // The app fills the chats in: they are the chat list's.
             link_chat_choices: Vec::new(),
@@ -1457,8 +2310,221 @@ impl IssuesScreen {
                 .linked_to
                 .as_ref()
                 .map(|title| format!("Linked to {title}")),
-            link_chat_error: detail.link_error.clone(),
         }
+    }
+
+    fn comment_view(&self, detail: &Detail, c: &IssueComment) -> IssueCommentView {
+        let hidden = c.minimized;
+        let expanded = hidden.is_none() || detail.expanded.contains(&c.id);
+        IssueCommentView {
+            id: c.id.clone(),
+            url: c.url.clone(),
+            author: c.author.clone().unwrap_or_else(|| "Someone".to_owned()),
+            body: ot_markdown::parse(&c.body),
+            body_text: c.body.clone(),
+            created_label: self.ago(c.created_at.as_deref()),
+            menu: self.comment_menu(detail, c),
+            hidden_reason: hidden
+                .map(|reason| format!("Hidden as {}", hide_reason_label(reason).to_lowercase())),
+            expanded,
+            expand_label: hidden.map(|_| {
+                if expanded {
+                    "Collapse".to_owned()
+                } else {
+                    "Show hidden comment".to_owned()
+                }
+            }),
+            editing: self.edit_view(detail, Some(&c.id)),
+            pending_delete: self.delete_view(detail, Some(&c.id)),
+        }
+    }
+
+    fn action_view(
+        &self,
+        action: IssueAction,
+        comment_id: Option<&str>,
+    ) -> Option<IssueActionView> {
+        let (label, destructive) = match action {
+            IssueAction::QuoteReply => ("Quote reply", false),
+            IssueAction::ReferenceInNewIssue => ("Reference in a new issue", false),
+            IssueAction::Edit => ("Edit", false),
+            IssueAction::Pin => ("Pin issue", false),
+            IssueAction::Unpin => ("Unpin issue", false),
+            IssueAction::Hide => ("Hide…", false),
+            IssueAction::Unhide => ("Unhide", false),
+            IssueAction::Delete => ("Delete", true),
+        };
+        let gate = match action {
+            IssueAction::QuoteReply => Gate::Enabled,
+            IssueAction::ReferenceInNewIssue => match self.can_create() {
+                Ok(_) => Gate::Enabled,
+                Err(reason) => Gate::Disabled(reason),
+            },
+            _ => self.gate(action, comment_id),
+        };
+        let (enabled, disabled_reason) = match gate {
+            Gate::Hidden => return None,
+            Gate::Enabled => (true, None),
+            Gate::Disabled(reason) => (false, Some(reason.to_owned())),
+        };
+        Some(IssueActionView {
+            id: action,
+            label: label.to_owned(),
+            destructive,
+            enabled,
+            disabled_reason,
+            hide_reasons: if action == IssueAction::Hide {
+                HIDE_REASONS
+                    .iter()
+                    .map(|&reason| HideReasonChoiceView {
+                        reason,
+                        label: hide_reason_label(reason).to_owned(),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        })
+    }
+
+    fn menu(
+        &self,
+        detail: &Detail,
+        comment_id: Option<&str>,
+        url: Option<&str>,
+        actions: &[IssueAction],
+    ) -> IssueMenuView {
+        let copy = |label: &str, toast_label: &str, text: String| CopyActionView {
+            label: label.to_owned(),
+            text,
+            toast_label: toast_label.to_owned(),
+        };
+        let mut copy_actions = Vec::new();
+        if let Some(url) = url.filter(|url| !url.is_empty()) {
+            copy_actions.push(copy("Copy link", "link", url.to_owned()));
+        }
+        if let Some(text) = Self::source_text(detail, comment_id) {
+            copy_actions.push(copy("Copy Markdown", "Markdown", text));
+        }
+        IssueMenuView {
+            copy_actions,
+            actions: actions
+                .iter()
+                .filter_map(|&action| self.action_view(action, comment_id))
+                .collect(),
+        }
+    }
+
+    fn issue_menu(&self, detail: &Detail) -> IssueMenuView {
+        let url = detail.summary().map(|s| s.url.as_str());
+        let mut menu = self.menu(
+            detail,
+            None,
+            url,
+            &[
+                IssueAction::QuoteReply,
+                IssueAction::ReferenceInNewIssue,
+                IssueAction::Edit,
+                IssueAction::Pin,
+                IssueAction::Unpin,
+                IssueAction::Delete,
+            ],
+        );
+        // Nothing to quote or reference until the issue has loaded.
+        if detail.issue.is_none() {
+            menu.actions.clear();
+        }
+        menu
+    }
+
+    fn comment_menu(&self, detail: &Detail, comment: &IssueComment) -> IssueMenuView {
+        let url = comment
+            .url
+            .as_deref()
+            .or_else(|| detail.summary().map(|s| s.url.as_str()));
+        self.menu(
+            detail,
+            Some(&comment.id),
+            url,
+            &[
+                IssueAction::QuoteReply,
+                IssueAction::ReferenceInNewIssue,
+                IssueAction::Edit,
+                IssueAction::Hide,
+                IssueAction::Unhide,
+                IssueAction::Delete,
+            ],
+        )
+    }
+
+    fn edit_view(&self, detail: &Detail, comment_id: Option<&str>) -> Option<IssueEditView> {
+        let edit = detail
+            .editing
+            .as_ref()
+            .filter(|e| e.comment_id.as_deref() == comment_id)?;
+        let blocked = self.save_blocked(detail, edit);
+        Some(IssueEditView {
+            heading: if comment_id.is_some() {
+                "Edit comment"
+            } else {
+                "Edit issue"
+            }
+            .to_owned(),
+            title: comment_id.is_none().then(|| edit.title.clone()),
+            body: edit.body.clone(),
+            save_label: "Save".to_owned(),
+            cancel_label: "Cancel".to_owned(),
+            saving: detail.working.as_ref().is_some_and(IssueWrite::is_edit),
+            can_save: blocked.is_none(),
+            save_disabled_reason: blocked.map(str::to_owned),
+        })
+    }
+
+    fn delete_view(&self, detail: &Detail, comment_id: Option<&str>) -> Option<IssueDeleteView> {
+        let pending = detail.pending_delete.as_ref()?;
+        if pending.as_deref() != comment_id {
+            return None;
+        }
+        let summary = detail.summary();
+        let blocked = self.delete_blocked(detail);
+        let (heading, message, confirm_label) = match comment_id {
+            None => {
+                let name = summary.map_or_else(
+                    || detail.key.clone(),
+                    |s| format!("{} \u{201c}{}\u{201d}", s.display_key(), s.title),
+                );
+                (
+                    "Delete this issue?",
+                    format!(
+                        "This deletes issue {name} and all of its comments. This cannot be undone."
+                    ),
+                    "Delete issue",
+                )
+            }
+            Some(id) => {
+                let author = detail
+                    .issue
+                    .iter()
+                    .flat_map(|i| &i.comments)
+                    .find(|c| c.id == id)
+                    .and_then(|c| c.author.clone())
+                    .unwrap_or_else(|| "Someone".to_owned());
+                (
+                    "Delete this comment?",
+                    format!("This deletes the comment by {author}. This cannot be undone."),
+                    "Delete comment",
+                )
+            }
+        };
+        Some(IssueDeleteView {
+            heading: heading.to_owned(),
+            message,
+            confirm_label: confirm_label.to_owned(),
+            cancel_label: "Cancel".to_owned(),
+            deleting: detail.working.as_ref().is_some_and(IssueWrite::is_delete),
+            can_confirm: blocked.is_none(),
+            confirm_disabled_reason: blocked.map(str::to_owned),
+        })
     }
 
     #[must_use]
@@ -1516,8 +2582,11 @@ impl IssuesScreen {
             body: form.body.clone(),
             body_placeholder: "Add more detail. Markdown works.".to_owned(),
             labels_label: "Labels".to_owned(),
-            labels: form.labels.clone(),
-            labels_placeholder: "bug, ui".to_owned(),
+            labels: self.label_views(self.repository, &form.labels),
+            label_control: self.control(IssuePickerKind::NewIssueLabels),
+            assignees_label: "Assignees".to_owned(),
+            assignees: self.user_views(self.repository, &form.assignees),
+            assignee_control: self.control(IssuePickerKind::NewIssueAssignees),
             submit_label: "Create issue".to_owned(),
             cancel_label: "Cancel".to_owned(),
             can_submit: create.is_ok() && form.token.is_none() && !form.title.trim().is_empty(),
@@ -1559,11 +2628,15 @@ impl IssuesScreen {
                 selected: self.assignee_mode == mode,
             })
             .collect(),
-            show_assignee_text: self.assignee_mode == IssueAssigneeMode::Someone,
-            assignee_text: self.assignee.clone(),
-            assignee_placeholder: "Login or name".to_owned(),
-            label_text: self.label.clone(),
-            label_placeholder: "Label".to_owned(),
+            assignee_filter: (self.assignee_mode == IssueAssigneeMode::Someone
+                && !self.assignee.is_empty())
+            .then(|| self.filter_user_view()),
+            assignee_control: (self.assignee_mode == IssueAssigneeMode::Someone)
+                .then(|| self.control(IssuePickerKind::FilterAssignee))
+                .flatten(),
+            label_filter: self.label_views(self.repository, &self.labels),
+            label_control: self.control(IssuePickerKind::FilterLabels),
+            picker: self.picker_view(),
             query: self.query.clone(),
             query_placeholder: "Search issues".to_owned(),
             can_clear_filters: filtered,
@@ -1590,11 +2663,14 @@ impl IssuesScreen {
 mod tests {
     use std::collections::VecDeque;
 
-    use ot_client::domain::{IssueStateFilter, Repository, SettingKey, UnixMillis};
+    use ot_client::domain::{
+        HideReason, IssueCapabilities, IssuePermissions, IssueStateFilter, Repository, SettingKey,
+        UnixMillis,
+    };
     use serde_json::json;
 
     use super::*;
-    use crate::memory::MemoryDaemon;
+    use crate::memory::{DEMO_ISSUE_LOGIN, MemoryDaemon};
 
     struct Rig {
         daemon: MemoryDaemon,
@@ -1665,7 +2741,7 @@ mod tests {
                         key,
                     } => Event::IssueLoaded {
                         token,
-                        result: d.issues_get_now(repository_id, &key),
+                        result: d.issues_get_now(repository_id, &key).map(Box::new),
                     },
                     Effect::LoadIssueTransitions {
                         token,
@@ -1688,10 +2764,41 @@ mod tests {
                         repository_id,
                         key,
                         transition,
+                        reason,
+                        duplicate_of,
                     } => Event::Transitioned {
-                        result: d.issues_transition_now(repository_id, &key, &transition),
+                        result: d.issues_transition_now(
+                            repository_id,
+                            &key,
+                            &transition,
+                            reason,
+                            duplicate_of.as_deref(),
+                        ),
                         repository_id,
                         key,
+                    },
+                    Effect::LoadIssueCandidates {
+                        repository_id,
+                        kind,
+                        refresh,
+                    } => Event::CandidatesLoaded {
+                        repository_id,
+                        kind,
+                        refresh,
+                        result: match kind {
+                            IssueCandidateKind::Labels => d
+                                .issues_labels_now(repository_id)
+                                .map(IssueCandidates::Labels),
+                            IssueCandidateKind::Users => d
+                                .issues_assignable_users_now(repository_id)
+                                .map(IssueCandidates::Users),
+                            IssueCandidateKind::Milestones => d
+                                .issues_milestones_now(repository_id)
+                                .map(IssueCandidates::Milestones),
+                            IssueCandidateKind::Types => d
+                                .issues_types_now(repository_id)
+                                .map(IssueCandidates::Types),
+                        },
                     },
                     Effect::CreateIssue {
                         token,
@@ -1702,6 +2809,18 @@ mod tests {
                         repository_id,
                         result: d.issues_create_now(repository_id, issue),
                     },
+                    Effect::WriteIssue {
+                        repository_id,
+                        key,
+                        write,
+                    } => Event::Written {
+                        result: perform_write(d, repository_id, &key, &write),
+                        repository_id,
+                        key,
+                        write,
+                    },
+                    // A toast is the shell's, not the daemon's: it stays in `asked`.
+                    Effect::Toast(_) => continue,
                     other => panic!("unexpected effect {other:?}"),
                 };
                 queue.extend(self.screen.update(event));
@@ -1716,6 +2835,17 @@ mod tests {
                     _ => None,
                 })
                 .collect()
+        }
+
+        /// Open `kind`'s picker, toggle each of `ids`, and close it.
+        fn pick(&mut self, kind: IssuePickerKind, ids: &[&str]) {
+            self.input(IssuesInput::OpenPicker { kind });
+            for id in ids {
+                self.input(IssuesInput::TogglePickerRow {
+                    id: (*id).to_owned(),
+                });
+            }
+            self.input(IssuesInput::ClosePicker);
         }
 
         fn open(&mut self, key: &str) {
@@ -1796,9 +2926,7 @@ mod tests {
             mode: IssueAssigneeMode::Me,
         });
         assert_eq!(rig.screen.view().rows.len(), 2);
-        rig.input(IssuesInput::LabelCommitted {
-            text: "performance".to_owned(),
-        });
+        rig.pick(IssuePickerKind::FilterLabels, &["performance"]);
         rig.input(IssuesInput::QueryCommitted {
             text: "plan list".to_owned(),
         });
@@ -1817,19 +2945,22 @@ mod tests {
 
         // Someone else, by login.
         rig.input(IssuesInput::ClearFilters);
-        rig.input(IssuesInput::AssigneeCommitted {
-            text: "mona".to_owned(),
+        rig.input(IssuesInput::SetAssigneeMode {
+            mode: IssueAssigneeMode::Someone,
         });
+        rig.pick(IssuePickerKind::FilterAssignee, &["mona"]);
         let view = rig.screen.view();
-        assert!(view.show_assignee_text && view.can_clear_filters);
+        assert!(view.assignee_control.is_some() && view.can_clear_filters);
+        assert_eq!(
+            view.assignee_filter.map(|u| u.login),
+            Some("mona".to_owned())
+        );
         assert_eq!(view.rows.len(), 1);
 
-        // Committing the same text again reads nothing.
+        // Closing the picker with the same person reads nothing.
         rig.asked.clear();
-        rig.input(IssuesInput::AssigneeCommitted {
-            text: "mona ".to_owned(),
-        });
-        assert!(rig.asked.is_empty());
+        rig.pick(IssuePickerKind::FilterAssignee, &[]);
+        assert!(rig.loads().is_empty());
 
         // Nothing matches: a message instead of rows.
         rig.input(IssuesInput::QueryCommitted {
@@ -2001,14 +3132,25 @@ mod tests {
         assert_eq!(detail.comments.len(), 2);
         assert_eq!(detail.open_label, "Open in GitHub");
         assert_eq!(detail.transitions_label, "Close or reopen");
-        assert_eq!(detail.transitions.len(), 1);
-        assert_eq!(detail.transitions[0].id, "close");
+        // GitHub closes with a reason: three closes in place of one.
+        assert_eq!(
+            detail
+                .transitions
+                .iter()
+                .map(|t| t.label.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Close as completed",
+                "Close as not planned",
+                "Close as duplicate"
+            ]
+        );
         assert!(detail.can_transition);
         assert!(rig.screen.view().rows[0].selected);
 
         rig.asked.clear();
         rig.input(IssuesInput::Transition {
-            transition_id: "close".to_owned(),
+            transition_id: "close:completed".to_owned(),
         });
         let view = rig.screen.view();
         let detail = view.detail.expect("a detail");
@@ -2029,7 +3171,7 @@ mod tests {
         // A move that is not on the menu asks for nothing.
         rig.asked.clear();
         rig.input(IssuesInput::Transition {
-            transition_id: "close".to_owned(),
+            transition_id: "close:completed".to_owned(),
         });
         assert!(rig.asked.is_empty());
     }
@@ -2089,24 +3231,1319 @@ mod tests {
         rig.input(IssuesInput::SetNewIssueBody {
             text: "Browse issues.".to_owned(),
         });
-        rig.input(IssuesInput::SetNewIssueLabels {
-            text: "enhancement, ui, ui".to_owned(),
-        });
+        rig.pick(IssuePickerKind::NewIssueLabels, &["enhancement", "docs"]);
+        rig.pick(IssuePickerKind::NewIssueAssignees, &["mona", "hubot"]);
         assert!(rig.screen.view().new_issue.expect("a sheet").can_submit);
         rig.input(IssuesInput::SubmitNewIssue);
         let created = rig.asked.iter().find_map(|e| match e {
             Effect::CreateIssue { issue, .. } => Some(issue.clone()),
             _ => None,
         });
-        assert_eq!(
-            created.map(|i| i.labels),
-            Some(vec!["enhancement".to_owned(), "ui".to_owned()])
-        );
+        let created = created.expect("a create");
+        assert_eq!(created.labels, ["enhancement", "docs"]);
+        assert_eq!(created.assignees, ["mona", "hubot"]);
         let view = rig.screen.view();
         assert!(view.new_issue.is_none(), "the sheet closes");
         assert_eq!(view.rows[0].title, "Add an Issues tab");
         assert_eq!(view.rows[0].display_key, "#107");
         assert_eq!(view.rows.len(), 5);
+    }
+
+    fn perform_write(
+        d: &MemoryDaemon,
+        repository_id: RepositoryId,
+        key: &str,
+        write: &IssueWrite,
+    ) -> Result<IssueWritten, ClientFailure> {
+        Ok(match write {
+            IssueWrite::Edit { title, body } => IssueWritten::Issue(Box::new(
+                d.issues_update_now(repository_id, key, title.as_deref(), body.as_deref())?,
+            )),
+            IssueWrite::Pin => {
+                IssueWritten::Issue(Box::new(d.issues_pin_now(repository_id, key, true)?))
+            }
+            IssueWrite::Unpin => {
+                IssueWritten::Issue(Box::new(d.issues_pin_now(repository_id, key, false)?))
+            }
+            IssueWrite::Delete => {
+                d.issues_delete_now(repository_id, key)?;
+                IssueWritten::Deleted
+            }
+            IssueWrite::EditComment { comment_id, body } => IssueWritten::Comment(
+                d.issues_update_comment_now(repository_id, key, comment_id, body)?,
+            ),
+            IssueWrite::HideComment { comment_id, reason } => IssueWritten::Comment(
+                d.issues_hide_comment_now(repository_id, key, comment_id, Some(*reason))?,
+            ),
+            IssueWrite::UnhideComment { comment_id } => IssueWritten::Comment(
+                d.issues_hide_comment_now(repository_id, key, comment_id, None)?,
+            ),
+            IssueWrite::DeleteComment { comment_id } => {
+                d.issues_delete_comment_now(repository_id, key, comment_id)?;
+                IssueWritten::Deleted
+            }
+            IssueWrite::SetAssignees { assignees } => IssueWritten::Issue(Box::new(
+                d.issues_set_assignees_now(repository_id, key, assignees)?,
+            )),
+            IssueWrite::SetLabels { labels } => IssueWritten::Issue(Box::new(
+                d.issues_set_labels_now(repository_id, key, labels)?,
+            )),
+            IssueWrite::SetType { type_id } => IssueWritten::Issue(Box::new(
+                d.issues_set_type_now(repository_id, key, type_id.as_deref())?,
+            )),
+            IssueWrite::SetMilestone { milestone_id } => IssueWritten::Issue(Box::new(
+                d.issues_set_milestone_now(repository_id, key, milestone_id.as_deref())?,
+            )),
+        })
+    }
+
+    fn detail(rig: &Rig) -> IssueDetailView {
+        rig.screen.view().detail.expect("a detail")
+    }
+
+    fn action(menu: &IssueMenuView, id: IssueAction) -> Option<&IssueActionView> {
+        menu.actions.iter().find(|a| a.id == id)
+    }
+
+    fn ids(menu: &IssueMenuView) -> Vec<IssueAction> {
+        menu.actions.iter().map(|a| a.id).collect()
+    }
+
+    fn toasts(rig: &Rig) -> Vec<&crate::toasts::Toast> {
+        rig.asked
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Toast(toast) => Some(toast),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Answer the open issue with `change` applied to what the daemon sent.
+    fn reload_with(rig: &mut Rig, change: impl FnOnce(&mut Issue)) {
+        let token = rig.screen.detail.as_ref().map(|d| d.token).expect("open");
+        let mut issue = rig.daemon.issues_get_now(rig.apex, "106").expect("issue");
+        change(&mut issue);
+        let effects = rig.screen.update(Event::IssueLoaded {
+            token,
+            result: Ok(Box::new(issue)),
+        });
+        rig.run(effects);
+    }
+
+    #[test]
+    fn the_menu_has_every_item_under_full_permissions() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let detail = detail(&rig);
+        let copies: Vec<_> = detail
+            .menu
+            .copy_actions
+            .iter()
+            .map(|c| (c.label.as_str(), c.toast_label.as_str()))
+            .collect();
+        assert_eq!(
+            copies,
+            [("Copy link", "link"), ("Copy Markdown", "Markdown")]
+        );
+        assert_eq!(detail.menu.copy_actions[0].text, detail.url);
+        assert_eq!(detail.menu.copy_actions[1].text, detail.body_text);
+        assert_eq!(
+            ids(&detail.menu),
+            [
+                IssueAction::QuoteReply,
+                IssueAction::ReferenceInNewIssue,
+                IssueAction::Edit,
+                IssueAction::Pin,
+                IssueAction::Delete
+            ]
+        );
+        let delete = action(&detail.menu, IssueAction::Delete).expect("delete");
+        assert!(delete.destructive && delete.enabled);
+
+        let comment = &detail.comments[0];
+        assert_eq!(
+            ids(&comment.menu),
+            [
+                IssueAction::QuoteReply,
+                IssueAction::ReferenceInNewIssue,
+                IssueAction::Edit,
+                IssueAction::Hide,
+                IssueAction::Delete
+            ]
+        );
+        let hide = action(&comment.menu, IssueAction::Hide).expect("hide");
+        let reasons: Vec<_> = hide.hide_reasons.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            reasons,
+            [
+                "Spam",
+                "Abuse",
+                "Off-topic",
+                "Outdated",
+                "Duplicate",
+                "Resolved"
+            ]
+        );
+        assert_eq!(comment.menu.copy_actions[1].text, comment.body_text);
+    }
+
+    #[test]
+    fn a_pinned_issue_offers_unpin_and_a_hidden_comment_offers_unhide() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        rig.input(IssuesInput::PinIssue);
+        let d = detail(&rig);
+        assert!(d.pinned);
+        assert!(action(&d.menu, IssueAction::Pin).is_none());
+        assert!(action(&d.menu, IssueAction::Unpin).is_some());
+        rig.input(IssuesInput::UnpinIssue);
+        assert!(!detail(&rig).pinned);
+
+        let id = detail(&rig).comments[0].id.clone();
+        rig.input(IssuesInput::HideComment {
+            comment_id: id.clone(),
+            reason: HideReason::OffTopic,
+        });
+        let d = detail(&rig);
+        let comment = &d.comments[0];
+        assert_eq!(
+            comment.hidden_reason.as_deref(),
+            Some("Hidden as off-topic")
+        );
+        assert!(!comment.expanded, "collapsed by default");
+        assert_eq!(comment.expand_label.as_deref(), Some("Show hidden comment"));
+        assert!(action(&comment.menu, IssueAction::Hide).is_none());
+        assert!(action(&comment.menu, IssueAction::Unhide).is_some());
+
+        rig.input(IssuesInput::ToggleHiddenComment {
+            comment_id: id.clone(),
+        });
+        let d = detail(&rig);
+        assert!(d.comments[0].expanded);
+        assert_eq!(d.comments[0].expand_label.as_deref(), Some("Collapse"));
+        rig.input(IssuesInput::ToggleHiddenComment {
+            comment_id: id.clone(),
+        });
+        assert!(!detail(&rig).comments[0].expanded);
+
+        rig.input(IssuesInput::UnhideComment { comment_id: id });
+        let d = detail(&rig);
+        assert!(d.comments[0].hidden_reason.is_none() && d.comments[0].expanded);
+        assert!(d.comments[0].expand_label.is_none());
+    }
+
+    #[test]
+    fn a_reduced_viewer_sees_only_what_they_may_do() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        // May edit what they wrote and nothing else.
+        reload_with(&mut rig, |issue| {
+            issue.permissions = IssuePermissions {
+                can_update: true,
+                ..IssuePermissions::default()
+            };
+            issue.comments[0].permissions = IssuePermissions {
+                can_minimize: true,
+                ..IssuePermissions::default()
+            };
+            issue.comments[1].permissions = IssuePermissions::default();
+        });
+        let d = detail(&rig);
+        assert_eq!(
+            ids(&d.menu),
+            [
+                IssueAction::QuoteReply,
+                IssueAction::ReferenceInNewIssue,
+                IssueAction::Edit
+            ]
+        );
+        assert_eq!(
+            ids(&d.comments[0].menu),
+            [
+                IssueAction::QuoteReply,
+                IssueAction::ReferenceInNewIssue,
+                IssueAction::Hide
+            ]
+        );
+        assert_eq!(
+            ids(&d.comments[1].menu),
+            [IssueAction::QuoteReply, IssueAction::ReferenceInNewIssue]
+        );
+        // Permission without the tracker's capability is not enough either.
+        reload_with(&mut rig, |issue| {
+            issue.permissions = IssuePermissions {
+                can_update: true,
+                can_delete: true,
+                can_pin: true,
+                ..IssuePermissions::default()
+            };
+            issue.capabilities = IssueCapabilities {
+                edit_issue: true,
+                ..IssueCapabilities::default()
+            };
+        });
+        assert_eq!(
+            ids(&detail(&rig).menu),
+            [
+                IssueAction::QuoteReply,
+                IssueAction::ReferenceInNewIssue,
+                IssueAction::Edit
+            ]
+        );
+        // An input for a hidden item does nothing.
+        rig.asked.clear();
+        rig.input(IssuesInput::PinIssue);
+        rig.input(IssuesInput::RequestDelete { comment_id: None });
+        assert!(rig.asked.is_empty());
+        assert!(detail(&rig).pending_delete.is_none());
+    }
+
+    #[test]
+    fn a_tracker_without_capabilities_has_only_the_always_shown_items() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        reload_with(&mut rig, |issue| {
+            issue.capabilities = IssueCapabilities::default();
+        });
+        let d = detail(&rig);
+        assert_eq!(
+            ids(&d.menu),
+            [IssueAction::QuoteReply, IssueAction::ReferenceInNewIssue]
+        );
+        assert_eq!(d.menu.copy_actions.len(), 2);
+        for comment in &d.comments {
+            assert_eq!(
+                ids(&comment.menu),
+                [IssueAction::QuoteReply, IssueAction::ReferenceInNewIssue]
+            );
+        }
+    }
+
+    #[test]
+    fn quote_reply_quotes_the_body_or_the_selection_and_asks_for_focus() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let before = detail(&rig).comment_focus;
+        let comment = detail(&rig).comments[0].clone();
+        rig.input(IssuesInput::QuoteReply {
+            comment_id: Some(comment.id.clone()),
+            selection: None,
+        });
+        let d = detail(&rig);
+        let quoted: Vec<String> = comment
+            .body_text
+            .trim()
+            .lines()
+            .map(|l| {
+                if l.trim_end().is_empty() {
+                    ">".to_owned()
+                } else {
+                    format!("> {}", l.trim_end())
+                }
+            })
+            .collect();
+        assert_eq!(d.comment_draft, format!("{}\n\n", quoted.join("\n")));
+        assert!(d.comment_focus > before);
+
+        // With a selection and a draft already there: the selection, after a blank line.
+        rig.input(IssuesInput::SetCommentDraft {
+            text: "Thanks!".to_owned(),
+        });
+        rig.input(IssuesInput::QuoteReply {
+            comment_id: None,
+            selection: Some("first\n\nsecond".to_owned()),
+        });
+        let d2 = detail(&rig);
+        assert_eq!(d2.comment_draft, "Thanks!\n\n> first\n>\n> second\n\n");
+        assert!(d2.comment_focus > d.comment_focus);
+
+        // A blank selection quotes the whole body.
+        rig.input(IssuesInput::SetCommentDraft {
+            text: String::new(),
+        });
+        rig.input(IssuesInput::QuoteReply {
+            comment_id: None,
+            selection: Some("  ".to_owned()),
+        });
+        let d3 = detail(&rig);
+        assert!(d3.comment_draft.starts_with("> "));
+        assert!(d3.comment_draft.ends_with("\n\n"));
+    }
+
+    #[test]
+    fn reference_in_a_new_issue_opens_the_sheet_with_the_link() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let url = detail(&rig).url;
+        rig.input(IssuesInput::ReferenceInNewIssue { comment_id: None });
+        let sheet = rig.screen.view().new_issue.expect("a sheet");
+        assert_eq!(sheet.body, url);
+        assert!(sheet.title.is_empty());
+        rig.input(IssuesInput::CancelNewIssue);
+
+        // A comment without a link of its own refers to the issue.
+        let id = detail(&rig).comments[0].id.clone();
+        rig.input(IssuesInput::ReferenceInNewIssue {
+            comment_id: Some(id),
+        });
+        assert_eq!(rig.screen.view().new_issue.expect("a sheet").body, url);
+    }
+
+    #[test]
+    fn editing_the_issue_waits_for_the_tracker_and_updates_the_row() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        rig.input(IssuesInput::StartEdit { comment_id: None });
+        let edit = detail(&rig).editing.expect("an editor");
+        assert_eq!(edit.title.as_deref(), Some(detail(&rig).title.as_str()));
+        assert!(!edit.can_save, "nothing changed yet");
+        assert_eq!(
+            edit.save_disabled_reason.as_deref(),
+            Some("Nothing changed")
+        );
+
+        rig.input(IssuesInput::SetEditDraft {
+            title: Some("  ".to_owned()),
+            body: None,
+        });
+        assert_eq!(
+            detail(&rig)
+                .editing
+                .expect("editor")
+                .save_disabled_reason
+                .as_deref(),
+            Some("An issue needs a title")
+        );
+        rig.input(IssuesInput::SetEditDraft {
+            title: Some("Renamed".to_owned()),
+            body: Some("New body".to_owned()),
+        });
+        // Not optimistic: the title shows once the tracker answers.
+        let effects = rig.screen.update(Event::Input(IssuesInput::SaveEdit));
+        let d = detail(&rig);
+        assert_eq!(d.title, "Crash when opening a repository with no remote");
+        assert!(d.editing.as_ref().is_some_and(|e| e.saving && !e.can_save));
+        assert!(
+            rig.screen
+                .update(Event::Input(IssuesInput::SaveEdit))
+                .is_empty(),
+            "one save at a time"
+        );
+        rig.run(effects);
+        let view = rig.screen.view();
+        let d = view.detail.expect("detail");
+        assert_eq!(d.title, "Renamed");
+        assert_eq!(d.body_text, "New body");
+        assert!(d.editing.is_none());
+        assert_eq!(d.comments.len(), 2, "the comments stay");
+        assert!(view.rows.iter().any(|r| r.title == "Renamed"));
+        assert!(toasts(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_editor_and_raises_an_error_toast() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let id = detail(&rig).comments[0].id.clone();
+        rig.input(IssuesInput::StartEdit {
+            comment_id: Some(id.clone()),
+        });
+        let editing = detail(&rig).comments[0].editing.clone().expect("editor");
+        assert!(editing.title.is_none() && editing.heading == "Edit comment");
+        assert!(detail(&rig).editing.is_none(), "only the comment is edited");
+        rig.input(IssuesInput::SetEditDraft {
+            title: None,
+            body: Some("Edited text".to_owned()),
+        });
+        let effects = rig.screen.update(Event::Input(IssuesInput::SaveEdit));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::WriteIssue {
+                write: IssueWrite::EditComment { .. },
+                ..
+            }]
+        ));
+        let toasts_before = rig.asked.len();
+        let effects = rig.screen.update(Event::Written {
+            repository_id: rig.apex,
+            key: "106".to_owned(),
+            write: IssueWrite::EditComment {
+                comment_id: id,
+                body: "Edited text".to_owned(),
+            },
+            result: Err(ClientFailure::new(
+                FailureKind::Invalid,
+                "The tracker said no",
+            )),
+        });
+        rig.run(effects);
+        assert!(rig.asked.len() > toasts_before);
+        let toasts = toasts(&rig);
+        assert_eq!(toasts.len(), 1);
+        let copy = format!("{toasts:?}");
+        assert!(copy.contains("Could not save the comment"), "{copy}");
+        assert!(copy.contains("The tracker said no"), "{copy}");
+        let comment = &detail(&rig).comments[0];
+        let editing = comment.editing.as_ref().expect("the editor stays");
+        assert_eq!(editing.body, "Edited text");
+        assert!(!editing.saving && editing.can_save, "it can be tried again");
+        assert_ne!(comment.body_text, "Edited text");
+
+        // Cancel closes it, with the comment as it was.
+        rig.input(IssuesInput::CancelEdit);
+        assert!(detail(&rig).comments[0].editing.is_none());
+    }
+
+    #[test]
+    fn deleting_asks_first_and_cancel_changes_nothing() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        rig.asked.clear();
+        rig.input(IssuesInput::RequestDelete { comment_id: None });
+        let pending = detail(&rig).pending_delete.expect("a confirmation");
+        assert!(pending.message.contains("#106"), "{}", pending.message);
+        assert!(pending.message.contains("Crash when opening"));
+        assert!(pending.message.contains("cannot be undone"));
+        assert!(pending.can_confirm);
+        assert!(detail(&rig).comments[0].pending_delete.is_none());
+        assert!(rig.asked.is_empty(), "nothing is deleted by asking");
+
+        rig.input(IssuesInput::CancelDelete);
+        assert!(detail(&rig).pending_delete.is_none());
+        rig.input(IssuesInput::ConfirmDelete);
+        assert!(rig.asked.is_empty(), "nothing to confirm");
+        assert_eq!(rig.screen.view().rows.len(), 4);
+    }
+
+    #[test]
+    fn deleting_a_comment_removes_it() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let id = detail(&rig).comments[0].id.clone();
+        rig.input(IssuesInput::RequestDelete {
+            comment_id: Some(id),
+        });
+        let comment = detail(&rig).comments[0].clone();
+        let pending = comment.pending_delete.expect("a confirmation");
+        assert!(pending.message.contains(&comment.author));
+        assert!(pending.message.contains("cannot be undone"));
+        rig.input(IssuesInput::ConfirmDelete);
+        let d = detail(&rig);
+        assert_eq!(d.comments.len(), 1);
+        assert!(d.pending_delete.is_none());
+    }
+
+    #[test]
+    fn deleting_the_issue_drops_the_row_and_closes_the_detail() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        rig.input(IssuesInput::RequestDelete { comment_id: None });
+        rig.input(IssuesInput::ConfirmDelete);
+        let view = rig.screen.view();
+        assert!(view.detail.is_none());
+        assert_eq!(view.rows.len(), 3);
+        assert!(view.rows.iter().all(|r| r.key != "106"));
+        assert!(toasts(&rig).is_empty());
+        assert!(rig.screen.open_issue().is_none(), "the app pops the screen");
+    }
+
+    #[test]
+    fn a_failed_delete_closes_the_confirmation_and_raises_a_toast() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        rig.input(IssuesInput::RequestDelete { comment_id: None });
+        let effects = rig.screen.update(Event::Written {
+            repository_id: rig.apex,
+            key: "106".to_owned(),
+            write: IssueWrite::Delete,
+            result: Err(ClientFailure::new(FailureKind::Invalid, "Not allowed")),
+        });
+        rig.run(effects);
+        let d = detail(&rig);
+        assert!(d.pending_delete.is_none());
+        assert_eq!(toasts(&rig).len(), 1);
+        assert_eq!(rig.screen.view().rows.len(), 4);
+    }
+
+    #[test]
+    fn offline_every_write_item_is_disabled_with_a_reason_and_copies_stay() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        rig.screen.set_online(false);
+        let d = detail(&rig);
+        for id in [IssueAction::Edit, IssueAction::Pin, IssueAction::Delete] {
+            let item = action(&d.menu, id).expect("kept");
+            assert!(!item.enabled, "{id:?}");
+            assert_eq!(item.disabled_reason.as_deref(), Some(OFFLINE_REASON));
+        }
+        let reference = action(&d.menu, IssueAction::ReferenceInNewIssue).expect("kept");
+        assert!(!reference.enabled);
+        assert_eq!(reference.disabled_reason.as_deref(), Some(OFFLINE_REASON));
+        let hide = action(&d.comments[0].menu, IssueAction::Hide).expect("kept");
+        assert!(!hide.enabled && hide.disabled_reason.is_some());
+        assert!(
+            action(&d.menu, IssueAction::QuoteReply).is_some_and(|a| a.enabled),
+            "a quote only fills the composer"
+        );
+        assert_eq!(d.menu.copy_actions.len(), 2);
+
+        rig.asked.clear();
+        rig.input(IssuesInput::StartEdit { comment_id: None });
+        rig.input(IssuesInput::PinIssue);
+        rig.input(IssuesInput::RequestDelete { comment_id: None });
+        assert!(rig.asked.is_empty() && detail(&rig).editing.is_none());
+        assert!(detail(&rig).pending_delete.is_none());
+
+        // An editor open when the connection drops cannot be saved.
+        rig.screen.set_online(true);
+        rig.input(IssuesInput::StartEdit { comment_id: None });
+        rig.input(IssuesInput::SetEditDraft {
+            title: Some("X".to_owned()),
+            body: None,
+        });
+        rig.screen.set_online(false);
+        let edit = detail(&rig).editing.expect("editor");
+        assert!(!edit.can_save);
+        assert_eq!(edit.save_disabled_reason.as_deref(), Some(OFFLINE_REASON));
+    }
+
+    #[test]
+    fn failed_comments_moves_and_links_are_error_toasts() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let failure = || ClientFailure::new(FailureKind::Invalid, "The tracker refused");
+        rig.input(IssuesInput::SetCommentDraft {
+            text: "Hello".to_owned(),
+        });
+        let mut effects = rig.screen.update(Event::Commented {
+            repository_id: rig.apex,
+            key: "106".to_owned(),
+            result: Err(failure()),
+        });
+        effects.extend(rig.screen.update(Event::Transitioned {
+            repository_id: rig.apex,
+            key: "106".to_owned(),
+            result: Err(failure()),
+        }));
+        let token = rig.screen.detail.as_ref().map(|d| d.token).expect("open");
+        effects.extend(rig.screen.update(Event::TransitionsLoaded {
+            token,
+            result: Err(failure()),
+        }));
+        let Some((link, _, _)) = rig.screen.start_link("Chat".to_owned()) else {
+            panic!("a link starts");
+        };
+        effects.extend(rig.screen.update(Event::LinkedToChat {
+            token: link,
+            result: Err(failure()),
+        }));
+        effects.extend(rig.screen.link_refused("No checkout"));
+        let titles: Vec<String> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Toast(toast) => Some(format!("{toast:?}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(titles.len(), 5, "{titles:?}");
+        for (toast, title) in titles.iter().zip([
+            "Could not post the comment",
+            "Could not change the issue's state",
+            "Could not read the issue's moves",
+            "Could not link the issue",
+            "Could not link the issue",
+        ]) {
+            assert!(toast.contains(title), "{toast} vs {title}");
+        }
+        assert!(titles[0].contains("The tracker refused"));
+        // The comment draft is kept for another try.
+        assert_eq!(detail(&rig).comment_draft, "Hello");
+    }
+
+    /// An open, unassigned issue of the demo's GitHub board.
+    const UNASSIGNED: &str = "104";
+
+    fn asked_writes(effects: &[Effect]) -> Vec<&IssueWrite> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::WriteIssue { write, .. } => Some(write),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn assignee_logins(rig: &Rig) -> Vec<String> {
+        detail(rig).assignees.into_iter().map(|u| u.login).collect()
+    }
+
+    /// Answer a write the screen asked for with `result`.
+    fn answer(rig: &mut Rig, write: IssueWrite, result: Result<IssueWritten, ClientFailure>) {
+        let event = Event::Written {
+            repository_id: rig.apex,
+            key: rig.screen.open_issue().expect("open").1,
+            write,
+            result,
+        };
+        let effects = rig.screen.update(event);
+        rig.run(effects);
+    }
+
+    #[test]
+    fn a_close_with_a_reason_shows_in_the_pill_and_the_row() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        rig.asked.clear();
+        rig.input(IssuesInput::Transition {
+            transition_id: "close:notPlanned".to_owned(),
+        });
+        let view = rig.screen.view();
+        let d = view.detail.expect("a detail");
+        assert_eq!(d.state_label, "Closed as not planned");
+        assert_eq!(d.state_tone, Tone::Neutral);
+        let row = view.rows.iter().find(|r| r.key == "106").expect("row");
+        assert_eq!(row.state_label, "Closed as not planned");
+        assert!(rig.asked.iter().any(|e| matches!(
+            e,
+            Effect::TransitionIssue {
+                transition,
+                reason: Some(IssueStateReason::NotPlanned),
+                duplicate_of: None,
+                ..
+            } if transition == "close"
+        )));
+        // A closed issue offers Reopen, and a close with the reason "completed" stays "Closed".
+        assert_eq!(d.transitions[0].id, "reopen");
+        assert_eq!(d.transitions[0].to_label, "Open");
+    }
+
+    #[test]
+    fn a_tracker_without_close_reasons_keeps_its_plain_close() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        reload_with(&mut rig, |issue| {
+            issue.capabilities.close_reasons = false;
+        });
+        let d = detail(&rig);
+        assert_eq!(d.transitions.len(), 1);
+        assert_eq!(d.transitions[0].id, "close");
+        assert_eq!(d.transitions[0].label, "Close");
+        assert!(!d.transitions[0].asks_for_original);
+        rig.asked.clear();
+        rig.input(IssuesInput::Transition {
+            transition_id: "close".to_owned(),
+        });
+        assert!(rig.asked.iter().any(|e| matches!(
+            e,
+            Effect::TransitionIssue {
+                reason: None,
+                duplicate_of: None,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn close_as_duplicate_asks_for_the_original_and_turns_a_url_into_its_number() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let d = detail(&rig);
+        assert!(d.transitions[2].asks_for_original);
+        assert!(d.duplicate_prompt.is_none());
+        rig.asked.clear();
+        rig.input(IssuesInput::Transition {
+            transition_id: "close:duplicate".to_owned(),
+        });
+        assert!(
+            rig.asked.is_empty(),
+            "nothing is sent before the original is named"
+        );
+        let prompt = detail(&rig).duplicate_prompt.expect("a prompt");
+        assert!(
+            !prompt.can_submit && prompt.error.is_none(),
+            "blank: no error yet"
+        );
+
+        let set = |rig: &mut Rig, text: &str| {
+            rig.input(IssuesInput::SetDuplicateDraft {
+                text: text.to_owned(),
+            });
+            detail(rig).duplicate_prompt.expect("a prompt")
+        };
+        for (draft, why) in [
+            (
+                "abc",
+                "Enter an issue number like 42 or #42, or paste its link",
+            ),
+            ("https://example.com/nothing", "That link is not an issue"),
+            ("#106", "An issue cannot be a duplicate of itself"),
+            (
+                "https://github.com/OpenThrottle/apex/issues/106",
+                "An issue cannot be a duplicate of itself",
+            ),
+        ] {
+            let prompt = set(&mut rig, draft);
+            assert_eq!(prompt.error.as_deref(), Some(why), "{draft}");
+            assert!(!prompt.can_submit);
+        }
+        rig.input(IssuesInput::SubmitDuplicate);
+        assert!(rig.asked.is_empty(), "an invalid original sends nothing");
+
+        let prompt = set(&mut rig, "https://github.com/OpenThrottle/apex/issues/105");
+        assert_eq!(prompt.original.as_deref(), Some("105"));
+        assert!(prompt.can_submit && prompt.error.is_none());
+        let prompt = set(&mut rig, " #105 ");
+        assert_eq!(prompt.original.as_deref(), Some("105"));
+
+        rig.input(IssuesInput::SubmitDuplicate);
+        assert!(rig.asked.iter().any(|e| matches!(
+            e,
+            Effect::TransitionIssue {
+                transition,
+                reason: Some(IssueStateReason::Duplicate),
+                duplicate_of: Some(original),
+                ..
+            } if transition == "close" && original == "105"
+        )));
+        let d = detail(&rig);
+        assert_eq!(d.state_label, "Closed as duplicate");
+        assert!(
+            d.duplicate_prompt.is_none(),
+            "the prompt closes once it went through"
+        );
+    }
+
+    #[test]
+    fn the_duplicate_prompt_can_be_cancelled() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        rig.input(IssuesInput::Transition {
+            transition_id: "close:duplicate".to_owned(),
+        });
+        rig.input(IssuesInput::CancelDuplicate);
+        assert!(detail(&rig).duplicate_prompt.is_none());
+    }
+
+    #[test]
+    fn opening_a_picker_shows_the_kept_list_and_reads_it_again_behind_it() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        rig.asked.clear();
+        // First open: nothing is kept yet, so the rows arrive with the answer.
+        let effects = rig.screen.update(Event::Input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::Assignees,
+        }));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::LoadIssueCandidates {
+                kind: IssueCandidateKind::Users,
+                refresh: true,
+                ..
+            }]
+        ));
+        let picker = rig.screen.view().picker.expect("open");
+        assert!(
+            picker.loading && picker.picker.rows.len() == 1,
+            "only who is assigned"
+        );
+        rig.run(effects);
+        let picker = rig.screen.view().picker.expect("open");
+        assert!(!picker.loading);
+        let rows = &picker.picker.rows;
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .find(|r| r.id == "octo")
+                .is_some_and(|r| r.checked)
+        );
+        assert_eq!(rows[0].subtitle.as_deref(), Some("Octo Cat"));
+        assert!(
+            picker.picker.single.eq(&false),
+            "GitHub takes several assignees"
+        );
+
+        // Closing and opening again: the kept list is there at once, and refreshed again.
+        rig.input(IssuesInput::ClosePicker);
+        let effects = rig.screen.update(Event::Input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::Assignees,
+        }));
+        let picker = rig.screen.view().picker.expect("open");
+        assert!(picker.loading && picker.picker.rows.len() == 3);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::LoadIssueCandidates { refresh: true, .. }]
+        ));
+    }
+
+    #[test]
+    fn typing_ranks_the_rows_and_return_checks_the_highlighted_one() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::Assignees,
+        });
+        rig.input(IssuesInput::SetPickerQuery {
+            text: "hub".to_owned(),
+        });
+        let picker = rig.screen.view().picker.expect("open").picker;
+        assert_eq!(picker.rows.len(), 1);
+        assert_eq!(picker.rows[0].id, "hubot");
+        assert!(!picker.rows[0].title_highlights.is_empty());
+        rig.input(IssuesInput::TogglePickerHighlighted);
+        let picker = rig.screen.view().picker.expect("open").picker;
+        assert!(picker.rows[0].checked);
+        rig.input(IssuesInput::SetPickerQuery {
+            text: String::new(),
+        });
+        rig.input(IssuesInput::MovePickerHighlight { delta: 1 });
+        assert_eq!(
+            rig.screen
+                .view()
+                .picker
+                .expect("open")
+                .picker
+                .highlighted
+                .as_deref(),
+            Some("mona")
+        );
+    }
+
+    #[test]
+    fn closing_sends_one_write_with_the_whole_set_and_the_chips_change_at_once() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        assert_eq!(assignee_logins(&rig), ["octo"]);
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::Assignees,
+        });
+        rig.input(IssuesInput::TogglePickerRow {
+            id: "mona".to_owned(),
+        });
+        rig.input(IssuesInput::TogglePickerRow {
+            id: "octo".to_owned(),
+        });
+        assert_eq!(
+            assignee_logins(&rig),
+            ["octo"],
+            "toggling changes nothing yet"
+        );
+        rig.asked.clear();
+        let effects = rig.screen.update(Event::Input(IssuesInput::ClosePicker));
+        assert_eq!(
+            asked_writes(&effects),
+            [&IssueWrite::SetAssignees {
+                assignees: vec!["mona".to_owned()]
+            }]
+        );
+        // Shown before the tracker answered, in the detail and in the list row.
+        assert_eq!(assignee_logins(&rig), ["mona"]);
+        let view = rig.screen.view();
+        let row = view.rows.iter().find(|r| r.key == "106").expect("row");
+        assert_eq!(row.assignees_label.as_deref(), Some("mona"));
+        assert!(view.picker.is_none());
+        rig.run(effects);
+        assert_eq!(assignee_logins(&rig), ["mona"]);
+        assert!(toasts(&rig).is_empty());
+    }
+
+    #[test]
+    fn closing_an_unchanged_picker_sends_nothing() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        for kind in [IssuePickerKind::Assignees, IssuePickerKind::Labels] {
+            rig.input(IssuesInput::OpenPicker { kind });
+            // Check and uncheck: the same set, in any order.
+            rig.input(IssuesInput::TogglePickerRow {
+                id: "mona".to_owned(),
+            });
+            rig.input(IssuesInput::TogglePickerRow {
+                id: "mona".to_owned(),
+            });
+            rig.asked.clear();
+            rig.input(IssuesInput::ClosePicker);
+            assert!(asked_writes(&rig.asked).is_empty(), "{kind:?}");
+            assert!(rig.asked.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_refused_assignee_change_goes_back_with_an_error_toast() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::Assignees,
+        });
+        rig.input(IssuesInput::TogglePickerRow {
+            id: "hubot".to_owned(),
+        });
+        rig.asked.clear();
+        let effects = rig.screen.update(Event::Input(IssuesInput::ClosePicker));
+        let write = asked_writes(&effects)[0].clone();
+        assert_eq!(assignee_logins(&rig), ["octo", "hubot"]);
+        answer(
+            &mut rig,
+            write,
+            Err(ClientFailure::new(
+                FailureKind::Invalid,
+                "invalid input: you need triage access",
+            )),
+        );
+        assert_eq!(assignee_logins(&rig), ["octo"], "the old chips are back");
+        let row_labels: Vec<_> = rig
+            .screen
+            .view()
+            .rows
+            .iter()
+            .filter(|r| r.key == "106")
+            .map(|r| r.assignees_label.clone())
+            .collect();
+        assert_eq!(row_labels, [Some("octo".to_owned())]);
+        let toasts = toasts(&rig);
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].0.title, "Could not change the assignees");
+        // The control works again.
+        assert!(detail(&rig).assignee_control.is_some_and(|c| c.enabled));
+    }
+
+    #[test]
+    fn labels_apply_on_close_and_a_failure_restores_them() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let before: Vec<String> = detail(&rig).labels.into_iter().map(|l| l.name).collect();
+        assert_eq!(before, ["bug"]);
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::Labels,
+        });
+        rig.input(IssuesInput::TogglePickerRow {
+            id: "docs".to_owned(),
+        });
+        let effects = rig.screen.update(Event::Input(IssuesInput::ClosePicker));
+        let write = asked_writes(&effects)[0].clone();
+        assert_eq!(
+            write,
+            IssueWrite::SetLabels {
+                labels: vec!["bug".to_owned(), "docs".to_owned()]
+            }
+        );
+        // The new chip already has its colour, from the list that was kept.
+        let docs = detail(&rig)
+            .labels
+            .into_iter()
+            .find(|l| l.name == "docs")
+            .expect("a chip");
+        assert_eq!(docs.color.map(|c| c.background), Some("#0075CA".to_owned()));
+        answer(
+            &mut rig,
+            write,
+            Err(ClientFailure::new(FailureKind::Invalid, "no")),
+        );
+        let after: Vec<String> = detail(&rig).labels.into_iter().map(|l| l.name).collect();
+        assert_eq!(after, before);
+        assert_eq!(toasts(&rig)[0].0.title, "Could not change the labels");
+    }
+
+    #[test]
+    fn label_chips_carry_a_background_and_readable_text() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let bug = detail(&rig).labels.remove(0);
+        let color = bug.color.expect("a colour");
+        assert_eq!(color.background, "#D73A4A");
+        assert_eq!(color.foreground, "#FFFFFF");
+        assert_eq!(bug.description.as_deref(), Some("Something is broken"));
+        let row = rig.screen.view().rows.remove(0);
+        assert!(row.labels.iter().all(|l| l.color.is_some()));
+    }
+
+    #[test]
+    fn assign_yourself_is_offered_while_nobody_is_assigned_and_sends_me() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        assert!(detail(&rig).assign_yourself.is_none(), "octo is assigned");
+        rig.open(UNASSIGNED);
+        let d = detail(&rig);
+        assert!(d.assignees.is_empty());
+        let offer = d.assign_yourself.expect("an offer");
+        assert!(offer.enabled);
+        rig.asked.clear();
+        let effects = rig.screen.update(Event::Input(IssuesInput::AssignYourself));
+        assert_eq!(
+            asked_writes(&effects),
+            [&IssueWrite::SetAssignees {
+                assignees: vec![ASSIGNEE_ME.to_owned()]
+            }]
+        );
+        assert_eq!(
+            assignee_logins(&rig),
+            ["You"],
+            "a stand-in until the tracker answers"
+        );
+        rig.run(effects);
+        assert_eq!(assignee_logins(&rig), [DEMO_ISSUE_LOGIN]);
+        assert!(detail(&rig).assign_yourself.is_none());
+    }
+
+    #[test]
+    fn the_assignee_picker_offers_assign_yourself_while_nothing_is_checked() {
+        let mut rig = Rig::new();
+        rig.open(UNASSIGNED);
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::Assignees,
+        });
+        assert!(
+            rig.screen
+                .view()
+                .picker
+                .expect("open")
+                .assign_yourself
+                .is_some()
+        );
+        rig.input(IssuesInput::TogglePickerRow {
+            id: "mona".to_owned(),
+        });
+        assert!(
+            rig.screen
+                .view()
+                .picker
+                .expect("open")
+                .assign_yourself
+                .is_none()
+        );
+        rig.input(IssuesInput::ClearPicker);
+        rig.input(IssuesInput::AssignYourself);
+        assert!(rig.screen.view().picker.is_none(), "it applies and closes");
+        assert_eq!(assignee_logins(&rig), [DEMO_ISSUE_LOGIN]);
+    }
+
+    #[test]
+    fn a_tracker_with_one_assignee_gets_a_single_select_picker() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        reload_with(&mut rig, |issue| {
+            issue.capabilities.multiple_assignees = false;
+        });
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::Assignees,
+        });
+        let picker = rig.screen.view().picker.expect("open");
+        assert!(picker.picker.single && picker.can_clear);
+        rig.input(IssuesInput::TogglePickerRow {
+            id: "mona".to_owned(),
+        });
+        let checked: Vec<_> = rig
+            .screen
+            .view()
+            .picker
+            .expect("open")
+            .picker
+            .rows
+            .into_iter()
+            .filter(|r| r.checked)
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(checked, ["mona"], "mona replaced octo");
+    }
+
+    #[test]
+    fn the_pickers_need_the_capability_and_the_permission() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        assert!(detail(&rig).assignee_control.is_some() && detail(&rig).label_control.is_some());
+        reload_with(&mut rig, |issue| {
+            issue.permissions.can_set_labels = false;
+        });
+        assert!(detail(&rig).label_control.is_none());
+        assert!(detail(&rig).assignee_control.is_some());
+        reload_with(&mut rig, |issue| {
+            issue.permissions.can_set_labels = false;
+            issue.capabilities.set_assignees = false;
+        });
+        assert!(detail(&rig).assignee_control.is_none());
+        assert!(detail(&rig).assign_yourself.is_none());
+        let before = rig.asked.len();
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::Labels,
+        });
+        assert_eq!(rig.asked.len(), before, "a hidden control cannot be opened");
+        assert!(rig.screen.view().picker.is_none());
+    }
+
+    #[test]
+    fn offline_the_pickers_and_their_writes_are_disabled_with_a_reason() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        rig.screen.set_online(false);
+        let d = detail(&rig);
+        for control in [&d.assignee_control, &d.label_control] {
+            let control = control.as_ref().expect("still drawn");
+            assert!(!control.enabled);
+            assert_eq!(control.disabled_reason.as_deref(), Some(OFFLINE_REASON));
+        }
+        rig.asked.clear();
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::Assignees,
+        });
+        rig.input(IssuesInput::AssignYourself);
+        assert!(rig.asked.is_empty() && rig.screen.view().picker.is_none());
+
+        // A picker open when the connection drops cannot send its change.
+        rig.screen.set_online(true);
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::Assignees,
+        });
+        rig.input(IssuesInput::TogglePickerRow {
+            id: "mona".to_owned(),
+        });
+        rig.screen.set_online(false);
+        let picker = rig.screen.view().picker.expect("open");
+        assert_eq!(
+            picker.apply_disabled_reason.as_deref(),
+            Some(OFFLINE_REASON)
+        );
+        rig.asked.clear();
+        rig.input(IssuesInput::ClosePicker);
+        assert!(asked_writes(&rig.asked).is_empty());
+        assert_eq!(assignee_logins(&rig), ["octo"]);
+    }
+
+    #[test]
+    fn type_and_milestone_show_when_listed_and_wait_for_the_tracker() {
+        let mut rig = Rig::new();
+        rig.asked.clear();
+        rig.open("106");
+        // Reading the issue quietly reads the lists that decide whether the controls exist.
+        assert!(rig.asked.iter().any(|e| matches!(
+            e,
+            Effect::LoadIssueCandidates {
+                kind: IssueCandidateKind::Types,
+                refresh: false,
+                ..
+            }
+        )));
+        let d = detail(&rig);
+        assert!(d.type_control.is_some() && d.milestone_control.is_some());
+        assert!(d.issue_type.is_none() && d.milestone.is_none());
+
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::IssueType,
+        });
+        let picker = rig.screen.view().picker.expect("open");
+        assert!(picker.picker.single);
+        assert_eq!(picker.picker.rows.len(), 3);
+        assert!(picker.picker.rows[0].swatch.is_some());
+        rig.input(IssuesInput::TogglePickerRow {
+            id: "T1".to_owned(),
+        });
+        let effects = rig.screen.update(Event::Input(IssuesInput::ClosePicker));
+        assert_eq!(
+            asked_writes(&effects),
+            [&IssueWrite::SetType {
+                type_id: Some("T1".to_owned())
+            }]
+        );
+        assert!(detail(&rig).issue_type.is_none(), "not optimistic");
+        rig.run(effects);
+        assert_eq!(
+            detail(&rig).issue_type.map(|t| t.name),
+            Some("Bug".to_owned())
+        );
+
+        // Clearing sends None.
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::IssueType,
+        });
+        rig.input(IssuesInput::ClearPicker);
+        rig.input(IssuesInput::ClosePicker);
+        assert!(detail(&rig).issue_type.is_none());
+
+        rig.pick(IssuePickerKind::Milestone, &["2"]);
+        assert_eq!(
+            detail(&rig).milestone.map(|m| m.title),
+            Some("v1.1".to_owned())
+        );
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::Milestone,
+        });
+        rig.input(IssuesInput::TogglePickerRow { id: "1".to_owned() });
+        rig.input(IssuesInput::ClosePicker);
+        let milestone = detail(&rig).milestone.expect("v1.0");
+        assert_eq!(milestone.due_label.as_deref(), Some("Due 2027-01-31"));
+    }
+
+    #[test]
+    fn a_failed_type_write_changes_nothing_and_raises_a_toast() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::IssueType,
+        });
+        rig.input(IssuesInput::TogglePickerRow {
+            id: "T2".to_owned(),
+        });
+        let effects = rig.screen.update(Event::Input(IssuesInput::ClosePicker));
+        let write = asked_writes(&effects)[0].clone();
+        answer(
+            &mut rig,
+            write,
+            Err(ClientFailure::new(FailureKind::Invalid, "nope")),
+        );
+        assert!(detail(&rig).issue_type.is_none());
+        assert_eq!(toasts(&rig)[0].0.title, "Could not set the issue type");
+    }
+
+    #[test]
+    fn an_empty_candidate_list_leaves_the_type_control_out() {
+        let mut rig = Rig::new();
+        rig.open("106");
+        let effects = rig.screen.update(Event::CandidatesLoaded {
+            repository_id: rig.apex,
+            kind: IssueCandidateKind::Types,
+            refresh: true,
+            result: Ok(IssueCandidates::Types(Vec::new())),
+        });
+        assert!(effects.is_empty());
+        assert!(detail(&rig).type_control.is_none());
+        assert!(detail(&rig).milestone_control.is_some());
+    }
+
+    #[test]
+    fn the_new_issue_sheet_picks_labels_and_assignees_with_pickers() {
+        let mut rig = Rig::new();
+        rig.input(IssuesInput::StartNewIssue);
+        let sheet = rig.screen.view().new_issue.expect("a sheet");
+        assert!(sheet.label_control.is_some() && sheet.assignee_control.is_some());
+        rig.pick(IssuePickerKind::NewIssueLabels, &["bug"]);
+        rig.pick(IssuePickerKind::NewIssueAssignees, &["mona"]);
+        rig.input(IssuesInput::AssignYourself);
+        let sheet = rig.screen.view().new_issue.expect("a sheet");
+        assert_eq!(sheet.labels[0].name, "bug");
+        assert!(sheet.labels[0].color.is_some());
+        assert_eq!(sheet.assignees[0].login, "mona");
+        // Assign yourself in the open picker adds `@me`.
+        rig.input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::NewIssueAssignees,
+        });
+        rig.input(IssuesInput::ClearPicker);
+        rig.input(IssuesInput::AssignYourself);
+        rig.input(IssuesInput::ClosePicker);
+        let sheet = rig.screen.view().new_issue.expect("a sheet");
+        assert_eq!(sheet.assignees.len(), 1);
+        assert_eq!(sheet.assignees[0].id, ASSIGNEE_ME);
+        rig.input(IssuesInput::SetNewIssueTitle {
+            text: "Hello".to_owned(),
+        });
+        rig.input(IssuesInput::SubmitNewIssue);
+        let created = rig
+            .asked
+            .iter()
+            .find_map(|e| match e {
+                Effect::CreateIssue { issue, .. } => Some(issue.clone()),
+                _ => None,
+            })
+            .expect("created");
+        assert_eq!(created.assignees, [ASSIGNEE_ME]);
+        assert_eq!(created.labels, ["bug"]);
     }
 
     #[test]

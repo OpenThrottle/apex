@@ -6,8 +6,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use ot_store::domain::{
-    Issue, IssueComment, IssueFilter, IssueState, IssueStateFilter, IssueSummary, IssueTrackerKind,
-    IssueTransition, NewIssue,
+    Issue, IssueComment, IssueFilter, IssueLabel, IssueState, IssueStateFilter, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueUser, NewIssue,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -198,11 +198,11 @@ impl IssueTracker for GlabTracker {
                 )
                 .await?;
             Ok(Issue {
-                summary,
                 body,
                 author,
                 created_at,
                 comments: parse_notes(&notes)?,
+                ..Issue::new(summary)
             })
         })
     }
@@ -398,6 +398,7 @@ impl RawNote {
             author: self.author.map(|author| author.username),
             body: self.body,
             created_at: self.created_at,
+            ..IssueComment::default()
         }
     }
 }
@@ -416,9 +417,9 @@ impl RawIssue {
             assignees: self
                 .assignees
                 .iter()
-                .map(|user| user.username.clone())
+                .map(|user| IssueUser::named(user.username.clone()))
                 .collect(),
-            labels: self.labels.clone(),
+            labels: self.labels.iter().cloned().map(IssueLabel::named).collect(),
             url: self.web_url.clone(),
             updated_at: self.updated_at.clone(),
         }
@@ -517,8 +518,11 @@ mod tests {
         assert_eq!(issues.len(), 2);
         assert_eq!(issues[0].key, "7");
         assert_eq!(issues[0].state, IssueState::open());
-        assert_eq!(issues[0].assignees, vec!["alice"]);
-        assert_eq!(issues[0].labels, vec!["bug", "ui"]);
+        assert_eq!(issues[0].assignees, vec![IssueUser::named("alice")]);
+        assert_eq!(
+            issues[0].labels,
+            vec![IssueLabel::named("bug"), IssueLabel::named("ui")]
+        );
         assert_eq!(issues[1].state, IssueState::closed());
         assert!(parse_summaries("nope").is_err());
         Ok(())

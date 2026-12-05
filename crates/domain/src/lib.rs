@@ -80,10 +80,11 @@ pub use ids::{
     ProjectFolderId, ProjectId, RepositoryId, RunId, ScheduleId, ScheduleRunId, SessionId, TaskId,
 };
 pub use issue::{
-    ChatIssueLink, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue, IssueComment,
-    IssueFilter, IssueState, IssueStateCategory, IssueStateFilter, IssueSummary, IssueTrackerKind,
-    IssueTrackerKindParseError, IssueTransition, JiraProject, LinearTeam, NewIssue,
-    issue_key_from_url, jira_site_host,
+    ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
+    IssueCapabilities, IssueComment, IssueFilter, IssueLabel, IssueMilestone, IssuePermissions,
+    IssueState, IssueStateCategory, IssueStateFilter, IssueStateReason, IssueSummary,
+    IssueTrackerKind, IssueTrackerKindParseError, IssueTransition, IssueType, IssueUser,
+    JiraProject, LinearTeam, NewIssue, issue_key_from_url, jira_site_host,
 };
 pub use jsonc::strip_jsonc;
 pub use ledger::{

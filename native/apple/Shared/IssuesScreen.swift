@@ -31,7 +31,7 @@ struct IssuesScreen: View {
                 set: { if !$0 && view.newIssue != nil { input(.cancelNewIssue) } }
             )) {
                 if let sheet = view.newIssue {
-                    NewIssueSheet(view: sheet, send: input)
+                    NewIssueSheet(view: sheet, picker: view.picker, send: input)
                         #if os(macOS)
                         .frame(width: scale(480))
                         #endif
@@ -46,7 +46,7 @@ struct IssuesScreen: View {
                     .frame(width: scale(.list) * 1.25)
                 Divider().overlay(Tokens.Colors.border)
                 if let detail = view.detail {
-                    IssueDetailPane(detail: detail, send: input)
+                    IssueDetailPane(detail: detail, picker: view.picker, send: input, intent: send)
                         .id(detail.key)
                 } else {
                     Image(systemName: "exclamationmark.circle")
@@ -56,7 +56,7 @@ struct IssuesScreen: View {
                 }
             }
         } else if let detail = view.detail {
-            IssueDetailPane(detail: detail, send: input)
+            IssueDetailPane(detail: detail, picker: view.picker, send: input, intent: send)
                 .id(detail.key)
         } else {
             IssueListColumn(view: view, send: send)
@@ -123,7 +123,7 @@ private struct IssueListColumn: View {
             .labelsHidden().pickerStyle(.segmented)
             OTHStack(spacing: .sm) {
                 Picker(
-                    view.assigneePlaceholder,
+                    "Assignee",
                     selection: Binding(
                         get: { view.assigneeChoices.first { $0.selected }?.mode ?? .anyone },
                         set: { input(.setAssigneeMode(mode: $0)) })
@@ -131,14 +131,25 @@ private struct IssueListColumn: View {
                     ForEach(view.assigneeChoices, id: \.mode) { Text($0.label).tag($0.mode) }
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
-                if view.showAssigneeText {
-                    CommitField(placeholder: view.assigneePlaceholder, value: view.assigneeText) {
-                        input(.assigneeCommitted(text: $0))
+                if let control = view.assigneeControl {
+                    IssuePickerButton(control: control, picker: view.picker, send: input) {
+                        if let user = view.assigneeFilter {
+                            PickerAvatar(url: user.avatarUrl, name: user.login)
+                            Text(user.login).otFont(.body)
+                        } else {
+                            Text(control.label).otFont(.body)
+                        }
                     }
                 }
-            }
-            CommitField(placeholder: view.labelPlaceholder, value: view.labelText) {
-                input(.labelCommitted(text: $0))
+                if let control = view.labelControl {
+                    IssuePickerButton(control: control, picker: view.picker, send: input) {
+                        if view.labelFilter.isEmpty {
+                            Text(control.label).otFont(.body)
+                        } else {
+                            LabelChips(labels: view.labelFilter)
+                        }
+                    }
+                }
             }
             CommitField(placeholder: view.queryPlaceholder, value: view.query) {
                 input(.queryCommitted(text: $0))
@@ -237,12 +248,12 @@ private struct IssueRow: View {
 
 /// Labels as small neutral pills that wrap.
 private struct LabelChips: View {
-    let labels: [String]
+    let labels: [IssueLabelView]
     private let scale = OTScale()
 
     var body: some View {
         WrapLayout(spacing: scale(.xs)) {
-            ForEach(labels, id: \.self) { SoftPill(text: $0, tone: .neutral) }
+            ForEach(labels, id: \.name) { ColorChip(text: $0.name, color: $0.color, help: $0.description) }
         }
     }
 }
@@ -291,6 +302,8 @@ private struct DraftField: View {
     let placeholder: String
     let value: String
     var lines: ClosedRange<Int> = 1...1
+    /// A counter the model bumps to ask for focus (quote reply); 0 never does.
+    var focusToken: UInt64 = 0
     let onChange: (String) -> Void
 
     @State private var draft = ""
@@ -304,6 +317,12 @@ private struct DraftField: View {
             .otField(focused: focused)
             .otFont(.body)
             .onAppear { draft = value }
+            .onChange(of: focusToken) { _, new in
+                if new != 0 {
+                    draft = value
+                    focused = true
+                }
+            }
             .onChange(of: draft) { _, new in
                 if new != value { onChange(new) }
             }
@@ -317,7 +336,9 @@ private struct DraftField: View {
 
 private struct IssueDetailPane: View {
     let detail: IssueDetailView
+    let picker: IssueChoicePickerView?
     let send: (IssuesInput) -> Void
+    let intent: (Intent) -> Void
 
     var body: some View {
         ScrollView {
@@ -335,6 +356,18 @@ private struct IssueDetailPane: View {
             .frame(maxWidth: .infinity)
         }
         .background(Tokens.Colors.surface)
+        .issueDeleteDialog(detail.pendingDelete, send: send)
+        .sheet(isPresented: Binding(
+            get: { detail.duplicatePrompt != nil },
+            set: { if !$0 && detail.duplicatePrompt != nil { send(.cancelDuplicate) } }
+        )) {
+            if let prompt = detail.duplicatePrompt {
+                DuplicateSheet(prompt: prompt, send: send)
+                    #if os(macOS)
+                    .frame(width: 420)
+                    #endif
+            }
+        }
     }
 
     private var header: some View {
@@ -343,12 +376,12 @@ private struct IssueDetailPane: View {
                 Text(detail.displayKey).otFont(.body, design: .monospaced)
                     .foregroundStyle(Tokens.Colors.textMuted)
                 Pill(text: detail.stateLabel, tone: detail.stateTone)
+                if detail.pinned { Image(systemName: "pin.fill").foregroundStyle(Tokens.Colors.textMuted) }
                 if detail.loading { ProgressView().controlSize(.small) }
             }
             Text(detail.title).otFont(.title).foregroundStyle(Tokens.Colors.text)
                 .textSelection(.enabled)
-            if !detail.labels.isEmpty { LabelChips(labels: detail.labels) }
-            Text(detail.assigneesLabel).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            WrapLayoutRow { controls }
             if let byline = detail.byline {
                 Text(byline).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
@@ -356,6 +389,56 @@ private struct IssueDetailPane: View {
                 Link(detail.openLabel, destination: url).otFont(.body)
             }
         }
+    }
+
+    /// Assignees, labels, type and milestone: each a picker button where the tracker lets the
+    /// viewer change it, plain otherwise.
+    @ViewBuilder private var controls: some View {
+        if let control = detail.assigneeControl {
+            IssuePickerButton(control: control, picker: picker, send: send) { assignees }
+        } else {
+            OTHStack(spacing: .xs) { assignees }
+        }
+        if let yourself = detail.assignYourself {
+            Button(yourself.label) { send(.assignYourself) }
+                .otLinkButton()
+                .otFont(.caption)
+                .disabled(!yourself.enabled)
+                .help(yourself.disabledReason ?? "")
+        }
+        if let control = detail.labelControl {
+            IssuePickerButton(control: control, picker: picker, send: send) {
+                if detail.labels.isEmpty {
+                    Text(control.label).otFont(.caption)
+                } else {
+                    LabelChips(labels: detail.labels)
+                }
+            }
+        } else if !detail.labels.isEmpty {
+            LabelChips(labels: detail.labels)
+        }
+        if let control = detail.typeControl {
+            IssuePickerButton(control: control, picker: picker, send: send) {
+                Text(detail.issueType?.name ?? control.label).otFont(.caption)
+            }
+        } else if let kind = detail.issueType {
+            ColorChip(text: kind.name, color: kind.color, help: kind.description)
+        }
+        if let control = detail.milestoneControl {
+            IssuePickerButton(control: control, picker: picker, send: send) {
+                Label(detail.milestone?.title ?? control.label, systemImage: "flag").otFont(.caption)
+            }
+        } else if let milestone = detail.milestone {
+            Label(milestone.title, systemImage: "flag").otFont(.caption)
+                .foregroundStyle(Tokens.Colors.textMuted)
+                .help(milestone.description ?? milestone.dueLabel ?? "")
+        }
+    }
+
+    @ViewBuilder private var assignees: some View {
+        ForEach(detail.assignees, id: \.id) { PickerAvatar(url: $0.avatarUrl, name: $0.login) }
+        Text(detail.assigneesLabel).otFont(.caption)
+            .foregroundStyle(Tokens.Colors.textMuted)
     }
 
     private var transitions: some View {
@@ -374,7 +457,6 @@ private struct IssueDetailPane: View {
                 }
             }
             if !detail.canTransition { Reason(text: detail.transitionDisabledReason) }
-            FieldError(text: detail.transitionError)
         }
     }
 
@@ -408,16 +490,33 @@ private struct IssueDetailPane: View {
             if let status = detail.linkChatStatus {
                 Text(status).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
             }
-            FieldError(text: detail.linkChatError)
         }
     }
 
     @ViewBuilder private var body_: some View {
-        if let doc = detail.body {
-            MarkdownView(doc: doc)
+        if let edit = detail.editing {
+            IssueEditor(edit: edit, send: send)
+        } else if detail.body != nil || detail.bodyEmptyMessage != nil {
+            Card {
+                OTVStack(alignment: .leading, spacing: .sm) {
+                    if let doc = detail.body {
+                        MarkdownView(doc: doc)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else if let message = detail.bodyEmptyMessage {
+                        Text(message).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+                    }
+                }
+                .otPadding(.md)
+                .otPadding(.trailing, .xl)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        } else if let message = detail.bodyEmptyMessage {
-            Text(message).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+                .overlay(alignment: .topTrailing) {
+                    if hasMenu(detail.menu) {
+                        IssueItemMenu(menu: detail.menu, commentId: nil, send: send, intent: intent)
+                            .otPadding(.sm)
+                    }
+                }
+            }
+            .issueContextMenu(detail.menu, commentId: nil, send: send, intent: intent)
         }
     }
 
@@ -427,22 +526,8 @@ private struct IssueDetailPane: View {
             if detail.comments.isEmpty, let message = detail.commentsEmptyMessage {
                 Text(message).otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
             }
-            ForEach(Array(detail.comments.enumerated()), id: \.offset) { _, comment in
-                Card {
-                    OTVStack(alignment: .leading, spacing: .sm) {
-                        OTHStack(spacing: .sm) {
-                            Text(comment.author).otFont(.body, weight: .semibold)
-                                .foregroundStyle(Tokens.Colors.text)
-                            if let created = comment.createdLabel {
-                                Text(created).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
-                            }
-                        }
-                        MarkdownView(doc: comment.body)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .otPadding(.md)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
+            ForEach(detail.comments, id: \.id) { comment in
+                IssueCommentCard(comment: comment, send: send, intent: intent)
             }
         }
     }
@@ -451,7 +536,7 @@ private struct IssueDetailPane: View {
         OTVStack(alignment: .leading, spacing: .sm) {
             DraftField(
                 label: detail.commentLabel, placeholder: detail.commentPlaceholder,
-                value: detail.commentDraft, lines: 3...10
+                value: detail.commentDraft, lines: 3...10, focusToken: detail.commentFocus
             ) { send(.setCommentDraft(text: $0)) }
             OTHStack(alignment: .top, spacing: .sm) {
                 ReasonButton(
@@ -460,8 +545,270 @@ private struct IssueDetailPane: View {
                 ) { send(.submitComment) }
                 if detail.commentSending { ProgressView().controlSize(.small) }
             }
-            FieldError(text: detail.commentError)
         }
+    }
+}
+
+// MARK: - Comments, menus, editor
+
+private func hasMenu(_ menu: IssueMenuView) -> Bool {
+    !menu.copyActions.isEmpty || !menu.actions.isEmpty
+}
+
+/// One comment: author, time and the "…" menu; collapsed with its reason and a Show control when
+/// hidden; an editor in place while it is being edited.
+private struct IssueCommentCard: View {
+    let comment: IssueCommentView
+    let send: (IssuesInput) -> Void
+    let intent: (Intent) -> Void
+
+    var body: some View {
+        if let edit = comment.editing {
+            IssueEditor(edit: edit, send: send)
+        } else {
+            let collapsed = comment.hiddenReason != nil && !comment.expanded
+            Card {
+                OTVStack(alignment: .leading, spacing: .sm) {
+                    OTHStack(spacing: .sm) {
+                        Text(comment.author).otFont(.body, weight: .semibold)
+                            .foregroundStyle(Tokens.Colors.text)
+                        if let created = comment.createdLabel {
+                            Text(created).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                        }
+                        OTSpacer(minLength: .sm)
+                        if hasMenu(comment.menu) {
+                            IssueItemMenu(menu: comment.menu, commentId: comment.id, send: send, intent: intent)
+                        }
+                    }
+                    if let reason = comment.hiddenReason {
+                        OTHStack(spacing: .sm) {
+                            Text(reason).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+                            if let label = comment.expandLabel {
+                                Button(label) { send(.toggleHiddenComment(commentId: comment.id)) }
+                                    .otLinkButton()
+                                    .otFont(.caption)
+                            }
+                        }
+                    }
+                    if !collapsed {
+                        MarkdownView(doc: comment.body)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .otPadding(.md)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .opacity(collapsed ? 0.7 : 1)
+            .issueContextMenu(comment.menu, commentId: comment.id, send: send, intent: intent)
+            .issueDeleteDialog(comment.pendingDelete, send: send)
+        }
+    }
+}
+
+/// The items of an issue's or comment's menu: the copy entries, then what can be done to it.
+private struct IssueMenuItems: View {
+    let menu: IssueMenuView
+    let commentId: String?
+    let send: (IssuesInput) -> Void
+    let intent: (Intent) -> Void
+
+    var body: some View {
+        ForEach(menu.copyActions, id: \.label) { item in
+            Button(item.label) { intent(.copyText(text: item.text, label: item.toastLabel)) }
+        }
+        if !menu.copyActions.isEmpty && !menu.actions.isEmpty { Divider() }
+        ForEach(menu.actions, id: \.label) { action in
+            if action.id == .hide {
+                Menu(action.label) {
+                    ForEach(action.hideReasons, id: \.label) { choice in
+                        Button(choice.label) {
+                            if let commentId { send(.hideComment(commentId: commentId, reason: choice.reason)) }
+                        }
+                    }
+                }
+                .disabled(!action.enabled)
+            } else {
+                Button(role: action.destructive ? .destructive : nil) { run(action.id) } label: {
+                    Text(action.label)
+                }
+                .disabled(!action.enabled)
+                .help(action.disabledReason ?? "")
+            }
+        }
+    }
+
+    private func run(_ action: IssueAction) {
+        switch action {
+        // The whole body is quoted: SwiftUI's Markdown view gives no selection to quote.
+        case .quoteReply: send(.quoteReply(commentId: commentId, selection: nil))
+        case .referenceInNewIssue: send(.referenceInNewIssue(commentId: commentId))
+        case .edit: send(.startEdit(commentId: commentId))
+        case .pin: send(.pinIssue)
+        case .unpin: send(.unpinIssue)
+        case .unhide: if let commentId { send(.unhideComment(commentId: commentId)) }
+        case .delete: send(.requestDelete(commentId: commentId))
+        case .hide: break
+        }
+    }
+}
+
+/// The "…" button of an issue or comment card.
+private struct IssueItemMenu: View {
+    let menu: IssueMenuView
+    let commentId: String?
+    let send: (IssuesInput) -> Void
+    let intent: (Intent) -> Void
+
+    var body: some View {
+        Menu {
+            IssueMenuItems(menu: menu, commentId: commentId, send: send, intent: intent)
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(minWidth: 24, minHeight: 24)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More actions")
+        .accessibilityLabel("More actions")
+    }
+}
+
+private extension View {
+    /// The same items as the "…" menu on right-click (macOS) and long-press (iOS).
+    func issueContextMenu(
+        _ menu: IssueMenuView, commentId: String?,
+        send: @escaping (IssuesInput) -> Void, intent: @escaping (Intent) -> Void
+    ) -> some View {
+        contextMenu {
+            if hasMenu(menu) {
+                IssueMenuItems(menu: menu, commentId: commentId, send: send, intent: intent)
+            }
+        }
+    }
+
+    /// "Delete this …?": names what goes and that it cannot be undone. Confirm deletes; anything
+    /// else (Cancel, Esc, a tap outside) cancels.
+    func issueDeleteDialog(_ delete: IssueDeleteView?, send: @escaping (IssuesInput) -> Void) -> some View {
+        modifier(IssueDeleteDialog(delete: delete, send: send))
+    }
+}
+
+private struct IssueDeleteDialog: ViewModifier {
+    let delete: IssueDeleteView?
+    let send: (IssuesInput) -> Void
+    /// Set when Confirm is pressed, so the dialog's dismissal is not also read as a cancel.
+    @State private var confirmed = false
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(
+                delete?.heading ?? "", isPresented: Binding(
+                    get: { delete != nil },
+                    set: { shown in
+                        if !shown && delete != nil && !confirmed { send(.cancelDelete) }
+                    }
+                ), titleVisibility: .visible
+            ) {
+                if let delete {
+                    Button(delete.confirmLabel, role: .destructive) {
+                        confirmed = true
+                        send(.confirmDelete)
+                    }
+                    .disabled(!delete.canConfirm)
+                    Button(delete.cancelLabel, role: .cancel) {}
+                }
+            } message: {
+                if let delete { Text(delete.message) }
+            }
+            .onChange(of: delete == nil) { _, gone in
+                if gone { confirmed = false }
+            }
+    }
+}
+
+/// The editor that replaces a Markdown card: the title (for the issue) and the text, with Save and
+/// Cancel. A failed save leaves it open with its text.
+private struct IssueEditor: View {
+    let edit: IssueEditView
+    let send: (IssuesInput) -> Void
+
+    var body: some View {
+        Card {
+            OTVStack(alignment: .leading, spacing: .sm) {
+                Text(edit.heading).otFont(.caption, weight: .medium).foregroundStyle(Tokens.Colors.textMuted)
+                if let title = edit.title {
+                    DraftField(label: "Title", placeholder: "Title", value: title) {
+                        send(.setEditDraft(title: $0, body: nil))
+                    }
+                    .disabled(edit.saving)
+                }
+                DraftField(label: edit.heading, placeholder: edit.heading, value: edit.body, lines: 6...16) {
+                    send(.setEditDraft(title: nil, body: $0))
+                }
+                .disabled(edit.saving)
+                OTHStack(alignment: .top, spacing: .sm) {
+                    if edit.saving { ProgressView().controlSize(.small) }
+                    OTSpacer(minLength: .md)
+                    Button(edit.cancelLabel) { send(.cancelEdit) }
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(edit.saving)
+                    ReasonButton(
+                        title: edit.saveLabel, enabled: edit.canSave,
+                        reason: edit.saveDisabledReason, prominent: true
+                    ) { send(.saveEdit) }
+                }
+            }
+            .otPadding(.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// "Close as duplicate": asks for the original, then closes.
+private struct DuplicateSheet: View {
+    let prompt: DuplicatePromptView
+    let send: (IssuesInput) -> Void
+
+    var body: some View {
+        OTVStack(alignment: .leading, spacing: .md) {
+            Text(prompt.heading).otFont(.headline).foregroundStyle(Tokens.Colors.text)
+            if let error = prompt.error { Banner(text: error, tone: .danger) }
+            OTVStack(alignment: .leading, spacing: .xs) {
+                Text(prompt.label).otFont(.caption, weight: .medium).foregroundStyle(Tokens.Colors.textMuted)
+                DraftField(label: prompt.label, placeholder: prompt.placeholder, value: prompt.draft) {
+                    send(.setDuplicateDraft(text: $0))
+                }
+                .disabled(prompt.submitting)
+                .onSubmit { if prompt.canSubmit { send(.submitDuplicate) } }
+            }
+            if let original = prompt.original {
+                Text(original).otFont(.caption).foregroundStyle(Tokens.Colors.textMuted)
+            }
+            Reason(text: prompt.canSubmit ? nil : prompt.submitDisabledReason)
+            OTHStack(spacing: .sm) {
+                if prompt.submitting { ProgressView().controlSize(.small) }
+                OTSpacer(minLength: .md)
+                Button(prompt.cancelLabel) { send(.cancelDuplicate) }
+                    .keyboardShortcut(.cancelAction)
+                Button(prompt.submitLabel) { send(.submitDuplicate) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(OTTheme.toneActive)
+                    .disabled(!prompt.canSubmit)
+            }
+        }
+        .otPadding(.lg)
+    }
+}
+
+/// Children in a wrapping row.
+private struct WrapLayoutRow<Content: View>: View {
+    @ViewBuilder let content: Content
+    private let scale = OTScale()
+
+    var body: some View {
+        WrapLayout(spacing: scale(.xs)) { content }
     }
 }
 
@@ -469,6 +816,7 @@ private struct IssueDetailPane: View {
 
 private struct NewIssueSheet: View {
     let view: NewIssueSheetView
+    let picker: IssueChoicePickerView?
     let send: (IssuesInput) -> Void
 
     var body: some View {
@@ -484,9 +832,28 @@ private struct NewIssueSheet: View {
                     label: view.bodyLabel, placeholder: view.bodyPlaceholder, value: view.body, lines: 5...12
                 ) { send(.setNewIssueBody(text: $0)) }
             }
-            field(view.labelsLabel) {
-                DraftField(label: view.labelsLabel, placeholder: view.labelsPlaceholder, value: view.labels) {
-                    send(.setNewIssueLabels(text: $0))
+            if let control = view.labelControl {
+                field(view.labelsLabel) {
+                    IssuePickerButton(control: control, picker: picker, send: send) {
+                        if view.labels.isEmpty {
+                            Text("None").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+                        } else {
+                            LabelChips(labels: view.labels)
+                        }
+                    }
+                }
+            }
+            if let control = view.assigneeControl {
+                field(view.assigneesLabel) {
+                    IssuePickerButton(control: control, picker: picker, send: send) {
+                        if view.assignees.isEmpty {
+                            Text("Nobody").otFont(.body).foregroundStyle(Tokens.Colors.textMuted)
+                        }
+                        ForEach(view.assignees, id: \.id) { user in
+                            PickerAvatar(url: user.avatarUrl, name: user.login)
+                            Text(user.login).otFont(.body)
+                        }
+                    }
                 }
             }
             FieldError(text: view.error)

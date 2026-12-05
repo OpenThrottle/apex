@@ -1,0 +1,19 @@
+{
+  "data": {
+    "repository": {
+      "assignableUsers": {
+        "nodes": [
+          {
+            "login": "octobot",
+            "name": "",
+            "avatarUrl": "https://avatars.githubusercontent.com/u/2?v=4"
+          }
+        ],
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": "Y3Vyc30z"
+        }
+      }
+    }
+  }
+}

@@ -113,7 +113,7 @@ fn runs(text: &str, ranges: &[HighlightRange]) -> Vec<(String, bool)> {
 }
 
 #[component]
-fn Highlighted(text: String, ranges: Vec<HighlightRange>) -> Element {
+pub(crate) fn Highlighted(text: String, ranges: Vec<HighlightRange>) -> Element {
     rsx! {
         for (run , on) in runs(&text, &ranges) {
             if on {

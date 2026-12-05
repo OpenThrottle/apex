@@ -1,4 +1,5 @@
-//! Issue tools: create_issue, get_issue. They reach the repository's own tracker (its forge's
+//! Issue tools: create_issue, get_issue, update_issue, set_issue_labels, set_issue_assignees,
+//! list_issue_labels, list_issue_assignees. They reach the repository's own tracker (its forge's
 //! issues, or the Linear team or Jira project bound to it in the apps' Issues settings).
 
 use std::sync::Arc;
@@ -36,6 +37,47 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             ),
             get_issue,
         ),
+        tool::<Update, _, _>(
+            "update_issue",
+            format!(
+                "Change an issue's title and/or body (Markdown); give at least one. key as in \
+                 get_issue. Returns the issue afterwards. {repository}"
+            ),
+            update_issue,
+        ),
+        tool::<SetLabels, _, _>(
+            "set_issue_labels",
+            format!(
+                "Replace ALL of an issue's labels with labels (names, as list_issue_labels \
+                 gives them); an empty list clears them. A tracker may refuse. {repository}"
+            ),
+            set_issue_labels,
+        ),
+        tool::<SetAssignees, _, _>(
+            "set_issue_assignees",
+            format!(
+                "Replace ALL of an issue's assignees with assignees (the id from \
+                 list_issue_assignees, or \"@me\"); an empty list clears them. Linear and Jira \
+                 take one assignee; some trackers do not support assigning. {repository}"
+            ),
+            set_issue_assignees,
+        ),
+        tool::<Repo, _, _>(
+            "list_issue_labels",
+            format!(
+                "The labels the repository's tracker offers, with colour and description where \
+                 it has them. {repository}"
+            ),
+            list_issue_labels,
+        ),
+        tool::<Repo, _, _>(
+            "list_issue_assignees",
+            format!(
+                "The people an issue in the repository can be assigned to: id (what \
+                 set_issue_assignees takes), login and name. {repository}"
+            ),
+            list_issue_assignees,
+        ),
     ]
 }
 
@@ -59,6 +101,51 @@ struct Create {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Get {
     key: String,
+    #[serde(default)]
+    repository_id: Option<String>,
+    #[serde(default)]
+    workspace_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Update {
+    key: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    repository_id: Option<String>,
+    #[serde(default)]
+    workspace_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SetLabels {
+    key: String,
+    labels: Vec<String>,
+    #[serde(default)]
+    repository_id: Option<String>,
+    #[serde(default)]
+    workspace_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SetAssignees {
+    key: String,
+    assignees: Vec<String>,
+    #[serde(default)]
+    repository_id: Option<String>,
+    #[serde(default)]
+    workspace_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Repo {
     #[serde(default)]
     repository_id: Option<String>,
     #[serde(default)]
@@ -143,4 +230,91 @@ async fn get_issue(shared: Arc<Shared>, args: Get) -> ToolResult {
         }
         Err(err) => Err(err.into()),
     }
+}
+
+/// An issue as written back after a change: its context text, and the issue itself.
+fn changed(issue: &ot_client::domain::Issue) -> ToolResult {
+    Ok(Outcome::new(issue.as_context(), wrap("issue", issue)?))
+}
+
+fn missing(key: &str, err: ot_client::ClientError) -> ToolError {
+    if is_not_found(&err) {
+        ToolError::new(format!("issue {key} not found"))
+    } else {
+        err.into()
+    }
+}
+
+async fn update_issue(shared: Arc<Shared>, args: Update) -> ToolResult {
+    let client = shared.client().await?;
+    let repository_id = repository(
+        &shared,
+        &client,
+        args.repository_id.as_deref(),
+        args.workspace_path.as_deref(),
+    )
+    .await?;
+    let issue = client
+        .issues_update(repository_id, args.key.clone(), args.title, args.body)
+        .await
+        .map_err(|err| missing(&args.key, err))?;
+    changed(&issue)
+}
+
+async fn set_issue_labels(shared: Arc<Shared>, args: SetLabels) -> ToolResult {
+    let client = shared.client().await?;
+    let repository_id = repository(
+        &shared,
+        &client,
+        args.repository_id.as_deref(),
+        args.workspace_path.as_deref(),
+    )
+    .await?;
+    let issue = client
+        .issues_set_labels(repository_id, args.key.clone(), args.labels)
+        .await
+        .map_err(|err| missing(&args.key, err))?;
+    changed(&issue)
+}
+
+async fn set_issue_assignees(shared: Arc<Shared>, args: SetAssignees) -> ToolResult {
+    let client = shared.client().await?;
+    let repository_id = repository(
+        &shared,
+        &client,
+        args.repository_id.as_deref(),
+        args.workspace_path.as_deref(),
+    )
+    .await?;
+    let issue = client
+        .issues_set_assignees(repository_id, args.key.clone(), args.assignees)
+        .await
+        .map_err(|err| missing(&args.key, err))?;
+    changed(&issue)
+}
+
+async fn list_issue_labels(shared: Arc<Shared>, args: Repo) -> ToolResult {
+    let client = shared.client().await?;
+    let repository_id = repository(
+        &shared,
+        &client,
+        args.repository_id.as_deref(),
+        args.workspace_path.as_deref(),
+    )
+    .await?;
+    let labels = client.issues_labels(repository_id, None).await?;
+    Ok(Outcome::new(pretty(&labels), wrap("labels", &labels)?))
+}
+
+async fn list_issue_assignees(shared: Arc<Shared>, args: Repo) -> ToolResult {
+    let client = shared.client().await?;
+    let repository_id = repository(
+        &shared,
+        &client,
+        args.repository_id.as_deref(),
+        args.workspace_path.as_deref(),
+    )
+    .await?;
+    let users = client.issues_assignable_users(repository_id, None).await?;
+    Ok(Outcome::new(pretty(&users), wrap("assignees", &users)?))
 }

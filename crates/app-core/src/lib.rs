@@ -112,6 +112,7 @@ pub mod memory;
 pub mod model_fetch;
 pub mod notifications;
 pub mod pairing;
+pub mod picker;
 pub mod plans;
 mod probe;
 pub mod problem;
@@ -229,9 +230,13 @@ pub use issue_settings::{
     JiraSettingsView, LinearSettingsView,
 };
 pub use issues::{
-    IssueAssigneeChoiceView, IssueAssigneeMode, IssueCommentView, IssueDetailView, IssueRowView,
-    IssueStateChoiceView, IssueTransitionView, IssuesInput, IssuesUnavailableView, IssuesView,
-    LINK_CHAT_CHOICES_MAX, LinkChatChoiceView, LinkedChat, NewIssueSheetView,
+    AssignYourselfView, DuplicatePromptView, HideReasonChoiceView, IssueAction, IssueActionView,
+    IssueAssigneeChoiceView, IssueAssigneeMode, IssueCandidateKind, IssueCandidates,
+    IssueChoicePickerView, IssueCommentView, IssueControlView, IssueDeleteView, IssueDetailView,
+    IssueEditView, IssueLabelView, IssueMenuView, IssueMilestoneView, IssuePickerKind,
+    IssueRowView, IssueStateChoiceView, IssueTransitionView, IssueTypeView, IssueUserView,
+    IssuesInput, IssuesUnavailableView, IssuesView, LINK_CHAT_CHOICES_MAX, LinkChatChoiceView,
+    LinkedChat, NewIssueSheetView,
 };
 pub use local_models_settings::{
     LocalChoiceView, LocalModelsInput, LocalModelsSettingsView, LocalModelsTestView,
@@ -253,6 +258,7 @@ pub use ot_charts as charts;
 pub use ot_client::domain;
 pub use ot_markdown as markdown;
 pub use pairing::{Credentials, PairScreen, PairView};
+pub use picker::{ChipColorView, Picker, PickerItem, PickerRowView, PickerView};
 pub use plans::{FilterChipView, PlanFilter, PlanRowView, PlansSnapshot, PlansView};
 pub use probe::mark_first_frame;
 pub use problem::ScreenProblem;

@@ -11,8 +11,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use ot_store::domain::{
-    Issue, IssueComment, IssueFilter, IssueState, IssueStateFilter, IssueSummary, IssueTrackerKind,
-    IssueTransition, NewIssue, normalize_remote_url,
+    Issue, IssueComment, IssueFilter, IssueLabel, IssueState, IssueStateFilter, IssueSummary,
+    IssueTrackerKind, IssueTransition, IssueUser, NewIssue, normalize_remote_url,
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -475,13 +475,14 @@ fn parse_summary(value: &Value) -> Result<IssueSummary, IssueError> {
         .into_iter()
         .flatten()
         .filter_map(|label| text(label, "name"))
+        .map(IssueLabel::named)
         .collect();
     Ok(IssueSummary {
         tracker: IssueTrackerKind::Forgejo,
         key,
         title,
         state,
-        assignees,
+        assignees: assignees.into_iter().map(IssueUser::named).collect(),
         labels,
         url: text(value, "html_url").unwrap_or_default(),
         updated_at: text(value, "updated_at"),
@@ -493,13 +494,13 @@ fn parse_comment(value: &Value) -> IssueComment {
         author: login_of(value, "user"),
         body: text(value, "body").unwrap_or_default(),
         created_at: text(value, "created_at"),
+        ..IssueComment::default()
     }
 }
 
 /// An issue and its comments (a JSON array, oldest first as Forgejo sends them).
 fn parse_issue(issue: &Value, comments: &Value) -> Result<Issue, IssueError> {
     Ok(Issue {
-        summary: parse_summary(issue)?,
         body: text(issue, "body").unwrap_or_default(),
         author: login_of(issue, "user"),
         created_at: text(issue, "created_at"),
@@ -509,6 +510,7 @@ fn parse_issue(issue: &Value, comments: &Value) -> Result<Issue, IssueError> {
             .flatten()
             .map(parse_comment)
             .collect(),
+        ..Issue::new(parse_summary(issue)?)
     })
 }
 
@@ -618,8 +620,11 @@ esac
         )?;
         assert_eq!(issue.summary.key, "7");
         assert_eq!(issue.summary.state, IssueState::open());
-        assert_eq!(issue.summary.assignees, vec!["matt"]);
-        assert_eq!(issue.summary.labels, vec!["bug", "ui"]);
+        assert_eq!(issue.summary.assignees, vec![IssueUser::named("matt")]);
+        assert_eq!(
+            issue.summary.labels,
+            vec![IssueLabel::named("bug"), IssueLabel::named("ui")]
+        );
         assert_eq!(issue.summary.url, "https://git.example.com/o/r/issues/7");
         assert_eq!(
             issue.summary.updated_at.as_deref(),

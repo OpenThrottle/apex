@@ -103,21 +103,19 @@ mod tests {
 
     #[test]
     fn blocks_wrap_the_prompt() {
+        let summary = IssueSummary {
+            tracker: IssueTrackerKind::GitHub,
+            key: "42".to_owned(),
+            title: "Crash on launch".to_owned(),
+            state: IssueState::open(),
+            assignees: Vec::new(),
+            labels: Vec::new(),
+            url: "https://github.com/o/r/issues/42".to_owned(),
+            updated_at: None,
+        };
         let issue = Issue {
-            summary: IssueSummary {
-                tracker: IssueTrackerKind::GitHub,
-                key: "42".to_owned(),
-                title: "Crash on launch".to_owned(),
-                state: IssueState::open(),
-                assignees: Vec::new(),
-                labels: Vec::new(),
-                url: "https://github.com/o/r/issues/42".to_owned(),
-                updated_at: None,
-            },
             body: "It crashes.".to_owned(),
-            author: None,
-            created_at: None,
-            comments: Vec::new(),
+            ..Issue::new(summary)
         };
         let read = linked_issue_block(&link(), &Ok(issue));
         assert!(read.starts_with("Linked issue #42:\nGitHub #42 (Open, "));
