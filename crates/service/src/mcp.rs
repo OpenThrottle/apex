@@ -64,6 +64,7 @@ fn state(instance: McpInstance, enablements: McpEnablements) -> McpInstanceState
         instance,
         enabled_globally: enablements.global,
         repository_overrides: enablements.overrides,
+        repository_transports: enablements.transports,
         missing_runtimes: missing,
     }
 }
@@ -147,6 +148,7 @@ impl Service {
                         .unwrap_or_else(ot_api::domain::default_allowed_tools),
                 },
                 new.enable_globally,
+                new.enable_for_repository,
             )
             .await
             .map_err(store_error)?;
@@ -390,6 +392,25 @@ impl Service {
         let instance = self
             .store
             .set_mcp_enabled(&instance.into(), scope, enabled)
+            .await
+            .map_err(store_error)?;
+        self.mcp_state(&instance).await
+    }
+
+    pub(crate) async fn mcp_set_repository_transport(
+        &self,
+        instance: McpInstanceRef,
+        repository_id: RepositoryId,
+        transport: Option<McpTransport>,
+    ) -> RpcResult<McpInstanceState> {
+        self.local_only("change how an MCP server runs for a repository")?;
+        let instance = self
+            .store
+            .set_mcp_repository_transport(
+                &instance.into(),
+                repository_id,
+                transport.map(without_hints),
+            )
             .await
             .map_err(store_error)?;
         self.mcp_state(&instance).await

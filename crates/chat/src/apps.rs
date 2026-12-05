@@ -104,7 +104,7 @@ pub fn server_spec(prepared: &PreparedMcp, name: &str) -> Result<ServerSpec, App
         .find(|spec| spec.name.as_str() == name)
         .ok_or_else(|| AppError::UnknownServer(name.to_owned()))?;
     let value = |value: &McpResolvedValue| match value {
-        McpResolvedValue::Plain { value } => Some(SecretValue::new(value.clone())),
+        McpResolvedValue::Plain { value } => Some(SecretValue::new(prepared.expand(value))),
         McpResolvedValue::Secret { var, prefix, .. } => prepared
             .env
             .iter()
@@ -125,13 +125,14 @@ pub fn server_spec(prepared: &PreparedMcp, name: &str) -> Result<ServerSpec, App
             .collect()
     };
     match &spec.transport {
+        // `${VAR}`s the run settled are filled in, as the agent's CLI would fill them in.
         McpResolvedTransport::Stdio { command, args, env } => Ok(ServerSpec::Stdio {
-            command: command.clone(),
-            args: args.clone(),
+            command: prepared.expand(command),
+            args: args.iter().map(|arg| prepared.expand(arg)).collect(),
             env: values(env),
         }),
         McpResolvedTransport::Http { url, headers } => Ok(ServerSpec::Http {
-            url: url.clone(),
+            url: prepared.expand(url),
             headers: values(headers),
         }),
     }

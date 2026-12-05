@@ -9,10 +9,11 @@ use ot_client::domain::{
     AddedFolder, CloneEvent, CloneStart, CloneStatus, CreatedRepository, DiscoveryReport,
     ForgeKind, HideReason, Issue, IssueComment, IssueFilter, IssueLabel, IssueMilestone,
     IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
-    JiraProject, JobId, LinearTeam, McpField, McpScope, NewIssue, NewProjectAction,
+    JiraProject, JobId, LinearTeam, McpField, McpScope, McpTransport, NewIssue, NewProjectAction,
     NewProjectRemote, ProjectAction, ProjectActionId, ProjectActionPatch, ProjectFolder,
     ProjectFolderId, PublishedRepository, RemoteOwner, RemoteRepository, SearchSource, SettingKey,
-    SettingsScope, WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    SettingsScope, SkillName, SkillScope, SkillVisibility, WorkspaceImport, WorktreeCommandKind,
+    WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_client::domain::{
     AgentClient, AgentClientId, AgentStatus, AgentTier, AvatarMime, Chat, ChatChild, ChatGroup,
@@ -780,6 +781,23 @@ pub trait AppClient: Send + Sync + 'static {
         repository: RepositoryId,
         picks: Vec<McpImportPick>,
     ) -> impl Future<Output = Fallible<Vec<McpImported>>> + Send;
+    /// A repository's own transport for a server, or with `None` the server's own again
+    /// (`mcp.setRepositoryTransport`, OT plan 01a23a7f).
+    fn mcp_set_repository_transport(
+        &self,
+        instance: McpInstanceRef,
+        repository: RepositoryId,
+        transport: Option<McpTransport>,
+    ) -> impl Future<Output = Fallible<McpInstanceState>> + Send;
+    /// Every skill someone hid or showed (`skills.list`, OT plan 01a23a7f).
+    fn skills_list(&self) -> impl Future<Output = Fallible<Vec<SkillVisibility>>> + Send;
+    /// Hide or show a skill for a scope (`skills.setHidden`); the answer is the whole list.
+    fn skills_set_hidden(
+        &self,
+        name: SkillName,
+        scope: SkillScope,
+        hidden: Option<bool>,
+    ) -> impl Future<Output = Fallible<Vec<SkillVisibility>>> + Send;
     /// Status changes of every plan, replayed from `since` (an event id) when given.
     fn subscribe_status(
         &self,
@@ -2215,6 +2233,32 @@ impl AppClient for ot_client::Client {
         picks: Vec<McpImportPick>,
     ) -> Fallible<Vec<McpImported>> {
         OtApiClient::mcp_import(self, repository, picks)
+            .await
+            .map_err(failure)
+    }
+
+    async fn mcp_set_repository_transport(
+        &self,
+        instance: McpInstanceRef,
+        repository: RepositoryId,
+        transport: Option<McpTransport>,
+    ) -> Fallible<McpInstanceState> {
+        OtApiClient::mcp_set_repository_transport(self, instance, repository, transport)
+            .await
+            .map_err(failure)
+    }
+
+    async fn skills_list(&self) -> Fallible<Vec<SkillVisibility>> {
+        OtApiClient::skills_list(self).await.map_err(failure)
+    }
+
+    async fn skills_set_hidden(
+        &self,
+        name: SkillName,
+        scope: SkillScope,
+        hidden: Option<bool>,
+    ) -> Fallible<Vec<SkillVisibility>> {
+        OtApiClient::skills_set_hidden(self, name, scope, hidden)
             .await
             .map_err(failure)
     }

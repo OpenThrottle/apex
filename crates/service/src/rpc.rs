@@ -12,19 +12,20 @@ use ot_api::domain::{
     CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind,
     HideReason, IdQuery, Issue, IssueComment, IssueFilter, IssueLabel, IssueMilestone,
     IssueStateReason, IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser,
-    JiraProject, JobId, LastActivity, LinearTeam, McpField, McpScope, MessageKind, MessageStatus,
-    NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan, NewProject,
-    NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note, NoteId,
-    NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
+    JiraProject, JobId, LastActivity, LinearTeam, McpField, McpScope, McpTransport, MessageKind,
+    MessageStatus, NewArtifact, NewChat, NewChatTurn, NewCheckout, NewIssue, NewNote, NewPlan,
+    NewProject, NewProjectAction, NewProjectRemote, NewRepository, NewSchedule, NewTask, Note,
+    NoteId, NotePatch, OutputChunk, PermissionAnswer, PermissionChoice, PermissionResolvedBy, Plan,
     PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectAction, ProjectActionId,
     ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectFolderKind, ProjectId, ProjectPatch,
     PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
     RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
     ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunTrigger, ScheduleSpec,
-    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, Task, TaskDraft, TaskId,
-    TaskPatch, TurnEdit, TurnStatus, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus,
-    WorkspaceImport, WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch,
-    activity_window, derive_title, describe_in_zone,
+    SearchResults, SearchSource, SessionId, SettingKey, SettingsScope, SkillName, SkillScope,
+    SkillVisibility, Task, TaskDraft, TaskId, TaskPatch, TurnEdit, TurnStatus, UnixMillis,
+    UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind,
+    WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title,
+    describe_in_zone,
 };
 use ot_api::{
     AgentSessionChange, ApiError, Base64Bytes, CHILD_STARTED_EVENT, Change, ChatAppResource,
@@ -3675,6 +3676,35 @@ impl OtApiServer for Service {
 
     async fn mcp_oauth_start(&self, instance: McpInstanceRef) -> RpcResult<McpOAuthStarted> {
         Self::mcp_oauth_start(self, instance).await
+    }
+
+    async fn mcp_set_repository_transport(
+        &self,
+        instance: McpInstanceRef,
+        repository_id: RepositoryId,
+        transport: Option<McpTransport>,
+    ) -> RpcResult<McpInstanceState> {
+        Self::mcp_set_repository_transport(self, instance, repository_id, transport).await
+    }
+
+    async fn skills_list(&self) -> RpcResult<Vec<SkillVisibility>> {
+        self.store
+            .list_skill_visibility()
+            .await
+            .map_err(store_error)
+    }
+
+    async fn skills_set_hidden(
+        &self,
+        name: SkillName,
+        scope: SkillScope,
+        hidden: Option<bool>,
+    ) -> RpcResult<Vec<SkillVisibility>> {
+        self.local_only("hide or show a skill")?;
+        self.store
+            .set_skill_hidden(&name, scope, hidden)
+            .await
+            .map_err(store_error)
     }
 
     async fn mcp_oauth_client(

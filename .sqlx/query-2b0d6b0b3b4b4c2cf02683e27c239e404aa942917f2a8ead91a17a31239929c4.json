@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT i.name FROM mcp_repository_transports t\n             JOIN mcp_instances i ON i.id = t.instance_id\n             WHERE t.repository_id = ?1 ORDER BY i.name",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_instances",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2b0d6b0b3b4b4c2cf02683e27c239e404aa942917f2a8ead91a17a31239929c4"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM skill_visibility WHERE skill_name = ?1 AND repository_id IS ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "6a375f01465d23f590465c75724ea86b7d3c298e3aa08d25948b93320ab28a60"
+}

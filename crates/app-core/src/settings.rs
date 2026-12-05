@@ -97,7 +97,7 @@ impl SettingsPage {
             Self::Worktrees => "Worktrees",
             Self::SourceControl => "Source control",
             Self::Issues => "Issues",
-            Self::Mcp => "MCP Servers",
+            Self::Mcp => "MCP & Skills",
             Self::ConnectedAgents => "Connected agents",
             Self::Devices => "Devices",
         }
@@ -1458,7 +1458,7 @@ mod tests {
         );
         assert_eq!(
             open(&mut screen, SettingsPage::Mcp),
-            [Effect::LoadMcpServers]
+            [Effect::LoadMcpServers, Effect::LoadSkills]
         );
         assert_eq!(
             open(&mut screen, SettingsPage::ConnectedAgents),
@@ -1648,7 +1648,7 @@ mod tests {
                 "Worktrees",
                 "Source control",
                 "Issues",
-                "MCP Servers",
+                "MCP & Skills",
                 "Connected agents",
                 "Devices"
             ]

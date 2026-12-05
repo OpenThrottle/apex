@@ -139,6 +139,7 @@ impl AgentDriver for ReplayDriver {
             permission_prompts: false,
             native_compact: true,
             allowed_commands: false,
+            hide_skills: false,
         }
     }
 
@@ -206,6 +207,7 @@ impl AgentDriver for StubDriver {
             permission_prompts: false,
             native_compact: false,
             allowed_commands: false,
+            hide_skills: false,
         }
     }
 
@@ -322,6 +324,7 @@ impl AgentDriver for PromptDriver {
             permission_prompts: true,
             native_compact: false,
             allowed_commands: false,
+            hide_skills: false,
         }
     }
 

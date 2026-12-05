@@ -132,13 +132,18 @@ impl PlanRun {
     }
 }
 
-/// A skill a run injects, and where it came from (for example `repository`, `plan`, `foreign`).
+/// A skill a run injects, and where it came from (for example `repository`, `plan`, `foreign`),
+/// or one it left out and why (a hidden skill, OT plan 01a23a7f; `source` is then where it was
+/// hidden: `global` or `repository`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSkill {
     pub run_id: RunId,
     pub skill_slug: String,
     pub source: String,
+    /// Why the run left it out; `None` when it injected it.
+    #[serde(default)]
+    pub skip_reason: Option<String>,
 }
 
 /// An MCP server a run was given, or an enabled one it was not (OT plan c95247a4).
@@ -151,6 +156,10 @@ pub struct RunMcpServer {
     pub included: bool,
     /// Why it was left out; `None` when included.
     pub skip_reason: Option<String>,
+    /// Whether it ran with its repository's own transport rather than the instance's (OT plan
+    /// 01a23a7f).
+    #[serde(default)]
+    pub repository_transport: bool,
 }
 
 #[cfg(test)]

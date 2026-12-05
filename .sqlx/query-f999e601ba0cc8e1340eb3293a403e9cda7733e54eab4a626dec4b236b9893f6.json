@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT skill_name, repository_id, hidden AS \"hidden: bool\"\n           FROM skill_visibility ORDER BY skill_name, repository_id IS NOT NULL, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "skill_name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_visibility",
+            "name": "skill_name"
+          }
+        }
+      },
+      {
+        "name": "repository_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "skill_visibility",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "hidden: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "skill_visibility",
+            "name": "hidden"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "f999e601ba0cc8e1340eb3293a403e9cda7733e54eab4a626dec4b236b9893f6"
+}

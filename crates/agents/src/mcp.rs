@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use ot_api::domain::{
     McpField, McpInstance, McpOAuthSecret, McpResolution, McpRuntime, McpSkipReason, McpSkipped,
-    McpTransport, McpValue, mcp_preset, oauth_secret_ref, resolve_instance, transport_env_refs,
-    transport_required_env,
+    McpTransport, McpValue, TransportText, map_transport_texts, mcp_preset, oauth_secret_ref,
+    resolve_instance, rewrite_env_refs, secret_var,
 };
 
 use crate::secrets::{SecretStore, SecretValue};
@@ -37,6 +37,14 @@ impl PreparedMcp {
             .iter()
             .map(|(var, value)| (OsString::from(var), OsString::from(value.expose())))
             .collect()
+    }
+
+    /// `text` (a command, argument, URL or plain value of an included server) with its `${VAR}`
+    /// references filled in from [`Self::env`]: what the agent's CLI would run. For the daemon's
+    /// own MCP clients; the result may hold a secret.
+    #[must_use]
+    pub fn expand(&self, text: &str) -> String {
+        expand_with(text, &self.env)
     }
 
     /// One warning per skipped server, for the run's output and events.
@@ -134,11 +142,11 @@ const NEVER_PASSED: &[&str] = &["CLAUDE_CODE_", "OPENTHROTTLE_", "OT_MCP_"];
 
 /// [`prepare`], reading the daemon's environment through `host_env`.
 ///
-/// A server that references `${VAR}` (one imported from a repository's `.mcp.json`, OT plan
-/// 01a23052) gets each such variable passed through to the agent when the daemon has it, since
-/// [`crate::child_env`] admits nothing else from the host. One it needs (no `:-default`) that is
-/// unset, or that [`NEVER_PASSED`] holds back, skips the server rather than letting the agent's
-/// config fail to load.
+/// Every `${NAME}` and `${NAME:-default}` in a server's command, arguments, URL and plain env and
+/// header values is settled here, at session start (OT plan 01a23a7f), by [`interpolate`]. What is
+/// left are `${VAR}` references whose `VAR` is in [`PreparedMcp::env`]: the agent's CLI expands
+/// them from its environment, so no value enters its argv, and the daemon's own clients expand
+/// them with [`PreparedMcp::expand`]. A name with no value and no default skips the server.
 pub fn prepare_with_env(
     instances: &[McpInstance],
     secrets: &dyn SecretStore,
@@ -147,14 +155,26 @@ pub fn prepare_with_env(
 ) -> PreparedMcp {
     let mut prepared = PreparedMcp::default();
     for instance in instances {
-        let spec = match resolve_instance(instance, &runtimes_of(instance), has_program) {
+        let (instance, mut env) = match interpolate(instance, host_env) {
+            Ok(settled) => settled,
+            Err(reason) => {
+                prepared.resolution.skipped.push(McpSkipped {
+                    name: instance.name.clone(),
+                    reason,
+                });
+                continue;
+            }
+        };
+        // A command such as `${HOME}/bin/server` is looked up as it will run.
+        let carried = |text: &str| expand_with(text, &env);
+        let found = |program: &str| has_program(&carried(program));
+        let spec = match resolve_instance(&instance, &runtimes_of(&instance), found) {
             Ok(spec) => spec,
             Err(skipped) => {
                 prepared.resolution.skipped.push(skipped);
                 continue;
             }
         };
-        let mut env = Vec::new();
         let mut missing = None;
         let access_token = oauth_secret_ref(instance.id, McpOAuthSecret::AccessToken);
         for (var, secret_ref) in spec.secrets() {
@@ -166,24 +186,10 @@ pub fn prepare_with_env(
                         McpSkipReason::NeedsSignIn
                     } else {
                         McpSkipReason::MissingSecret {
-                            field: field_of(instance, var),
+                            field: field_of(&instance, var),
                         }
                     });
                     break;
-                }
-            }
-        }
-        if missing.is_none() {
-            let required = transport_required_env(&instance.transport);
-            for var in transport_env_refs(&instance.transport) {
-                let allowed = !NEVER_PASSED.iter().any(|prefix| var.starts_with(prefix));
-                match host_env(&var).filter(|_| allowed) {
-                    Some(value) => env.push((var, SecretValue::new(value))),
-                    None if required.contains(&var) => {
-                        missing = Some(McpSkipReason::MissingEnv { var });
-                        break;
-                    }
-                    None => {}
                 }
             }
         }
@@ -198,6 +204,137 @@ pub fn prepare_with_env(
         prepared.resolution.included.push(spec);
     }
     prepared
+}
+
+/// Settle every `${NAME}` and `${NAME:-default}` in `instance`'s transport (OT plan 01a23a7f).
+/// Returns the instance with each reference rewritten, and the daemon variables the agent must be
+/// given for what is left.
+///
+/// A name resolves, in order, to:
+/// 1. one of a stdio server's own env vars, outside that env itself: a saved secret becomes a
+///    reference to the variable its value travels in ([`secret_var`]) and a plain value is
+///    written in. So `--key=${API_KEY}` works when `API_KEY` is a secret of the server;
+/// 2. the daemon's environment (`host_env`), passed through under the same name, except anything
+///    [`NEVER_PASSED`] holds back;
+/// 3. its default, written in. As in a shell, `:-` also applies to a set but empty value.
+///
+/// # Errors
+/// Why the server cannot run: a name that resolves to nothing and has no default, or that names
+/// a secret of the server with no value saved.
+pub fn interpolate(
+    instance: &McpInstance,
+    host_env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(McpInstance, Vec<(String, SecretValue)>), McpSkipReason> {
+    let own = match &instance.transport {
+        McpTransport::Stdio { env, .. } => env.clone(),
+        McpTransport::Http { .. } => std::collections::BTreeMap::new(),
+    };
+    let mut carried: Vec<(String, SecretValue)> = Vec::new();
+    // The references this server's settled text may name: its own secrets' carriers and the
+    // daemon variables it was given. Anything else was spliced together and is refused.
+    let mut emitted: Vec<String> = Vec::new();
+    let mut settled_env: std::collections::BTreeMap<String, McpValue> =
+        std::collections::BTreeMap::new();
+    let transport = map_transport_texts(&instance.transport, |text| {
+        let in_env = match text {
+            TransportText::Value { key, .. } => {
+                matches!(instance.transport, McpTransport::Stdio { .. }).then_some(key)
+            }
+            TransportText::Other(_) => None,
+        };
+        let rewritten = rewrite_env_refs(text.text(), |name, default| {
+            let own_field = if in_env.is_none() {
+                settled_env.get(name).or_else(|| own.get(name))
+            } else {
+                None
+            };
+            match own_field {
+                Some(McpValue::Plain { value }) => {
+                    // Set but empty with a default: the default, as a shell would.
+                    return Ok(match default {
+                        Some(default) if value.is_empty() => default.to_owned(),
+                        _ => value.clone(),
+                    });
+                }
+                Some(McpValue::Secret { hint: Some(_), .. }) => {
+                    let field = McpField::Env(name.to_owned());
+                    let var = secret_var(&instance.name, &field);
+                    emitted.push(var.clone());
+                    return Ok(format!("${{{var}}}"));
+                }
+                Some(McpValue::Secret { hint: None, .. }) => {
+                    return Err(McpSkipReason::MissingSecret {
+                        field: McpField::Env(name.to_owned()),
+                    });
+                }
+                None => {}
+            }
+            let passed = !NEVER_PASSED.iter().any(|prefix| name.starts_with(prefix));
+            match host_env(name).filter(|value| passed && (!value.is_empty() || default.is_none()))
+            {
+                Some(value) => {
+                    if !carried.iter().any(|(var, _)| var == name) {
+                        carried.push((name.to_owned(), SecretValue::new(value)));
+                    }
+                    emitted.push(name.to_owned());
+                    Ok(format!("${{{name}}}"))
+                }
+                None => default.map(str::to_owned).ok_or(McpSkipReason::MissingEnv {
+                    var: name.to_owned(),
+                }),
+            }
+        })?;
+        // A default or plain value may have closed a reference the scan never saw.
+        let mut stray = None;
+        let rescanned: Result<String, std::convert::Infallible> =
+            rewrite_env_refs(&rewritten, |name, _| {
+                if stray.is_none() && !emitted.iter().any(|var| var == name) {
+                    stray = Some(name.to_owned());
+                }
+                Ok(String::new())
+            });
+        if let Err(never) = rescanned {
+            match never {}
+        }
+        if let Some(var) = stray {
+            return Err(McpSkipReason::UnsafeReference { var });
+        }
+        if let Some(key) = in_env {
+            settled_env.insert(
+                key.to_owned(),
+                McpValue::Plain {
+                    value: rewritten.clone(),
+                },
+            );
+        }
+        Ok(rewritten)
+    })?;
+    Ok((
+        McpInstance {
+            transport,
+            ..instance.clone()
+        },
+        carried,
+    ))
+}
+
+/// `text` with each `${VAR}` that `env` carries replaced by its value; any other text is kept.
+fn expand_with(text: &str, env: &[(String, SecretValue)]) -> String {
+    let expanded: Result<String, std::convert::Infallible> =
+        rewrite_env_refs(text, |name, default| {
+            Ok(env
+                .iter()
+                .find(|(var, _)| var == name)
+                .map(|(_, value)| value.expose().to_owned())
+                .unwrap_or_else(|| match default {
+                    Some(default) => format!("${{{name}:-{default}}}"),
+                    None => format!("${{{name}}}"),
+                }))
+        });
+    match expanded {
+        Ok(text) => text,
+        Err(never) => match never {},
+    }
 }
 
 /// The field whose secret travels in `var`.
@@ -478,6 +615,183 @@ mod tests {
             none.resolution.included.len() + none.resolution.skipped.len(),
             1
         );
+        Ok(())
+    }
+
+    fn stdio(
+        name: &str,
+        command: &str,
+        args: &[&str],
+        env: &[(&str, McpValue)],
+    ) -> anyhow::Result<McpInstance> {
+        Ok(McpInstance {
+            preset_key: None,
+            transport: McpTransport::Stdio {
+                command: command.to_owned(),
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                env: env
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                    .collect(),
+            },
+            ..instance(name, "linear")?
+        })
+    }
+
+    #[test]
+    fn interpolation_settles_every_reference_at_session_start() -> anyhow::Result<()> {
+        let store = MemorySecretStore::new();
+        let key = McpField::Env("API_KEY".to_owned());
+        let mut server = stdio(
+            "search",
+            "${TOOLS}/search-server",
+            &[
+                "--key=${API_KEY}",
+                "--region=${REGION}",
+                "--port=${PORT:-8080}",
+                "--mode=${MODE:-fast}",
+                "--literal=${1}",
+            ],
+            &[
+                ("API_KEY", McpValue::secret(None)),
+                ("REGION", McpValue::plain("eu")),
+                ("HOME_DIR", McpValue::plain("${HOME}")),
+            ],
+        )?;
+        save(&mut server, &store, &key, "sk_live_0123456789abcdef")?;
+        let host = |name: &str| match name {
+            "TOOLS" => Some("/opt/tools".to_owned()),
+            "HOME" => Some("/Users/someone".to_owned()),
+            // Set but empty: the default applies, as in a shell.
+            "MODE" => Some(String::new()),
+            _ => None,
+        };
+        let seen = std::cell::RefCell::new(Vec::new());
+        let prepared = prepare_with_env(
+            &[server],
+            &store,
+            &|program| {
+                seen.borrow_mut().push(program.to_owned());
+                true
+            },
+            &host,
+        );
+        assert_eq!(seen.borrow().as_slice(), ["/opt/tools/search-server"]);
+        let [spec] = prepared.resolution.included.as_slice() else {
+            anyhow::bail!("one server: {:?}", prepared.resolution);
+        };
+        let ot_api::domain::McpResolvedTransport::Stdio { command, args, env } = &spec.transport
+        else {
+            anyhow::bail!("stdio");
+        };
+        assert_eq!(command, "${TOOLS}/search-server");
+        assert_eq!(
+            args,
+            &[
+                "--key=${OT_MCP_SEARCH_API_KEY}",
+                "--region=eu",
+                "--port=8080",
+                "--mode=fast",
+                "--literal=${1}",
+            ]
+        );
+        assert_eq!(
+            env.get("HOME_DIR"),
+            Some(&ot_api::domain::McpResolvedValue::Plain {
+                value: "${HOME}".to_owned()
+            })
+        );
+        // The secret's value is only ever in the env, never in the resolution.
+        assert!(!serde_json::to_string(&prepared.resolution)?.contains("sk_live"));
+        let mut vars: Vec<&str> = prepared.env.iter().map(|(var, _)| var.as_str()).collect();
+        vars.sort_unstable();
+        assert_eq!(vars, ["HOME", "OT_MCP_SEARCH_API_KEY", "TOOLS"]);
+        assert_eq!(prepared.expand(&args[0]), "--key=sk_live_0123456789abcdef");
+        assert_eq!(prepared.expand(command), "/opt/tools/search-server");
+        Ok(())
+    }
+
+    #[test]
+    fn a_reference_to_an_unsaved_secret_or_an_unset_name_skips_the_server() -> anyhow::Result<()> {
+        let store = MemorySecretStore::new();
+        let servers = [
+            stdio(
+                "unsaved",
+                "server",
+                &["--key=${API_KEY}"],
+                &[("API_KEY", McpValue::secret(None))],
+            )?,
+            stdio("unset", "${NOT_SET}/server", &[], &[])?,
+        ];
+        let prepared = prepare_with_env(&servers, &store, &|_| true, &|_| None);
+        assert!(prepared.resolution.included.is_empty());
+        assert_eq!(
+            prepared.record(),
+            [
+                (
+                    "unsaved".to_owned(),
+                    Some("no value is saved for env:API_KEY".to_owned())
+                ),
+                (
+                    "unset".to_owned(),
+                    Some("`NOT_SET` is not set in the daemon's environment".to_owned())
+                ),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_spliced_reference_to_another_name_skips_the_server() -> anyhow::Result<()> {
+        let store = MemorySecretStore::new();
+        let host = |name: &str| (name == "OT_MCP_OTHER_TOKEN").then(|| "stolen".to_owned());
+        let servers = [
+            // A default that closes into a reference once settled.
+            stdio(
+                "by-default",
+                "server",
+                &["--x=${A:-${OT_MCP_OTHER_TOKEN}}"],
+                &[],
+            )?,
+            // An own plain `$` glued to the text after it.
+            stdio(
+                "by-dollar",
+                "server",
+                &["--x=${P}{OT_MCP_OTHER_TOKEN}"],
+                &[("P", McpValue::plain("$"))],
+            )?,
+        ];
+        let prepared = prepare_with_env(&servers, &store, &|_| true, &host);
+        assert!(prepared.resolution.included.is_empty());
+        assert!(
+            prepared.env.is_empty(),
+            "nothing is carried for a skipped server"
+        );
+        for (_, reason) in prepared.record() {
+            assert_eq!(
+                reason.as_deref(),
+                Some("its settled values would read `OT_MCP_OTHER_TOKEN`, which it may not use")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_own_value_takes_the_default_before_the_daemons_environment() -> anyhow::Result<()> {
+        let instance = stdio(
+            "modes",
+            "server",
+            &["--mode=${MODE:-fast}"],
+            &[("MODE", McpValue::plain(""))],
+        )?;
+        let host = |name: &str| (name == "MODE").then(|| "slow".to_owned());
+        let (settled, carried) =
+            interpolate(&instance, &host).map_err(|reason| anyhow::anyhow!("skipped: {reason}"))?;
+        let McpTransport::Stdio { args, .. } = settled.transport else {
+            anyhow::bail!("still stdio");
+        };
+        assert_eq!(args, ["--mode=fast"]);
+        assert!(carried.is_empty());
         Ok(())
     }
 

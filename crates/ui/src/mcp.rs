@@ -1,5 +1,7 @@
-//! MCP servers (OT plan c95247a4): the Settings section (your servers, the catalog, the connect
-//! form and a manage panel per server) and the block on a repository's screen. Every word, flag
+//! MCP servers (OT plan c95247a4): the Settings section ("MCP & Skills": your servers, the catalog,
+//! the connect form with its scope picker, a manage panel per server and the hidden skills, drawn by
+//! `mcp_skills`) and the block on a repository's screen (each server's override, with a collapsed
+//! "runs differently here" box for its own URL or command, then the repository's skills). Every word, flag
 //! and hint comes from app-core's `McpSettingsView` and `McpRepositoryView`; a box that has not been
 //! sent yet keeps its text here, and a secret box empties itself the moment it is sent: a saved
 //! value never comes back to the screen, only its masked hint does.
@@ -11,11 +13,12 @@ use ot_app_core::{
     Intent, McpBadgeView, McpConnectForm, McpConnectView, McpEntryForm, McpImportInput,
     McpImportRowView, McpImportView, McpInput, McpManageView, McpOAuthClientEntry, McpOAuthView,
     McpOpenUrlView, McpOverrideRowView, McpPresetView, McpRepositoryView, McpSecretEntry,
-    McpSecretRowView, McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind, Tone,
-    mcp_name_problem,
+    McpSecretRowView, McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind,
+    McpTransportOverrideView, Tone, mcp_name_problem,
 };
 
 use crate::common::{Banner, Pill, Segmented, Switch, send};
+use crate::mcp_skills::{SkillsRepositoryBlock, SkillsSection};
 use crate::settings_rows::{Chevron, SettingsSection};
 
 fn mcp(input: McpInput) {
@@ -110,6 +113,7 @@ pub fn McpSection(view: McpSettingsView) -> Element {
                             }
                         }
                     }
+                    SkillsSection { view: view.skills.clone() }
                 }
             }
         }
@@ -248,6 +252,8 @@ fn ConnectForm(view: McpConnectView) -> Element {
     let signs_in = view.oauth_only || (show_oauth_choice && oauth());
 
     let preset_key = view.preset_key.clone();
+    let mut scope = use_signal(|| 0usize);
+    let scope_options = view.scope_options.clone();
     let fields: Vec<String> = view.secret_fields.iter().map(|f| f.field.clone()).collect();
     let mut submit = move || {
         mcp(McpInput::Connect {
@@ -273,6 +279,9 @@ fn ConnectForm(view: McpConnectView) -> Element {
                     .map(|(field, value)| McpSecretEntry { field, value })
                     .collect(),
                 oauth: signs_in,
+                repository_id: scope_options
+                    .get(scope())
+                    .and_then(|o| o.repository_id.clone()),
             },
         });
         // The values are sent: the boxes empty at once.
@@ -323,6 +332,32 @@ fn ConnectForm(view: McpConnectView) -> Element {
                         autocomplete: "off",
                         aria_invalid: problem.is_some(),
                         oninput: move |event| name.set(event.value()),
+                    }
+                }
+            }
+            if view.scope_options.len() > 1 {
+                div { class: "ws-row",
+                    div { class: "ws-row-text",
+                        label { class: "ws-row-title", r#for: "mcp-scope", "{view.scope_label}" }
+                    }
+                    div { class: "ws-row-control",
+                        span { class: "ws-select compact",
+                            select {
+                                id: "mcp-scope",
+                                onchange: move |event| {
+                                    scope.set(event.value().parse().unwrap_or(0));
+                                },
+                                for (index, option) in view.scope_options.iter().enumerate() {
+                                    option {
+                                        key: "{index}",
+                                        value: "{index}",
+                                        selected: index == scope(),
+                                        "{option.label}"
+                                    }
+                                }
+                            }
+                            Chevron { down: true }
+                        }
                     }
                 }
             }
@@ -438,6 +473,9 @@ fn ConnectForm(view: McpConnectView) -> Element {
                             } else {
                                 "Environment variables the command runs with."
                             }
+                        }
+                        if let Some(hint) = &view.reference_hint {
+                            div { class: "ws-row-desc", "{hint}" }
                         }
                     }
                     div { class: "ws-row-control",
@@ -949,6 +987,80 @@ fn OverrideRow(row: McpOverrideRowView) -> Element {
                 }
             }
         }
+        if let Some(transport) = row.transport.clone() {
+            TransportOverride {
+                key: "{row.instance_id}:{transport.text}",
+                instance_id: row.instance_id.clone(),
+                repository_id: row.repository_id.clone(),
+                transport,
+            }
+        }
+    }
+}
+
+/// "Runs differently here": a disclosure under a repository's row with the repository's own URL
+/// or command, a Save button and, once set, a way back to the global setting.
+#[component]
+fn TransportOverride(
+    instance_id: String,
+    repository_id: String,
+    transport: McpTransportOverrideView,
+) -> Element {
+    let mut text = use_signal(|| transport.text.clone());
+    let (save_instance, save_repository) = (instance_id.clone(), repository_id.clone());
+    rsx! {
+        details { class: "mcp-transport-override", open: transport.overridden,
+            summary { class: "ws-row",
+                div { class: "ws-row-text",
+                    div { class: "ws-row-desc",
+                        span { class: "mcp-docs", "{transport.label}" }
+                        " · {transport.status_label}"
+                    }
+                }
+            }
+            div { class: "ws-row",
+                div { class: "ws-row-text",
+                    div { class: "ws-row-desc", "{transport.help}" }
+                }
+                div { class: "ws-row-control ws-row-actions",
+                    input {
+                        r#type: "text",
+                        class: "field ws-input",
+                        aria_label: "{transport.label}",
+                        value: "{text}",
+                        placeholder: "{transport.placeholder}",
+                        disabled: !transport.can_change,
+                        spellcheck: false,
+                        autocomplete: "off",
+                        oninput: move |event| text.set(event.value()),
+                    }
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        disabled: !transport.can_change,
+                        onclick: move |_| mcp(McpInput::SetRepositoryTransport {
+                            instance_id: save_instance.clone(),
+                            repository_id: save_repository.clone(),
+                            text: Some(text()),
+                        }),
+                        "{transport.save_label}"
+                    }
+                    if transport.overridden {
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            disabled: !transport.can_change,
+                            onclick: move |_| mcp(McpInput::SetRepositoryTransport {
+                                instance_id: instance_id.clone(),
+                                repository_id: repository_id.clone(),
+                                text: None,
+                            }),
+                            "{transport.reset_label}"
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -981,6 +1093,7 @@ pub fn McpRepositoryBlock(view: McpRepositoryView) -> Element {
                 }
             }
         }
+        SkillsRepositoryBlock { view: view.skills.clone(), repository_id: view.import.repository_id.clone() }
     }
 }
 
@@ -1158,6 +1271,17 @@ mod tests {
                 },
             ],
             can_change: true,
+            transport: Some(McpTransportOverrideView {
+                label: "Command".to_owned(),
+                text: "uvx linear".to_owned(),
+                placeholder: "npx linear".to_owned(),
+                overridden: true,
+                status_label: "Runs differently here".to_owned(),
+                help: "help".to_owned(),
+                save_label: "Save".to_owned(),
+                reset_label: "Use the global setting".to_owned(),
+                can_change: true,
+            }),
         }
     }
 

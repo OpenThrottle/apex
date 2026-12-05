@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE skill_visibility SET hidden = ?3, updated_at = ?4\n                     WHERE skill_name = ?1 AND repository_id IS ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "cef65b9b6c2cda38fe0313bb32f4e04f8520637a02ed356d4f9f5f4cdfd9a90b"
+}

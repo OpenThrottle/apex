@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT instance_id, repository_id, transport_json FROM mcp_repository_transports\n         ORDER BY instance_id, repository_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "instance_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_repository_transports",
+            "name": "instance_id"
+          }
+        }
+      },
+      {
+        "name": "repository_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_repository_transports",
+            "name": "repository_id"
+          }
+        }
+      },
+      {
+        "name": "transport_json",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mcp_repository_transports",
+            "name": "transport_json"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a6279974e874b11964a1f2061d8cda9c1fab3eb49c608a734c269c10d3ae0b40"
+}

@@ -14,8 +14,8 @@ use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
     BranchNaming, Chat, ChatAccess, ChatAgentEvent, ChatId, ChatRunOutcome, ChatTurn, ChatTurnId,
-    PermissionAnswer, PermissionResolvedBy, PlanId, RepositoryId, TaskId, TurnPrUrl, TurnStatus,
-    WorktreeSettings,
+    DriverCapabilities, PermissionAnswer, PermissionResolvedBy, PlanId, RepositoryId, TaskId,
+    TurnPrUrl, TurnStatus, WorktreeSettings, unhideable_skills_warning,
 };
 use ot_store::{CHAT_TURN_JOB, Refusal, Store, StoreError};
 use ot_textgen::{TextContext, TextGen, TextKind};
@@ -412,8 +412,12 @@ impl ChatRunner {
                 return Ok(());
             }
         }
-        let mcp = self.mcp(&started).await;
+        let repository_id = self.turn_repository(&started).await;
+        let mcp = self.mcp(&started, repository_id).await;
         request.mcp = Some(mcp.resolution.clone());
+        request.hidden_skills = self
+            .hidden_skills(&started, repository_id, driver.capabilities())
+            .await;
         // A compaction turn's prompt is the compaction itself: linked issues wait for the next.
         let linked = if compacting {
             Vec::new()
@@ -764,6 +768,8 @@ impl ChatRunner {
             mcp: None,
             // Set by the caller, from the turn, once the driver is known.
             allowed_commands: Vec::new(),
+            // Set by the caller, from the turn's repository, once the driver is known.
+            hidden_skills: Vec::new(),
         })
     }
 
@@ -830,17 +836,7 @@ impl ChatRunner {
     /// The MCP servers the turn gets (OT plan c95247a4): its first target's repository's set, or
     /// the global set when the target is not a registered repository's. A server that cannot be
     /// set up is left out with a warning in the chat; the turn goes on.
-    async fn mcp(&self, turn: &ChatTurn) -> PreparedMcp {
-        let repository_id = match turn.targets.first() {
-            Some(id) => match self.store.get_checkout(*id).await {
-                Ok(checkout) => checkout.map(|checkout| checkout.repository_id),
-                Err(err) => {
-                    tracing::warn!(%err, turn = %turn.id, "could not read the turn's checkout");
-                    None
-                }
-            },
-            None => None,
-        };
+    async fn mcp(&self, turn: &ChatTurn, repository_id: Option<RepositoryId>) -> PreparedMcp {
         let instances = match self.store.resolve_effective_mcp(repository_id).await {
             Ok(mut instances) => {
                 // A turn about a plan is told to use the OpenThrottle tools, so it gets the
@@ -871,6 +867,56 @@ impl ChatRunner {
             self.warn(turn, &warning).await;
         }
         prepared
+    }
+
+    /// The repository of the turn's first target, or `None` when it has none or the target is not
+    /// a registered repository's.
+    async fn turn_repository(&self, turn: &ChatTurn) -> Option<RepositoryId> {
+        match turn.targets.first() {
+            Some(id) => match self.store.get_checkout(*id).await {
+                Ok(checkout) => checkout.map(|checkout| checkout.repository_id),
+                Err(err) => {
+                    tracing::warn!(%err, turn = %turn.id, "could not read the turn's checkout");
+                    None
+                }
+            },
+            None => None,
+        }
+    }
+
+    /// The skills the turn hides (OT plan 01a23a7f): hidden globally and not shown by its
+    /// repository, or hidden by it. A driver that cannot hide skills gets none, and the chat is
+    /// warned that they may load.
+    async fn hidden_skills(
+        &self,
+        turn: &ChatTurn,
+        repository_id: Option<RepositoryId>,
+        capabilities: DriverCapabilities,
+    ) -> Vec<String> {
+        let hidden = match self.store.resolve_hidden_skills(repository_id).await {
+            Ok(hidden) => hidden,
+            Err(err) => {
+                tracing::warn!(%err, turn = %turn.id, "could not resolve the turn's hidden skills");
+                self.warn(turn, &format!("Hidden skills could not be resolved: {err}"))
+                    .await;
+                return Vec::new();
+            }
+        };
+        if hidden.is_empty() {
+            return Vec::new();
+        }
+        if !capabilities.hide_skills {
+            self.warn(
+                turn,
+                &unhideable_skills_warning(&capabilities.name, &hidden),
+            )
+            .await;
+            return Vec::new();
+        }
+        hidden
+            .into_iter()
+            .map(|skill| skill.name.to_string())
+            .collect()
     }
 
     /// Store a warning in the turn's chat events.

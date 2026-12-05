@@ -2135,6 +2135,31 @@ impl AppClient for MemoryDaemon {
         self.mcp_import_now(repository, picks)
     }
 
+    async fn mcp_set_repository_transport(
+        &self,
+        instance: McpInstanceRef,
+        repository: RepositoryId,
+        transport: Option<ot_client::domain::McpTransport>,
+    ) -> Fallible<McpInstanceState> {
+        self.reach()?;
+        self.mcp_set_repository_transport_now(instance, repository, transport)
+    }
+
+    async fn skills_list(&self) -> Fallible<Vec<ot_client::domain::SkillVisibility>> {
+        self.reach()?;
+        Ok(self.skills_now())
+    }
+
+    async fn skills_set_hidden(
+        &self,
+        name: ot_client::domain::SkillName,
+        scope: ot_client::domain::SkillScope,
+        hidden: Option<bool>,
+    ) -> Fallible<Vec<ot_client::domain::SkillVisibility>> {
+        self.reach()?;
+        self.skills_set_hidden_now(name, scope, hidden)
+    }
+
     async fn phone_access(&self) -> Fallible<PhoneAccess> {
         self.reach()?;
         Ok(self.state().phone.clone())

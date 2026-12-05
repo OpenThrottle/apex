@@ -40,8 +40,8 @@ use std::str::FromStr;
 
 use ot_client::domain::{
     MCP_NAME_MAX, McpAuthMethod, McpField, McpInstanceId, McpName, McpOAuth, McpOAuthStatus,
-    McpRuntime, McpScope, McpTransport, McpValue, Repository, RepositoryId, UnixMillis,
-    check_allowed_tools,
+    McpRuntime, McpScope, McpTransport, McpValue, Repository, RepositoryId, SkillVisibility,
+    UnixMillis, check_allowed_tools,
 };
 use ot_client::{
     McpCatalogEntry, McpInstancePatch, McpInstanceState, McpOAuthStarted, McpSecretSaved,
@@ -53,6 +53,7 @@ use crate::client::ClientFailure;
 use crate::common::{OFFLINE_REASON, Tone};
 use crate::effect::Effect;
 use crate::mcp_import::{McpImport, McpImportEvent, McpImportInput, McpImportView};
+use crate::skills_settings::{SkillsBlock, SkillsInput, SkillsRepositoryView, SkillsView};
 
 /// The id of the section, for the UIs' scroll targets (`SettingsView::reveal`).
 pub const ANCHOR: &str = "settings-mcp-servers";
@@ -170,6 +171,9 @@ pub struct McpConnectForm {
     /// Sign in with OAuth instead of a static secret (then `secrets` are not sent). Forced on for
     /// a preset that offers only OAuth.
     pub oauth: bool,
+    /// Add it for this repository only (OT plan 01a23a7f): off everywhere else. `None` turns it
+    /// on for every repository.
+    pub repository_id: Option<String>,
 }
 
 /// What the user can do in the section. A UI sends these through `Intent::Mcp`.
@@ -234,6 +238,15 @@ pub enum McpInput {
     },
     /// The import list on a repository's screen (OT plan 01a23052).
     Import(McpImportInput),
+    /// A repository's own way to run a server (OT plan 01a23a7f): a URL for an HTTP server, a
+    /// command line for a stdio one. `None`, or an empty text, runs it as everywhere else.
+    SetRepositoryTransport {
+        instance_id: String,
+        repository_id: String,
+        text: Option<String>,
+    },
+    /// The hidden skills block (OT plan 01a23a7f).
+    Skills(SkillsInput),
 }
 
 /// A secret the daemon refused to save after its instance was added.
@@ -299,6 +312,18 @@ pub enum Event {
     },
     /// A repository's MCP config files were scanned, or servers imported from them.
     Import(McpImportEvent),
+    /// `skills.list`, or a `skills.setHidden` answer: every skill's visibility.
+    SkillsLoaded {
+        skills: Vec<SkillVisibility>,
+    },
+    SkillsLoadFailed {
+        failure: ClientFailure,
+    },
+    SkillsWriteFailed {
+        failure: ClientFailure,
+    },
+    /// `entity.subscribeChanges` said the hidden skills changed.
+    SkillsChanged,
 }
 
 // ----- views -----
@@ -395,6 +420,12 @@ pub struct McpConnectView {
     pub oauth_label: String,
     /// What happens with OAuth chosen: "Add it, then sign in from Manage."
     pub oauth_note: Option<String>,
+    /// Where the server is on: every repository first, then each repository by name. A UI sends
+    /// the chosen one's `repository_id` in [`McpConnectForm::repository_id`].
+    pub scope_label: String,
+    pub scope_options: Vec<McpScopeOptionView>,
+    /// How `${NAME}` references in a custom server's values are settled.
+    pub reference_hint: Option<String>,
     /// "Add server".
     pub submit_label: String,
     pub can_submit: bool,
@@ -402,6 +433,35 @@ pub struct McpConnectView {
     pub busy: bool,
     /// What the daemon or the checks refused.
     pub error: Option<String>,
+}
+
+/// One choice of where a new server is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpScopeOptionView {
+    /// `None`: every repository.
+    pub repository_id: Option<String>,
+    /// "All repositories", or a repository's name ("Only api").
+    pub label: String,
+}
+
+/// A repository's own way to run a server (OT plan 01a23a7f).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpTransportOverrideView {
+    /// "URL" or "Command".
+    pub label: String,
+    /// The repository's own URL or command line; empty when it runs as everywhere else.
+    pub text: String,
+    /// How it runs everywhere else, as the box's placeholder.
+    pub placeholder: String,
+    /// The repository has its own.
+    pub overridden: bool,
+    /// "Runs as everywhere else" or "Runs differently here".
+    pub status_label: String,
+    pub help: String,
+    pub save_label: String,
+    /// "Use the global setting".
+    pub reset_label: String,
+    pub can_change: bool,
 }
 
 /// A secret field of an instance, ready to draw. Its value is never here.
@@ -461,6 +521,9 @@ pub struct McpOverrideRowView {
     pub badges: Vec<McpBadgeView>,
     pub options: Vec<McpChoiceView>,
     pub can_change: bool,
+    /// How it runs here, on a repository's screen; `None` in the manage panel and for the
+    /// built-in server.
+    pub transport: Option<McpTransportOverrideView>,
 }
 
 /// An OAuth server's sign-in block in its manage panel.
@@ -561,6 +624,8 @@ pub struct McpSettingsView {
     pub manage: Option<McpManageView>,
     /// A sign-in URL to open in the default browser, once per `id`.
     pub open_url: Option<McpOpenUrlView>,
+    /// The hidden skills block, under the servers (OT plan 01a23a7f).
+    pub skills: SkillsView,
 }
 
 /// The MCP block of a repository's screen, ready to draw.
@@ -579,6 +644,8 @@ pub struct McpRepositoryView {
     pub error: Option<String>,
     /// Importing the repository's own `.mcp.json` servers.
     pub import: McpImportView,
+    /// The skills this repository hides or shows (OT plan 01a23a7f).
+    pub skills: SkillsRepositoryView,
 }
 
 // ----- pure helpers -----
@@ -779,6 +846,8 @@ pub struct McpSettings {
     open_url: Option<McpOpenUrlView>,
     /// A repository's `.mcp.json` import list.
     import: McpImport,
+    /// The hidden skills.
+    skills: SkillsBlock,
 }
 
 impl Default for McpSettings {
@@ -811,6 +880,7 @@ impl McpSettings {
             sign_in_errors: BTreeMap::new(),
             open_url: None,
             import: McpImport::default(),
+            skills: SkillsBlock::default(),
         }
     }
 
@@ -861,6 +931,29 @@ impl McpSettings {
                 effects
             }
             Event::Import(event) => self.import.update(event),
+            Event::SkillsLoaded { skills } => {
+                self.skills.loaded(skills);
+                Vec::new()
+            }
+            Event::SkillsLoadFailed { failure } => {
+                self.skills.load_failed(failure.display());
+                Vec::new()
+            }
+            Event::SkillsWriteFailed { failure } => {
+                self.skills.write_failed(failure.display());
+                if failure.is_unreachable() || !self.online {
+                    Vec::new()
+                } else {
+                    vec![Effect::LoadSkills]
+                }
+            }
+            Event::SkillsChanged => {
+                if self.opened && self.online {
+                    vec![Effect::LoadSkills]
+                } else {
+                    Vec::new()
+                }
+            }
             Event::Written { state } => {
                 self.finish_write();
                 self.error = None;
@@ -995,7 +1088,7 @@ impl McpSettings {
             return Vec::new();
         }
         self.loading = true;
-        vec![Effect::LoadMcpServers]
+        vec![Effect::LoadMcpServers, Effect::LoadSkills]
     }
 
     /// The repository screen opened: make sure the servers are known.
@@ -1156,6 +1249,12 @@ impl McpSettings {
                 self.confirm_remove = None;
                 return Vec::new();
             }
+            McpInput::Skills(input) => {
+                if self.block().is_some() {
+                    return Vec::new();
+                }
+                return self.skills.input(input);
+            }
             _ => {}
         }
         if self.block().is_some() {
@@ -1216,6 +1315,11 @@ impl McpSettings {
                     enabled,
                 }]
             }
+            McpInput::SetRepositoryTransport {
+                instance_id,
+                repository_id,
+                text,
+            } => self.set_repository_transport(&instance_id, &repository_id, text.as_deref()),
             McpInput::SaveSecret {
                 instance_id,
                 secret,
@@ -1295,7 +1399,7 @@ impl McpSettings {
                 vec![Effect::SignOutMcp { instance }]
             }
             // Handled before the block check: it has its own.
-            McpInput::Import(_) => Vec::new(),
+            McpInput::Import(_) | McpInput::Skills(_) => Vec::new(),
             McpInput::SaveOAuthClient {
                 instance_id,
                 client,
@@ -1327,6 +1431,53 @@ impl McpSettings {
             | McpInput::CloseManage
             | McpInput::RemoveCancelled => Vec::new(),
         }
+    }
+
+    /// A repository's own URL or command line for a server, or the server's own again.
+    fn set_repository_transport(
+        &mut self,
+        instance_id: &str,
+        repository_id: &str,
+        text: Option<&str>,
+    ) -> Vec<Effect> {
+        let (Some(state), Ok(repository)) = (
+            self.find_text(instance_id),
+            repository_id.parse::<RepositoryId>(),
+        ) else {
+            return Vec::new();
+        };
+        if state.instance.builtin {
+            return Vec::new();
+        }
+        let instance = state.instance.id;
+        let current = repository_transport(state, repository);
+        let text = text.map(str::trim).filter(|t| !t.is_empty());
+        let transport = match text {
+            None => None,
+            Some(text) => match override_transport(&state.instance.transport, text) {
+                Ok(transport) => Some(transport),
+                Err(message) => {
+                    self.error = Some(message);
+                    return Vec::new();
+                }
+            },
+        };
+        if transport.as_ref() == current {
+            return Vec::new();
+        }
+        if let Some(transport) = &transport
+            && let Err(err) = transport.check()
+        {
+            self.error = Some(err.to_string());
+            return Vec::new();
+        }
+        self.error = None;
+        self.begin_write();
+        vec![Effect::SetMcpRepositoryTransport {
+            instance,
+            repository,
+            transport,
+        }]
     }
 
     fn save_secret(&mut self, instance_id: &str, secret: &McpSecretEntry) -> Vec<Effect> {
@@ -1399,6 +1550,15 @@ impl McpSettings {
             return Err(problem);
         }
         let name = McpName::from_str(name).map_err(|err| err.to_string())?;
+        let for_repository = match form.repository_id.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(id) => Some(
+                id.parse::<RepositoryId>()
+                    .ok()
+                    .filter(|id| self.repositories.repository(*id).is_some())
+                    .ok_or_else(|| "That repository is not known.".to_owned())?,
+            ),
+        };
         let Some(entry) = preset else {
             if form.oauth && form.kind == McpTransportKind::Stdio {
                 return Err("OAuth sign-in works only for a server with a URL.".to_owned());
@@ -1411,7 +1571,8 @@ impl McpSettings {
                     preset_key: None,
                     transport: Some(transport),
                     allowed_tools: None,
-                    enable_globally: true,
+                    enable_globally: for_repository.is_none(),
+                    enable_for_repository: for_repository,
                     oauth: form.oauth,
                 },
                 secrets,
@@ -1425,7 +1586,8 @@ impl McpSettings {
                     preset_key: Some(entry.preset.key.clone()),
                     transport: None,
                     allowed_tools: None,
-                    enable_globally: true,
+                    enable_globally: for_repository.is_none(),
+                    enable_for_repository: for_repository,
                     oauth: true,
                 },
                 secrets: Vec::new(),
@@ -1450,7 +1612,8 @@ impl McpSettings {
                 preset_key: Some(entry.preset.key.clone()),
                 transport: None,
                 allowed_tools: None,
-                enable_globally: true,
+                enable_globally: for_repository.is_none(),
+                enable_for_repository: for_repository,
                 oauth: false,
             },
             secrets,
@@ -1557,6 +1720,9 @@ impl McpSettings {
                      from Manage."
                         .to_owned(),
                 ),
+                scope_label: "Turn it on for".to_owned(),
+                scope_options: self.scope_options(),
+                reference_hint: Some(REFERENCE_HINT.to_owned()),
                 submit_label,
                 can_submit: block.is_none() && !busy,
                 submit_disabled_reason: block,
@@ -1606,12 +1772,69 @@ impl McpSettings {
             oauth_default: preset.oauth.as_ref().is_some_and(|o| !o.needs_own_client),
             oauth_label: "Sign in with OAuth".to_owned(),
             oauth_note,
+            scope_label: "Turn it on for".to_owned(),
+            scope_options: self.scope_options(),
+            reference_hint: None,
             submit_label,
             can_submit: block.is_none() && !busy,
             submit_disabled_reason: block,
             busy,
             error: connect.error.clone(),
         }
+    }
+
+    /// Every repository, then each repository by name: where a new server is on.
+    fn scope_options(&self) -> Vec<McpScopeOptionView> {
+        let mut repositories: Vec<&Repository> = self.repositories.repositories().iter().collect();
+        repositories.sort_by_key(|r| r.name.to_lowercase());
+        std::iter::once(McpScopeOptionView {
+            repository_id: None,
+            label: "All repositories".to_owned(),
+        })
+        .chain(repositories.into_iter().map(|r| McpScopeOptionView {
+            repository_id: Some(r.id.to_string()),
+            label: format!("Only {}", r.name),
+        }))
+        .collect()
+    }
+
+    /// How a server runs in one repository, for its row on that repository's screen.
+    fn transport_override(
+        &self,
+        state: &McpInstanceState,
+        repository: RepositoryId,
+    ) -> Option<McpTransportOverrideView> {
+        if state.instance.builtin {
+            return None;
+        }
+        let own = repository_transport(state, repository);
+        let (label, help) = match state.instance.transport {
+            McpTransport::Http { .. } => (
+                "URL",
+                "A different URL for this repository, like a staging server. Its headers and \
+                 sign-in stay the server's own.",
+            ),
+            McpTransport::Stdio { .. } => (
+                "Command",
+                "A different command line for this repository. Its environment and saved \
+                 secrets stay the server's own; use ${NAME} for anything else.",
+            ),
+        };
+        Some(McpTransportOverrideView {
+            label: label.to_owned(),
+            text: own.map(transport_text).unwrap_or_default(),
+            placeholder: transport_text(&state.instance.transport),
+            overridden: own.is_some(),
+            status_label: if own.is_some() {
+                "Runs differently here".to_owned()
+            } else {
+                "Runs as everywhere else".to_owned()
+            },
+            help: help.to_owned(),
+            save_label: "Save".to_owned(),
+            reset_label: "Use the global setting".to_owned(),
+            can_change: self.block().is_none(),
+        })
     }
 
     /// One repository's row for an instance.
@@ -1646,6 +1869,11 @@ impl McpSettings {
             },
             options: choices(state.enabled_globally, current),
             can_change: self.block().is_none(),
+            transport: if by_server {
+                self.transport_override(state, repository.id)
+            } else {
+                None
+            },
         }
     }
 
@@ -1768,6 +1996,7 @@ impl McpSettings {
             connect: self.connect.as_ref().map(|c| self.connect_view(c)),
             manage: self.manage.and_then(|id| self.manage_view(id)),
             open_url: self.open_url.clone(),
+            skills: self.skills.view(&self.repositories, self.block()),
         }
     }
 
@@ -1847,6 +2076,7 @@ impl McpSettings {
         let Some(list) = &self.instances else {
             return McpRepositoryView {
                 error: self.error.clone(),
+                skills: self.skills.repository_view(repository, block),
                 ..McpRepositoryView::default()
             };
         };
@@ -1866,6 +2096,7 @@ impl McpSettings {
             empty_message: rows.is_empty().then(|| "No MCP servers yet.".to_owned()),
             rows,
             loaded: true,
+            skills: self.skills.repository_view(repository, block.clone()),
             can_change: block.is_none(),
             disabled_reason: block,
             error: self.error.clone(),
@@ -1901,6 +2132,56 @@ fn overrides_label(state: &McpInstanceState) -> Option<String> {
         }
         text
     })
+}
+
+/// How `${NAME}` references in a custom server's values are settled at each run's start.
+const REFERENCE_HINT: &str = "A value may say ${NAME} or ${NAME:-default}. Each run settles it \
+    when it starts: from this server's own variable of that name, then the daemon's environment, \
+    then the default. A server with a name that settles to nothing is left out of the run.";
+
+/// A repository's own transport for a server, when it has one.
+fn repository_transport(
+    state: &McpInstanceState,
+    repository: RepositoryId,
+) -> Option<&McpTransport> {
+    state
+        .repository_transports
+        .iter()
+        .find(|t| t.repository_id == repository)
+        .map(|t| &t.transport)
+}
+
+/// A transport as one line: the URL, or the command and its arguments.
+fn transport_text(transport: &McpTransport) -> String {
+    match transport {
+        McpTransport::Http { url, .. } => url.clone(),
+        McpTransport::Stdio { command, args, .. } => std::iter::once(command.as_str())
+            .chain(args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+/// A repository's transport from its box: the server's own with a new URL, or a new command line
+/// with the server's own environment.
+fn override_transport(global: &McpTransport, text: &str) -> Result<McpTransport, String> {
+    match global {
+        McpTransport::Http { headers, .. } => Ok(McpTransport::Http {
+            url: text.to_owned(),
+            headers: headers.clone(),
+        }),
+        McpTransport::Stdio { env, .. } => {
+            let mut words = text.split_whitespace().map(str::to_owned);
+            let command = words
+                .next()
+                .ok_or_else(|| "Type the command to run.".to_owned())?;
+            Ok(McpTransport::Stdio {
+                command,
+                args: words.collect(),
+                env: env.clone(),
+            })
+        }
+    }
 }
 
 /// A link only when a UI may open it.
@@ -1954,7 +2235,7 @@ fn custom_transport(
 mod tests {
     use std::collections::VecDeque;
 
-    use ot_client::domain::{Repository, UnixMillis};
+    use ot_client::domain::{Repository, SkillScope, UnixMillis};
     use ot_client::{McpRepositoryOverride, NewMcpInstance};
 
     use super::*;
@@ -2000,6 +2281,7 @@ mod tests {
                 })
                 .collect(),
             oauth: false,
+            repository_id: None,
         }
     }
 
@@ -2073,6 +2355,29 @@ mod tests {
                     Effect::LoadMcpServers => Event::Loaded {
                         instances: self.daemon.mcp_list_now(),
                         catalog: self.daemon.mcp_catalog_now(),
+                    },
+                    Effect::LoadSkills => Event::SkillsLoaded {
+                        skills: self.daemon.skills_now(),
+                    },
+                    Effect::SetSkillHidden {
+                        name,
+                        scope,
+                        hidden,
+                    } => match self.daemon.skills_set_hidden_now(name, scope, hidden) {
+                        Ok(skills) => Event::SkillsLoaded { skills },
+                        Err(failure) => Event::SkillsWriteFailed { failure },
+                    },
+                    Effect::SetMcpRepositoryTransport {
+                        instance,
+                        repository,
+                        transport,
+                    } => match self.daemon.mcp_set_repository_transport_now(
+                        instance.into(),
+                        repository,
+                        transport,
+                    ) {
+                        Ok(state) => Event::Written { state },
+                        Err(failure) => Event::WriteFailed { failure },
                     },
                     Effect::SetMcpEnabled {
                         instance,
@@ -2729,7 +3034,7 @@ mod tests {
         let again = rig.model.update(Event::WriteFailed {
             failure: ClientFailure::new(FailureKind::Invalid, "the name is taken"),
         });
-        assert_eq!(again, [Effect::LoadMcpServers]);
+        assert_eq!(again, [Effect::LoadMcpServers, Effect::LoadSkills]);
         assert_eq!(rig.view().error.as_deref(), Some("the name is taken"));
     }
 
@@ -2929,10 +3234,20 @@ mod tests {
         // A repository's screen also scans its `.mcp.json`, once at a time.
         assert_eq!(
             model.opened_for_repository(repository),
-            [Effect::LoadMcpServers, Effect::ScanMcpImport { repository }]
+            [
+                Effect::LoadMcpServers,
+                Effect::LoadSkills,
+                Effect::ScanMcpImport { repository }
+            ]
         );
-        assert_eq!(model.update(Event::Changed), [Effect::LoadMcpServers]);
-        assert_eq!(model.update(Event::Opened), [Effect::LoadMcpServers]);
+        assert_eq!(
+            model.update(Event::Changed),
+            [Effect::LoadMcpServers, Effect::LoadSkills]
+        );
+        assert_eq!(
+            model.update(Event::Opened),
+            [Effect::LoadMcpServers, Effect::LoadSkills]
+        );
         model.set_online(false);
         assert!(model.update(Event::Changed).is_empty());
         let view = model.view();
@@ -2963,5 +3278,178 @@ mod tests {
             overrides_label(&overrides(&[true, false, false])).as_deref(),
             Some("On in 1 repository, off in 2 repositories")
         );
+    }
+
+    #[test]
+    fn a_repository_runs_a_server_at_its_own_url_and_can_go_back() {
+        let mut rig = Rig::new();
+        let id = rig.add_on_daemon("linear");
+        rig.take_asked();
+        let row = |rig: &Rig| {
+            rig.model
+                .repository_view(rig.apex)
+                .rows
+                .into_iter()
+                .find(|r| r.name == "linear")
+                .expect("linear's row")
+        };
+        let transport = row(&rig)
+            .transport
+            .expect("a custom server can run differently");
+        assert_eq!(transport.label, "URL");
+        assert!(!transport.overridden && transport.text.is_empty());
+        assert!(transport.placeholder.starts_with("https://"));
+
+        rig.input(McpInput::SetRepositoryTransport {
+            instance_id: id.to_string(),
+            repository_id: rig.apex.to_string(),
+            text: Some("https://staging.example.com/mcp".to_owned()),
+        });
+        assert!(matches!(
+            rig.take_asked().as_slice(),
+            [Effect::SetMcpRepositoryTransport { repository, transport: Some(_), .. }]
+                if *repository == rig.apex
+        ));
+        let transport = row(&rig).transport.expect("still there");
+        assert!(transport.overridden);
+        assert_eq!(transport.text, "https://staging.example.com/mcp");
+        assert_eq!(transport.status_label, "Runs differently here");
+        let ot = rig
+            .model
+            .repository_view(rig.ot)
+            .rows
+            .into_iter()
+            .find(|r| r.name == "linear")
+            .and_then(|r| r.transport)
+            .expect("ot's row");
+        assert!(!ot.overridden, "only apex runs it differently");
+
+        // The same text again asks nothing; an empty one goes back.
+        rig.input(McpInput::SetRepositoryTransport {
+            instance_id: id.to_string(),
+            repository_id: rig.apex.to_string(),
+            text: Some("https://staging.example.com/mcp".to_owned()),
+        });
+        assert!(rig.take_asked().is_empty());
+        rig.input(McpInput::SetRepositoryTransport {
+            instance_id: id.to_string(),
+            repository_id: rig.apex.to_string(),
+            text: Some("  ".to_owned()),
+        });
+        assert_eq!(
+            rig.take_asked(),
+            [Effect::SetMcpRepositoryTransport {
+                instance: id,
+                repository: rig.apex,
+                transport: None,
+            }]
+        );
+        assert!(!row(&rig).transport.expect("row").overridden);
+    }
+
+    #[test]
+    fn the_built_in_server_has_no_transport_box() {
+        let rig = Rig::new();
+        let view = rig.model.repository_view(rig.apex);
+        let builtin = view.rows.first().expect("the built-in server");
+        assert!(builtin.transport.is_none());
+    }
+
+    #[test]
+    fn a_server_can_be_added_for_one_repository_only() {
+        let mut rig = Rig::new();
+        rig.input(McpInput::OpenConnect { preset_key: None });
+        let connect = rig.view().connect.expect("the form is open");
+        assert_eq!(
+            connect
+                .scope_options
+                .iter()
+                .map(|o| o.label.as_str())
+                .collect::<Vec<_>>(),
+            ["All repositories", "Only apex", "Only ot"]
+        );
+        assert!(
+            connect
+                .reference_hint
+                .as_deref()
+                .is_some_and(|hint| hint.contains("${NAME:-default}"))
+        );
+        rig.input(McpInput::Connect {
+            form: McpConnectForm {
+                kind: McpTransportKind::Stdio,
+                command: "uvx".to_owned(),
+                args: "tools-mcp".to_owned(),
+                repository_id: Some(rig.apex.to_string()),
+                ..custom_form(McpTransportKind::Stdio)
+            },
+        });
+        let asked = rig.take_asked();
+        let Some(Effect::AddMcpServer { new, .. }) = asked.first() else {
+            panic!("expected an add, got {asked:?}");
+        };
+        assert!(!new.enable_globally);
+        assert_eq!(new.enable_for_repository, Some(rig.apex));
+        let rows = rig.model.repository_view(rig.apex).rows;
+        assert!(rows.iter().any(|r| r.name == "tools" && r.effective_on));
+        let rows = rig.model.repository_view(rig.ot).rows;
+        assert!(rows.iter().any(|r| r.name == "tools" && !r.effective_on));
+    }
+
+    #[test]
+    fn skills_are_hidden_in_settings_and_shown_again_for_one_repository() {
+        let mut rig = Rig::new();
+        let skills = rig.view().skills;
+        assert_eq!(skills.empty_message.as_deref(), Some("No skill is hidden."));
+
+        rig.input(McpInput::Skills(SkillsInput::Hide {
+            name: "Not A Skill".to_owned(),
+        }));
+        assert!(rig.take_asked().is_empty());
+        assert!(rig.view().skills.error.is_some());
+
+        rig.input(McpInput::Skills(SkillsInput::Hide {
+            name: "deploy".to_owned(),
+        }));
+        assert!(matches!(
+            rig.take_asked().as_slice(),
+            [Effect::SetSkillHidden {
+                scope: SkillScope::Global,
+                hidden: Some(true),
+                ..
+            }]
+        ));
+        let skills = rig.view().skills;
+        assert_eq!(skills.rows.len(), 1);
+        assert_eq!(skills.rows[0].name, "deploy");
+        assert!(skills.error.is_none());
+
+        // apex shows it again; ot follows Settings.
+        let row = rig.model.repository_view(rig.apex).skills.rows;
+        assert!(row[0].hidden && row[0].options[0].selected);
+        assert_eq!(row[0].options[0].label, "Follow Settings (hidden)");
+        rig.input(McpInput::Skills(SkillsInput::SetRepository {
+            name: "deploy".to_owned(),
+            repository_id: rig.apex.to_string(),
+            hidden: Some(false),
+        }));
+        rig.take_asked();
+        let row = rig.model.repository_view(rig.apex).skills.rows;
+        assert!(!row[0].hidden);
+        assert_eq!(row[0].source_label, "Set for this repository");
+        assert!(rig.model.repository_view(rig.ot).skills.rows[0].hidden);
+        assert_eq!(
+            rig.view().skills.rows[0].detail.as_deref(),
+            Some("Shown in apex")
+        );
+
+        // Showing it in Settings leaves apex's own choice.
+        rig.input(McpInput::Skills(SkillsInput::Show {
+            name: "deploy".to_owned(),
+        }));
+        rig.take_asked();
+        assert!(rig.view().skills.rows.is_empty());
+        let row = rig.model.repository_view(rig.apex).skills.rows;
+        assert_eq!(row.len(), 1, "apex still says shown");
+        assert!(rig.model.repository_view(rig.ot).skills.rows.is_empty());
     }
 }

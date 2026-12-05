@@ -36,9 +36,9 @@ use ot_agents::{
 };
 use ot_jobs::{Handler, HandlerError, Job};
 use ot_store::domain::{
-    BranchNaming, CheckoutKind, NewCheckout, Patch, Plan, PlanPatch, PlanRun, Repository,
-    RepositoryId, RunId, RunStatus, SessionId, Task, TaskId, TaskPatch, WorkStatus,
-    WorktreeSettings, parse_commit_footers,
+    BranchNaming, CheckoutKind, DriverCapabilities, NewCheckout, Patch, Plan, PlanPatch, PlanRun,
+    Repository, RepositoryId, RunId, RunStatus, SessionId, Task, TaskId, TaskPatch, WorkStatus,
+    WorktreeSettings, parse_commit_footers, unhideable_skills_warning,
 };
 use ot_store::{Refusal, Store, StoreError};
 use tokio::process::Command;
@@ -206,6 +206,9 @@ struct Ctx<'a> {
     cancel: &'a CancellationToken,
     /// The run's MCP servers and the env vars their secrets travel in, resolved once per run.
     mcp: PreparedMcp,
+    /// The skills the run's driver hides, by name (OT plan 01a23a7f); empty for a driver that
+    /// cannot hide them.
+    hidden_skills: Vec<String>,
 }
 
 fn plan_status(status: WorkStatus) -> PlanPatch {
@@ -486,6 +489,9 @@ impl Inner {
         )
         .await;
         let mcp = self.mcp(&run, &plan, &out).await?;
+        let hidden_skills = self
+            .hidden_skills(&run, &plan, &driver.capabilities(), &out)
+            .await?;
         let ctx = Ctx {
             run,
             plan,
@@ -495,6 +501,7 @@ impl Inner {
             out,
             cancel,
             mcp,
+            hidden_skills,
         };
         loop {
             if self.at_boundary(&ctx).await? {
@@ -825,10 +832,50 @@ impl Inner {
         for warning in prepared.warnings() {
             out.line(None, &format!("[mcp] {warning}")).await;
         }
+        let repository_transports = self
+            .store
+            .mcp_repository_transport_names(repository.id)
+            .await?;
         self.store
-            .record_run_mcp_servers(run.id, &prepared.record())
+            .record_run_mcp_servers(run.id, &prepared.record(), &repository_transports)
             .await?;
         Ok(prepared)
+    }
+
+    /// The skills the run hides (OT plan 01a23a7f): hidden globally and not shown by the run's
+    /// repository, or hidden by it. Each is recorded on the run as left out, with why. A driver
+    /// that cannot hide skills gets none, and the run's output warns that they may load.
+    async fn hidden_skills(
+        &self,
+        run: &PlanRun,
+        plan: &Plan,
+        capabilities: &DriverCapabilities,
+        out: &PlanOutput,
+    ) -> Result<Vec<String>, Stop> {
+        let (repository, _) = self.repository(plan).await?;
+        let hidden = self
+            .store
+            .resolve_hidden_skills(Some(repository.id))
+            .await?;
+        if hidden.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !capabilities.hide_skills {
+            out.line(
+                None,
+                &format!(
+                    "[skills] {}",
+                    unhideable_skills_warning(&capabilities.name, &hidden)
+                ),
+            )
+            .await;
+            return Ok(Vec::new());
+        }
+        self.store.record_run_hidden_skills(run.id, &hidden).await?;
+        Ok(hidden
+            .into_iter()
+            .map(|skill| skill.name.to_string())
+            .collect())
     }
 
     /// Work one task to an end.
@@ -1230,6 +1277,7 @@ impl Inner {
             permission_prompts: false,
             mcp: Some(ctx.mcp.resolution.clone()),
             allowed_commands: Vec::new(),
+            hidden_skills: ctx.hidden_skills.clone(),
         };
         let mut spec = match ctx.driver.command(&request) {
             Ok(spec) => spec,

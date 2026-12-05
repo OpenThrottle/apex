@@ -42,6 +42,9 @@ pub enum Change {
     /// An MCP server (OT plan c95247a4) was added, edited, removed, enabled or disabled, or had a
     /// secret saved; refetch `mcp.list`.
     McpServersChanged,
+    /// A skill was hidden or shown, globally or for a repository (OT plan 01a23a7f); refetch
+    /// `skills.list`.
+    SkillsChanged,
     /// A repository's project actions were created, edited, deleted or reordered; refetch
     /// `actions.list` for it.
     ProjectActionsChanged(RepositoryId),

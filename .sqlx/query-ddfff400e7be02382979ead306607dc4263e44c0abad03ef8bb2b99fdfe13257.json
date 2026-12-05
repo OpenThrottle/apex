@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO skill_visibility (skill_name, repository_id, hidden, updated_at)\n                         VALUES (?1, ?2, ?3, ?4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "ddfff400e7be02382979ead306607dc4263e44c0abad03ef8bb2b99fdfe13257"
+}

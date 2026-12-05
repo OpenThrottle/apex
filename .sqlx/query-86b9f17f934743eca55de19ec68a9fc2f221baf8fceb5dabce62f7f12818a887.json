@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT skill_slug, source FROM run_skills WHERE run_id = ?1 ORDER BY skill_slug",
+  "query": "SELECT skill_slug, source, skip_reason FROM run_skills WHERE run_id = ?1\n         ORDER BY skill_slug",
   "describe": {
     "columns": [
       {
@@ -24,6 +24,17 @@
             "name": "source"
           }
         }
+      },
+      {
+        "name": "skip_reason",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run_skills",
+            "name": "skip_reason"
+          }
+        }
       }
     ],
     "parameters": {
@@ -31,8 +42,9 @@
     },
     "nullable": [
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "4c04a603d3a0c4d91aabfefe9bf0d8024e7ddfd0b4887ce98ce9d08451983fe7"
+  "hash": "86b9f17f934743eca55de19ec68a9fc2f221baf8fceb5dabce62f7f12818a887"
 }

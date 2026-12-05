@@ -149,6 +149,7 @@ impl AgentDriver for CopilotDriver {
             permission_prompts: false,
             native_compact: false,
             allowed_commands: false,
+            hide_skills: false,
         }
     }
 

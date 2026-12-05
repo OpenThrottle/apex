@@ -287,6 +287,11 @@ pub struct DriverCapabilities {
     /// refused at save for one that has not.
     #[serde(default)]
     pub allowed_commands: bool,
+    /// Whether the driver can keep the CLI from loading named skills (OT plan 01a23a7f; Claude's
+    /// `--disallowedTools "Skill(<name>)"`). Only a driver that has it is handed a run's hidden
+    /// skills; a run on one without it warns that they may still load.
+    #[serde(default)]
+    pub hide_skills: bool,
 }
 
 impl DriverCapabilities {

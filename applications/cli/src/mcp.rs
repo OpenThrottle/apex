@@ -843,6 +843,7 @@ fn new_instance(add: AddArgs) -> anyhow::Result<NewMcpInstance> {
         transport,
         allowed_tools: None,
         enable_globally: add.enable,
+        enable_for_repository: None,
         oauth: add.oauth,
     })
 }

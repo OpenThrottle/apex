@@ -47,6 +47,15 @@ pub struct McpRepositoryOverride {
     pub enabled: bool,
 }
 
+/// A repository's own transport for an instance (OT plan 01a23a7f): how the server runs for
+/// every checkout of that repository. Secrets appear only as masked hints.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpRepositoryTransport {
+    pub repository_id: RepositoryId,
+    pub transport: McpTransport,
+}
+
 /// An instance with where it is enabled, as `mcp.list` returns it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +64,9 @@ pub struct McpInstanceState {
     pub enabled_globally: bool,
     /// Repositories that turn it on or off against the global setting.
     pub repository_overrides: Vec<McpRepositoryOverride>,
+    /// Repositories that run it with their own transport (OT plan 01a23a7f).
+    #[serde(default)]
+    pub repository_transports: Vec<McpRepositoryTransport>,
     /// Runtimes its preset needs that are not on the daemon's `PATH`.
     pub missing_runtimes: Vec<McpRuntime>,
 }
@@ -77,6 +89,10 @@ pub struct NewMcpInstance {
     /// Turn it on globally as it is created.
     #[serde(default)]
     pub enable_globally: bool,
+    /// Turn it on for this repository only as it is created (OT plan 01a23a7f): a server just
+    /// for one repository. Combined with `enableGlobally` it is on everywhere.
+    #[serde(default)]
+    pub enable_for_repository: Option<RepositoryId>,
     /// Sign in with OAuth rather than a static secret: the preset's OAuth settings are used and
     /// its secret headers dropped. A custom HTTP server may sign in too.
     #[serde(default)]

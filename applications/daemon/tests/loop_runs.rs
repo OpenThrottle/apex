@@ -16,8 +16,8 @@ use common::{Daemon, Timing};
 use ot_agents::replay::Recording;
 use ot_client::domain::{
     ArtifactKind, CheckoutKind, NewCheckout, NewPlan, NewProject, NewRepository, NewTask,
-    OutputChunk, Plan, PlanRun, Repository, RunId, RunStatus, SettingKey, SettingsScope, Task,
-    WorkStatus, parse_commit_footers,
+    OutputChunk, Plan, PlanRun, Repository, RunId, RunStatus, SettingKey, SettingsScope,
+    SkillScope, Task, WorkStatus, parse_commit_footers,
 };
 use ot_client::{Client, OtApiClient};
 use serde_json::{Value, json};
@@ -851,6 +851,151 @@ printf 'x\n' > x.txt; cat "$FAKE/success.out""#,
             ("github".to_owned(), true),
             ("linear".to_owned(), false),
             ("wiki".to_owned(), true)
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_hides_the_skills_hidden_in_settings_and_records_why() -> anyhow::Result<()> {
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(
+        r#"for a; do printf '%s\n' "$a"; done > "$FAKE/argv"
+printf 'x\n' > x.txt; cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    for skill in ["deploy", "blog"] {
+        client
+            .skills_set_hidden(skill.parse()?, SkillScope::Global, Some(true))
+            .await?;
+    }
+    // Hidden, then shown again: no longer hidden.
+    client
+        .skills_set_hidden("shown".parse()?, SkillScope::Global, Some(true))
+        .await?;
+    let listed = client
+        .skills_set_hidden("shown".parse()?, SkillScope::Global, None)
+        .await?;
+    let names: Vec<String> = listed.iter().map(|s| s.name.to_string()).collect();
+    assert_eq!(names, ["blog", "deploy"]);
+
+    let (plan, _) = loop_plan(&client, &repository, &["Make x"], None).await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+
+    let argv: Vec<String> = std::fs::read_to_string(scratch.fake.join("argv"))?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let at = argv
+        .iter()
+        .position(|a| a == "--disallowedTools")
+        .ok_or_else(|| anyhow::anyhow!("no --disallowedTools in {argv:?}"))?;
+    assert_eq!(argv[at + 1..at + 3], ["Skill(blog)", "Skill(deploy)"]);
+    let recorded: Vec<(String, String, Option<String>)> = client
+        .run_skills(run.id)
+        .await?
+        .into_iter()
+        .map(|s| (s.skill_slug, s.source, s.skip_reason))
+        .collect();
+    let hidden = || ("global".to_owned(), Some("hidden in Settings".to_owned()));
+    assert_eq!(
+        recorded,
+        [
+            ("blog".to_owned(), hidden().0, hidden().1),
+            ("deploy".to_owned(), hidden().0, hidden().1),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_repositorys_overrides_reshape_its_runs_servers_and_skills() -> anyhow::Result<()> {
+    use ot_client::McpInstanceRef;
+    use ot_client::domain::{McpTransport, McpValue};
+    let scratch = Scratch::new()?;
+    let claude = scratch.fake_claude(
+        r#"for a; do printf '%s\n' "$a"; done > "$FAKE/argv"
+printf 'x\n' > x.txt; cat "$FAKE/success.out""#,
+    )?;
+    let otd = scratch.daemon(&claude).await?;
+    let client = otd.unix().await?;
+    let repository = register(&client, &scratch.repo).await?;
+    mcp_world(&client, &repository).await?;
+    // GitHub runs against an enterprise host here, keeping its saved token.
+    let state = client
+        .mcp_set_repository_transport(
+            McpInstanceRef::Name("github".parse()?),
+            repository.id,
+            Some(McpTransport::Http {
+                url: "https://ghe.example.com/mcp/".to_owned(),
+                headers: std::collections::BTreeMap::from([(
+                    "Authorization".to_owned(),
+                    McpValue::secret(Some("Bearer ")),
+                )]),
+            }),
+        )
+        .await?;
+    assert_eq!(state.repository_transports.len(), 1);
+    let here = SkillScope::Repository(repository.id);
+    client
+        .skills_set_hidden("deploy".parse()?, SkillScope::Global, Some(true))
+        .await?;
+    client
+        .skills_set_hidden("blog".parse()?, SkillScope::Global, Some(true))
+        .await?;
+    client
+        .skills_set_hidden("deploy".parse()?, here, Some(false))
+        .await?;
+    client
+        .skills_set_hidden("notes".parse()?, here, Some(true))
+        .await?;
+
+    let (plan, _) = loop_plan(&client, &repository, &["Make x"], None).await?;
+    let run = start(&client, &plan).await?;
+    let run = wait_until_settled(&client, run.id).await?;
+    assert_eq!(run.status, RunStatus::Completed, "{run:?}");
+
+    let argv = std::fs::read_to_string(scratch.fake.join("argv"))?;
+    let (names, config) = mcp_servers_in(&argv)?;
+    assert_eq!(names, ["github", "wiki"]);
+    assert_eq!(
+        config["mcpServers"]["github"]["url"],
+        "https://ghe.example.com/mcp/"
+    );
+    assert_eq!(
+        config["mcpServers"]["github"]["headers"]["Authorization"],
+        "Bearer ${OT_MCP_GITHUB_AUTHORIZATION}"
+    );
+    let scopes: Vec<(String, bool)> = client
+        .run_mcp_servers(run.id)
+        .await?
+        .into_iter()
+        .map(|s| (s.name, s.repository_transport))
+        .collect();
+    assert!(scopes.contains(&("github".to_owned(), true)), "{scopes:?}");
+    assert!(scopes.contains(&("wiki".to_owned(), false)), "{scopes:?}");
+
+    let args: Vec<&str> = argv.lines().collect();
+    let at = args
+        .iter()
+        .position(|a| *a == "--disallowedTools")
+        .context("no --disallowedTools")?;
+    assert_eq!(args[at + 1..at + 3], ["Skill(blog)", "Skill(notes)"]);
+    let recorded: Vec<(String, String)> = client
+        .run_skills(run.id)
+        .await?
+        .into_iter()
+        .map(|s| (s.skill_slug, s.source))
+        .collect();
+    assert_eq!(
+        recorded,
+        [
+            ("blog".to_owned(), "global".to_owned()),
+            ("notes".to_owned(), "repository".to_owned()),
         ]
     );
     Ok(())

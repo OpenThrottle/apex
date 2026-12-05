@@ -127,6 +127,17 @@ impl ClaudeDriver {
             args.push("--allowedTools".to_owned());
             args.extend(values);
         }
+        if !request.hidden_skills.is_empty() {
+            // A hidden skill is a denied `Skill` tool call: the CLI never loads it. One value
+            // per skill, like the shell rules above.
+            args.push("--disallowedTools".to_owned());
+            args.extend(
+                request
+                    .hidden_skills
+                    .iter()
+                    .map(|skill| format!("Skill({skill})")),
+            );
+        }
         if let Some(prompt) = &request.append_system_prompt {
             args.extend(["--append-system-prompt".to_owned(), prompt.clone()]);
         }
@@ -287,6 +298,7 @@ impl AgentDriver for ClaudeDriver {
             permission_prompts: true,
             native_compact: true,
             allowed_commands: true,
+            hide_skills: true,
         }
     }
 
@@ -827,6 +839,25 @@ mod tests {
             ],
             skipped: Vec::new(),
         }
+    }
+
+    #[test]
+    fn hidden_skills_are_denied_skill_calls_one_value_each() {
+        let args = args(&RunRequest {
+            hidden_skills: vec!["deploy".to_owned(), "plugin:blog".to_owned()],
+            ..RunRequest::new("hi", Uuid::nil())
+        });
+        let at = args
+            .iter()
+            .position(|a| a == "--disallowedTools")
+            .expect("--disallowedTools");
+        assert_eq!(
+            args[at + 1..at + 3],
+            ["Skill(deploy)", "Skill(plugin:blog)"]
+        );
+        assert_eq!(args[args.len() - 2..], ["--", "hi"]);
+        let none = ClaudeDriver::args(&RunRequest::new("hi", Uuid::nil()));
+        assert!(!none.contains(&"--disallowedTools".to_owned()));
     }
 
     #[test]

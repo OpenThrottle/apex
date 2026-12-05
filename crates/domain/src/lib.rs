@@ -36,6 +36,7 @@ mod schedule;
 mod search;
 mod session;
 mod settings;
+mod skill;
 mod status;
 mod task;
 mod time;
@@ -102,9 +103,9 @@ pub use mcp::{
 };
 pub use mcp_import::{
     McpImportCandidate, McpImportError, McpImportField, McpImportProblem, McpImportSource,
-    McpImportValueKind, McpParsedFile, McpParsedServer, classify_value, env_refs, has_env_ref,
-    looks_like_token, parse_mcp_file, same_server, slug_name, transport_env_refs,
-    transport_required_env, unique_name,
+    McpImportValueKind, McpParsedFile, McpParsedServer, TransportText, classify_value, env_refs,
+    has_env_ref, looks_like_token, map_transport_texts, parse_mcp_file, rewrite_env_refs,
+    same_server, slug_name, transport_env_refs, transport_required_env, unique_name,
 };
 pub use message::{MessageKind, MessageStatus, PlanMessage};
 pub use note::{NewNote, Note, NotePatch};
@@ -149,6 +150,10 @@ pub use session::WorkSession;
 pub use settings::{
     DEFAULT_SHELL_ARGS, FORGE_KINDS, ResolvedSetting, SettingError, SettingKey, SettingType,
     host_mappings, resolve_setting, shell_args,
+};
+pub use skill::{
+    HiddenSkill, SKILL_NAME_MAX, SkillName, SkillNameError, SkillRepositoryOverride, SkillScope,
+    SkillVisibility, hidden_skills, unhideable_skills_warning,
 };
 pub use status::{StatusParseError, WorkStatus};
 pub use task::{NewTask, Requirement, Task, TaskDraft, TaskPatch, requirement_text};

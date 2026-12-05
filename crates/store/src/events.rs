@@ -31,6 +31,9 @@ const MCP_SERVERS_CHANGED: &str = "mcp.serversChanged";
 const MCP_ENTITY: &str = "mcp";
 const PROJECT_ACTIONS_CHANGED: &str = "repository.actionsChanged";
 const PLAN_RUNS_CHANGED: &str = "plan.runsChanged";
+const SKILLS_CHANGED: &str = "skills.changed";
+/// The `entity_id` of a change to skill visibility, which names no one entity.
+const SKILLS_ENTITY: &str = "skills";
 
 fn change_parts(change: Change) -> (&'static str, String) {
     match change {
@@ -49,6 +52,7 @@ fn change_parts(change: Change) -> (&'static str, String) {
         Change::ScheduleDeleted(id) => (SCHEDULE_DELETED, id.to_string()),
         Change::ScheduleRunChanged(id) => (SCHEDULE_RUN_CHANGED, id.to_string()),
         Change::McpServersChanged => (MCP_SERVERS_CHANGED, MCP_ENTITY.to_owned()),
+        Change::SkillsChanged => (SKILLS_CHANGED, SKILLS_ENTITY.to_owned()),
         Change::ProjectActionsChanged(id) => (PROJECT_ACTIONS_CHANGED, id.to_string()),
         Change::PlanRunsChanged(id) => (PLAN_RUNS_CHANGED, id.to_string()),
     }
@@ -74,6 +78,7 @@ fn parse_change(kind: &str, id: &str) -> Result<Change, StoreError> {
         SCHEDULE_DELETED => Change::ScheduleDeleted(schedule()?),
         SCHEDULE_RUN_CHANGED => Change::ScheduleRunChanged(schedule()?),
         MCP_SERVERS_CHANGED => Change::McpServersChanged,
+        SKILLS_CHANGED => Change::SkillsChanged,
         PROJECT_ACTIONS_CHANGED => Change::ProjectActionsChanged(repository()?),
         PLAN_RUNS_CHANGED => {
             Change::PlanRunsChanged(id.parse::<PlanId>().map_err(StoreError::corrupt)?)

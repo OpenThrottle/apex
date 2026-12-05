@@ -171,6 +171,7 @@ impl Rig {
                     allowed_tools: default_allowed_tools(),
                 },
                 true,
+                None,
             )
             .await?;
         if let Serve::Http { saved } = serve {

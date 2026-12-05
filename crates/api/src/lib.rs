@@ -44,17 +44,18 @@ use ot_domain::{
     CreatedRepository, Device, DeviceId, DiscoveryReport, DriverCapabilities, ForgeKind,
     HideReason, Issue, IssueComment, IssueFilter, IssueLabel, IssueMilestone, IssueStateReason,
     IssueSummary, IssueTrackerKind, IssueTransition, IssueType, IssueUser, JiraProject, JobId,
-    LastActivity, LinearTeam, McpField, McpScope, MessageKind, MessageStatus, NewCheckout,
-    NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote, NewRepository,
-    NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice, Plan, PlanDraft,
-    PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectAction, ProjectActionId,
-    ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
+    LastActivity, LinearTeam, McpField, McpScope, McpTransport, MessageKind, MessageStatus,
+    NewCheckout, NewIssue, NewNote, NewPlan, NewProject, NewProjectAction, NewProjectRemote,
+    NewRepository, NewSchedule, NewTask, Note, NoteId, NotePatch, OutputChunk, PermissionChoice,
+    Plan, PlanDraft, PlanId, PlanMessage, PlanPatch, PlanRun, PlanTag, ProjectAction,
+    ProjectActionId, ProjectActionPatch, ProjectFolder, ProjectFolderId, ProjectId, ProjectPatch,
     PublishedRepository, QuestionAnswers, RemoteOwner, RemoteRepository, Repository, RepositoryId,
     RepositoryPatch, ResolvedCheckout, ResolvedSetting, RunId, RunMcpServer, RunSkill, RunStatus,
     ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleSpec, SearchResults,
-    SearchSource, SessionId, SettingKey, SettingsScope, Task, TaskDraft, TaskId, TaskPatch,
-    TurnEdit, UnixMillis, UsageRange, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
-    WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
+    SearchSource, SessionId, SettingKey, SettingsScope, SkillName, SkillScope, SkillVisibility,
+    Task, TaskDraft, TaskId, TaskPatch, TurnEdit, UnixMillis, UsageRange, WorkArtifact,
+    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
+    WorktreeSettingsPatch,
 };
 
 pub use actions::{
@@ -93,7 +94,7 @@ pub use local_models::{
 pub use mcp::{
     McpCatalogEntry, McpImportCandidateState, McpImportFileState, McpImportPick, McpImportScan,
     McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState, McpOAuthStarted,
-    McpRepositoryOverride, McpResolved, McpSecretSaved, NewMcpInstance,
+    McpRepositoryOverride, McpRepositoryTransport, McpResolved, McpSecretSaved, NewMcpInstance,
 };
 pub use model::{
     ModelFetchEvent, ModelFetchOutcome, ModelFetchProgress, ModelFetchStart, ModelFetchState,
@@ -1986,6 +1987,24 @@ pub trait OtApi {
         enabled: Option<bool>,
     ) -> RpcResult<McpInstanceState>;
 
+    /// Run an instance with its own transport for one repository (OT plan 01a23a7f), or with
+    /// `transport: null` go back to the instance's. Resolution stays global → repository:
+    /// whether a run gets the server is decided as before, then this transport is how it runs.
+    /// Of the same kind as the server's, only its command and arguments, or its URL, are the
+    /// repository's: a run takes the
+    /// environment or headers from the server as they are then, so later changes reach it, and an
+    /// override an OAuth server can no longer use is ignored.
+    /// It may keep the instance's secret fields (their saved values are used) but add none; use a
+    /// `${NAME}` reference instead. The built-in server and a change of an OAuth server to stdio
+    /// are `INVALID`. Local clients only; records a change event.
+    #[method(name = "mcp.setRepositoryTransport", param_kind = map)]
+    async fn mcp_set_repository_transport(
+        &self,
+        instance: McpInstanceRef,
+        repository_id: RepositoryId,
+        transport: Option<McpTransport>,
+    ) -> RpcResult<McpInstanceState>;
+
     /// Start an OAuth sign-in for an OAuth instance (OT plan c95247a4): discover the server's
     /// authorization server, register a client when it offers dynamic registration (else use the
     /// one set with `mcp.oauthClient`), listen on a random 127.0.0.1 port, and return the URL to
@@ -2045,6 +2064,25 @@ pub trait OtApi {
         repository_id: RepositoryId,
         picks: Vec<McpImportPick>,
     ) -> RpcResult<Vec<McpImported>>;
+
+    /// Every skill someone hid or showed (OT plan 01a23a7f), by name, with whether it is hidden
+    /// globally and the repositories that override that. A skill not listed is shown everywhere.
+    #[method(name = "skills.list")]
+    async fn skills_list(&self) -> RpcResult<Vec<SkillVisibility>>;
+
+    /// Hide or show a skill for a scope, and return every skill's visibility. Globally, `hidden:
+    /// true` hides it from every run and `false` or `null` shows it again. For a repository,
+    /// `hidden` overrides the global setting there (hiding a skill, or showing one hidden
+    /// globally) and `null` clears the override. A run hides a skill with its driver's own switch
+    /// (Claude Code's `--disallowedTools Skill(<name>)`) and records it in `run.skills` with why.
+    /// A name that is not a skill name is `INVALID`. Local clients only; records a change event.
+    #[method(name = "skills.setHidden", param_kind = map)]
+    async fn skills_set_hidden(
+        &self,
+        name: SkillName,
+        scope: SkillScope,
+        hidden: Option<bool>,
+    ) -> RpcResult<Vec<SkillVisibility>>;
 
     /// The MCP servers a run was given, and the enabled ones it was left without (with why).
     #[method(name = "run.mcpServers", param_kind = map)]

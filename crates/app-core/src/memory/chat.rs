@@ -560,6 +560,7 @@ fn other_capabilities(id: &str, name: &str, models: &[(&str, &str)]) -> DriverCa
         permission_prompts: false,
         native_compact: false,
         allowed_commands: false,
+        hide_skills: false,
     }
 }
 
@@ -598,6 +599,7 @@ fn capabilities() -> DriverCapabilities {
         permission_prompts: false,
         native_compact: true,
         allowed_commands: false,
+        hide_skills: false,
     }
 }
 

@@ -132,6 +132,7 @@ pub mod scheduled_worktrees;
 pub mod search;
 pub mod session_commands;
 pub mod settings;
+pub mod skills_settings;
 pub mod source;
 pub mod source_control;
 pub mod task;
@@ -247,9 +248,9 @@ pub use mcp_import::{
 pub use mcp_settings::{
     McpBadgeView, McpChoiceView, McpConnectForm, McpConnectView, McpEntryForm, McpInput,
     McpManageView, McpOAuthClientEntry, McpOAuthView, McpOpenUrlView, McpOverrideRowView,
-    McpPresetView, McpRepositoryView, McpSecretEntry, McpSecretFieldView, McpSecretRowView,
-    McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind, OAUTH_REDIRECT_URL,
-    name_problem as mcp_name_problem,
+    McpPresetView, McpRepositoryView, McpScopeOptionView, McpSecretEntry, McpSecretFieldView,
+    McpSecretRowView, McpServerRowView, McpSettingsView, McpToolsView, McpTransportKind,
+    McpTransportOverrideView, OAUTH_REDIRECT_URL, name_problem as mcp_name_problem,
 };
 pub use model_fetch::{ModelDownloadState, ModelDownloadView};
 pub use notifications::{LogNotifier, Notification, Notifier, NotifyPrefs, NotifyScope};
@@ -296,6 +297,10 @@ pub use session_commands::{
 pub use settings::{
     DeviceRowView, ExtraPathView, NotificationsView, PairingView, PhoneAccessView, SettingsPage,
     SettingsPageEntry, SettingsReveal, SettingsView, WakeView,
+};
+pub use skills_settings::{
+    HiddenSkillRowView, SkillChoiceView, SkillOverrideRowView, SkillsInput, SkillsRepositoryView,
+    SkillsView, skill_name_problem,
 };
 pub use source::{SourceError, source_from_env};
 pub use source_control::{

@@ -1048,6 +1048,47 @@ pub(crate) async fn perform<C: AppClient>(
             };
             out.send(Event::Settings(settings::Event::Mcp(event)));
         }
+        Effect::SetMcpRepositoryTransport {
+            instance,
+            repository,
+            transport,
+        } => {
+            let event = match client
+                .mcp_set_repository_transport(instance.into(), repository, transport)
+                .await
+            {
+                Ok(state) => mcp::Event::Written { state },
+                Err(failure) => {
+                    out.failed(&failure);
+                    mcp::Event::WriteFailed { failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(event)));
+        }
+        Effect::LoadSkills => {
+            let event = match client.skills_list().await {
+                Ok(skills) => mcp::Event::SkillsLoaded { skills },
+                Err(failure) => {
+                    out.failed(&failure);
+                    mcp::Event::SkillsLoadFailed { failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(event)));
+        }
+        Effect::SetSkillHidden {
+            name,
+            scope,
+            hidden,
+        } => {
+            let event = match client.skills_set_hidden(name, scope, hidden).await {
+                Ok(skills) => mcp::Event::SkillsLoaded { skills },
+                Err(failure) => {
+                    out.failed(&failure);
+                    mcp::Event::SkillsWriteFailed { failure }
+                }
+            };
+            out.send(Event::Settings(settings::Event::Mcp(event)));
+        }
         Effect::ScanMcpImport { repository } => {
             let event = match client.mcp_import_scan(repository).await {
                 Ok(scan) => McpImportEvent::Scanned {
