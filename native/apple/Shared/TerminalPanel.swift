@@ -238,9 +238,10 @@ final class OTTerminalView: SwiftTerm.TerminalView, OTTerminalResponder {
 private struct TerminalWidget: NSViewRepresentable {
     let view: TerminalView
     let model: AppModel
-    @Environment(\.otTextScale) private var textScale
-    // Read so a light/dark switch re-runs `updateNSView`, which re-themes the widget.
+    // Read so a light/dark switch or a change on Settings › Terminal re-runs `updateNSView`, which
+    // re-themes the widget.
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(AppearanceStore.self) private var store
 
     func makeCoordinator() -> Coordinator { Coordinator(terminalId: view.terminalId, model: model) }
 
@@ -253,40 +254,46 @@ private struct TerminalWidget: NSViewRepresentable {
         widget.optionAsMetaKey = false
         // Metal where the Mac has it; SwiftTerm keeps drawing with CoreGraphics when it throws.
         try? widget.setUseMetal(true)
-        theme(widget)
+        theme(widget, context.coordinator)
         return widget
     }
 
     func updateNSView(_ widget: OTTerminalView, context: Context) {
-        theme(widget)
+        theme(widget, context.coordinator)
         context.coordinator.update(view)
     }
 
+    /// Applies app-core's resolved look (Settings › Terminal: font, size and theme, or the app's own
+    /// tokens under "Follow app"), and only when it changed, since this runs on every redraw.
     @MainActor
-    private func theme(_ widget: OTTerminalView) {
-        let size = (Tokens.FontSize.mono * textScale).rounded()
-        if widget.font.pointSize != size || widget.font.isFixedPitch == false {
-            widget.font = OTFonts.platformFont(mono: true, size: size, weight: .regular)
-        }
-        widget.nativeBackgroundColor = NSColor(Tokens.Colors.logBackground)
-        widget.nativeForegroundColor = NSColor(Tokens.Colors.text)
-        widget.caretColor = NSColor(OTTheme.toneActive)
-        // The ANSI palette, as the Dioxus terminal maps it: tones for the colours, text for white.
-        let palette: [SwiftUI.Color] = [
-            Tokens.Colors.surface, Tokens.Colors.toneDanger, Tokens.Colors.toneSuccess,
-            Tokens.Colors.toneWarning, OTTheme.toneActive, Tokens.Colors.chartOther,
-            Tokens.Colors.chartCodex, Tokens.Colors.textMuted,
-        ]
-        let bright: [SwiftUI.Color] = [
-            Tokens.Colors.textMuted, Tokens.Colors.toneDanger, Tokens.Colors.toneSuccess,
-            Tokens.Colors.toneWarning, OTTheme.toneActive, Tokens.Colors.chartOther,
-            Tokens.Colors.chartCodex, Tokens.Colors.text,
-        ]
-        widget.installColors((palette + bright).map(ansi))
+    private func theme(_ widget: OTTerminalView, _ coordinator: Coordinator) {
+        let look = appearanceTerminalView(prefs: store.prefs, dark: colorScheme == .dark)
+        guard look != coordinator.look else { return }
+        coordinator.look = look
+        let size = CGFloat(look.fontSize)
+        widget.font = look.fontFamily.flatMap { NSFont(name: $0, size: size) }
+            ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        widget.nativeBackgroundColor = Self.color(look.background)
+        widget.nativeForegroundColor = Self.color(look.foreground)
+        widget.caretColor = Self.color(look.cursor)
+        widget.selectedTextBackgroundColor = Self.color(look.selection)
+        widget.installColors(look.ansi.map(Self.ansi))
     }
 
-    private func ansi(_ color: SwiftUI.Color) -> SwiftTerm.Color {
-        let rgb = NSColor(color).usingColorSpace(.sRGB) ?? .white
+    /// `#RRGGBB` or `#RRGGBBAA` in sRGB; app-core only sends well-formed colours.
+    private static func color(_ hex: String) -> NSColor {
+        let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+        let value = UInt64(digits, radix: 16) ?? 0
+        let alpha = digits.count == 8 ? CGFloat(value & 0xFF) / 255 : 1
+        let rgb = digits.count == 8 ? value >> 8 : value
+        return NSColor(
+            srgbRed: CGFloat((rgb >> 16) & 0xFF) / 255, green: CGFloat((rgb >> 8) & 0xFF) / 255,
+            blue: CGFloat(rgb & 0xFF) / 255, alpha: alpha
+        )
+    }
+
+    private static func ansi(_ hex: String) -> SwiftTerm.Color {
+        let rgb = color(hex)
         func channel(_ value: CGFloat) -> UInt16 { UInt16((max(0, min(1, value)) * 65535).rounded()) }
         return SwiftTerm.Color(
             red: channel(rgb.redComponent), green: channel(rgb.greenComponent),
@@ -300,6 +307,8 @@ private struct TerminalWidget: NSViewRepresentable {
         let terminalId: String
         let model: AppModel
         weak var widget: OTTerminalView?
+        /// The look last applied, so a redraw that changes nothing leaves the widget alone.
+        var look: TerminalAppearanceView?
         private var drawn: (epoch: UInt64, end: UInt64) = (0, 0)
         private var canInput = true
         /// The bytes sent to the widget per call, so a full 8 MiB buffer is not one long stall.

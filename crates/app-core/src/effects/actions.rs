@@ -1,13 +1,17 @@
 //! Performing the effects of project actions and their terminals (plan 69db36ec).
 
-use ot_client::domain::NewProjectAction;
+use ot_client::domain::{NewProjectAction, SettingKey, SettingsScope};
 
 use super::Out;
 use crate::actions::{self, ActionWrite};
 use crate::app::Event;
 use crate::client::{AppClient, ClientFailure, Fallible};
 use crate::effect::Effect;
-use crate::terminal;
+use crate::{settings, terminal, terminal_settings};
+
+fn terminal_settings_event(event: terminal_settings::Event) -> Event {
+    Event::Settings(settings::Event::Terminal(event))
+}
 
 fn terminal_event(event: terminal::Event) -> Event {
     Event::Terminal(event)
@@ -119,6 +123,39 @@ pub(super) async fn perform<C: AppClient>(client: &C, effect: Effect, out: &Out)
                 id: terminal_id,
                 outcome,
             }));
+        }
+        Effect::LoadTerminalSettings => {
+            let shell = client
+                .get_setting(SettingsScope::Global, SettingKey::TerminalShell)
+                .await;
+            let args = match &shell {
+                Ok(_) => {
+                    client
+                        .get_setting(SettingsScope::Global, SettingKey::TerminalShellArgs)
+                        .await
+                }
+                Err(failure) => Err(failure.clone()),
+            };
+            let event = match (settle(out, shell), args) {
+                (Ok(shell), Ok(args)) => terminal_settings::Event::Loaded { shell, args },
+                (Err(failure), _) => terminal_settings::Event::LoadFailed(failure),
+                (Ok(_), Err(failure)) => {
+                    out.failed(&failure);
+                    terminal_settings::Event::LoadFailed(failure)
+                }
+            };
+            out.send(terminal_settings_event(event));
+        }
+        Effect::WriteTerminalSetting { key, value } => {
+            let result = match value {
+                Some(value) => client.set_setting(SettingsScope::Global, key, value).await,
+                None => client.clear_setting(SettingsScope::Global, key).await,
+            };
+            let event = match settle(out, result) {
+                Ok(entry) => terminal_settings::Event::Written(entry),
+                Err(failure) => terminal_settings::Event::WriteFailed { key, failure },
+            };
+            out.send(terminal_settings_event(event));
         }
         // The driver follows the streams itself.
         _ => {}

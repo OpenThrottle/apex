@@ -1951,7 +1951,9 @@ pub(crate) async fn perform<C: AppClient>(
         | Effect::ResizeTerminal { .. }
         | Effect::StopTerminal { .. }
         | Effect::RestartTerminal { .. }
-        | Effect::DismissTerminal { .. }) => actions::perform(client, effect, out).await,
+        | Effect::DismissTerminal { .. }
+        | Effect::LoadTerminalSettings
+        | Effect::WriteTerminalSetting { .. }) => actions::perform(client, effect, out).await,
         effect @ (Effect::LoadProjectFolders { .. }
         | Effect::AddProjectFolder { .. }
         | Effect::ImportProjectWorkspace { .. }

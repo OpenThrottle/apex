@@ -87,11 +87,11 @@ final class AppModel: ObservableObject {
             send(.openTab(tab: startTab))
         }
         // `OT_APP_SETTINGS_SECTION=mcp` opens Settings on its MCP Servers page, and `general`,
-        // `appearance`, `agents`, `worktrees`, `source-control` or `devices` on that page, as the
+        // `appearance`, `terminal`, `agents`, `worktrees`, `source-control` or `devices` on that page, as the
         // Dioxus app does (screenshots).
         if let section = ProcessInfo.processInfo.environment["OT_APP_SETTINGS_SECTION"] {
             let pages: [String: SettingsPage] = [
-                "general": .general, "appearance": .appearance, "agents": .agents,
+                "general": .general, "appearance": .appearance, "terminal": .terminal, "agents": .agents,
                 "worktrees": .worktrees, "source-control": .sourceControl, "connected-agents": .connectedAgents, "devices": .devices,
             ]
             if section == "mcp" {
@@ -102,7 +102,7 @@ final class AppModel: ObservableObject {
                 send(.openTab(tab: .settings))
                 send(.openSettingsPage(page: page))
             } else {
-                NSLog("OT_APP_SETTINGS_SECTION: unknown section \(section); try general, appearance, agents, worktrees, source-control, mcp, connected-agents or devices")
+                NSLog("OT_APP_SETTINGS_SECTION: unknown section \(section); try general, appearance, terminal, agents, worktrees, source-control, mcp, connected-agents or devices")
             }
         }
         // `OT_APP_OPEN_REPOSITORY=<id>` opens a repository's screen and `OT_APP_MCP_IMPORT=1` its
@@ -337,7 +337,7 @@ final class AppModel: ObservableObject {
             send(.toggleSidebar)
         // Project actions (plan 69db36ec): `actionform` opens the repository's add-action form,
         // `drawer` shows the thread's details, `runaction:<name>` runs that action from them and
-        // `terminal` shows the terminal panel.
+        // `terminal` shows the terminal panel and `newterm` opens a new terminal in it.
         case let ("actionform", .repositoryDetail(detail)):
             script.removeFirst()
             send(.actions(repositoryId: detail.repositoryId, input: .new))
@@ -357,6 +357,9 @@ final class AppModel: ObservableObject {
         case ("terminal", _):
             script.removeFirst()
             send(.toggleTerminalPanel)
+        case ("newterm", _):
+            script.removeFirst()
+            send(.newTerminal)
         case ("newchat", .chatList):
             script.removeFirst()
             send(.selectChat(chatId: nil))

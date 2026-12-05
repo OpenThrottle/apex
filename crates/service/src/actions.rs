@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::SubscriptionResult;
-use ot_api::domain::{Checkout, CheckoutId, ProjectAction, ProjectActionId};
+use ot_api::domain::{
+    Checkout, CheckoutId, ProjectAction, ProjectActionId, SettingKey, SettingsScope, shell_args,
+};
 use ot_api::{
     ApiError, Base64Bytes, MAX_RUNNING_SHELLS, RpcResult, TerminalEvent, TerminalExit, TerminalId,
     TerminalKind, TerminalOutput, TerminalStatus, TerminalSummary,
@@ -98,6 +100,20 @@ fn shell_title(shell: &Path, cwd: &Path, home: Option<&Path>) -> String {
             .map_or_else(|| cwd.to_string_lossy(), |n| n.to_string_lossy())
     };
     format!("{name} · {folder}")
+}
+
+/// The shell a terminal runs and its arguments: `terminal.shell` when set, else the login shell
+/// ([`user_shell`]); `terminal.shellArgs` when set, else `-l -i`.
+fn configured_shell(
+    shell: Option<&serde_json::Value>,
+    args: Option<&serde_json::Value>,
+) -> (Option<PathBuf>, Vec<String>) {
+    let shell = shell
+        .and_then(serde_json::Value::as_str)
+        .map(PathBuf::from)
+        .or_else(user_shell);
+    let args = shell_args(args.unwrap_or(&serde_json::Value::Null));
+    (shell, args)
 }
 
 /// The user's login shell: the account record, then `$SHELL`, then the crate's own fallback.
@@ -410,11 +426,11 @@ impl Service {
                 ApiError::Invalid("there is no home folder to open a terminal in".to_owned())
             })?,
         };
-        self.open_shell(cwd, checkout_id)
+        self.open_shell(cwd, checkout_id).await
     }
 
-    /// Starts a login shell in `cwd`, unless [`MAX_RUNNING_SHELLS`] already run.
-    fn open_shell(
+    /// Starts the configured shell in `cwd`, unless [`MAX_RUNNING_SHELLS`] already run.
+    async fn open_shell(
         &self,
         cwd: PathBuf,
         checkout_id: Option<CheckoutId>,
@@ -435,10 +451,21 @@ impl Service {
             ))
             .into());
         }
-        let shell = user_shell();
+        let stored_shell = self
+            .store
+            .get_setting(SettingsScope::Global, SettingKey::TerminalShell)
+            .await
+            .map_err(store_error)?;
+        let stored_args = self
+            .store
+            .get_setting(SettingsScope::Global, SettingKey::TerminalShellArgs)
+            .await
+            .map_err(store_error)?;
+        let (shell, args) = configured_shell(stored_shell.as_ref(), stored_args.as_ref());
         let mut spec = TerminalSpec::interactive(&cwd);
         spec.env = shell_env(shell.as_deref());
         spec.shell = shell;
+        spec.shell_args = args;
         let title = shell_title(&spec.resolve_shell(), &cwd, home_folder().as_deref());
         let terminal = self
             .terminals
@@ -483,7 +510,9 @@ impl Service {
                     id: terminal_id.clone(),
                 });
             }
-            return self.open_shell(terminal.cwd().to_path_buf(), checkout_id);
+            return self
+                .open_shell(terminal.cwd().to_path_buf(), checkout_id)
+                .await;
         }
         let (action, checkout) = terminal
             .key()
@@ -650,6 +679,33 @@ mod tests {
             Some("OpenThrottle")
         );
         assert_eq!(env.get("SHELL").map(String::as_str), Some("/bin/zsh"));
+    }
+
+    #[test]
+    fn a_set_shell_wins_over_the_login_shell() {
+        let shell = serde_json::json!("/bin/sh");
+        let args = serde_json::json!(["-i"]);
+        let (path, argv) = configured_shell(Some(&shell), Some(&args));
+        assert_eq!(path, Some(PathBuf::from("/bin/sh")));
+        assert_eq!(argv, ["-i"]);
+        let env = shell_env(path.as_deref());
+        assert_eq!(env.get("SHELL").map(String::as_str), Some("/bin/sh"));
+        assert_eq!(
+            shell_title(Path::new("/bin/sh"), Path::new("/tmp"), None),
+            "sh · tmp"
+        );
+    }
+
+    #[test]
+    fn an_unset_shell_is_the_login_shell_with_dash_l_dash_i() {
+        let null = serde_json::Value::Null;
+        let (path, argv) = configured_shell(None, None);
+        assert_eq!(path, user_shell());
+        assert_eq!(argv, ["-l", "-i"]);
+        assert_eq!(
+            configured_shell(Some(&null), Some(&null)),
+            (user_shell(), argv)
+        );
     }
 
     #[test]

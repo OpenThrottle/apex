@@ -18,6 +18,10 @@ use ot_design_tokens::{DEFAULT_PALETTE, Palette, Tokens};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+use crate::terminal_appearance::{
+    TERMINAL_THEME_FOLLOW_APP, TerminalFont, clamp_terminal_font_size, default_terminal_font_size,
+    normalised_terminal_theme,
+};
 use crate::text_scale::TextScale;
 
 /// The system UI font stack: what `--ot-font-ui` defaults to in the tokens CSS.
@@ -203,7 +207,7 @@ fn normalised_accent(hex: &str) -> Option<String> {
 }
 
 /// The design tokens, loaded once. None if they fail to load, which the committed file never does.
-fn tokens() -> Option<&'static Tokens> {
+pub(crate) fn tokens() -> Option<&'static Tokens> {
     static TOKENS: OnceLock<Option<Tokens>> = OnceLock::new();
     TOKENS
         .get_or_init(|| {
@@ -214,7 +218,7 @@ fn tokens() -> Option<&'static Tokens> {
         .as_ref()
 }
 
-fn palette_of(id: &str) -> Option<&'static Palette> {
+pub(crate) fn palette_of(id: &str) -> Option<&'static Palette> {
     let tokens = tokens()?;
     tokens
         .palette(id)
@@ -234,6 +238,12 @@ pub struct AppearancePrefs {
     pub accent: Option<String>,
     pub ui_font: FontChoice,
     pub mono_font: FontChoice,
+    /// The terminal's font family.
+    pub terminal_font: TerminalFont,
+    /// The terminal's font size in points, independent of the text size.
+    pub terminal_font_size: u16,
+    /// `follow-app` or a built-in terminal theme's id.
+    pub terminal_theme: String,
 }
 
 impl Default for AppearancePrefs {
@@ -244,6 +254,9 @@ impl Default for AppearancePrefs {
             accent: None,
             ui_font: FontChoice::System,
             mono_font: FontChoice::SystemMono,
+            terminal_font: TerminalFont::SameAsAppMono,
+            terminal_font_size: default_terminal_font_size(),
+            terminal_theme: TERMINAL_THEME_FOLLOW_APP.to_owned(),
         }
     }
 }
@@ -269,6 +282,17 @@ impl AppearancePrefs {
             accent: text("accent").map(str::to_owned),
             ui_font: text("uiFont").map_or(defaults.ui_font, FontChoice::from_stored),
             mono_font: text("monoFont").map_or(defaults.mono_font, FontChoice::from_stored),
+            terminal_font: text("terminalFont")
+                .map_or(defaults.terminal_font, TerminalFont::from_stored),
+            terminal_font_size: value
+                .get("terminalFontSize")
+                .and_then(|size| {
+                    // A float (or an integer past i64) rounds, saturating, then clamps.
+                    size.as_i64()
+                        .or_else(|| size.as_f64().map(|f| f.round() as i64))
+                })
+                .map_or(defaults.terminal_font_size, clamp_terminal_font_size),
+            terminal_theme: text("terminalTheme").map_or(defaults.terminal_theme, str::to_owned),
         }
         .normalised()
     }
@@ -305,6 +329,9 @@ impl AppearancePrefs {
             },
             _ => FontChoice::SystemMono,
         };
+        self.terminal_font = self.terminal_font.normalised();
+        self.terminal_font_size = clamp_terminal_font_size(i64::from(self.terminal_font_size));
+        self.terminal_theme = normalised_terminal_theme(&self.terminal_theme);
         self
     }
 
@@ -336,6 +363,26 @@ impl AppearancePrefs {
     #[must_use]
     pub fn with_mono_font(mut self, font: FontChoice) -> Self {
         self.mono_font = font;
+        self.normalised()
+    }
+
+    #[must_use]
+    pub fn with_terminal_font(mut self, font: TerminalFont) -> Self {
+        self.terminal_font = font;
+        self.normalised()
+    }
+
+    /// Points, clamped to the allowed range.
+    #[must_use]
+    pub fn with_terminal_font_size(mut self, points: i64) -> Self {
+        self.terminal_font_size = clamp_terminal_font_size(points);
+        self.normalised()
+    }
+
+    /// A built-in theme's id, or `follow-app`; anything unknown follows the app.
+    #[must_use]
+    pub fn with_terminal_theme(mut self, id: &str) -> Self {
+        id.clone_into(&mut self.terminal_theme);
         self.normalised()
     }
 
@@ -456,7 +503,7 @@ impl AppearancePrefs {
 }
 
 /// The CSS stack for a choice, `fallback` being the stack the choice falls back to.
-fn font_stack(font: &FontChoice, fallback: &str) -> String {
+pub(crate) fn font_stack(font: &FontChoice, fallback: &str) -> String {
     match font {
         FontChoice::System => FONT_STACK_SYSTEM.to_owned(),
         FontChoice::SystemMono => FONT_STACK_SYSTEM_MONO.to_owned(),

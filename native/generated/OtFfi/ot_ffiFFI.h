@@ -626,6 +626,16 @@ RustBuffer uniffi_ot_ffi_fn_func_appearance_prefs_from_json(RustBuffer json, Rus
 RustBuffer uniffi_ot_ffi_fn_func_appearance_prefs_to_json(RustBuffer prefs, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_TERMINAL_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_TERMINAL_PAGE
+RustBuffer uniffi_ot_ffi_fn_func_appearance_terminal_page(RustBuffer prefs, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_TERMINAL_VIEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_TERMINAL_VIEW
+RustBuffer uniffi_ot_ffi_fn_func_appearance_terminal_view(RustBuffer prefs, int8_t dark, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_VIEW
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_VIEW
 RustBuffer uniffi_ot_ffi_fn_func_appearance_view(RustBuffer prefs, RustCallStatus *_Nonnull out_status
@@ -649,6 +659,21 @@ RustBuffer uniffi_ot_ffi_fn_func_appearance_with_palette(RustBuffer prefs, RustB
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_SCHEME
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_SCHEME
 RustBuffer uniffi_ot_ffi_fn_func_appearance_with_scheme(RustBuffer prefs, RustBuffer scheme, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_TERMINAL_FONT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_TERMINAL_FONT
+RustBuffer uniffi_ot_ffi_fn_func_appearance_with_terminal_font(RustBuffer prefs, RustBuffer font, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_TERMINAL_FONT_SIZE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_TERMINAL_FONT_SIZE
+RustBuffer uniffi_ot_ffi_fn_func_appearance_with_terminal_font_size(RustBuffer prefs, int64_t points, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_TERMINAL_THEME
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_TERMINAL_THEME
+RustBuffer uniffi_ot_ffi_fn_func_appearance_with_terminal_theme(RustBuffer prefs, RustBuffer theme, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_APPEARANCE_WITH_UI_FONT
@@ -736,6 +761,16 @@ RustBuffer uniffi_ot_ffi_fn_func_sandbox_host_page(RustBuffer content, float tex
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SANDBOX_REPORTED_HEIGHT
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_SANDBOX_REPORTED_HEIGHT
 RustBuffer uniffi_ot_ffi_fn_func_sandbox_reported_height(RustBuffer message, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TERMINAL_FONT_CUSTOM
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TERMINAL_FONT_CUSTOM
+RustBuffer uniffi_ot_ffi_fn_func_terminal_font_custom(RustBuffer name, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TERMINAL_FONT_FROM_STORED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TERMINAL_FONT_FROM_STORED
+RustBuffer uniffi_ot_ffi_fn_func_terminal_font_from_stored(RustBuffer stored, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_FN_FUNC_TEXT_SCALE_CAN_DECREASE
@@ -1058,6 +1093,18 @@ uint16_t uniffi_ot_ffi_checksum_func_appearance_prefs_to_json(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_TERMINAL_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_TERMINAL_PAGE
+uint16_t uniffi_ot_ffi_checksum_func_appearance_terminal_page(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_TERMINAL_VIEW
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_TERMINAL_VIEW
+uint16_t uniffi_ot_ffi_checksum_func_appearance_terminal_view(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_VIEW
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_VIEW
 uint16_t uniffi_ot_ffi_checksum_func_appearance_view(void
@@ -1085,6 +1132,24 @@ uint16_t uniffi_ot_ffi_checksum_func_appearance_with_palette(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_SCHEME
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_SCHEME
 uint16_t uniffi_ot_ffi_checksum_func_appearance_with_scheme(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_TERMINAL_FONT
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_TERMINAL_FONT
+uint16_t uniffi_ot_ffi_checksum_func_appearance_with_terminal_font(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_TERMINAL_FONT_SIZE
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_TERMINAL_FONT_SIZE
+uint16_t uniffi_ot_ffi_checksum_func_appearance_with_terminal_font_size(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_TERMINAL_THEME
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_APPEARANCE_WITH_TERMINAL_THEME
+uint16_t uniffi_ot_ffi_checksum_func_appearance_with_terminal_theme(void
     
 );
 #endif
@@ -1187,6 +1252,18 @@ uint16_t uniffi_ot_ffi_checksum_func_sandbox_host_page(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SANDBOX_REPORTED_HEIGHT
 #define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_SANDBOX_REPORTED_HEIGHT
 uint16_t uniffi_ot_ffi_checksum_func_sandbox_reported_height(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TERMINAL_FONT_CUSTOM
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TERMINAL_FONT_CUSTOM
+uint16_t uniffi_ot_ffi_checksum_func_terminal_font_custom(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TERMINAL_FONT_FROM_STORED
+#define UNIFFI_FFIDEF_UNIFFI_OT_FFI_CHECKSUM_FUNC_TERMINAL_FONT_FROM_STORED
+uint16_t uniffi_ot_ffi_checksum_func_terminal_font_from_stored(void
     
 );
 #endif

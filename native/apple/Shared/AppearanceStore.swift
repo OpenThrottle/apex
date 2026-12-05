@@ -1,4 +1,4 @@
-// The user's appearance (colour scheme, palette, accent, fonts), persisted in UserDefaults as the
+// The user's appearance (colour scheme, palette, accent, fonts, the terminal's look), persisted in UserDefaults as the
 // JSON app-core normalises. The store decides nothing: every change goes through app-core's
 // `appearanceWith*`, and `appearanceView` says what to draw. It then points `Tokens.currentPaletteId`
 // and the font helper at the result. Neither is observable, so the app root carries
@@ -36,6 +36,11 @@ final class AppearanceStore {
     func setAccent(_ hex: String?) { update(appearanceWithAccent(prefs: prefs, accent: hex)) }
     func setUiFont(_ font: FontChoice) { update(appearanceWithUiFont(prefs: prefs, font: font)) }
     func setMonoFont(_ font: FontChoice) { update(appearanceWithMonoFont(prefs: prefs, font: font)) }
+    func setTerminalFont(_ font: TerminalFont) { update(appearanceWithTerminalFont(prefs: prefs, font: font)) }
+    func setTerminalFontSize(_ points: Int64) {
+        update(appearanceWithTerminalFontSize(prefs: prefs, points: points))
+    }
+    func setTerminalTheme(_ id: String) { update(appearanceWithTerminalTheme(prefs: prefs, theme: id)) }
 
     private func update(_ next: AppearancePrefs) {
         guard next != prefs else { return }

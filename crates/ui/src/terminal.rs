@@ -12,14 +12,17 @@
 //! the focused terminal has a widget: a tab switch draws the new one from the start of its buffer.
 //! Hiding the panel only hides it (CSS); the widget and the terminals keep running.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dioxus::prelude::*;
 use ot_app_core::driver::Controller;
-use ot_app_core::{Intent, TerminalPanelView, TerminalTabView, TerminalView};
+use ot_app_core::{
+    AppearancePrefs, AppearanceScheme, Intent, TerminalAppearanceView, TerminalPanelView,
+    TerminalTabView, TerminalView,
+};
 
 use crate::common::{Banner, Dot, Icon, send};
 
@@ -81,54 +84,35 @@ if (!window.otTerminalResizer) {
 }
 ";
 
-/// One terminal widget. `__ID__` is its element's id. Rust sends `{k: 'write', reset, d}` (base64
-/// bytes), `{k: 'input', on}` and `{k: 'focus'}`; the widget sends `{k: 'data', d}` and
-/// `{k: 'size', rows, cols}`. Colours and sizes are read from the page's design tokens, so the
-/// terminal follows the palette, light or dark, and the text size.
+/// One terminal widget. `__ID__` is its element's id and `__LOOK__` its first look ([`look`]).
+/// Rust sends `{k: 'write', reset, d}` (base64 bytes), `{k: 'input', on}`, `{k: 'focus'}` and
+/// `{k: 'look', ...}` when the terminal's font, size or theme changes; the widget sends
+/// `{k: 'data', d}` and `{k: 'size', rows, cols}`. The look carries app-core's resolved
+/// `TerminalAppearanceView` for both schemes; the widget only picks the one in force.
 const PANE: &str = r"
 const hostId = '__ID__';
+let look = __LOOK__;
 const until = (ready) => new Promise((resolve) => {
   const tick = () => (ready() ? resolve() : requestAnimationFrame(tick));
   tick();
 });
 await until(() => window.Terminal && window.FitAddon && document.getElementById(hostId));
 const host = document.getElementById(hostId);
-const probe = document.createElement('span');
-probe.style.display = 'none';
-document.body.appendChild(probe);
-const resolved = (property, value) => {
-  probe.style[property] = '';
-  probe.style[property] = value;
-  return getComputedStyle(probe)[property];
+const scheme = window.matchMedia('(prefers-color-scheme: dark)');
+const ansiNames = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+  'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta',
+  'brightCyan', 'brightWhite'];
+// The look for the scheme in force: forced by the app, else the system's.
+const shown = () => (look.scheme === 'dark' || (look.scheme === 'system' && scheme.matches))
+  ? look.dark : look.light;
+const theme = (v) => {
+  const t = { background: v.background, foreground: v.foreground, cursor: v.cursor,
+    cursorAccent: v.background, selectionBackground: v.selection };
+  ansiNames.forEach((name, i) => { t[name] = v.ansi[i]; });
+  return t;
 };
-const colour = (name) => resolved('color', 'var(--ot-color-' + name + ')');
-const theme = () => ({
-  background: colour('log-background'),
-  foreground: colour('text'),
-  cursor: colour('tone-active'),
-  cursorAccent: colour('log-background'),
-  selectionBackground: resolved('backgroundColor', 'color-mix(in srgb, var(--ot-color-tone-active) 35%, transparent)'),
-  black: colour('surface'),
-  red: colour('tone-danger'),
-  green: colour('tone-success'),
-  yellow: colour('tone-warning'),
-  blue: colour('tone-active'),
-  magenta: colour('chart-other'),
-  cyan: colour('chart-codex'),
-  white: colour('text-muted'),
-  brightBlack: colour('text-muted'),
-  brightRed: colour('tone-danger'),
-  brightGreen: colour('tone-success'),
-  brightYellow: colour('tone-warning'),
-  brightBlue: colour('tone-active'),
-  brightMagenta: colour('chart-other'),
-  brightCyan: colour('chart-codex'),
-  brightWhite: colour('text'),
-});
-const fontSize = () => parseFloat(resolved('fontSize', 'var(--ot-font-size-mono)')) || 12;
-const fontFamily = () => getComputedStyle(document.documentElement).getPropertyValue('--ot-font-mono').trim() || 'monospace';
 const term = new window.Terminal({
-  theme: theme(), fontSize: fontSize(), fontFamily: fontFamily(),
+  theme: theme(shown()), fontSize: shown().fontSize, fontFamily: shown().fontStack,
   cursorBlink: true, scrollback: 5000, disableStdin: true, allowProposedApi: false,
 });
 const fit = new window.FitAddon.FitAddon();
@@ -193,24 +177,20 @@ const observer = new ResizeObserver(() => {
   requestAnimationFrame(() => { queued = false; measure(); });
 });
 observer.observe(host);
-// Follow the palette, the light or dark scheme and the text size.
+// Follow the look, and the system's light or dark scheme when the app follows it.
 const retheme = () => {
-  term.options.theme = theme();
-  term.options.fontSize = fontSize();
-  term.options.fontFamily = fontFamily();
+  const v = shown();
+  term.options.theme = theme(v);
+  term.options.fontSize = v.fontSize;
+  term.options.fontFamily = v.fontStack;
   measure();
 };
-const mutations = new MutationObserver(retheme);
-mutations.observe(document.documentElement, { attributes: true });
-const scheme = window.matchMedia('(prefers-color-scheme: dark)');
 scheme.addEventListener('change', retheme);
 const watch = setInterval(() => {
   if (host.isConnected) return;
   clearInterval(watch);
   observer.disconnect();
-  mutations.disconnect();
   scheme.removeEventListener('change', retheme);
-  probe.remove();
   term.dispose();
 }, 1000);
 measure();
@@ -229,9 +209,39 @@ while (true) {
     term.options.disableStdin = !message.on;
   } else if (message.k === 'focus') {
     term.focus();
+  } else if (message.k === 'look') {
+    look = message;
+    retheme();
   }
 }
 ";
+
+/// The widget's look: the app's scheme (`light`, `dark` or `system`) and the terminal's resolved
+/// appearance in each, as app-core gives it.
+fn look(prefs: &AppearancePrefs) -> serde_json::Value {
+    let side = |view: TerminalAppearanceView| {
+        serde_json::json!({
+            "fontStack": view.font_stack,
+            "fontSize": view.font_size,
+            "foreground": view.foreground,
+            "background": view.background,
+            "cursor": view.cursor,
+            "selection": view.selection,
+            "ansi": view.ansi,
+        })
+    };
+    let scheme = match prefs.scheme {
+        AppearanceScheme::System => "system",
+        AppearanceScheme::Light => "light",
+        AppearanceScheme::Dark => "dark",
+    };
+    serde_json::json!({
+        "k": "look",
+        "scheme": scheme,
+        "light": side(prefs.terminal_view(false)),
+        "dark": side(prefs.terminal_view(true)),
+    })
+}
 
 /// What the widget says.
 enum Heard {
@@ -425,11 +435,29 @@ fn Status(terminal: TerminalView) -> Element {
 #[component]
 fn TerminalPane(view: TerminalView) -> Element {
     let controller: Controller = use_context();
+    let appearance = try_use_context::<Signal<AppearancePrefs>>();
+    let current_look = appearance.map_or_else(|| look(&AppearancePrefs::default()), |a| look(&a()));
     let dom_id = format!("term-{}", view.terminal_id);
     let widget = use_hook(|| {
         spawn(ensure_xterm());
-        document::eval(&PANE.replace("__ID__", &dom_id))
+        // The id is a UUID and the look is JSON, so neither can break out of the script.
+        document::eval(
+            &PANE
+                .replace("__ID__", &dom_id)
+                .replace("__LOOK__", &current_look.to_string()),
+        )
     });
+    {
+        // The look the widget has, so a change is sent once.
+        let sent = use_hook(|| Rc::new(RefCell::new(current_look.clone())));
+        use_effect(use_reactive!(|current_look| {
+            let mut last = sent.borrow_mut();
+            if *last != current_look {
+                let _ = widget.send(current_look.clone());
+                *last = current_look;
+            }
+        }));
+    }
     // What has been drawn: (epoch, end offset).
     let drawn = use_hook(|| Rc::new(Cell::new((0_u64, 0_u64))));
     {
@@ -528,6 +556,32 @@ mod tests {
         assert!(heard(&serde_json::json!({ "k": "size", "rows": 70000, "cols": 1 })).is_none());
         assert!(heard(&serde_json::json!({ "k": "other" })).is_none());
         assert!(heard(&serde_json::json!(3)).is_none());
+    }
+
+    #[test]
+    fn the_look_carries_both_schemes_as_app_core_resolves_them() {
+        let prefs = AppearancePrefs::default()
+            .with_scheme(AppearanceScheme::Dark)
+            .with_terminal_font_size(16);
+        let look = look(&prefs);
+        assert_eq!(look["k"], "look");
+        assert_eq!(look["scheme"], "dark");
+        assert_eq!(look["dark"]["fontSize"], 16);
+        assert_eq!(look["light"]["ansi"].as_array().map(Vec::len), Some(16));
+        assert_eq!(
+            look["dark"]["background"],
+            prefs.terminal_view(true).background
+        );
+        assert_eq!(
+            look["light"]["selection"],
+            prefs.terminal_view(false).selection
+        );
+    }
+
+    #[test]
+    fn the_widget_reads_no_design_tokens() {
+        assert!(!PANE.contains("--ot-"));
+        assert!(PANE.contains("__LOOK__"));
     }
 
     #[test]

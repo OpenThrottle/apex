@@ -217,6 +217,11 @@ mod tests {
             parse_key("forge.azureDevOps.enabled"),
             Ok(SettingKey::ForgeAzureDevOpsEnabled)
         );
+        assert_eq!(parse_key("terminal.shell"), Ok(SettingKey::TerminalShell));
+        assert_eq!(
+            parse_key("terminal.shellArgs"),
+            Ok(SettingKey::TerminalShellArgs)
+        );
         for key in SettingKey::ALL {
             assert_eq!(parse_key(key.as_str()), Ok(key));
         }
@@ -245,6 +250,8 @@ mod tests {
         assert_eq!(parse_value("~/code"), json!("~/code"));
         assert_eq!(parse_value("/Users/me/code"), json!("/Users/me/code"));
         assert_eq!(parse_value("main"), json!("main"));
+        assert_eq!(parse_value("/bin/sh"), json!("/bin/sh"));
+        assert_eq!(parse_value(r#"["-l","-i"]"#), json!(["-l", "-i"]));
     }
 
     #[test]

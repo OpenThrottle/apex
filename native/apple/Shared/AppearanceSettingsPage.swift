@@ -28,8 +28,8 @@ struct AppearanceSettingsPage: View {
                 SettingsPlainRow { accentRow(page) }
             }
             SettingsCard {
-                SettingsPlainRow { FontRow(row: page.uiFont) { store.setUiFont($0) } }
-                SettingsPlainRow { FontRow(row: page.monoFont) { store.setMonoFont($0) } }
+                SettingsPlainRow { FontRow(row: page.uiFont) { store.setUiFont($0.fontChoice) } }
+                SettingsPlainRow { FontRow(row: page.monoFont) { store.setMonoFont($0.fontChoice) } }
                 #if os(macOS)
                 SettingsPlainRow { textSizeRow(page) }
                 #endif
@@ -106,7 +106,10 @@ struct AppearanceSettingsPage: View {
                 alignment: .leading, spacing: scale(.sm)
             ) {
                 ForEach(page.palettes, id: \.id) { swatch in
-                    PaletteSwatchButton(swatch: swatch, dark: colorScheme == .dark) {
+                    SwatchButton(
+                        label: swatch.label, selected: swatch.selected,
+                        colors: colorScheme == .dark ? swatch.dark : swatch.light
+                    ) {
                         store.setPalette(swatch.id)
                     }
                 }
@@ -169,6 +172,22 @@ struct AppearanceSettingsPage: View {
     // MARK: Pieces
 
     private func labels(_ label: String, _ help: String) -> some View {
+        SettingsLabels(label: label, help: help)
+    }
+
+    private func row<Control: View>(
+        label: String, help: String, @ViewBuilder control: () -> Control
+    ) -> some View {
+        SettingsLabelledRow(label: label, help: help, control: control)
+    }
+}
+
+/// A row's label over its muted help, read as one element.
+struct SettingsLabels: View {
+    let label: String
+    let help: String
+
+    var body: some View {
         OTVStack(alignment: .leading, spacing: .xs) {
             Text(label).otFont(.body, weight: .medium).foregroundStyle(Tokens.Colors.text)
             Text(help)
@@ -178,39 +197,53 @@ struct AppearanceSettingsPage: View {
         }
         .accessibilityElement(children: .combine)
     }
+}
 
-    private func row<Control: View>(
-        label: String, help: String, @ViewBuilder control: () -> Control
-    ) -> some View {
+/// The labels with the control to their right, or under them when the width runs out.
+struct SettingsLabelledRow<Control: View>: View {
+    let label: String
+    let help: String
+    @ViewBuilder var control: Control
+
+    init(label: String, help: String, @ViewBuilder control: () -> Control) {
+        self.label = label
+        self.help = help
+        self.control = control()
+    }
+
+    var body: some View {
         ViewThatFits(in: .horizontal) {
             OTHStack(spacing: .lg) {
-                labels(label, help)
+                SettingsLabels(label: label, help: help)
                 OTSpacer(minLength: .md)
-                control()
+                control
             }
             OTVStack(alignment: .leading, spacing: .sm) {
-                labels(label, help)
-                control()
+                SettingsLabels(label: label, help: help)
+                control
             }
         }
     }
 }
 
-/// One palette as a button: a strip of its colours (the half that matches the scheme in force),
-/// then its name. The chosen one is outlined in the active tone.
-private struct PaletteSwatchButton: View {
-    let swatch: PaletteSwatchView
-    let dark: Bool
+/// One palette or terminal theme as a button: a strip of its colours (the half that matches the
+/// scheme in force; the first is the strip's background, the rest its dots), then its name. The
+/// chosen one is outlined in the active tone.
+struct SwatchButton: View {
+    let label: String
+    let selected: Bool
+    /// `#RRGGBB`, the scheme's half.
+    let colors: [String]
     let choose: () -> Void
     private let scale = OTScale()
 
-    private var colors: [Color] { (dark ? swatch.dark : swatch.light).map { Color(hex: $0) ?? .clear } }
+    private var swatchColors: [Color] { colors.map { Color(hex: $0) ?? .clear } }
 
     var body: some View {
         Button(action: choose) {
             OTVStack(alignment: .leading, spacing: .xs) {
                 strip
-                Text(swatch.label)
+                Text(label)
                     .otFont(.caption)
                     .foregroundStyle(Tokens.Colors.text)
                     .lineLimit(1)
@@ -220,22 +253,22 @@ private struct PaletteSwatchButton: View {
             .background(Tokens.Colors.surfaceRaised, in: shape)
             .overlay(
                 shape.strokeBorder(
-                    swatch.selected ? OTTheme.toneActive : Tokens.Colors.border,
-                    lineWidth: swatch.selected ? 2 : 1
+                    selected ? OTTheme.toneActive : Tokens.Colors.border,
+                    lineWidth: selected ? 2 : 1
                 )
             )
             .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(swatch.label)
-        .accessibilityAddTraits(swatch.selected ? [.isSelected] : [])
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Tokens.Radius.sm) }
 
     /// The surface with its text, raised surface, text, active and success colours as dots.
     private var strip: some View {
-        let colors = colors
+        let colors = swatchColors
         return OTHStack(spacing: .xs) {
             ForEach(Array(colors.dropFirst().enumerated()), id: \.offset) { _, color in
                 Circle().fill(color).aspectRatio(1, contentMode: .fit).frame(maxWidth: scale(36))
@@ -252,11 +285,32 @@ private struct PaletteSwatchButton: View {
     }
 }
 
+/// What a font row picked: a preset by its stored id, or a custom family. The Appearance page reads
+/// it as a `FontChoice`, the Terminal page as a `TerminalFont`.
+enum FontPick {
+    case preset(String)
+    case custom(String)
+
+    var fontChoice: FontChoice {
+        switch self {
+        case .preset(let id): fontChoiceFromStored(stored: id)
+        case .custom(let name): fontChoiceCustom(name: name)
+        }
+    }
+
+    var terminalFont: TerminalFont {
+        switch self {
+        case .preset(let id): terminalFontFromStored(stored: id)
+        case .custom(let name): terminalFontCustom(name: name)
+        }
+    }
+}
+
 /// A font row: a menu of the presets and Custom and, once Custom is chosen, a box for the family
 /// name that commits on submit or when focus leaves.
-private struct FontRow: View {
+struct FontRow: View {
     let row: FontRowView
-    let choose: (FontChoice) -> Void
+    let choose: (FontPick) -> Void
     @State private var customOpen = false
     @State private var draft = ""
     @FocusState private var focused: Bool
@@ -329,7 +383,7 @@ private struct FontRow: View {
                     customOpen = true
                 } else {
                     customOpen = false
-                    choose(fontChoiceFromStored(stored: id))
+                    choose(.preset(id))
                 }
             }
         )) {
@@ -345,6 +399,6 @@ private struct FontRow: View {
     }
 
     private func commit() {
-        choose(fontChoiceCustom(name: draft))
+        choose(.custom(draft))
     }
 }

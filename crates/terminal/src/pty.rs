@@ -77,7 +77,7 @@ pub enum TerminalState {
 pub enum Launch {
     /// A command line, run as `<shell> -l -c <command>` (a project action).
     Command(String),
-    /// The shell itself, interactive and login: `<shell> -l -i`.
+    /// The shell itself, started with [`TerminalSpec::shell_args`] (`-l -i` by default).
     Shell,
 }
 
@@ -93,6 +93,8 @@ pub struct TerminalSpec {
     /// The shell to use. `None` means `$SHELL` (from `env`, then this process), then `/bin/zsh`,
     /// then `/bin/sh`.
     pub shell: Option<PathBuf>,
+    /// The arguments [`Launch::Shell`] starts the shell with; a command ignores them.
+    pub shell_args: Vec<String>,
     /// Initial size; `None` is 24 rows by 80 columns.
     pub size: Option<(u16, u16)>,
     /// Scrollback bounds.
@@ -120,6 +122,7 @@ impl TerminalSpec {
             cwd,
             env: BTreeMap::new(),
             shell: None,
+            shell_args: vec!["-l".to_owned(), "-i".to_owned()],
             size: None,
             limits: Limits::default(),
             stop_grace: Duration::from_secs(3),
@@ -240,7 +243,7 @@ impl Terminal {
                 (command.clone(), false)
             }
             Launch::Shell => {
-                cmd.args(["-l", "-i"]);
+                cmd.args(&spec.shell_args);
                 (shell.to_string_lossy().into_owned(), true)
             }
         };
